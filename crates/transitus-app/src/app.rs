@@ -28,12 +28,14 @@
 //! [`App::boot`]; closing it exits) and the workspace windows of dragged-out tabs and of
 //! Session-list mode. [`App::view`] and [`App::title`] dispatch on the window's role: the main
 //! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
-//! Everything window-related routes through [`Message::Windows`].
+//! Everything window-related routes through [`Message::Windows`]. Session properties windows
+//! (the session editor, one per saved session) are not modal: their state lives in
+//! `session_editors` and their messages route through [`Message::SessionProperties`].
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
-//! While any modal is open ([`App::modal_open`]: the session editor, the profile editors, a
-//! session or an RDP prompt) every workspace in every window holds no keyboard (see the
+//! While any modal is open ([`App::modal_open`]: the profile editors, a session or an RDP
+//! prompt, a vault dialog) every workspace in every window holds no keyboard (see the
 //! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
 //! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
 //! re-derives this after every message, so no dialog has to remember to; closing the last
@@ -52,8 +54,10 @@ use std::sync::{Mutex, PoisonError};
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
 use iced::{Alignment, Element, Length, Subscription, Task, system, window};
+use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
+use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_vault::Vault;
@@ -62,7 +66,7 @@ use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
-use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
+use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout::{self, Screen};
@@ -76,6 +80,7 @@ use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
 use crate::session::sftp::SessionSftp;
+use crate::session::spec::SessionKey;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
@@ -112,8 +117,8 @@ pub enum Message {
     SessionTree(session_tree::Message),
     /// The OS light/dark mode changed or was read.
     SystemThemeMode(Mode),
-    /// The session editor dialog (opened from the session tree, drawn over the main window).
-    SessionEditor(session_editor::Message),
+    /// The session editor of a session properties window, and that window's close button.
+    SessionProperties(window::Id, session_editor::Message),
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
@@ -177,8 +182,8 @@ pub struct App {
     panels: Panels<Message>,
     /// Every window, the window mode and each window's tabs and tiles; owns every terminal.
     windows: WindowModes,
-    /// The create/edit session dialog, a modal drawn over the main window in `view`.
-    session_editor: SessionEditor,
+    /// The create/edit session editors, one per session properties window.
+    session_editors: SessionEditors,
     /// The profile editors dialog, a modal drawn over the whole window in `view`.
     profile_editors: ProfileEditors,
     /// Opens and routes the per-session SFTP panels (registered in `panels` as sessions
@@ -230,7 +235,7 @@ impl App {
             );
             bars.set_unlock(app.session_lock.unlock_hub());
         }
-        app.session_editor.set_data_dir(paths.data_dir());
+        app.session_editors.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         if let Some(panel) = app
             .panels
@@ -336,7 +341,7 @@ impl App {
             system_contrast: SystemContrast::default(),
             session_lock,
             panels,
-            session_editor: SessionEditor::default(),
+            session_editors: SessionEditors::default(),
             profile_editors: ProfileEditors::default(),
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
@@ -481,8 +486,12 @@ impl App {
                 }
                 return task.map(Message::VaultManager);
             }
-            Message::SessionEditor(session_editor::Message::ManageCredentials) => {
-                return self.open_vault_manager();
+            // The credential manager is a dialog of the main window; the editor stays open and
+            // gets the changed credentials when it closes (`refresh_editor_credentials`).
+            Message::SessionProperties(_, session_editor::Message::ManageCredentials) => {
+                let main = self.windows.main_window();
+                let focus = self.windows.focus_window(main).map(Message::Windows);
+                return Task::batch([focus, self.open_vault_manager()]);
             }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
@@ -508,11 +517,18 @@ impl App {
                 let sessions = self.after_windows_changed();
                 return Task::batch([claimed, task.map(Message::Windows), sessions]);
             }
-            Message::SessionEditor(message) => {
-                return self
-                    .session_editor
-                    .update(message)
-                    .map(Message::SessionEditor);
+            Message::SessionProperties(window, message) => {
+                let updated = self.session_editors.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::SessionProperties(window, message));
+                if updated.closed
+                    && self.windows.role(window) == Some(WindowRole::SessionProperties)
+                {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
             }
             Message::ProfileEditors(message) => {
                 let was_open = self.profile_editors.is_open();
@@ -1055,6 +1071,15 @@ impl App {
                 .windows
                 .monitor_window_view(window)
                 .map(Message::Windows),
+            Some(WindowRole::SessionProperties) => {
+                let live_tabs = self
+                    .session_editors
+                    .session_of(window)
+                    .is_some_and(|session| self.has_open_tabs(session));
+                self.session_editors
+                    .view(window, live_tabs)
+                    .map(move |message| Message::SessionProperties(window, message))
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -1161,12 +1186,9 @@ impl App {
             self.panels.fill_slots(&mut slots, Message::Panels);
             layout::view(slots)
         };
-        // The editors are modals over the main window (workspace windows have no session tree or
+        // The profile editors are a modal over the main window (workspace windows have no
         // toolbar, so they are never opened from them): when open they cover the whole window.
-        // The profile editors sit outermost, over the session editor.
-        let window = self.session_editor.overlay(base, Message::SessionEditor);
-        self.profile_editors
-            .overlay(window, Message::ProfileEditors)
+        self.profile_editors.overlay(base, Message::ProfileEditors)
     }
 
     /// The main window's content in Session-list mode: the session tree.
@@ -1181,7 +1203,10 @@ impl App {
     }
 
     pub fn title(&self, window: window::Id) -> String {
-        self.windows.title(window)
+        match self.windows.role(window) {
+            Some(WindowRole::SessionProperties) => self.session_editors.title(window),
+            _ => self.windows.title(window),
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1202,6 +1227,8 @@ impl App {
                 .subscription(main_workspace_shown)
                 .map(Message::Windows),
             self.session_lock.subscription().map(Message::SessionLock),
+            SessionEditors::close_requests()
+                .map(|(window, message)| Message::SessionProperties(window, message)),
         ])
     }
 
@@ -1233,11 +1260,10 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the session editor, the profile editors, a session or
-    /// RDP prompt, or a vault dialog (unlock, create, credential manager).
+    /// Whether a modal dialog is open: the profile editors, a session or RDP prompt, or a vault
+    /// dialog (unlock, create, credential manager). Session properties windows are not modal.
     fn modal_open(&self) -> bool {
         self.session_lock.is_dialog_open()
-            || self.session_editor.is_open()
             || self.profile_editors.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
@@ -1393,27 +1419,74 @@ impl App {
                 let focus = self.focus_new_session(before);
                 Task::batch([focus, self.session_effects(effects)])
             }
-            session_tree::Action::Edit(id) => {
-                let (credentials, policy, index) = self.session_editor_inputs();
-                self.session_editor
-                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
-                self.session_editor
-                    .open_edit(id, credentials, policy, index)
-                    .map(Message::SessionEditor)
-            }
+            session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::NewSession { folder } => {
-                let (credentials, policy, index) = self.session_editor_inputs();
-                self.session_editor
-                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
-                self.session_editor
-                    .open_new(folder, credentials, policy, index)
-                    .map(Message::SessionEditor)
+                self.open_properties_window(session_editor::Target::New(folder))
             }
             session_tree::Action::StoreChanged(events) => {
+                let deleted: Vec<_> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        StoreEvent::SessionDeleted { session } => Some(*session),
+                        _ => None,
+                    })
+                    .collect();
                 self.automation.publish_store_change(events);
-                Task::none()
+                let mut tasks = Vec::new();
+                for closed in deleted
+                    .into_iter()
+                    .flat_map(|session| self.session_editors.session_deleted(session))
+                {
+                    self.sessions
+                        .notify(strings::session_properties_deleted(closed.name.as_deref()));
+                    tasks.push(self.windows.close_window(closed.window));
+                }
+                Task::batch(tasks).map(Message::Windows)
             }
         }
+    }
+
+    /// Opens the properties window of the saved session `session`, or focuses the one already
+    /// open for it. The session tree's Edit and a tab's Properties both come here.
+    pub fn open_session_properties(&mut self, session: SessionId) -> Task<Message> {
+        // A window the OS closed behind the app's back must not keep its editor.
+        let windows = &self.windows;
+        self.session_editors
+            .retain_open(|window| windows.role(window) == Some(WindowRole::SessionProperties));
+        match self.session_editors.window_for(session) {
+            Some(window) => self.windows.focus_window(window).map(Message::Windows),
+            None => self.open_properties_window(session_editor::Target::Edit(session)),
+        }
+    }
+
+    /// Opens a new session properties window with an editor for `target`.
+    fn open_properties_window(&mut self, target: session_editor::Target) -> Task<Message> {
+        let (credentials, policy, index) = self.session_editor_inputs();
+        self.session_editors
+            .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+        let (window, open) = self.windows.open_aux_window(
+            WindowRole::SessionProperties,
+            &SessionEditors::window_request(),
+        );
+        let load = self
+            .session_editors
+            .open(window, target, credentials, policy, index)
+            .map(move |message| Message::SessionProperties(window, message));
+        // The editor's first focus request has to find the window's widgets.
+        open.map(Message::Windows).chain(load)
+    }
+
+    /// Whether any window has a tab of the saved session `session` (terminal, RDP or VNC).
+    fn has_open_tabs(&self, session: SessionId) -> bool {
+        self.windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| tab.session())
+            .any(|key| {
+                matches!(key.parse(), Ok(SessionKey::Saved(id)) if id == session)
+                    || matches!(key.parse(), Ok(rdp_session::RdpKey::Saved(id)) if id == session)
+                    || matches!(key.parse(), Ok(crate::vnc::VncKey::Saved(id)) if id == session)
+            })
     }
 
     /// Opens the credential manager, or first the unlock or "Create vault" dialog it needs.
@@ -1425,11 +1498,11 @@ impl App {
         }
     }
 
-    /// Gives an open session editor the vault's credentials again (they changed).
+    /// Gives every open session editor the vault's credentials again (they changed).
     fn refresh_editor_credentials(&mut self) {
-        if self.session_editor.is_open() {
-            self.session_editor
-                .set_credentials(self.session_lock.credential_names());
+        if !self.session_editors.is_empty() {
+            self.session_editors
+                .set_credentials(&self.session_lock.credential_names());
         }
     }
 
@@ -1828,27 +1901,193 @@ mod tests {
         assert_eq!(app.screen, Screen::Settings);
     }
 
+    // ---- Session properties windows (18-24) ----
+
+    fn properties_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::SessionProperties)
+            .collect()
+    }
+
+    fn closing(app: &App, window: window::Id) -> bool {
+        app.windows
+            .registry()
+            .info(window)
+            .is_some_and(|info| info.lifecycle == windows::Lifecycle::Closing)
+    }
+
+    fn app_with_editors(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.session_editors.set_data_dir(dir.path());
+        app
+    }
+
     #[test]
-    fn the_session_trees_new_and_edit_requests_open_the_editor_over_the_window() {
+    fn edit_opens_one_properties_window_per_session_and_new_session_one_each_time() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut app = app_in(&dir, LockedFields::default());
-        app.session_editor.set_data_dir(dir.path());
-        assert!(!app.session_editor.is_open());
+        let mut app = app_with_editors(&dir);
+        let id = SessionId::random();
+        assert!(properties_windows(&app).is_empty());
+
+        let _ = app.session_tree_action(session_tree::Action::Edit(id));
+        let opened = properties_windows(&app);
+        assert_eq!(opened.len(), 1);
+        let window = opened[0];
+        assert_eq!(app.session_editors.window_for(id), Some(window));
+        drop(app.view(window));
+        assert!(app.title(window).contains(strings::EDITOR_TITLE_EDIT));
+
+        let again = app.session_tree_action(session_tree::Action::Edit(id));
+        assert_eq!(properties_windows(&app), opened, "no second window");
+        assert_eq!(again.units(), 1, "the open one is focused");
 
         let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
-        assert!(app.session_editor.is_open());
-        drop(app.view(app.windows.main_window()));
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        assert_eq!(properties_windows(&app).len(), 3);
 
-        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
-        assert!(
-            !app.session_editor.is_open(),
-            "cancel closes a dialog still loading"
-        );
-
-        let _ = app.session_tree_action(session_tree::Action::Edit(
-            transitus_core::model::SessionId::random(),
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::Cancel,
         ));
-        assert!(app.session_editor.is_open());
+        assert!(!app.session_editors.is_open(window));
+        assert!(closing(&app, window), "cancel closes the window too");
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(window, window::Event::Closed),
+        )));
+        assert!(!app.windows.is_shutting_down());
+        assert_eq!(properties_windows(&app).len(), 2);
+    }
+
+    #[test]
+    fn a_properties_window_is_not_modal_and_leaves_the_workspaces_and_shortcuts_alone() {
+        use crate::workspace::test_support::{close_tab_chord, deliver, key_press};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let main = app.windows.main_window();
+        let f6 = key_press(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
+            iced::keyboard::Modifiers::empty(),
+            None,
+        );
+        let heard = |app: &App| {
+            let panels = deliver(app.panels_subscription(), main, std::slice::from_ref(&f6));
+            let workspace = app.windows.main_workspace().expect("central");
+            let shortcuts = deliver(workspace.subscription(), main, &[close_tab_chord()]);
+            (panels.len(), shortcuts.len())
+        };
+
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+
+        assert_eq!(properties_windows(&app).len(), 1);
+        assert!(!app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert!(
+            main_terminal_focused(&app),
+            "the terminal keeps the keyboard"
+        );
+        assert_eq!(heard(&app), (1, 1), "F6 and Ctrl+Shift+W still act");
+        assert!(!heard_chords(&app, main, "p").is_empty());
+    }
+
+    #[test]
+    fn the_close_button_closes_a_properties_window_but_never_the_main_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let main = app.windows.main_window();
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let window = properties_windows(&app)[0];
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(closing(&app, window), "nothing to lose: it closes");
+
+        let _ = app.update(Message::SessionProperties(
+            main,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, main));
+        assert!(!app.windows.is_shutting_down());
+    }
+
+    #[test]
+    fn manage_credentials_opens_the_vault_dialog_in_the_main_window_and_keeps_the_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Without a vault, the manager starts with the "Create vault" dialog.
+        let without_vault = || {
+            let mut app = app_with_editors(&dir);
+            app.session_lock
+                .set_dirs(dir.path(), dir.path(), dir.path().join("vault"));
+            app
+        };
+        let mut app = without_vault();
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let window = properties_windows(&app)[0];
+
+        let toolbar = without_vault()
+            .update(Message::SessionLock(session_lock::Message::Manage))
+            .units();
+
+        let task = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::ManageCredentials,
+        ));
+
+        assert_eq!(
+            task.units(),
+            toolbar + 1,
+            "what the toolbar button does, and the main window is focused"
+        );
+        assert!(app.session_lock.is_dialog_open());
+        assert!(app.session_editors.is_open(window));
+        assert!(!closing(&app, window));
+    }
+
+    #[test]
+    fn deleting_a_session_closes_its_properties_window_with_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let (deleted, kept) = (SessionId::random(), SessionId::random());
+        let _ = app.session_tree_action(session_tree::Action::Edit(deleted));
+        let _ = app.session_tree_action(session_tree::Action::Edit(kept));
+        let window = app.session_editors.window_for(deleted).expect("open");
+        assert!(!app.sessions.has_prompt());
+
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionUpdated { session: kept },
+            StoreEvent::SessionDeleted { session: deleted },
+        ]));
+
+        assert!(!app.session_editors.is_open(window));
+        assert!(closing(&app, window));
+        assert!(app.sessions.has_prompt(), "a notice says why it closed");
+        assert!(app.session_editors.window_for(kept).is_some());
+    }
+
+    #[test]
+    fn the_open_tabs_of_a_saved_session_are_found_whatever_their_protocol() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let [terminal, rdp, vnc, closed] = [(); 4].map(|()| SessionId::random());
+        for key in [
+            SessionKey::Saved(terminal).to_string(),
+            rdp_session::RdpKey::Saved(rdp).to_string(),
+            crate::vnc::VncKey::Saved(vnc).to_string(),
+        ] {
+            let _ = app.windows.open_session(
+                "tab",
+                Some(key),
+                crate::workspace::Content::Placeholder { kind: "x".into() },
+            );
+        }
+
+        for session in [terminal, rdp, vnc] {
+            assert!(app.has_open_tabs(session));
+        }
+        assert!(!app.has_open_tabs(closed));
     }
 
     #[test]
@@ -1885,7 +2124,7 @@ mod tests {
     {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        app.session_editor.set_data_dir(dir.path());
+        app.profile_editors.set_data_dir(dir.path());
         let main = app.windows.main_window();
         let scope = |app: &App| FocusKeys::scope(app.keyboard_owner());
 
@@ -1909,11 +2148,11 @@ mod tests {
             "clicking back into the workspace returns Tab to the terminal"
         );
 
-        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let _ = app.update(open_profile_editors());
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
         drop(app.view(main));
         drop(app.subscription());
-        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
 
         let _ = app.session_tree_action(session_tree::Action::Connect(
@@ -1925,6 +2164,13 @@ mod tests {
             KeyboardOwner::Modal,
             "a session prompt is a modal too"
         );
+    }
+
+    /// Opens a modal dialog of the main window: the profile editors.
+    fn open_profile_editors() -> Message {
+        Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::Color,
+        ))
     }
 
     #[test]
@@ -2037,11 +2283,11 @@ mod tests {
     fn the_chrome_chords_are_not_heard_or_acted_on_while_a_modal_is_open() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        app.session_editor.set_data_dir(dir.path());
+        app.profile_editors.set_data_dir(dir.path());
         let main = app.windows.main_window();
         assert!(!heard_chords(&app, main, "p").is_empty());
 
-        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        let _ = app.update(open_profile_editors());
         assert!(app.modal_open());
         assert!(heard_chords(&app, main, "p").is_empty(), "not listened for");
 
@@ -2052,10 +2298,8 @@ mod tests {
             Screen::Workspace,
             "a dropped chord does nothing"
         );
-        let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
-        assert!(!app.profile_editors.is_open());
 
-        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
         assert!(!heard_chords(&app, main, "p").is_empty(), "heard again");
     }
 
@@ -2113,7 +2357,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        app.session_editor.set_data_dir(dir.path());
+        app.profile_editors.set_data_dir(dir.path());
         let main = app.windows.main_window();
         let f6 = key_press(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
@@ -2129,8 +2373,8 @@ mod tests {
         assert!(main_terminal_focused(&app));
         assert_eq!(heard(&app), (1, 1), "F6 and Ctrl+Shift+W are heard");
 
-        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
-        assert!(app.session_editor.is_open());
+        let _ = app.update(open_profile_editors());
+        assert!(app.profile_editors.is_open());
         assert!(!main_terminal_focused(&app));
         assert!(
             app.windows
@@ -2145,8 +2389,8 @@ mod tests {
         )));
         assert_eq!(main_tabs(&app), tabs, "a shortcut in flight is dropped");
 
-        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
-        assert!(!app.session_editor.is_open());
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        assert!(!app.profile_editors.is_open());
         assert!(
             main_terminal_focused(&app),
             "closing hands the keyboard back without a click"
@@ -2533,7 +2777,7 @@ mod tests {
     async fn a_modal_dialog_loses_file_drops_and_ends_a_drag_in_flight() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        app.session_editor.set_data_dir(dir.path());
+        app.profile_editors.set_data_dir(dir.path());
         let key = sftp_panel::SftpKey::new("tab-1");
         let id = key.panel_id();
         let _ = app
@@ -2572,6 +2816,8 @@ mod tests {
         };
         assert!(dragging(&app));
         let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(dragging(&app), "a properties window is no modal");
+        let _ = app.update(open_profile_editors());
         assert!(app.modal_open());
         assert!(!dragging(&app), "a drag started before the dialog ends");
 
@@ -2583,7 +2829,7 @@ mod tests {
         drop_file(&mut app);
         assert_eq!(notice(&app), quiet, "a drop under the dialog is lost");
 
-        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
         assert!(!app.modal_open());
         drop_file(&mut app);
         assert_ne!(notice(&app), quiet, "closing the dialog restores drops");

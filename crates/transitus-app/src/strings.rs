@@ -3323,6 +3323,27 @@ pub fn connect_bar_error(error: QuickConnectError) -> String {
     format!("{CONNECT_BAR_ERROR_MARK} {}", quick_connect_error(error))
 }
 
+// Session properties window (18-24)
+/// Shown in a session's properties window while the session has open tabs.
+pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";
+
+/// The title of a session properties window: `heading` (`EDITOR_TITLE_NEW` or
+/// `EDITOR_TITLE_EDIT`) and, once read, the saved session's name.
+pub fn session_properties_title(heading: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{name} - {heading} - {APP_NAME}"),
+        None => format!("{heading} - {APP_NAME}"),
+    }
+}
+
+/// The notice when a session with an open properties window was deleted elsewhere.
+pub fn session_properties_deleted(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("\"{name}\" was deleted, so its properties window closed"),
+        None => "The session was deleted, so its properties window closed".to_owned(),
+    }
+}
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

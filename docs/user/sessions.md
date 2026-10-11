@@ -41,7 +41,13 @@ A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tab
 
 ## Create and edit a session
 
-Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Edit...** in a session's menu. The dialog has a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Edit...** in a session's menu. The session's properties open in a window of their own, with a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+
+- The rest of Transitus keeps working while the window is open, and you can have several open at once
+- Each saved session has one properties window: choosing **Edit...** again brings it to the front. Every **New session** opens a new window
+- **Save** and **Cancel** close the window. Closing it with unsaved changes, with **Cancel**, Esc or the window's close button, first asks whether to discard them
+- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with, and the window says so while the session has open tabs
+- If the session is deleted while its window is open, the window closes and a notice says why
 
 | Field | Applies to | Notes |
 | --- | --- | --- |

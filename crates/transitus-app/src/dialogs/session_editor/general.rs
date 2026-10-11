@@ -36,14 +36,11 @@ use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
 use super::terminal::{self, TerminalForm};
-use super::{Message, NAME_ID};
+use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
-
-/// "Manage credentials..." under the credential picker.
-pub const MANAGE_CREDENTIALS_ID: &str = "session-editor-manage-credentials";
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
@@ -487,11 +484,14 @@ pub fn jump_options(
 
 // ---- view ----
 
+/// The General tab; `ids` are the editor's focus ids (the name field, "Manage credentials...").
 pub fn view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
     jump_filter: &str,
+    ids: &EditorIds,
 ) -> Element<'a, Message> {
+    let name_id = ids.name.clone();
     let form = fields.form;
     let general = form.general();
     let is_network = general.protocol.is_network();
@@ -527,7 +527,7 @@ pub fn view<'a>(
             general.name.clone(),
             move || {
                 text_input(strings::EDITOR_PLACEHOLDER_NAME, &name)
-                    .id(NAME_ID)
+                    .id(name_id)
                     .on_input(|v| Message::Edit(Edit::Name(v)))
                     .into()
             },
@@ -601,7 +601,7 @@ pub fn view<'a>(
     }
     content = content.push(
         key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
-            .id(MANAGE_CREDENTIALS_ID)
+            .id(ids.manage_credentials.clone())
             .style(button::secondary)
             .on_press(Message::ManageCredentials),
     );
@@ -1398,8 +1398,9 @@ mod tests {
             form: &form,
             errors: &[],
         };
-        let mut ui = Ui::new(view(&fields, &ctx, ""));
-        ui.focus(MANAGE_CREDENTIALS_ID);
+        let ids = EditorIds::default();
+        let mut ui = Ui::new(view(&fields, &ctx, "", &ids));
+        ui.focus(ids.manage_credentials.clone());
         let pressed: Vec<String> = ui
             .tap(iced::keyboard::key::Named::Enter)
             .iter()

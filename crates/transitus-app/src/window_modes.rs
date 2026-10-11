@@ -419,6 +419,29 @@ impl WindowModes {
             .map_or_else(|| space().into(), |view| view.map(Message::Monitor))
     }
 
+    // ---- Windows whose state the app keeps (session properties) ----
+
+    /// Opens a window of `role` whose content and state live outside the modes (the app draws
+    /// it); the caller drops its state when it closes the window with [`Self::close_window`].
+    pub fn open_aux_window(
+        &mut self,
+        role: WindowRole,
+        request: &WindowRequest,
+    ) -> (window::Id, Task<Message>) {
+        let (id, open) = self.registry.open(role, request);
+        (id, open.discard())
+    }
+
+    /// Asks the OS to close window `id`; nothing for an unknown or closing window.
+    pub fn close_window(&mut self, id: window::Id) -> Task<Message> {
+        self.registry.close(id)
+    }
+
+    /// Asks the OS to focus window `id`.
+    pub fn focus_window(&self, id: window::Id) -> Task<Message> {
+        self.registry.focus(id)
+    }
+
     // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
@@ -617,6 +640,8 @@ impl WindowModes {
                 Task::none()
             }
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
+            // The app dropped the window's state when it asked for the close.
+            WindowRole::SessionProperties => Task::none(),
         }
     }
 
@@ -701,6 +726,8 @@ impl WindowModes {
                 });
                 strings::remote_monitor_window_title(title.as_deref(), tab.map_or(0, |d| d.1))
             }
+            // The app titles it from the edited session (`SessionEditors::title`).
+            Some(WindowRole::SessionProperties) => strings::secondary_window_title(None),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }
@@ -1510,5 +1537,31 @@ mod tests {
         assert_eq!(h.modes.title(window::Id::unique()), strings::APP_NAME);
         drop(h.modes.subscription(true));
         drop(h.modes.subscription(false));
+    }
+
+    #[test]
+    fn a_properties_window_opens_and_closes_without_touching_the_workspaces_or_the_app() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("a", "s1");
+        let request = WindowRequest::sized(Size::new(720.0, 640.0), Size::new(560.0, 420.0))
+            .asking_before_close();
+
+        let (id, _open) = h
+            .modes
+            .open_aux_window(WindowRole::SessionProperties, &request);
+        h.opened(id);
+        assert_eq!(h.modes.role(id), Some(WindowRole::SessionProperties));
+        assert!(h.modes.workspace(id).is_none(), "no workspace of its own");
+        assert_eq!(h.modes.title(id), strings::APP_NAME);
+        assert_eq!(h.modes.focus_window(id).units(), 1);
+
+        assert_eq!(h.modes.close_window(id).units(), 1);
+        assert_eq!(h.modes.close_window(id).units(), 0, "asked once");
+        h.window_event(id, window::Event::Closed);
+
+        assert!(h.modes.role(id).is_none());
+        assert!(!h.modes.is_shutting_down());
+        assert_eq!(h.closed_sessions(), Vec::<Option<String>>::new());
+        assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
     }
 }

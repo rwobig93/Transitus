@@ -11,23 +11,34 @@
 //!   General tab's terminal profile and logging choices;
 //! - [`store`] loads the pickers' choices and saves through 2-2's typed stores;
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
-//! - this file is the thin shell: [`SessionEditor`] owns the open dialog, loads its data
-//!   without blocking the window, and draws it as a modal over the app.
+//! - this file is the thin shell: [`SessionEditor`] owns one editor, loads its data without
+//!   blocking the window and draws it to fill its window; [`SessionEditors`] holds one editor
+//!   per properties window (`WindowRole::SessionProperties`).
 //!
 //! # How the app uses it
 //!
-//! `App::session_tree_action` calls [`SessionEditor::open_new`] or [`SessionEditor::open_edit`]
-//! for the session tree's requests, `App::view` wraps the whole window with
-//! [`SessionEditor::overlay`], and the dialog's messages come back through
-//! `Message::SessionEditor`. Saving needs no message to the session tree: the tree's store
-//! watcher sees the write and refreshes.
+//! The editor is not modal: each one has its own OS window, and the main window, workspaces
+//! and other windows keep working meanwhile. A saved session has at most one window (asking
+//! again focuses it, see [`SessionEditors::window_for`]); every "New session" opens another.
+//! The app opens the window (`WindowModes::open_aux_window` with
+//! [`SessionEditors::window_request`]), then [`SessionEditors::open_edit`] or
+//! [`SessionEditors::open_new`]; the editor's messages come back through
+//! `Message::SessionProperties(window, ..)`, and when [`SessionEditors::update`] reports the
+//! editor closed the app closes the window. The OS close button only requests a close
+//! ([`SessionEditors::close_requests`]), which asks first when there are unsaved changes. A
+//! session deleted elsewhere closes its window ([`SessionEditors::session_deleted`]). Saving
+//! needs no message to the session tree: the tree's store watcher sees the write and
+//! refreshes.
 //!
 //! # Keyboard
 //!
 //! The dialog follows the contract in `dialogs`: the name field is focused when the form
-//! appears, Tab walks the tabs, fields and buttons, Escape cancels (asking first when there are
-//! unsaved changes, and answering that question with "keep editing"), Enter saves, and closing
-//! gives focus back to what had it. Enter never discards.
+//! appears, Tab walks the tabs, fields and buttons inside the window
+//! ([`ModalKeys::with_tab_traversal`], as the app's Tab handling covers modals only), Escape
+//! cancels (asking first when there are unsaved changes, and answering that question with "keep
+//! editing"), Enter saves, and closing gives focus back to what had it. Enter never discards.
+//! A focus operation reaches every open window, so each editor's focus ids carry its own number
+//! ([`EditorIds`]).
 //!
 //! # Not in the dialog
 //!
@@ -48,12 +59,13 @@ mod state;
 mod store;
 mod terminal;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Element, Length, Task};
+use iced::widget::{column, container, row, scrollable, space, text};
+use iced::{Element, Length, Size, Subscription, Task, window};
 use transitus_core::model::{FolderId, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
@@ -66,8 +78,10 @@ use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
+use crate::windows::WindowRequest;
 
 #[cfg(test)]
 pub use self::form::FieldId;
@@ -77,21 +91,57 @@ pub use self::proxy_hop::JumpKind;
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::{EditorError, SessionInfo};
 
-/// The dialog's width.
-const DIALOG_WIDTH: f32 = 640.0;
-/// The tallest the form area grows before it scrolls.
-const BODY_MAX_HEIGHT: f32 = 520.0;
+/// The size a properties window opens at, and the smallest it can be made.
+const WINDOW_SIZE: Size = Size::new(720.0, 640.0);
+const WINDOW_MIN_SIZE: Size = Size::new(560.0, 420.0);
 const PADDING: f32 = 16.0;
 
-/// The name field: focused when the form opens.
-const NAME_ID: &str = "session-editor-name";
-/// The Close button of a dialog that failed to load: its only control, focused on open.
-const CLOSE_ID: &str = "session-editor-close";
-/// "Keep editing" of the discard question: focused when the question appears, and Enter's
-/// answer to it.
-const KEEP_ID: &str = "session-editor-keep-editing";
-/// Save, focused again once the discard question is answered with "keep editing".
-const SAVE_ID: &str = "session-editor-save";
+/// The focus ids of one editor's controls. A focus operation reaches every open window, so each
+/// editor numbers its own and focusing one window's name field leaves the others alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorIds {
+    /// The name field: focused when the form opens.
+    name: Id,
+    /// The Close button of a dialog that failed to load: its only control, focused on open.
+    close: Id,
+    /// "Keep editing" of the discard question: focused when the question appears, and Enter's
+    /// answer to it.
+    keep: Id,
+    /// Save, focused again once the discard question is answered with "keep editing".
+    save: Id,
+    /// "Manage credentials..." under the credential picker.
+    manage_credentials: Id,
+}
+
+impl EditorIds {
+    fn numbered(number: u64) -> Self {
+        let id = |control: &str| Id::from(format!("session-editor-{control}-{number}"));
+        Self {
+            name: id("name"),
+            close: id("close"),
+            keep: id("keep-editing"),
+            save: id("save"),
+            manage_credentials: id("manage-credentials"),
+        }
+    }
+
+    #[cfg(test)]
+    fn all(&self) -> [&Id; 5] {
+        [
+            &self.name,
+            &self.close,
+            &self.keep,
+            &self.save,
+            &self.manage_credentials,
+        ]
+    }
+}
+
+impl Default for EditorIds {
+    fn default() -> Self {
+        Self::numbered(0)
+    }
+}
 
 /// Messages of the session editor.
 #[derive(Clone, Debug)]
@@ -131,11 +181,14 @@ pub enum Message {
     Discard,
     /// Answer "no" to the discard question.
     KeepEditing,
+    /// The window's OS close button: closes like Cancel, but while the discard question is
+    /// showing it keeps asking.
+    CloseRequested,
 }
 
-/// What the dialog was opened for.
-#[derive(Clone, Copy, Debug)]
-enum Target {
+/// What an editor is opened for: a new session (in a folder) or a stored one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
     New(Option<FolderId>),
     Edit(SessionId),
 }
@@ -154,6 +207,8 @@ struct Dialog {
     credentials: Vec<CredentialName>,
     policy: FieldPolicy,
     state: DialogState,
+    /// The edited session's stored name, once read (for the window title and notices).
+    saved_name: Option<String>,
 }
 
 /// Where the dialog lists the local smart card readers from (tests replace it).
@@ -175,7 +230,7 @@ impl ReaderSource {
     }
 }
 
-/// Owns the editor dialog, if one is open.
+/// Owns one editor dialog, if it is open.
 #[derive(Default)]
 pub struct SessionEditor {
     data_dir: Option<PathBuf>,
@@ -187,25 +242,18 @@ pub struct SessionEditor {
     pkcs11_module: Option<PathBuf>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
+    ids: EditorIds,
 }
 
 impl SessionEditor {
     /// Tells the editor where the stores are; until then opening it shows an error.
-    pub fn set_data_dir(&mut self, data_dir: &Path) {
+    #[cfg(test)]
+    fn set_data_dir(&mut self, data_dir: &Path) {
         self.data_dir = Some(data_dir.to_owned());
     }
 
-    /// Tells the editor which PKCS#11 module the smart card key picker reads (the effective
-    /// setting); call it before opening the dialog.
-    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
-        self.pkcs11_module = module;
-    }
-
-    /// Opens the dialog for a new session, in `folder` when given. `credentials` are the vault's
-    /// credential ids for the picker and `policy` the fields the administrator locks. `index` is
-    /// the saved sessions the caller holds, which spares the dialog reading every session file;
-    /// `None` makes it read them.
-    pub fn open_new(
+    #[cfg(test)]
+    fn open_new(
         &mut self,
         folder: Option<FolderId>,
         credentials: Vec<CredentialName>,
@@ -215,8 +263,8 @@ impl SessionEditor {
         self.open(Target::New(folder), credentials, policy, index)
     }
 
-    /// Opens the dialog to edit the stored session `id`.
-    pub fn open_edit(
+    #[cfg(test)]
+    fn open_edit(
         &mut self,
         id: SessionId,
         credentials: Vec<CredentialName>,
@@ -226,6 +274,10 @@ impl SessionEditor {
         self.open(Target::Edit(id), credentials, policy, index)
     }
 
+    /// Opens the dialog for `target`. `credentials` are the vault's credential ids for the
+    /// picker and `policy` the fields the administrator locks. `index` is the saved sessions the
+    /// caller holds, which spares the dialog reading every session file; `None` makes it read
+    /// them.
     fn open(
         &mut self,
         target: Target,
@@ -247,10 +299,11 @@ impl SessionEditor {
             credentials,
             policy,
             state: DialogState::Loading,
+            saved_name: None,
         };
         let Some(dir) = self.data_dir.clone() else {
             dialog.state = DialogState::Failed(strings::SESSION_STORE_UNAVAILABLE.to_owned());
-            let focus = dialog.initial_focus();
+            let focus = dialog.initial_focus(&self.ids);
             self.dialog = Some(dialog);
             return capture.chain(focus);
         };
@@ -293,7 +346,7 @@ impl SessionEditor {
         if let Message::Loaded { generation, result } = message {
             if generation == dialog.generation {
                 dialog.loaded(&result);
-                return dialog.initial_focus();
+                return dialog.initial_focus(&self.ids);
             }
             return Task::none();
         }
@@ -370,21 +423,27 @@ impl SessionEditor {
                     false
                 }
             },
-            (DialogState::Ready(state), Message::Cancel) => {
+            (DialogState::Ready(state), Message::CloseRequested)
+                if state.is_confirming_discard() =>
+            {
+                focus = iced::widget::operation::focus(self.ids.keep.clone());
+                false
+            }
+            (DialogState::Ready(state), Message::Cancel | Message::CloseRequested) => {
                 let outcome = state.request_cancel();
                 if outcome == CancelOutcome::Confirm {
                     // The question's safe answer takes focus; Discard needs a deliberate move.
-                    focus = iced::widget::operation::focus(KEEP_ID);
+                    focus = iced::widget::operation::focus(self.ids.keep.clone());
                 }
                 outcome == CancelOutcome::Close
             }
             (DialogState::Ready(state), Message::KeepEditing) => {
                 state.keep_editing();
-                focus = iced::widget::operation::focus(SAVE_ID);
+                focus = iced::widget::operation::focus(self.ids.save.clone());
                 false
             }
             // Nothing to lose while loading or after a failure, or after a confirmed discard.
-            (_, Message::Cancel | Message::Discard) => true,
+            (_, Message::Cancel | Message::Discard | Message::CloseRequested) => true,
             (_, _) => false,
         };
         if close {
@@ -394,21 +453,40 @@ impl SessionEditor {
         focus
     }
 
-    /// Draws the dialog over `base` when one is open, otherwise `base` alone.
-    pub fn overlay<'a, M: 'a>(
-        &'a self,
-        base: Element<'a, M>,
-        wrap: impl Fn(Message) -> M + 'a,
-    ) -> Element<'a, M> {
+    /// The dialog filling its window, with the note about open tabs when `live_tabs`; nothing
+    /// once it closed.
+    pub fn view(&self, live_tabs: bool) -> Element<'_, Message> {
         match &self.dialog {
-            Some(dialog) => super::modal(base, dialog.view().map(wrap)),
-            None => base,
+            Some(dialog) => dialog.view(&self.ids, live_tabs),
+            None => space().into(),
         }
     }
 
-    /// Whether the dialog is open (a modal over the main window).
+    /// Whether the dialog is open.
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// The saved session the dialog edits; `None` for a new session or once closed.
+    fn edited(&self) -> Option<SessionId> {
+        match self.dialog.as_ref()?.target {
+            Target::Edit(id) => Some(id),
+            Target::New(_) => None,
+        }
+    }
+
+    /// The window title: what the dialog is for and, once read, the session's name.
+    fn title(&self) -> String {
+        let Some(dialog) = &self.dialog else {
+            return strings::session_properties_title(strings::EDITOR_TITLE_EDIT, None);
+        };
+        match dialog.target {
+            Target::New(_) => strings::session_properties_title(strings::EDITOR_TITLE_NEW, None),
+            Target::Edit(_) => strings::session_properties_title(
+                strings::EDITOR_TITLE_EDIT,
+                dialog.saved_name.as_deref(),
+            ),
+        }
     }
 
     /// Replaces the vault credentials the pickers offer, after the credential manager changed
@@ -432,18 +510,185 @@ impl SessionEditor {
     }
 }
 
+/// What [`SessionEditors::update`] did.
+pub struct Updated {
+    pub task: Task<Message>,
+    /// The editor closed (saved, cancelled or discarded) and its state is gone: the app closes
+    /// the window.
+    pub closed: bool,
+}
+
+/// A properties window closed because its session was deleted elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deleted {
+    pub window: window::Id,
+    /// The session's name, when the editor had read it.
+    pub name: Option<String>,
+}
+
+/// One [`SessionEditor`] per properties window. See the module docs.
+#[derive(Default)]
+pub struct SessionEditors {
+    data_dir: Option<PathBuf>,
+    pkcs11_module: Option<PathBuf>,
+    editors: BTreeMap<window::Id, SessionEditor>,
+    /// How many editors were opened; numbers each one's focus ids.
+    opened: u64,
+}
+
+impl SessionEditors {
+    /// Tells the editors where the stores are; until then an editor shows an error.
+    pub fn set_data_dir(&mut self, data_dir: &Path) {
+        self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
+    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
+        self.pkcs11_module = module;
+    }
+
+    /// How a properties window opens: its size, and a close button that asks the app first.
+    pub fn window_request() -> WindowRequest {
+        WindowRequest::sized(WINDOW_SIZE, WINDOW_MIN_SIZE).asking_before_close()
+    }
+
+    /// The OS close button of every properties window (only they ask before closing).
+    pub fn close_requests() -> Subscription<(window::Id, Message)> {
+        window::close_requests().map(|window| (window, Message::CloseRequested))
+    }
+
+    /// The window already editing the saved session `session`.
+    pub fn window_for(&self, session: SessionId) -> Option<window::Id> {
+        self.editors
+            .iter()
+            .find(|(_, editor)| editor.edited() == Some(session))
+            .map(|(window, _)| *window)
+    }
+
+    /// The saved session the editor in `window` edits; `None` for a new session.
+    pub fn session_of(&self, window: window::Id) -> Option<SessionId> {
+        self.editors.get(&window)?.edited()
+    }
+
+    /// Opens a fresh editor for `target` in the just opened `window`. `credentials` are the
+    /// vault's credential ids for the picker, `policy` the fields the administrator locks and
+    /// `index` the saved sessions the caller holds (`None` makes the editor read them).
+    pub fn open(
+        &mut self,
+        window: window::Id,
+        target: Target,
+        credentials: Vec<CredentialName>,
+        policy: FieldPolicy,
+        index: Option<Vec<SessionInfo>>,
+    ) -> Task<Message> {
+        self.opened += 1;
+        let editor = self.editors.entry(window).or_default();
+        *editor = SessionEditor {
+            data_dir: self.data_dir.clone(),
+            pkcs11_module: self.pkcs11_module.clone(),
+            ids: EditorIds::numbered(self.opened),
+            ..SessionEditor::default()
+        };
+        editor.open(target, credentials, policy, index)
+    }
+
+    /// Applies `message` to the editor in `window`. A close request for a window without an
+    /// editor reports it closed too, so such a window can always be closed.
+    pub fn update(&mut self, window: window::Id, message: Message) -> Updated {
+        let Some(editor) = self.editors.get_mut(&window) else {
+            return Updated {
+                task: Task::none(),
+                closed: matches!(message, Message::CloseRequested),
+            };
+        };
+        let task = editor.update(message);
+        let closed = !editor.is_open();
+        if closed {
+            self.editors.remove(&window);
+        }
+        Updated { task, closed }
+    }
+
+    /// The editor of `window`, with the note about open tabs when `live_tabs`.
+    pub fn view(&self, window: window::Id, live_tabs: bool) -> Element<'_, Message> {
+        self.editors
+            .get(&window)
+            .map_or_else(|| space().into(), |editor| editor.view(live_tabs))
+    }
+
+    /// The title of properties window `window`.
+    pub fn title(&self, window: window::Id) -> String {
+        self.editors.get(&window).map_or_else(
+            || strings::session_properties_title(strings::EDITOR_TITLE_EDIT, None),
+            SessionEditor::title,
+        )
+    }
+
+    /// Gives every editor the vault's credentials again (they changed).
+    pub fn set_credentials(&mut self, credentials: &[CredentialName]) {
+        for editor in self.editors.values_mut() {
+            editor.set_credentials(credentials.to_vec());
+        }
+    }
+
+    /// Drops the editors of the deleted session `session`; the app closes their windows.
+    pub fn session_deleted(&mut self, session: SessionId) -> Vec<Deleted> {
+        let windows: Vec<window::Id> = self
+            .editors
+            .iter()
+            .filter(|(_, editor)| editor.edited() == Some(session))
+            .map(|(window, _)| *window)
+            .collect();
+        windows
+            .into_iter()
+            .filter_map(|window| {
+                let editor = self.editors.remove(&window)?;
+                let name = editor.dialog.and_then(|dialog| dialog.saved_name);
+                Some(Deleted { window, name })
+            })
+            .collect()
+    }
+
+    /// Keeps only the editors whose window `open` says still exists.
+    pub fn retain_open(&mut self, open: impl Fn(window::Id) -> bool) {
+        self.editors.retain(|window, _| open(*window));
+    }
+
+    /// Whether no properties window is open.
+    pub fn is_empty(&self) -> bool {
+        self.editors.is_empty()
+    }
+
+    /// Whether `window` has an editor.
+    #[cfg(test)]
+    pub fn is_open(&self, window: window::Id) -> bool {
+        self.editors.contains_key(&window)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.editors.len()
+    }
+
+    #[cfg(test)]
+    fn editor(&self, window: window::Id) -> Option<&SessionEditor> {
+        self.editors.get(&window)
+    }
+}
+
 impl Dialog {
-    /// The keyboard focus the dialog starts with: the name field, or when an administrator
-    /// locks it the first control; the Close button when there is no form.
-    fn initial_focus(&self) -> Task<Message> {
+    /// The keyboard focus the dialog starts with: the name field; the Close button when there
+    /// is no form. When an administrator locks the name nothing is focused and the first Tab
+    /// reaches the first control (a "focus next" operation would move focus in every window).
+    fn initial_focus(&self, ids: &EditorIds) -> Task<Message> {
         match &self.state {
             DialogState::Loading => Task::none(),
-            DialogState::Failed(_) => iced::widget::operation::focus(CLOSE_ID),
+            DialogState::Failed(_) => iced::widget::operation::focus(ids.close.clone()),
             DialogState::Ready(state) => {
                 if state.form().field_state(form::FieldId::Name) == RowState::Editable {
-                    iced::widget::operation::focus(NAME_ID)
+                    iced::widget::operation::focus(ids.name.clone())
                 } else {
-                    iced::widget::operation::focus_next()
+                    Task::none()
                 }
             }
         }
@@ -453,21 +698,22 @@ impl Dialog {
     /// are changes), or answers the discard question with "keep editing". Enter saves, except
     /// that it never discards: on the question it keeps editing, and a failed dialog closes.
     fn keys(&self) -> ModalKeys<Message> {
-        let keys = ModalKeys::new("session-editor").cancel(Message::Cancel);
+        let keys = ModalKeys::new("session-editor").with_tab_traversal();
         match &self.state {
-            DialogState::Loading => keys,
-            DialogState::Failed(_) => keys.default_action(Message::Cancel),
-            DialogState::Ready(state) if state.is_confirming_discard() => {
-                ModalKeys::new("session-editor")
-                    .cancel(Message::KeepEditing)
-                    .default_action(Message::KeepEditing)
-            }
-            DialogState::Ready(_) => keys.default_action(Message::Save),
+            DialogState::Loading => keys.cancel(Message::Cancel),
+            DialogState::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
+            DialogState::Ready(state) if state.is_confirming_discard() => keys
+                .cancel(Message::KeepEditing)
+                .default_action(Message::KeepEditing),
+            DialogState::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
         }
     }
 
     /// Builds the form from what was read.
     fn loaded(&mut self, result: &Result<EditorData, EditorError>) {
+        if let (Ok(data), Target::Edit(_)) = (result, self.target) {
+            self.saved_name = data.session.as_ref().map(|session| session.name.clone());
+        }
         self.state = match result {
             Err(error) => DialogState::Failed(strings::editor_error(error)),
             Ok(data) => {
@@ -492,34 +738,37 @@ impl Dialog {
         };
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let title = match self.target {
-            Target::New(_) => strings::EDITOR_TITLE_NEW,
-            Target::Edit(_) => strings::EDITOR_TITLE_EDIT,
-        };
+    /// The dialog filling its window.
+    fn view(&self, ids: &EditorIds, live_tabs: bool) -> Element<'_, Message> {
         let body: Element<'_, Message> = match &self.state {
             DialogState::Loading => text(strings::EDITOR_LOADING).into(),
             DialogState::Failed(reason) => column![
                 text(reason).style(text::danger),
                 key_button(text(strings::EDITOR_CLOSE))
-                    .id(CLOSE_ID)
+                    .id(ids.close.clone())
+                    .style(style::button_secondary)
                     .on_press(Message::Cancel),
             ]
-            .spacing(12)
+            .spacing(style::SPACE_MD)
             .into(),
-            DialogState::Ready(state) => ready_view(state),
+            DialogState::Ready(state) => ready_view(state, ids, live_tabs),
         };
-        let dialog: Element<'_, Message> =
-            container(column![text(title).size(20), body].spacing(12))
-                .padding(PADDING)
-                .width(DIALOG_WIDTH)
-                .style(container::rounded_box)
-                .into();
-        self.keys().wrap(dialog)
+        let window: Element<'_, Message> = container(body)
+            .padding(PADDING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        self.keys().wrap(window)
     }
 }
 
-fn ready_view(state: &EditorState) -> Element<'_, Message> {
+/// The loaded form: the tab strip, the scrolling fields of the selected tab and, fixed at the
+/// bottom, the notes, errors and buttons (or the discard question).
+fn ready_view<'a>(
+    state: &'a EditorState,
+    ids: &EditorIds,
+    live_tabs: bool,
+) -> Element<'a, Message> {
     let tabs = row(state.tabs().map(|tab| {
         let label = match tab {
             Tab::General => strings::EDITOR_TAB_GENERAL,
@@ -529,9 +778,9 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
         let button = key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
             .on_press(Message::Tab(tab))
             .style(if selected {
-                button::primary
+                style::button_primary
             } else {
-                button::secondary
+                style::button_secondary
             });
         underlined(button, selected)
     }))
@@ -543,54 +792,60 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
         errors: &errors,
     };
     let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(&fields, state.context(), state.jump_filter()),
+        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
     };
+    let body = scrollable(container(content).padding([0.0, 8.0]).width(Length::Fill))
+        .style(style::scrollbar)
+        .height(Length::Fill);
 
-    let mut body = column![
-        tabs,
-        container(scrollable(
-            container(content).padding([0.0, 8.0]).width(Length::Fill)
-        ))
-        .max_height(BODY_MAX_HEIGHT)
-    ]
-    .spacing(12)
-    .max_width(DIALOG_WIDTH);
+    let mut notes = column![].spacing(style::SPACE_XS);
+    if live_tabs {
+        notes = notes.push(
+            text(strings::SESSION_PROPERTIES_LIVE_TABS)
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text),
+        );
+    }
     if !errors.is_empty() {
-        body = body.push(text(strings::EDITOR_FIX_ERRORS).style(text::danger));
+        notes = notes.push(text(strings::EDITOR_FIX_ERRORS).style(text::danger));
     }
     if let Some(reason) = state.save_error() {
-        body = body.push(text(reason.to_owned()).style(text::danger));
+        notes = notes.push(text(reason.to_owned()).style(text::danger));
     }
 
-    let footer: Element<'_, Message> = if state.is_confirming_discard() {
+    let buttons: Element<'_, Message> = if state.is_confirming_discard() {
         row![
             text(strings::EDITOR_DISCARD_PROMPT),
             space::horizontal(),
             key_button(text(strings::EDITOR_KEEP_EDITING))
-                .id(KEEP_ID)
+                .id(ids.keep.clone())
                 .on_press(Message::KeepEditing)
-                .style(button::primary),
+                .style(style::button_primary),
             key_button(text(strings::EDITOR_DISCARD))
                 .on_press(Message::Discard)
-                .style(button::danger),
+                .style(style::button_danger),
         ]
-        .spacing(8)
+        .spacing(style::SPACE_SM)
         .into()
     } else {
         row![
             space::horizontal(),
             key_button(text(strings::EDITOR_CANCEL))
                 .on_press(Message::Cancel)
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::EDITOR_SAVE))
-                .id(SAVE_ID)
-                .on_press(Message::Save),
+                .id(ids.save.clone())
+                .on_press(Message::Save)
+                .style(style::button_primary),
         ]
-        .spacing(8)
+        .spacing(style::SPACE_SM)
         .into()
     };
-    body.push(footer).into()
+    column![tabs, body, notes, buttons]
+        .spacing(style::SPACE_MD)
+        .height(Length::Fill)
+        .into()
 }
 
 #[cfg(test)]
@@ -748,13 +1003,13 @@ mod tests {
             let _ = editor.update(Message::Edit(Edit::Kind(kind)));
             for tab in [Tab::General, Tab::Protocol(kind)] {
                 let _ = editor.update(Message::Tab(tab));
-                drop(editor.dialog.as_ref().expect("open").view());
+                drop(editor.view(true));
             }
         }
         // A locked field and an unsaved discard prompt also draw.
         let _ = editor.update(Message::Save);
         let _ = editor.update(Message::Cancel);
-        drop(editor.dialog.as_ref().expect("open").view());
+        drop(editor.view(true));
     }
 
     #[test]
@@ -771,8 +1026,16 @@ mod tests {
             let expected: Vec<bool> = (0..tabs.len()).map(|other| other == index).collect();
             let state = editor.state().expect("ready");
 
-            assert_eq!(flags(ready_view(state), Shape::Marker), expected, "{tab:?}");
-            assert_eq!(flags(ready_view(state), Shape::Bar), expected, "{tab:?}");
+            assert_eq!(
+                flags(ready_view(state, &editor.ids, false), Shape::Marker),
+                expected,
+                "{tab:?}"
+            );
+            assert_eq!(
+                flags(ready_view(state, &editor.ids, false), Shape::Bar),
+                expected,
+                "{tab:?}"
+            );
         }
     }
 
@@ -820,6 +1083,11 @@ mod tests {
         messages.iter().map(|m| format!("{m:?}")).collect()
     }
 
+    /// How a focus id prints, to compare with what the harness reports focused.
+    fn named(id: &Id) -> String {
+        format!("{id:?}")
+    }
+
     fn ready_editor(lab: &Folder) -> (tempfile::TempDir, SessionEditor) {
         let (dir, store) = store_with(std::slice::from_ref(lab), &[]);
         let mut editor = SessionEditor::default();
@@ -830,7 +1098,13 @@ mod tests {
     }
 
     fn view(editor: &SessionEditor) -> Ui<'_, Message> {
-        Ui::new(editor.dialog.as_ref().expect("open").view())
+        Ui::new(
+            editor
+                .dialog
+                .as_ref()
+                .expect("open")
+                .view(&editor.ids, false),
+        )
     }
 
     fn apply(editor: &mut SessionEditor, messages: Vec<Message>) {
@@ -850,8 +1124,8 @@ mod tests {
         // The form opens on the name field and Enter, which the field does not take, saves.
         let sent = {
             let mut ui = view(&editor);
-            ui.focus(NAME_ID);
-            assert_eq!(ui.focused(), Some(Ui::<Message>::named(NAME_ID)));
+            ui.focus(editor.ids.name.clone());
+            assert_eq!(ui.focused(), Some(named(&editor.ids.name)));
             ui.tap(Named::Enter)
         };
         assert_eq!(names(&sent), ["Save"]);
@@ -872,7 +1146,7 @@ mod tests {
         let (_dir, mut editor) = ready_editor(&lab);
         let sent = {
             let mut ui = view(&editor);
-            ui.focus(NAME_ID);
+            ui.focus(editor.ids.name.clone());
             ui.send(&[press(Named::Escape, false)], None)
         };
         assert_eq!(names(&sent), ["Cancel"]);
@@ -908,10 +1182,10 @@ mod tests {
             // Focused on "keep editing", Enter presses it; the discard button is one Tab on and
             // only a press on it discards.
             let mut ui = view(&editor);
-            ui.focus(KEEP_ID);
+            ui.focus(editor.ids.keep.clone());
             assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
             let mut ui = view(&editor);
-            ui.focus(KEEP_ID);
+            ui.focus(editor.ids.keep.clone());
             ui.tab();
             assert_eq!(names(&ui.tap(Named::Enter)), ["Discard"]);
         }
@@ -940,14 +1214,14 @@ mod tests {
                 .dialog
                 .as_ref()
                 .expect("open")
-                .initial_focus()
+                .initial_focus(&editor.ids)
                 .units(),
             1
         );
 
         let mut ui = view(&editor);
-        ui.focus(CLOSE_ID);
-        assert_eq!(ui.focused(), Some(Ui::<Message>::named(CLOSE_ID)));
+        ui.focus(editor.ids.close.clone());
+        assert_eq!(ui.focused(), Some(named(&editor.ids.close)));
         assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
         let mut ui = view(&editor);
         assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
@@ -967,7 +1241,7 @@ mod tests {
         let _load = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
         let dialog = editor.dialog.as_ref().expect("open");
         assert!(matches!(dialog.state, DialogState::Loading));
-        assert_eq!(dialog.initial_focus().units(), 0);
+        assert_eq!(dialog.initial_focus(&editor.ids).units(), 0);
 
         let mut ui = view(&editor);
         assert_eq!(
@@ -987,12 +1261,12 @@ mod tests {
         let ids: Vec<Option<String>> = order.iter().map(|(id, _)| id.clone()).collect();
         let name = ids
             .iter()
-            .position(|id| *id == Some(Ui::<Message>::named(NAME_ID)))
+            .position(|id| *id == Some(named(&editor.ids.name)))
             .expect("the name field is focusable");
         assert!(name >= 2, "the two tab buttons come first: {ids:?}");
         assert_eq!(
             ids.last(),
-            Some(&Some(Ui::<Message>::named(SAVE_ID))),
+            Some(&Some(named(&editor.ids.save))),
             "Save is last"
         );
         assert!(ids[ids.len() - 2].is_none(), "Cancel is just before it");
@@ -1445,5 +1719,336 @@ mod tests {
         let lab = folder("Lab", None);
         let (_dir, mut editor) = ready_editor(&lab);
         assert_eq!(editor.update(Message::Cancel).units(), 0);
+    }
+
+    // ---- properties windows (SessionEditors) ----
+
+    use iced::Rectangle;
+    use iced::advanced::widget::Operation;
+
+    use super::store::test_support::delete_session;
+    use crate::panels::focus_probe::Probe;
+
+    fn editors_in(dir: &tempfile::TempDir) -> SessionEditors {
+        let mut editors = SessionEditors::default();
+        editors.set_data_dir(dir.path());
+        editors
+    }
+
+    /// Opens an editor for `target` in a new window and hands it what `store` holds; returns
+    /// the window and the editor's first focus request.
+    fn open_loaded(
+        editors: &mut SessionEditors,
+        store: &EditorStore,
+        target: Target,
+    ) -> (window::Id, Task<Message>) {
+        let window = window::Id::unique();
+        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+        let edit = match target {
+            Target::Edit(id) => Some(id),
+            Target::New(_) => None,
+        };
+        let generation = editors.editors[&window].generation;
+        let result = Arc::new(store.load_data(edit, None));
+        let updated = editors.update(window, Message::Loaded { generation, result });
+        (window, updated.task)
+    }
+
+    fn ready(editors: &SessionEditors, window: window::Id) -> Option<&EditorState> {
+        editors.editor(window).and_then(SessionEditor::state)
+    }
+
+    #[test]
+    fn a_properties_window_opens_large_enough_and_asks_before_closing() {
+        let request = SessionEditors::window_request();
+        let settings = request.settings();
+        assert_eq!(settings.size, WINDOW_SIZE);
+        assert_eq!(settings.min_size, Some(WINDOW_MIN_SIZE));
+        assert!(!settings.exit_on_close_request);
+    }
+
+    #[test]
+    fn each_editor_focuses_only_the_controls_of_its_own_window() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+        let (first, first_focus) = open_loaded(&mut editors, &store, Target::New(Some(lab.id)));
+        let (second, second_focus) = open_loaded(&mut editors, &store, Target::New(Some(lab.id)));
+
+        let theirs = editors.editors[&first].ids.clone();
+        let ours = editors.editors[&second].ids.clone();
+        for id in theirs.all() {
+            assert!(!ours.all().contains(&id), "{id:?} is shared");
+        }
+
+        // Focus operations reach every window: the first editor's name focus finds nothing to
+        // focus in the second window, and the second's finds its own name field.
+        let mut other = Probe::new(editors.view(second, false));
+        assert_eq!(other.apply(first_focus), 1);
+        assert_eq!(other.focused(), None);
+        let mut own = Probe::new(editors.view(second, false));
+        assert_eq!(own.apply(second_focus), 1);
+        assert_eq!(own.focused(), Some(named(&ours.name)));
+    }
+
+    #[test]
+    fn a_saved_session_has_one_editor_and_every_new_session_its_own() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "h");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut editors = editors_in(&dir);
+
+        let (edit, _) = open_loaded(&mut editors, &store, Target::Edit(sw.id));
+        let (new_a, _) = open_loaded(&mut editors, &store, Target::New(None));
+        let (new_b, _) = open_loaded(&mut editors, &store, Target::New(None));
+
+        assert_eq!(editors.window_for(sw.id), Some(edit));
+        assert_eq!(editors.session_of(edit), Some(sw.id));
+        assert_eq!(editors.session_of(new_a), None);
+        assert_ne!(new_a, new_b);
+        assert_eq!(editors.len(), 3);
+        assert_eq!(editors.window_for(SessionId::random()), None);
+
+        editors.retain_open(|window| window != edit);
+        assert_eq!(
+            editors.window_for(sw.id),
+            None,
+            "a vanished window is forgotten"
+        );
+        assert_eq!(editors.len(), 2);
+    }
+
+    #[test]
+    fn save_cancel_and_discard_close_the_editor_and_drop_its_state() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+
+        let (saved, _) = open_loaded(&mut editors, &store, Target::New(Some(lab.id)));
+        for edit in [
+            Edit::Name("core".to_owned()),
+            Edit::Host("10.0.0.1".to_owned()),
+        ] {
+            assert!(!editors.update(saved, Message::Edit(edit)).closed);
+        }
+        assert!(editors.update(saved, Message::Save).closed);
+        assert!(!editors.is_open(saved));
+
+        let (cancelled, _) = open_loaded(&mut editors, &store, Target::New(Some(lab.id)));
+        assert!(editors.update(cancelled, Message::Cancel).closed);
+
+        let (discarded, _) = open_loaded(&mut editors, &store, Target::New(Some(lab.id)));
+        let _ = editors.update(discarded, Message::Edit(Edit::Name("draft".to_owned())));
+        assert!(
+            !editors.update(discarded, Message::Cancel).closed,
+            "asks first"
+        );
+        assert!(editors.update(discarded, Message::Discard).closed);
+
+        assert!(editors.is_empty());
+        assert!(
+            !editors.update(saved, Message::Save).closed,
+            "a late message for a closed window does nothing"
+        );
+    }
+
+    #[test]
+    fn saving_a_session_deleted_meanwhile_shows_it_gone_and_stays_open() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "h");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut editors = editors_in(&dir);
+        let (window, _) = open_loaded(&mut editors, &store, Target::Edit(sw.id));
+        let _ = editors.update(window, Message::Edit(Edit::Name("renamed".to_owned())));
+        delete_session(&store, sw.id);
+
+        assert!(!editors.update(window, Message::Save).closed);
+
+        let gone = strings::editor_error(&EditorError::Gone);
+        assert_eq!(
+            ready(&editors, window).and_then(EditorState::save_error),
+            Some(gone.as_str())
+        );
+    }
+
+    #[test]
+    fn the_close_button_closes_a_clean_editor_and_keeps_asking_on_a_dirty_one() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+
+        let (clean, _) = open_loaded(&mut editors, &store, Target::New(None));
+        assert!(editors.update(clean, Message::CloseRequested).closed);
+        let loading = window::Id::unique();
+        let _load = editors.open(
+            loading,
+            Target::New(None),
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
+        assert!(editors.update(loading, Message::CloseRequested).closed);
+
+        let (dirty, _) = open_loaded(&mut editors, &store, Target::New(None));
+        let _ = editors.update(dirty, Message::Edit(Edit::Name("draft".to_owned())));
+        let asked = editors.update(dirty, Message::CloseRequested);
+        assert!(!asked.closed);
+        assert_eq!(asked.task.units(), 1, "the safe answer takes focus");
+        let confirming = |editors: &SessionEditors| {
+            ready(editors, dirty).is_some_and(EditorState::is_confirming_discard)
+        };
+        assert!(confirming(&editors));
+        assert!(
+            !editors.update(dirty, Message::CloseRequested).closed,
+            "a second press keeps asking"
+        );
+        assert!(confirming(&editors));
+        assert!(editors.update(dirty, Message::Discard).closed);
+
+        // A window without an editor can always be closed.
+        assert!(
+            editors
+                .update(window::Id::unique(), Message::CloseRequested)
+                .closed
+        );
+        assert!(!editors.update(window::Id::unique(), Message::Cancel).closed);
+    }
+
+    #[test]
+    fn a_deleted_session_drops_its_editor_and_names_it() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "h");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut editors = editors_in(&dir);
+        let (edit, _) = open_loaded(&mut editors, &store, Target::Edit(sw.id));
+        let (new, _) = open_loaded(&mut editors, &store, Target::New(None));
+
+        assert_eq!(
+            editors.session_deleted(sw.id),
+            vec![Deleted {
+                window: edit,
+                name: Some("sw".to_owned()),
+            }]
+        );
+        assert!(!editors.is_open(edit));
+        assert!(editors.is_open(new));
+        assert!(editors.session_deleted(sw.id).is_empty());
+    }
+
+    #[test]
+    fn the_window_title_says_what_is_edited_and_names_the_session_once_read() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "h");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut editors = editors_in(&dir);
+        let window = window::Id::unique();
+        let _load = editors.open(
+            window,
+            Target::Edit(sw.id),
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
+        assert_eq!(
+            editors.title(window),
+            format!("{} - {}", strings::EDITOR_TITLE_EDIT, strings::APP_NAME)
+        );
+
+        let generation = editors.editors[&window].generation;
+        let result = Arc::new(store.load_data(Some(sw.id), None));
+        let _ = editors.update(window, Message::Loaded { generation, result });
+        let _ = editors.update(window, Message::Edit(Edit::Name("typing".to_owned())));
+        assert_eq!(
+            editors.title(window),
+            format!(
+                "sw - {} - {}",
+                strings::EDITOR_TITLE_EDIT,
+                strings::APP_NAME
+            )
+        );
+
+        let (new, _) = open_loaded(&mut editors, &store, Target::New(None));
+        assert_eq!(
+            editors.title(new),
+            format!("{} - {}", strings::EDITOR_TITLE_NEW, strings::APP_NAME)
+        );
+    }
+
+    #[test]
+    fn changed_credentials_reach_every_open_editor() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+        let (first, _) = open_loaded(&mut editors, &store, Target::New(None));
+        let (second, _) = open_loaded(&mut editors, &store, Target::New(None));
+        let credential = CredentialName::new(
+            transitus_core::model::CredentialRef::random(),
+            Some("prod".to_owned()),
+        );
+
+        editors.set_credentials(std::slice::from_ref(&credential));
+
+        for window in [first, second] {
+            let state = ready(&editors, window).expect("ready");
+            assert_eq!(state.context().credentials, vec![credential.clone()]);
+        }
+    }
+
+    fn shift_tab() -> iced::Event {
+        use iced::keyboard::{self, Location, Modifiers, key};
+        let key = keyboard::Key::Named(Named::Tab);
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::SHIFT,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn tab_and_shift_tab_move_focus_inside_the_window_without_the_apps_help() {
+        let lab = folder("Lab", None);
+        let (_dir, editor) = ready_editor(&lab);
+        let mut ui = view(&editor);
+        assert_eq!(ui.focused_position(), None);
+
+        assert!(ui.send(&[press(Named::Tab, false)], None).is_empty());
+        assert_eq!(ui.focused_position(), Some(0), "the first tab button");
+        let _ = ui.send(&[press(Named::Tab, false)], None);
+        assert_eq!(ui.focused_position(), Some(1));
+        let _ = ui.send(&[shift_tab()], None);
+        assert_eq!(ui.focused_position(), Some(0));
+    }
+
+    /// Every text a view shows, in tree order.
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn texts(view: Element<'_, Message>) -> Vec<String> {
+        let mut texts = Texts(Vec::new());
+        Probe::new(view).operate(&mut texts);
+        texts.0
+    }
+
+    #[test]
+    fn the_open_tabs_note_shows_only_while_the_session_has_tabs() {
+        let lab = folder("Lab", None);
+        let (_dir, editor) = ready_editor(&lab);
+        let note = strings::SESSION_PROPERTIES_LIVE_TABS.to_owned();
+
+        assert!(texts(editor.view(true)).contains(&note));
+        assert!(!texts(editor.view(false)).contains(&note));
     }
 }

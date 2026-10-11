@@ -90,6 +90,9 @@ pub enum WindowRole {
     /// A borderless full-screen window showing one monitor of a remote desktop (7-3, 7-17;
     /// `monitor_windows`).
     RemoteMonitor,
+    /// The properties of one saved session, or of a new one, in a window of its own
+    /// (`dialogs::session_editor::SessionEditors`); its close button asks the app first.
+    SessionProperties,
 }
 
 /// Where a window is in its life.
@@ -178,6 +181,13 @@ impl WindowRequest {
                 ..Self::base_settings()
             },
         }
+    }
+
+    /// The OS close button only reports a close request (`window::close_requests`) and leaves
+    /// the window open, so the app can ask first and close it with [`WindowRegistry::close`].
+    pub fn asking_before_close(mut self) -> Self {
+        self.settings.exit_on_close_request = false;
+        self
     }
 
     pub fn settings(&self) -> &window::Settings {
@@ -818,6 +828,21 @@ mod tests {
         let fullscreen = WindowRequest::borderless_fullscreen_at(Point::ORIGIN);
         assert!(sized.settings().icon.is_some());
         assert!(fullscreen.settings().icon.is_some());
+    }
+
+    #[test]
+    fn only_a_window_that_asks_before_closing_keeps_its_close_button_from_closing_it() {
+        let sized = WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0));
+        let fullscreen = WindowRequest::borderless_fullscreen_at(Point::ORIGIN);
+        assert!(sized.settings().exit_on_close_request);
+        assert!(fullscreen.settings().exit_on_close_request);
+
+        let asking = sized.asking_before_close();
+        assert!(!asking.settings().exit_on_close_request);
+        assert!(
+            asking.settings().icon.is_some(),
+            "the base settings are kept"
+        );
     }
 
     #[test]

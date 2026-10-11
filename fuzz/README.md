@@ -68,7 +68,7 @@ The targets were built and run on Linux only; on a Windows host run them in the 
 
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:/target \
-  -e CARGO_TARGET_DIR=/target -w /src rust:1.98.1-bookworm bash -c \
+  -e CARGO_TARGET_DIR=/target -w /src public.ecr.aws/docker/library/rust:1.98.1-bookworm bash -c \
   "rustup toolchain install nightly-2026-09-25 --profile minimal && \
    cargo install --locked cargo-fuzz --version 0.13.2 && \
    cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain nightly-2026-09-25 --seconds 60"

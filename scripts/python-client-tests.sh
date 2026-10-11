@@ -12,14 +12,14 @@
 #   TRANSITUS_PYTHON               interpreter to use on this host (default: python3, then python)
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo
-#   TRANSITUS_LINUX_IMAGE          image for --docker (default rust:1.98.1-bookworm)
+#   TRANSITUS_LINUX_IMAGE          image for --docker (default public.ecr.aws/docker/library/rust:1.98.1-bookworm)
 #   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$(pwd)"
 
 if [ "${1:-}" = "--docker" ]; then
-    image="${TRANSITUS_LINUX_IMAGE:-rust:1.98.1-bookworm}"
+    image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
     volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
     source_dir="$(pwd -W 2>/dev/null || pwd)"
     # Git Bash rewrites container paths (/src, /target) unless told not to.

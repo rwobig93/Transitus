@@ -28,7 +28,7 @@
 #   --new VERSION       default 0.91.0
 #   --deb-mode MODE     docker (default: a throwaway container), local (install with apt on THIS
 #                       machine - only for a disposable CI container, root required) or skip
-#   --deb-image IMAGE   container image for --deb-mode docker (default debian:bookworm-slim)
+#   --deb-image IMAGE   container image for --deb-mode docker (default public.ecr.aws/docker/library/debian:bookworm-slim)
 #   --old-dist DIR      reuse the OLD packages already built in DIR (skips building them)
 #   --new-dist DIR      reuse the NEW packages (and their SHA256SUMS.<kind>) already built in DIR
 #   --work-dir DIR      use (and keep) this empty or new dir instead of a temp dir; run.ps1 uses
@@ -74,7 +74,7 @@ if [ "${WINDOWS}" -eq 1 ]; then
 fi
 WORK_DIR=""
 DEB_MODE="docker"
-DEB_IMAGE="${UPDATE_E2E_DEB_IMAGE:-debian:bookworm-slim}"
+DEB_IMAGE="${UPDATE_E2E_DEB_IMAGE:-public.ecr.aws/docker/library/debian:bookworm-slim}"
 OLD_DIST=""
 NEW_DIST=""
 LOG_DIR=""

@@ -48,5 +48,5 @@ minisign -S -s <scratch>/<role>.key -m release-manifest-<v>.json \
 minisign -S -l ...    # the legacy signature
 ```
 
-minisign runs in a `debian:bookworm-slim` container when it is not on `PATH`. Fresh keys are
+minisign runs in a `public.ecr.aws/docker/library/debian:bookworm-slim` container when it is not on `PATH`. Fresh keys are
 generated every time, so every `.pub` and `.minisig` changes together.

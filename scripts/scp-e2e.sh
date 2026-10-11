@@ -22,7 +22,7 @@
 #                                 toolchain on PATH (this is what the first form runs)
 #
 # Environment (Docker form):
-#   SCP_E2E_IMAGE      container image, default rust:1.98.1-bookworm
+#   SCP_E2E_IMAGE      container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
 #   SCP_E2E_TARGET     named Docker volume for cargo's target dir, default transitus-scp-target
 #   SCP_E2E_BENCH_MIB  size of the benchmark transfer in MiB, default 64
 set -euo pipefail
@@ -45,7 +45,7 @@ run_in_docker() {
         -v "${SCP_E2E_TARGET:-transitus-scp-target}:/target" \
         -e CARGO_TARGET_DIR=/target -e SRC=/src \
         -e "SCP_E2E_BENCH_MIB=${SCP_E2E_BENCH_MIB:-64}" \
-        -w /src "${SCP_E2E_IMAGE:-rust:1.98.1-bookworm}" \
+        -w /src "${SCP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}" \
         bash /src/scripts/scp-e2e.sh --inside
 }
 

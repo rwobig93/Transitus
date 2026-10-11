@@ -10,7 +10,7 @@
 # 2. Signs the manifests with the real `minisign` CLI and three throwaway keys. The secret
 #    keys live only in a scratch directory that is removed on exit.
 #
-# minisign is taken from PATH, or run in a debian:bookworm-slim container (minisign 0.11)
+# minisign is taken from PATH, or run in a public.ecr.aws/docker/library/debian:bookworm-slim container (minisign 0.11)
 # when it is not installed. Only the committed outputs change; review them with git diff.
 set -euo pipefail
 
@@ -91,11 +91,11 @@ if command -v minisign >/dev/null 2>&1; then
     (cd "$fixtures" && sign_all)
 else
     release_require_cmd docker
-    release_log "minisign not on PATH, signing in debian:bookworm-slim"
+    release_log "minisign not on PATH, signing in public.ecr.aws/docker/library/debian:bookworm-slim"
     script_name="$(basename "${BASH_SOURCE[0]}")"
     MSYS_NO_PATHCONV=1 docker run --rm \
         -v "${fixtures}:/fx" -v "${repo_root}/scripts/release:/rel:ro" \
-        debian:bookworm-slim bash -c \
+        public.ecr.aws/docker/library/debian:bookworm-slim bash -c \
         "apt-get update -qq && apt-get install -y -qq --no-install-recommends minisign >/dev/null && bash /rel/${script_name} --sign-only /fx"
 fi
 

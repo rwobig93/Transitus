@@ -83,9 +83,10 @@ impl MsiPackager {
     }
 }
 
-/// The WiX extensions `wix build` loads, pinned to the toolset version (the wizard in ui.wxs
-/// needs WixUI). `scripts/setup-windows-runner.ps1` installs them for the CI runner.
-const EXTENSIONS: [&str; 1] = ["WixToolset.UI.wixext/5.0.2"];
+/// The WiX extensions `wix build` loads, pinned to the toolset version (the wizard in ui.wxs needs
+/// WixUI, its console-free registry write the util quiet exec). `scripts/setup-windows-runner.ps1`
+/// installs them for the CI runner.
+const EXTENSIONS: [&str; 2] = ["WixToolset.UI.wixext/5.0.2", "WixToolset.Util.wixext/5.0.2"];
 
 /// The sources built into the package, in `packaging/wix`.
 const SOURCES: [&str; 2] = ["main.wxs", "ui.wxs"];
@@ -149,7 +150,9 @@ mod tests {
             .find_map(|line| line.trim().strip_prefix(r#"[string]$WixVersion = ""#))
             .and_then(|rest| rest.strip_suffix(r#"","#))
             .expect("setup-windows-runner.ps1 pins $WixVersion");
-        assert!(EXTENSIONS.contains(&format!("WixToolset.UI.wixext/{version}").as_str()));
+        for id in ["WixToolset.UI.wixext", "WixToolset.Util.wixext"] {
+            assert!(EXTENSIONS.contains(&format!("{id}/{version}").as_str()));
+        }
         for extension in EXTENSIONS {
             assert!(extension.ends_with(&format!("/{version}")), "{extension}");
         }
@@ -292,8 +295,55 @@ mod tests {
             );
         }
         assert!(uses.iter().any(|line| line.contains(
-            r#"Event="DoAction" Value="LaunchApp" Order="2" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed""#
+            r#"Event="DoAction" Value="LaunchApp" Order="4" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed""#
         )));
+    }
+
+    /// The launch choice is saved from the last page without a console window: the only process
+    /// the installer starts for it is the util extension's quiet exec, never a custom action that
+    /// launches `reg.exe` or a shell itself (those flash a window).
+    #[test]
+    fn the_launch_choice_is_saved_without_a_console_window() {
+        let wxs = sources();
+        let actions = wxs
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("<CustomAction"))
+            .collect::<Vec<_>>();
+        for action in &actions {
+            assert!(
+                !action.contains("ExeCommand=")
+                    || ["reg.exe", "cmd", "powershell"]
+                        .iter()
+                        .all(|console| !action.contains(console)),
+                "no custom action runs a console program directly: {action}"
+            );
+        }
+        assert!(actions.iter().any(|action| action.contains(
+            r#"Id="RememberLaunch" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate""#
+        )));
+        let finish = |event: &str| {
+            let needle = format!(r#"<Publish Dialog="ExitDialog" Control="Finish" {event}"#);
+            wxs.lines()
+                .map(str::trim)
+                .find(|line| line.starts_with(&needle))
+                .unwrap_or_else(|| panic!("the last page publishes {event}"))
+                .to_owned()
+        };
+        for value in ["1", "0"] {
+            finish(&format!(
+                r#"Property="LAUNCH_AFTER_INSTALL" Value="{value}" Order="1""#
+            ));
+        }
+        let command = finish(r#"Property="WixQuietExecCmdLine""#);
+        assert!(command.contains(r#"Order="2""#), "{command}");
+        assert!(
+            command.contains(
+                r"add HKCU\Software\Transitus /v LaunchAfterInstall /t REG_SZ /d [LAUNCH_AFTER_INSTALL] /f"
+            ),
+            "{command}"
+        );
+        assert!(finish(r#"Event="DoAction" Value="RememberLaunch""#).contains(r#"Order="3""#));
     }
 
     /// A major upgrade resolves the default folder again, so the folder in use is written to the

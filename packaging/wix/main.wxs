@@ -33,7 +33,11 @@
   Wizard: ui.wxs (built together with this file) holds the dialog set, a copy of
   WixUI_InstallDir with an options page and without the license page; it needs
   the WixToolset.UI.wixext extension (`wix build -ext WixToolset.UI.wixext/5.0.2`,
-  see msi.rs). Not WixUI_Advanced: its scope page and APPLICATIONFOLDER logic
+  see msi.rs). The finish page saves the launch choice through WixToolset.Util.wixext's
+  WixQuietExec (`-ext WixToolset.Util.wixext/5.0.2`), which runs reg.exe without a console
+  window; the command line goes in the WixQuietExecCmdLine property and the action is an
+  immediate custom action on the extension's Wix4UtilCA_<arch> binary
+  (https://docs.firegiant.com/wix/tools/wixext/quietexec/). Not WixUI_Advanced: its scope page and APPLICATIONFOLDER logic
   collide with the remembered install folder below. Sources:
   https://raw.githubusercontent.com/wixtoolset/wix/main/src/ext/UI/wixlib/WixUI_InstallDir.wxs
   https://raw.githubusercontent.com/wixtoolset/wix/main/src/ext/UI/wixlib/ExitDialog.wxs

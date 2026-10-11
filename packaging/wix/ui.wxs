@@ -96,10 +96,12 @@
             <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
             <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
 
-            <!-- Only a change from the remembered choice runs reg.exe (a console program, so its window flashes briefly). -->
-            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="RememberLaunchOn" Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND LAUNCH_AFTER_INSTALL &lt;&gt; &quot;1&quot; AND NOT Installed" />
-            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="RememberLaunchOff" Order="1" Condition="NOT WIXUI_EXITDIALOGOPTIONALCHECKBOX AND LAUNCH_AFTER_INSTALL = &quot;1&quot; AND NOT Installed" />
-            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp" Order="2" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+            <!-- The choice is written back for later installs, then the app starts when it is ticked. -->
+            <Publish Dialog="ExitDialog" Control="Finish" Property="LAUNCH_AFTER_INSTALL" Value="1" Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+            <Publish Dialog="ExitDialog" Control="Finish" Property="LAUNCH_AFTER_INSTALL" Value="0" Order="1" Condition="NOT WIXUI_EXITDIALOGOPTIONALCHECKBOX AND NOT Installed" />
+            <Publish Dialog="ExitDialog" Control="Finish" Property="WixQuietExecCmdLine" Value="&quot;[%SystemRoot]\System32\reg.exe&quot; add HKCU\Software\Transitus /v LaunchAfterInstall /t REG_SZ /d [LAUNCH_AFTER_INSTALL] /f" Order="2" Condition="NOT Installed" />
+            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="RememberLaunch" Order="3" Condition="NOT Installed" />
+            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp" Order="4" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
             <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
         </UI>
 
@@ -117,8 +119,11 @@
           unless msiexec itself was started from an elevated prompt.
         -->
         <CustomAction Id="LaunchApp" FileRef="AppExe" ExeCommand="" Return="asyncNoWait" />
-        <!-- The launch choice is only known on the last page, after the install has run. -->
-        <CustomAction Id="RememberLaunchOn" Directory="APPLICATIONFOLDER" ExeCommand="&quot;[%SystemRoot]\System32\reg.exe&quot; add HKCU\Software\Transitus /v LaunchAfterInstall /t REG_SZ /d 1 /f" Return="ignore" />
-        <CustomAction Id="RememberLaunchOff" Directory="APPLICATIONFOLDER" ExeCommand="&quot;[%SystemRoot]\System32\reg.exe&quot; add HKCU\Software\Transitus /v LaunchAfterInstall /t REG_SZ /d 0 /f" Return="ignore" />
+        <!--
+          The launch choice is only known on the last page, after the install has run, so no
+          component can hold it. The util extension's quiet exec runs the command line in
+          WixQuietExecCmdLine (set just before the action) without a console window.
+        -->
+        <CustomAction Id="RememberLaunch" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
     </Fragment>
 </Wix>

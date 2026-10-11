@@ -36,7 +36,7 @@ asset); re-verify against the release page if you bump CargoAboutVersion.
 WiX .NET tool version to install into <ToolsRoot>\wix (a dotnet tool path on the machine PATH, so the
 runner service running as SYSTEM can resolve `wix`). Pinned to the v5 branch (not v6+, which carries an Open
 Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md). The same version of
-WixToolset.UI.wixext (the installer wizard) goes to the machine-wide WiX extension cache under
+WixToolset.UI.wixext (the installer wizard) and WixToolset.Util.wixext (its console-free registry write) go to the machine-wide WiX extension cache under
 %CommonProgramFiles%\WixToolset\extensions; xtask's msi.rs pins the same version.
 
 .PARAMETER ToolsRoot
@@ -387,6 +387,9 @@ class WindowsRunnerSetup {
 	[string]$BuildsRoot
 	[bool]$DryRun
 
+	# The wizard (WixUI) and its console-free registry write (util quiet exec); keep in step with EXTENSIONS in xtask's msi.rs.
+	static [string[]]$WixExtensionIds = @("WixToolset.UI.wixext", "WixToolset.Util.wixext")
+
 	static [string]$CleanupTaskName = "Transitus CI target cleanup"
 	static [string]$CleanupScriptName = "cleanup-stale-targets.ps1"
 	static [int]$CleanupMaxAgeDays = 2
@@ -572,14 +575,23 @@ class WindowsRunnerSetup {
 		}
 	}
 
-	# The installer wizard needs WixToolset.UI.wixext (`wix build -ext WixToolset.UI.wixext/<WixVersion>`).
+	[bool] EnsureWixExtension() {
+		$ok = $true
+		foreach ($extensionId in [WindowsRunnerSetup]::WixExtensionIds) {
+			if (-not $this.EnsureWixExtensionPackage($extensionId)) {
+				$ok = $false
+			}
+		}
+		return $ok
+	}
+
+	# The installer needs the WiX extensions (`wix build -ext <id>/<WixVersion>`).
 	# `wix extension add -g` only fills the running user's profile, which the SYSTEM runner service
 	# cannot see, so the extension goes to the machine-wide cache WiX searches for every account:
 	# %CommonProgramFiles%\WixToolset\extensions\<id>\<version>. It is fetched into a scratch project
 	# cache with `wix extension add` (no -g) and copied there.
-	[bool] EnsureWixExtension() {
+	[bool] EnsureWixExtensionPackage([string]$extensionId) {
 		try {
-			$extensionId = "WixToolset.UI.wixext"
 			$target = Join-Path $env:CommonProgramFiles "WixToolset\extensions\$extensionId\$($this.WixVersion)"
 			$assembly = Join-Path $target "wixext5\$extensionId.dll"
 			if (Test-Path $assembly) {
@@ -820,11 +832,13 @@ class WindowsRunnerSetup {
 				[Logger]::Logger.LogDisplay("  $tool -> not found on PATH (open a new shell if just installed)", "Red")
 			}
 		}
-		$extension = Join-Path $env:CommonProgramFiles "WixToolset\extensions\WixToolset.UI.wixext\$($this.WixVersion)\wixext5\WixToolset.UI.wixext.dll"
-		if (Test-Path $extension) {
-			[Logger]::Logger.LogDisplay("  WixToolset.UI.wixext -> $extension", "Green")
-		} else {
-			[Logger]::Logger.LogDisplay("  WixToolset.UI.wixext -> not found at $extension", "Red")
+		foreach ($extensionId in [WindowsRunnerSetup]::WixExtensionIds) {
+			$extension = Join-Path $env:CommonProgramFiles "WixToolset\extensions\$extensionId\$($this.WixVersion)\wixext5\$extensionId.dll"
+			if (Test-Path $extension) {
+				[Logger]::Logger.LogDisplay("  $extensionId -> $extension", "Green")
+			} else {
+				[Logger]::Logger.LogDisplay("  $extensionId -> not found at $extension", "Red")
+			}
 		}
 	}
 }

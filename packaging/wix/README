@@ -1,14 +1,14 @@
 Transitus MSI (WiX v5)
 
 Built by `xtask package msi` (xtask/src/commands/package/msi.rs), which
-invokes `wix build -ext WixToolset.UI.wixext/5.0.2` directly against
+invokes `wix build -ext WixToolset.UI.wixext/5.0.2 -ext WixToolset.Util.wixext/5.0.2` directly against
 main.wxs (the package) and ui.wxs (the wizard), then `wix msi validate -wx`
 (ICE, warnings fail the build) - see the comment block at the top of
 main.wxs for the full rationale, the WiX v5 sources this was verified
-against, and why `cargo wix` is not used here. The extension comes from the
-WiX extension cache: scripts/setup-windows-runner.ps1 installs it for the CI
+against, and why `cargo wix` is not used here. The extensions come from the
+WiX extension cache: scripts/setup-windows-runner.ps1 installs them for the CI
 runner, and on a workstation `wix extension add -g WixToolset.UI.wixext/5.0.2`
-adds it for your account.
+and `wix extension add -g WixToolset.Util.wixext/5.0.2` add them for your account.
 
 Install scope (D13): a single MSI, per-user by default, per-machine via an
 explicit command-line override:

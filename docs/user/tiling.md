@@ -7,7 +7,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 ## Quickstart: two sessions side by side
 
 1. Connect to a session. It opens in a tab in the only tile
-2. Press Ctrl+Shift+E to split the tile side by side, or use the **|** button in the tile's header
+2. Press Ctrl+Shift+E to split the tile side by side, or drag a tab onto the edge of the tile
 3. Connect to a second session. It opens in the focused tile
 4. Drag the divider between the tiles to resize them
 5. Press Ctrl+Shift+X to maximize the focused tile, and again to restore the layout
@@ -52,11 +52,11 @@ Each session tab shows the state of its session as a colored stripe on its left 
 
 | Task | How |
 | --- | --- |
-| Split side by side | **\|** button, or Ctrl+Shift+E |
-| Split one above the other | **-** button, or Ctrl+Shift+O |
+| Split side by side | Ctrl+Shift+E, or drag a tab onto the left or right edge of a tile |
+| Split one above the other | Ctrl+Shift+O, or drag a tab onto the top or bottom edge of a tile |
 | Resize | Drag the divider. Neither side can shrink below 5 percent |
-| Maximize or restore | **[]** and **][** buttons, or Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
-| Name a tile | **Aa** button, or Ctrl+Shift+L, then type a name. Without one, the tile shows its active tab's title |
+| Maximize or restore | Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
+| Name a tile | Press Ctrl+Shift+L, then type a name. Click a name already set to change it. A tile without a name shows only its tabs |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
 | Close a tile | **X** button. This closes the tile and all its tabs |

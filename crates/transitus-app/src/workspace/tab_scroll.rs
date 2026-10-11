@@ -26,9 +26,15 @@ use crate::style;
 use super::Message;
 use super::content::TabId;
 
-/// Width the tile controls (new tab, split, rename, maximize, close) occupy at the right of the
-/// title bar; the tab strip stops this far short of the title bar's end.
-pub const CONTROLS_WIDTH: f32 = 160.0;
+/// Room for one tile control button (a short glyph at the control size plus its padding).
+const CONTROL_WIDTH: f32 = 24.0;
+
+/// Gap between the tile control buttons.
+pub const CONTROLS_SPACING: f32 = 2.0;
+
+/// Width the tile controls (new tab, close tile) occupy at the right of the title bar; the tab
+/// strip stops this far short of the title bar's end.
+pub const CONTROLS_WIDTH: f32 = 2.0 * CONTROL_WIDTH + CONTROLS_SPACING;
 
 /// Thickness of the scrollbar, and the gap between it and the tabs.
 const RAIL_WIDTH: f32 = 4.0;
@@ -453,7 +459,6 @@ mod tests {
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -492,7 +497,6 @@ mod tests {
         let far = tile.tabs()[29].id();
         let shown = |tile: &Tile| {
             let ctx = BarContext {
-                focused: false,
                 dragging: false,
                 hover_slot: None,
                 renaming: None,
@@ -531,7 +535,6 @@ mod tests {
         let mut tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -587,7 +590,6 @@ mod tests {
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -604,7 +606,6 @@ mod tests {
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,

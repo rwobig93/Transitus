@@ -856,16 +856,6 @@ pub const TAB_CLOSE_GLYPH: &str = "x";
 pub const TAB_CLOSE_HINT: &str = "Close tab";
 pub const TAB_NEW_GLYPH: &str = "+";
 pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
-pub const TILE_SPLIT_RIGHT_GLYPH: &str = "|";
-pub const TILE_SPLIT_RIGHT_HINT: &str = "Split side by side (Ctrl+Shift+E)";
-pub const TILE_SPLIT_DOWN_GLYPH: &str = "-";
-pub const TILE_SPLIT_DOWN_HINT: &str = "Split one above the other (Ctrl+Shift+O)";
-pub const TILE_RENAME_GLYPH: &str = "Aa";
-pub const TILE_RENAME_HINT: &str = "Name this tile (Ctrl+Shift+L)";
-pub const TILE_MAXIMIZE_GLYPH: &str = "[]";
-pub const TILE_MAXIMIZE_HINT: &str = "Maximize (Ctrl+Shift+X)";
-pub const TILE_RESTORE_GLYPH: &str = "][";
-pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 

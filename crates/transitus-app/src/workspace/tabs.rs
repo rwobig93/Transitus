@@ -24,7 +24,7 @@ use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
 use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon_button};
-use crate::widgets::selection_cue::{marked, underlined};
+use crate::widgets::selection_cue::underlined;
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
@@ -408,8 +408,6 @@ impl TabDrag {
 
 /// What the tab bar needs to know about the workspace state.
 pub struct BarContext<'a> {
-    /// The tile has keyboard focus.
-    pub focused: bool,
     /// A tab drag is active, so tabs report hover.
     pub dragging: bool,
     /// The tab slot currently under a dragged tab in this tile.
@@ -468,7 +466,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         if tab.bell() {
             face = face.push(indicator(strings::TAB_BELL_GLYPH, strings::TAB_BELL_HINT));
         }
-        face = face.push(marked(title_label(tab), active, TAB_TEXT_SIZE));
+        face = face.push(title_label(tab));
         if tab.broadcast_member() {
             face = face.push(indicator(
                 strings::TAB_BROADCAST_GLYPH,
@@ -501,12 +499,8 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     }
     bar = bar.push(TabScroll::strip(pane, tabs));
 
-    // The focused tile leads its title bar with the marker, so focus does not rest on the
-    // border color alone.
     inset(
-        container(marked(bar, ctx.focused, TAB_TEXT_SIZE))
-            .width(Length::Shrink)
-            .padding([0, 2]),
+        container(bar).width(Length::Shrink).padding([0, 2]),
         CONTROLS_WIDTH,
     )
 }
@@ -652,13 +646,12 @@ mod tests {
     }
 
     /// The selection cues of the tab bar of a three tab tile, in tree order.
-    fn bar_cues(focused: bool, active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
+    fn bar_cues(active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
         let tracker = LiveTracker::default();
         let mut tile = tile_of(&tracker, &["a", "b", "c"]);
         tile.set_active_index(active);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -668,21 +661,13 @@ mod tests {
     }
 
     #[test]
-    fn the_active_tab_has_a_marker_and_an_underline_the_others_lack() {
-        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+    fn the_active_tab_has_an_underline_the_others_lack_and_the_bar_has_no_marker() {
+        use crate::widgets::selection_cue::Shape::Bar;
 
-        // The tile marker first, then a bar and a marker per tab.
         assert_eq!(
-            bar_cues(false, 1),
-            [
-                (Marker, false),
-                (Bar, false),
-                (Marker, false),
-                (Bar, true),
-                (Marker, true),
-                (Bar, false),
-                (Marker, false),
-            ]
+            bar_cues(1),
+            [(Bar, false), (Bar, true), (Bar, false)],
+            "one bar per tab and no `>` marker anywhere"
         );
     }
 
@@ -695,7 +680,6 @@ mod tests {
         let tile = tile_of(&tracker, &["a", "b"]);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -725,7 +709,6 @@ mod tests {
         tile.set_active_index(29);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -766,14 +749,6 @@ mod tests {
             None,
             "an empty tile has none"
         );
-    }
-
-    #[test]
-    fn the_focused_tile_marks_its_title_bar() {
-        use crate::widgets::selection_cue::Shape::Marker;
-
-        assert_eq!(bar_cues(true, 0)[0], (Marker, true));
-        assert_eq!(bar_cues(false, 0)[0], (Marker, false));
     }
 
     fn bell_flags(tile: &Tile) -> Vec<bool> {
@@ -831,7 +806,6 @@ mod tests {
 
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -895,7 +869,6 @@ mod tests {
         tile.set_active_index(1);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
@@ -1114,7 +1087,6 @@ mod tests {
         let mut tile = tile_of(&tracker, &["a", "b", "c", "d"]);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,

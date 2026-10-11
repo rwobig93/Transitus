@@ -9,8 +9,8 @@
 //!   `focus_previous` and `focus(id)` reach it in visual order; a list with no options is not
 //!   reported
 //! - the shared focus ring (a 2 px outline with a 2 px gap in the theme's `primary.strong`)
-//! - a strike line through a list with no options, so it does not read as available by its
-//!   dimmed color alone (12-53)
+//! - a dashed outline and a `NotAllowed` pointer on a list with no options, so it does not read
+//!   as available by its muted color alone (12-53)
 //! - a left click or touch focuses it; a press anywhere else unfocuses it
 //!
 //! # Design choice: wrap `pick_list`, do not use `combo_box`
@@ -67,8 +67,8 @@ use iced::{
 };
 
 use super::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_disabled_strike, draw_focus_ring, is_plain,
-    is_pointer_press,
+    ActivationKey, KeyOutcome, KeyState, draw_disabled_outline, draw_focus_ring, is_plain,
+    is_pointer_press, not_allowed,
 };
 
 /// A selection step requested from the keyboard.
@@ -553,7 +553,7 @@ where
         );
 
         if !self.enabled {
-            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
         } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
@@ -567,13 +567,15 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.inner.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        not_allowed(!self.enabled, layout.bounds(), cursor).unwrap_or_else(|| {
+            self.inner.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        })
     }
 
     fn overlay<'b>(
@@ -596,9 +598,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::key_button::disabled_outline;
     use super::super::key_button::test_support::{
-        Recorder, Ui, build, draw_quads, focus_next, focus_previous, key_event, key_event_with,
-        named, send, snapshot, tap,
+        Recorder, Ui, assert_outline_added, build, draw_quads, focus_next, focus_previous,
+        interaction_at, key_event, key_event_with, named, send, snapshot, tap,
     };
     use super::*;
     use crate::theme::ThemeCatalog;
@@ -1144,29 +1147,49 @@ mod tests {
         draw_with(&ITEMS[..], focus, theme)
     }
 
+    fn list(options: &'static [&'static str]) -> Element<'static, Msg, Theme, Recorder> {
+        key_select::<&'static str, _, _, Msg, Recorder>(options, Some("b"), Msg::Theme).into()
+    }
+
     #[test]
-    fn a_list_without_options_is_struck_through_and_never_rings() {
+    fn a_list_without_options_has_a_dashed_outline_and_never_rings() {
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let (enabled, layers) = draw(false, &theme);
-            assert_eq!(layers, 0, "{}: an enabled list has no strike", app_theme.id);
+            let enabled = draw(false, &theme);
+            let disabled = draw_with(&[], false, &theme);
 
-            for focus in [false, true] {
-                let (empty, layers) = draw_with(&[], focus, &theme);
-                assert_eq!(layers, 1, "{}: the strike has its own layer", app_theme.id);
-                assert_eq!(
-                    empty.len(),
-                    enabled.len() + 1,
-                    "{}: strike, no ring",
-                    app_theme.id
-                );
-                let (field, strike) = (empty[0], *empty.last().expect("strike"));
-                assert_eq!(
-                    strike,
-                    super::super::key_button::disabled_strike(field.bounds)
-                );
-            }
+            let dashes = assert_outline_added(&enabled, &disabled, &app_theme.id);
+            assert_eq!(
+                dashes,
+                disabled_outline(enabled.0[0].bounds),
+                "{}",
+                app_theme.id
+            );
+            assert_eq!(
+                draw_with(&[], true, &theme),
+                disabled,
+                "{}: a disabled list has no ring",
+                app_theme.id
+            );
         }
+    }
+
+    #[test]
+    fn the_pointer_is_not_allowed_over_a_list_without_options_only() {
+        let over = Point::new(10.0, 10.0);
+
+        assert_eq!(
+            interaction_at(list(&[]), over),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            interaction_at(list(&[]), Point::new(250.0, 250.0)),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            interaction_at(list(&ITEMS[..]), over),
+            mouse::Interaction::NotAllowed
+        );
     }
 
     #[test]

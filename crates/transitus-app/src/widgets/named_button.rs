@@ -57,6 +57,23 @@ where
         .into()
 }
 
+/// `control` with a hover tooltip giving `reason` (why a disabled control is unavailable), or
+/// `control` itself when there is no reason. The control's own name is unchanged.
+pub fn with_reason<'a, Message, Renderer>(
+    control: impl Into<Element<'a, Message, Theme, Renderer>>,
+    reason: Option<&str>,
+    position: Position,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: advanced_text::Renderer + 'a,
+{
+    match reason {
+        Some(reason) => tooltip(control, tip_element(reason), position).into(),
+        None => control.into(),
+    }
+}
+
 /// Wraps a [`key_button`] element so a tip with `name` shows while the button has keyboard
 /// focus, on the `position` side of the button, and so operations can read its [`ControlName`].
 pub fn focus_tip<'a, Message, Renderer>(
@@ -497,6 +514,39 @@ mod tests {
 
         send(&mut ui, &[key_event(true, Named::ArrowDown, false)], None);
         assert_eq!(quads(&mut ui), idle + 2, "a key press means keyboard use");
+    }
+
+    /// The quads of one frame with the pointer resting on the control at `at`.
+    fn hovered_quads(view: Probe, at: Point) -> usize {
+        let mut ui = build(view);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+        send(&mut ui, &[moved], Some(at));
+        send(&mut ui, &[], Some(at));
+        let mut renderer = Recorder::default();
+        ui.draw(
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            mouse::Cursor::Available(at),
+        );
+        renderer.quads.len()
+    }
+
+    #[test]
+    fn a_disabled_control_with_a_reason_shows_it_on_hover() {
+        let disabled = || key_button(text("Send")).padding(10.0);
+        let at = Point::new(12.0, 12.0);
+
+        let bare = hovered_quads(with_reason(disabled(), None, Position::Bottom), at);
+        let reasoned = hovered_quads(
+            with_reason(disabled(), Some("Pick a target"), Position::Bottom),
+            at,
+        );
+
+        assert!(
+            reasoned > bare,
+            "the reason tooltip draws a box: {reasoned} vs {bare}"
+        );
     }
 
     #[test]

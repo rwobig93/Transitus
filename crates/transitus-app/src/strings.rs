@@ -3484,6 +3484,10 @@ pub const UPDATE_FEEDBACK_NOTHING_TO_CANCEL: &str = "There is nothing to cancel"
 pub const UPDATE_FEEDBACK_SHUT_DOWN: &str = "Updates are shutting down";
 pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
 
+// Disabled reasons (18-12)
+pub const SEND_DISABLED_NO_TARGETS: &str = "Select at least one session tab to send to";
+pub const CONNECT_DISABLED_NO_SELECTION: &str = "Select a session to connect";
+
 // RDP tab failure view (18-6)
 pub const AUTH_FAILED_REASON: &str = "the sign-in was refused";
 pub const RDP_TAB_SIGN_IN_FAILED: &str = "Sign-in failed";

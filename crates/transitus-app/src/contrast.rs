@@ -39,9 +39,8 @@ impl Floors {
     /// The floors the high-contrast themes are held to, chosen before measuring: text at WCAG
     /// AAA (7), the selected row and focus ring at the 3:1 non-text level but with text on the
     /// selected fill at AA (4.5, the most a pure black or white body color can keep on a fill
-    /// that is itself 3:1 from the page), an inverted active tab. Disabled text stays at 3:1: iced
-    /// draws it at half alpha, which caps it at 3.98:1 on a white page whatever the palette, and
-    /// WCAG exempts it.
+    /// that is itself 3:1 from the page), an inverted active tab. Disabled text stays at 3:1:
+    /// WCAG exempts it and it is meant to read as dimmer than the body text.
     pub const HIGH_CONTRAST: Self = Self {
         text: floor::HIGH_TEXT,
         selection: floor::SELECTION,
@@ -81,16 +80,15 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         Derived::tab_fill(theme, false),
         Derived::tab_fill(theme, true),
     );
-    // Disabled text is the text color at half alpha over the page; iced blends in gamma space.
-    let half = |page: f32, text: f32| (page + text) / 2.0;
-    let disabled = Color::from_rgb(
-        half(page.r, palette.text.r),
-        half(page.g, palette.text.g),
-        half(page.b, palette.text.b),
-    );
     let text_on = |name, fill: Color| Check {
         name,
         ratio: palette.text.relative_contrast(fill),
+        min: floors.text,
+    };
+    let secondary = Derived::secondary_text(theme);
+    let secondary_on = |name, fill: Color| Check {
+        name,
+        ratio: secondary.relative_contrast(fill),
         min: floors.text,
     };
     let disabled_surface = Derived::disabled_surface(theme);
@@ -120,7 +118,6 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         on_page("success text", palette.success, floors.text),
         on_page("warning text", palette.warning, floors.text),
         on_page("danger text", palette.danger, floors.text),
-        on_page("disabled text", disabled, floors.disabled),
         on_page(
             "focus ring",
             theme.extended_palette().primary.strong.color,
@@ -159,6 +156,9 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         text_on("text on panel fill", Derived::panel_fill(theme)),
         text_on("text on raised fill", Derived::raised_fill(theme)),
         text_on("text on hover fill", Derived::hover_fill(theme)),
+        secondary_on("secondary text on panel fill", Derived::panel_fill(theme)),
+        secondary_on("secondary text on raised fill", Derived::raised_fill(theme)),
+        secondary_on("secondary text on hover fill", Derived::hover_fill(theme)),
         Check {
             name: "disabled text on disabled surface",
             ratio: Derived::disabled_text(theme).relative_contrast(disabled_surface),
@@ -351,6 +351,27 @@ mod tests {
         let terminal = terminal_failures(&dim, &Floors::HIGH_CONTRAST);
         assert_eq!(terminal.len(), 1, "{terminal:?}");
         assert!(terminal[0].starts_with("ansi 0:"));
+    }
+
+    #[test]
+    fn secondary_text_stays_dimmer_than_body_text_on_every_fill() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let palette = theme.palette();
+            let (secondary, body) = (Derived::secondary_text(&theme), palette.text);
+            for fill in [
+                palette.background,
+                Derived::panel_fill(&theme),
+                Derived::raised_fill(&theme),
+                Derived::hover_fill(&theme),
+            ] {
+                assert!(
+                    secondary.relative_contrast(fill) < body.relative_contrast(fill),
+                    "{}: secondary text is not dimmer than body text",
+                    app_theme.id
+                );
+            }
+        }
     }
 
     #[test]

@@ -378,15 +378,25 @@ impl Derived {
     }
 
     /// Secondary text (hints, notes, column headings): `secondary.base` moved toward the body
-    /// text color until it reaches [`floor::TEXT`] on the page ([`floor::HIGH_TEXT`] in a
-    /// high-contrast theme).
+    /// text color until it reaches [`floor::TEXT`] ([`floor::HIGH_TEXT`] in a high-contrast
+    /// theme) on the page and on the panel, raised and hover fills it is drawn over.
     pub fn secondary_text(theme: &iced::Theme) -> Color {
         let palette = theme.palette();
         let min = Level::of(theme).text + Self::MARGIN;
+        let fills = [
+            palette.background,
+            Self::panel_fill(theme),
+            Self::raised_fill(theme),
+            Self::hover_fill(theme),
+        ];
         Self::toward(
             theme.extended_palette().secondary.base.color,
             palette.text,
-            |color| color.relative_contrast(palette.background) >= min,
+            |color| {
+                fills
+                    .iter()
+                    .all(|fill| color.relative_contrast(*fill) >= min)
+            },
         )
     }
 

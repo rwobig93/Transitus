@@ -15,8 +15,8 @@
 //! - a left click or touch focuses the box; a press anywhere else unfocuses it
 //!
 //! The checked state is the checkmark glyph inside the box, the focus is the ring around box
-//! and label and a disabled box is struck through (12-53) - all shapes, none depends on color. The message flow is unchanged: the
-//! toggle publishes `on_toggle(!is_checked)` exactly as a click does, so a view that routes the
+//! and label and a disabled box has a dashed outline and a `NotAllowed` pointer (12-53) - all
+//! shapes, none depends on color. The message flow is unchanged: the toggle publishes `on_toggle(!is_checked)` exactly as a click does, so a view that routes the
 //! message through its admin-lock or policy check keeps doing so.
 //!
 //! # Use
@@ -44,7 +44,8 @@ use iced::{
 };
 
 use super::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_disabled_strike, draw_focus_ring, is_pointer_press,
+    ActivationKey, KeyOutcome, KeyState, draw_disabled_outline, draw_focus_ring, is_pointer_press,
+    not_allowed,
 };
 
 /// Whether `key` toggles a checkbox: Space only, and only as a plain press (Shift allowed).
@@ -323,7 +324,7 @@ where
         );
 
         if self.on_toggle.is_none() {
-            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
         } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
@@ -337,13 +338,15 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.inner.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        not_allowed(self.on_toggle.is_none(), layout.bounds(), cursor).unwrap_or_else(|| {
+            self.inner.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        })
     }
 
     fn overlay<'b>(
@@ -367,12 +370,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::super::key_button::test_support::{
-        Recorder, Ui, build, draw_quads, focus_next, focus_previous, key_event, key_event_with,
-        named, send, snapshot, tap,
+        Recorder, Ui, assert_outline_added, build, draw_quads, focus_next, focus_previous,
+        interaction_at, key_event, key_event_with, named, send, snapshot, tap,
     };
-    use super::super::key_button::{
-        DISABLED_STRIKE_WIDTH, FOCUS_RING_GAP, FOCUS_RING_WIDTH, focus_ring,
-    };
+    use super::super::key_button::{FOCUS_RING_GAP, FOCUS_RING_WIDTH, focus_ring};
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Point;
@@ -593,11 +594,7 @@ mod tests {
     // ---- drawing ----
 
     fn draw(focus: bool, enabled: bool, theme: &Theme) -> (Vec<Quad>, usize) {
-        let view: Element<'static, Msg, Theme, Recorder> = key_check::<Msg, Recorder>(true)
-            .label("Compression")
-            .on_toggle_maybe(enabled.then_some(Msg::Compression))
-            .into();
-        draw_quads(view, focus, theme)
+        draw_quads(checkbox(enabled), focus, theme)
     }
 
     #[test]
@@ -641,44 +638,50 @@ mod tests {
                 theme.extended_palette().primary.strong.color
             );
             assert!(ring.border.width >= 2.0);
+        }
+    }
 
-            // A disabled box is not focusable, so it never gets a ring.
-            let (disabled, layers) = draw(true, false, &theme);
+    fn checkbox(enabled: bool) -> Element<'static, Msg, Theme, Recorder> {
+        key_check::<Msg, Recorder>(true)
+            .label("Compression")
+            .on_toggle_maybe(enabled.then_some(Msg::Compression))
+            .into()
+    }
+
+    #[test]
+    fn a_disabled_checkbox_has_a_dashed_outline_and_an_enabled_one_has_none() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let enabled = draw(false, true, &theme);
+            let disabled = draw(false, false, &theme);
+
+            assert_outline_added(&enabled, &disabled, &app_theme.id);
+
+            // A disabled box is not focusable, so it never also draws a ring.
             assert_eq!(
-                layers, 1,
-                "{}: disabled draws the strike only",
-                app_theme.id
-            );
-            assert_eq!(disabled.len(), plain.len() + 1);
-            let strike = *disabled.last().expect("strike is drawn last");
-            assert_eq!(
-                strike.border.width, 0.0,
-                "{}: a line, not a ring",
+                draw(true, false, &theme),
+                disabled,
+                "{}: no ring",
                 app_theme.id
             );
         }
     }
 
     #[test]
-    fn a_disabled_checkbox_is_struck_through_over_box_and_label_and_an_enabled_one_is_not() {
-        for app_theme in ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            let (enabled, layers) = draw(false, true, &theme);
-            assert_eq!(layers, 0, "{}: enabled has no strike", app_theme.id);
+    fn the_pointer_is_not_allowed_over_a_disabled_checkbox_only() {
+        let over = Point::new(8.0, 8.0);
 
-            let (disabled, layers) = draw(false, false, &theme);
-            assert_eq!(layers, 1, "{}: the strike has its own layer", app_theme.id);
-            assert_eq!(disabled.len(), enabled.len() + 1);
-            let strike = *disabled.last().expect("strike is drawn last");
-            assert_eq!(strike.bounds.height, DISABLED_STRIKE_WIDTH);
-            // It spans from over the box to past the middle of the box-and-label widget.
-            let whole = enabled
-                .iter()
-                .map(|quad| quad.bounds)
-                .reduce(|a, b| a.union(&b))
-                .expect("quads");
-            assert!(strike.bounds.x < whole.x + whole.width / 2.0);
-            assert!(strike.bounds.x + strike.bounds.width > whole.x + whole.width / 2.0);
-        }
+        assert_eq!(
+            interaction_at(checkbox(false), over),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            interaction_at(checkbox(false), Point::new(250.0, 250.0)),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            interaction_at(checkbox(true), over),
+            mouse::Interaction::NotAllowed
+        );
     }
 }

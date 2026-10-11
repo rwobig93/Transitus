@@ -27,6 +27,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
+use iced::widget::tooltip::Position;
 use iced::widget::{self, button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
@@ -45,6 +46,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::with_reason;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
@@ -806,9 +808,15 @@ impl CommandPanel {
                 .label(strings::COMMAND_NO_RECORD_NEXT)
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::NoRecordToggled),
-            small_button(
-                strings::COMMAND_SEND,
-                (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
+            with_reason(
+                small_button(
+                    strings::COMMAND_SEND,
+                    (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
+                ),
+                targets
+                    .is_empty()
+                    .then_some(strings::SEND_DISABLED_NO_TARGETS),
+                Position::Top,
             ),
         ]
         .spacing(GAP)

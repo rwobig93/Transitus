@@ -77,6 +77,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
+use iced::widget::tooltip::Position;
 use iced::widget::{
     self, button, column, container, mouse_area, row, scrollable, space, text, text_input,
 };
@@ -95,7 +96,7 @@ use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
-use crate::widgets::named_button::named_icon_button;
+use crate::widgets::named_button::{named_icon_button, with_reason};
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -1293,9 +1294,13 @@ impl SessionTree {
             ),
             small_button(strings::TREE_EXPAND_ALL, Some(Message::ExpandAll)),
             small_button(strings::TREE_COLLAPSE_ALL, Some(Message::CollapseAll)),
-            small_button(
-                &strings::connect_selected(connectable),
-                (connectable > 0).then_some(Message::ConnectSelected)
+            with_reason(
+                small_button(
+                    &strings::connect_selected(connectable),
+                    (connectable > 0).then_some(Message::ConnectSelected)
+                ),
+                (connectable == 0).then_some(strings::CONNECT_DISABLED_NO_SELECTION),
+                Position::Bottom,
             ),
         ]
         .spacing(GAP)

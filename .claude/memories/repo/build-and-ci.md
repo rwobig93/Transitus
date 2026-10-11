@@ -7,7 +7,12 @@
 - Package version: `--version` > `CI_COMMIT_TAG` (v stripped) > `0.0.0-dev`; each package kind writes `SHA256SUMS.<kind>`; `xtask release-manifest` merges them.
 - Local Linux packaging on Windows: run in the CI image via Docker with a named volume for `target/`; bind mounts are too slow for python-runtime's ~4500 files.
 - Git Bash mangles `msiexec /a /qn` args - set `MSYS_NO_PATHCONV=1`.
-- This host has .NET runtimes only (no SDK): run WiX 5 from the extracted `wix` nupkg (`tools/net6.0/any/wix.exe`) on PATH, no global install.
+- This host has no .NET runtime at all now: run WiX 5 with a portable .NET 8 runtime plus the extracted wix 5.0.2 nupkg in a scratch dir, no global install.
+- The MSI needs WixToolset.UI.wixext and WixToolset.Util.wixext 5.0.2 in the machine cache (`scripts/setup-windows-runner.ps1`, EnsureWixExtension); the CI runner must re-run it before `package:msi` passes.
+- `crates/transitus-app/build.rs` needs `rc.exe` (Windows SDK) to embed the exe icon.
+- `transitus.exe` is a GUI-subsystem exe: in a real cmd/PowerShell console the prompt returns before CLI output (`--version`, `--check-for-updates`); use `transitus-cli` for scripts.
+- iced 0.14 has no `Column::push_maybe`; use `extend(Option<Element>)`.
+- Flaky under load: automation `a_thousand_store_changes_are_published_without_blocking`, transitus-update `a_manual_check_reports_up_to_date_and_persists_the_check`, and 0xc0000142 DLL-init aborts in session_editor tests; rerun before suspecting a change.
 - Crate features that must only be enabled from `[dev-dependencies]` are listed in root `Cargo.toml` `[workspace.metadata.transitus].dev-only-features`; `cargo xtask lint` fails if a member enables one elsewhere.
 - CI Linux jobs run as root (no USER in `ci/linux/Dockerfile`); uid-dependent tests must handle root, and plain `cargo test` (threads, one process) must pass too - nextest's per-process isolation hides global-state clashes such as a second `tracing` global subscriber.
 - Local Linux test check from Git Bash: `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v <vol>:/target -e CARGO_TARGET_DIR=/target -e TRANSITUS_REQUIRE_SOFTHSM=1 -w /src rust:1.98.1-bookworm bash -c "apt-get update && apt-get install -y --no-install-recommends libpcsclite-dev softhsm2 && cargo test --locked --workspace --exclude xtask --no-fail-fast"`; run it before closing a phase.

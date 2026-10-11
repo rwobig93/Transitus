@@ -82,6 +82,8 @@ impl TrustReply {
 pub struct TrustAsk {
     pub certificate: UntrustedCertificate,
     pub reply: TrustReply,
+    /// The tab whose session asks.
+    pub tab: TabId,
 }
 
 /// What the account dialog completes: connect `target`, into `tab` when it exists already.
@@ -219,6 +221,16 @@ impl PromptQueue {
 
     pub fn notice(&mut self, text: String) {
         self.items.push_back(Pending::Notice(text));
+    }
+
+    /// The tabs a dialog waits on: an account dialog for an open tab, or a certificate
+    /// question its session still waits for.
+    pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.items.iter().filter_map(|item| match item {
+            Pending::Account { request, .. } => request.tab,
+            Pending::Trust { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
+            Pending::Notice(_) => None,
+        })
     }
 
     /// Drops certificate questions nobody waits for any more (their session closed).
@@ -617,6 +629,7 @@ mod tests {
             TrustAsk {
                 certificate: certificate(problem),
                 reply: TrustReply::new(tx),
+                tab: TabId::test(1),
             },
             rx,
         )

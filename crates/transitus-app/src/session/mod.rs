@@ -54,7 +54,7 @@ pub mod status_bar;
 pub mod test_support;
 pub mod transports;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -85,9 +85,9 @@ use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
 use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
-use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
+use self::prompt::{Asker, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
-use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError};
+use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
@@ -99,7 +99,7 @@ use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
+use crate::workspace::{self, ConnState, Content, LiveGuard, LiveTracker, TabId};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -412,6 +412,34 @@ impl Sessions {
 
     pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
         self.entries.get(&tab).map(|entry| entry.connection.state())
+    }
+
+    /// The tabs a prompt dialog waits on. A prompt that names only a host (authentication, host
+    /// key, trusted X11) goes to every tab still connecting to that host, directly or through a
+    /// jump host; one asked for a connected tab or a display protocol's tunnel marks no tab.
+    pub fn tabs_waiting(&self) -> HashSet<TabId> {
+        let mut waiting = HashSet::new();
+        for asker in self.prompts.askers() {
+            match asker {
+                Asker::Tab(tab) => {
+                    waiting.insert(tab);
+                }
+                Asker::Host { host, port } => {
+                    waiting.extend(
+                        self.entries
+                            .iter()
+                            .filter(|(_, entry)| {
+                                matches!(
+                                    entry.connection.state(),
+                                    ConnectionState::Connecting | ConnectionState::Reconnecting
+                                ) && reaches(&entry.spec.target, host, port)
+                            })
+                            .map(|(tab, _)| *tab),
+                    );
+                }
+            }
+        }
+        waiting
     }
 
     pub fn is_connected(&self, tab: TabId) -> bool {
@@ -1120,10 +1148,14 @@ impl Sessions {
         };
         entry.drain_scheduled = false;
         let mut bell = false;
+        let mut fed = false;
         let mut title = None;
         let finished = match windows.terminal_mut(tab) {
             Some(terminal) => {
-                let finished = entry.backlog.step(|bytes| terminal.feed_step(bytes));
+                let finished = entry.backlog.step(|bytes| {
+                    fed = true;
+                    terminal.feed_step(bytes)
+                });
                 let mut title_changed = false;
                 for event in terminal.drain_events() {
                     match event {
@@ -1139,13 +1171,15 @@ impl Sessions {
             }
             None => entry.backlog.clear(),
         };
-        if (bell || title.is_some())
+        if (fed || bell || title.is_some())
             && let Some(workspace) = windows
                 .find_tab(tab)
                 .and_then(|window| windows.workspace_mut(window))
         {
             if bell {
                 workspace.ring_bell(tab);
+            } else if fed {
+                workspace.mark_changed(tab);
             }
             if title.is_some() {
                 workspace.set_tab_host_title(tab, title);
@@ -1308,6 +1342,30 @@ impl Sessions {
 
 fn clamp_u16(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX).max(1)
+}
+
+/// Whether connecting `target` talks SSH to `host` (on `port`, when given): the destination or
+/// a jump host.
+fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
+    let Target::Ssh(ssh) = target else {
+        return false;
+    };
+    let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);
+    is(&ssh.host, ssh.port)
+        || ssh
+            .chain
+            .as_ref()
+            .is_some_and(|chain| chain.hops().iter().any(|hop| is(hop.host(), hop.port())))
+}
+
+impl From<&ConnectionState> for ConnState {
+    fn from(state: &ConnectionState) -> Self {
+        match state {
+            ConnectionState::Connecting | ConnectionState::Reconnecting => Self::Connecting,
+            ConnectionState::Connected => Self::Live,
+            ConnectionState::Disconnected(_) => Self::Down,
+        }
+    }
 }
 
 /// The OS login name, as a suggestion for the username prompt.

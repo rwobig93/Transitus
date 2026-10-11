@@ -873,6 +873,16 @@ pub const TAB_BELL_HINT: &str = "Rang the bell while in the background";
 pub const TAB_BROADCAST_GLYPH: &str = "»";
 pub const TAB_BROADCAST_HINT: &str = "Receives lines from the send panel";
 
+// Tab state colours (18-17)
+pub const TAB_STATUS_WAITING_GLYPH: &str = "?";
+pub const TAB_STATUS_WAITING_HINT: &str = "Waiting for your answer";
+pub const TAB_STATUS_CLOSED_GLYPH: &str = "✗";
+pub const TAB_STATUS_CLOSED_HINT: &str = "Disconnected";
+pub const TAB_STATUS_CHANGED_GLYPH: &str = "*";
+pub const TAB_STATUS_CHANGED_HINT: &str = "New output while in the background";
+pub const TAB_STATUS_ACTIVE_GLYPH: &str = "✓";
+pub const TAB_STATUS_ACTIVE_HINT: &str = "Connected";
+
 /// The title the host set, shown after the tab's own title.
 pub fn tab_host_title_suffix(host: &str) -> String {
     format!(" - {host}")

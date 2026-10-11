@@ -30,6 +30,16 @@ When the program in a terminal sets its own window title, the tab shows it after
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
 
+Each session tab shows the state of its session as a colored stripe on its left edge and a mark before its title, so the state reads without color too. Hover over the mark to read the state. When several apply, the first one in this table wins
+
+| State | Stripe | Mark |
+| --- | --- | --- |
+| Waiting for your answer to a prompt or question for this tab (password, host key, certificate) | Yellow | `?` |
+| Disconnected, closed or failed | Red | `✗` |
+| New output while the tab was in the background. It goes away when you switch to the tab | Blue | `*` |
+| Connected | Green | `✓` |
+| Connecting, reconnecting, or not a session | Grey | None |
+
 ## Tiles
 
 | Task | How |

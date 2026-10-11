@@ -122,7 +122,9 @@ use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
 use transitus_term::security_gate::SharedEscapePolicy;
 
-pub use content::{Chrome, ChromeMessage, Content, LiveGuard, LiveTracker, Tab, TabId};
+pub use content::{
+    Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, Tab, TabId, TabSignal,
+};
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
 use tab_scroll::TabScroll;
 pub use tabs::Tile;
@@ -520,6 +522,22 @@ impl Workspace {
             if tile.ring_bell(id) {
                 break;
             }
+        }
+    }
+
+    /// Marks tab `id` as having shown new output, unless it is the active tab of its tile.
+    pub fn mark_changed(&mut self, id: TabId) {
+        for (_, tile) in self.tiling.tiles_mut() {
+            if tile.mark_changed(id) {
+                break;
+            }
+        }
+    }
+
+    /// Gives every tab what `signal` reports about its session, for its status mark.
+    pub fn set_tab_signals(&mut self, signal: impl Fn(TabId) -> TabSignal) {
+        for tab in self.tiling.tabs_mut() {
+            tab.set_signal(signal(tab.id()));
         }
     }
 
@@ -1458,6 +1476,70 @@ mod tests {
         assert!(
             !tab_of(&workspace, first).bell(),
             "showing the tab answers the bell"
+        );
+    }
+
+    #[test]
+    fn new_output_marks_a_background_tab_blue_until_it_is_shown() {
+        use crate::theme::TabStatus;
+
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        let second = open(&mut workspace, "b");
+        let live = TabSignal {
+            connection: ConnState::Live,
+            prompting: false,
+        };
+        workspace.set_tab_signals(|_| live);
+        let status = |workspace: &Workspace, id| tab_of(workspace, id).status();
+
+        workspace.mark_changed(second);
+        assert_eq!(status(&workspace, second), TabStatus::Active, "in view");
+
+        workspace.mark_changed(first);
+        workspace.mark_changed(first);
+        assert!(tab_of(&workspace, first).changed());
+        assert_eq!(status(&workspace, first), TabStatus::Changed);
+
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::TabPressed(pane, first));
+        assert!(
+            !tab_of(&workspace, first).changed(),
+            "showing the tab clears it"
+        );
+        assert_eq!(status(&workspace, first), TabStatus::Active);
+    }
+
+    #[test]
+    fn tab_signals_reach_every_tab_and_are_replaced_on_each_push() {
+        let mut workspace = empty();
+        let (a, b) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+        let waiting = TabSignal {
+            connection: ConnState::Connecting,
+            prompting: true,
+        };
+        let signal_of = |workspace: &Workspace| [a, b].map(|id| tab_of(workspace, id).status());
+
+        workspace.set_tab_signals(|id| {
+            if id == a {
+                waiting
+            } else {
+                TabSignal::default()
+            }
+        });
+        assert_eq!(
+            signal_of(&workspace),
+            [
+                crate::theme::TabStatus::Waiting,
+                crate::theme::TabStatus::Neutral
+            ]
+        );
+
+        workspace.set_tab_signals(|_| TabSignal::default());
+        assert_eq!(
+            signal_of(&workspace),
+            [crate::theme::TabStatus::Neutral; 2],
+            "answering the prompt makes the tab neutral again"
         );
     }
 

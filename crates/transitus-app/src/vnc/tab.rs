@@ -47,7 +47,7 @@ use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
-use crate::workspace::{self, Chrome, ChromeMessage, TabId};
+use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder until
 /// `VncSessions::restore` reconnects it in place.
@@ -818,6 +818,11 @@ impl VncTab {
         matches!(self.state, TabState::Closed { .. }) && !self.recipe.has_stored_password()
     }
 
+    /// Whether the tab asks the user something: the server identity or the password.
+    pub fn waiting_for_answer(&self) -> bool {
+        self.prompt.is_some() || self.asks_for_password()
+    }
+
     fn summary(&self) -> String {
         let state = match &self.state {
             TabState::Idle | TabState::Connecting => strings::VNC_STATE_CONNECTING.to_owned(),
@@ -1057,6 +1062,19 @@ impl Chrome for VncTab {
     fn keyboard_gained(&mut self) -> Task<workspace::Message> {
         let task = self.on_keyboard_gained();
         self.chrome_task(task)
+    }
+
+    fn signal(&self) -> Option<TabSignal> {
+        let connection = match self.state {
+            TabState::Idle => ConnState::Unknown,
+            TabState::Connecting | TabState::Reconnecting { .. } => ConnState::Connecting,
+            TabState::Connected => ConnState::Live,
+            TabState::Closed { .. } => ConnState::Down,
+        };
+        Some(TabSignal {
+            connection,
+            prompting: self.waiting_for_answer(),
+        })
     }
 }
 
@@ -1642,6 +1660,45 @@ mod tests {
         let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
         assert_eq!(stale.units(), 0);
         assert!(tab_two.prompt.is_none(), "a stale question is dropped");
+    }
+
+    #[test]
+    fn the_tab_signal_follows_the_link_and_waits_while_a_question_is_open() {
+        let (mut tab, _hub) = tab();
+        let signal = |tab: &VncTab| tab.signal().expect("the chrome tracks its session");
+        assert_eq!(signal(&tab), TabSignal::default(), "not started");
+
+        let _ = tab.on_session_event(
+            &mut RemoteDisplay::blank(),
+            0,
+            SessionEvent::Link(LinkState::Connecting),
+        );
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let _ = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        assert_eq!(
+            signal(&tab),
+            TabSignal {
+                connection: ConnState::Connecting,
+                prompting: true,
+            }
+        );
+
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::Reject)));
+        assert!(!signal(&tab).prompting, "answered");
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        assert_eq!(signal(&tab).connection, ConnState::Live);
+
+        let closed = LinkState::Closed { error: None };
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Link(closed));
+        assert_eq!(
+            signal(&tab),
+            TabSignal {
+                connection: ConnState::Down,
+                prompting: true,
+            },
+            "with no stored password the closed tab asks for one"
+        );
     }
 
     /// Tabs to every control of the bar and presses Enter on it; the actions that published.

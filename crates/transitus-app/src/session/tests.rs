@@ -617,6 +617,41 @@ impl Connector for Recording {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_prompt_marks_the_tab_still_connecting_to_that_host_until_it_is_answered() {
+    use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let asked = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2222).with_username("alice"),
+    );
+    let other_port = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2223).with_username("alice"),
+    );
+    assert_eq!(state(&h, asked), ConnectionState::Connecting);
+    assert!(h.sessions.tabs_waiting().is_empty());
+
+    let (hub, mut rx) = PromptHub::new();
+    let request = TrustedX11Request {
+        host: "127.0.0.1".into(),
+        port: 2222,
+        warning: "trusted",
+    };
+    let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&request).await });
+    let event = bounded(rx.recv()).await.expect("the question");
+    h.hub(event);
+
+    let waiting = h.sessions.tabs_waiting();
+    assert!(waiting.contains(&asked));
+    assert!(!waiting.contains(&other_port), "another port of the host");
+
+    h.prompt(super::prompt::Message::TrustedX11(false));
+    assert!(!bounded(asking).await.expect("answered"));
+    assert!(h.sessions.tabs_waiting().is_empty(), "answered");
+}
+
 /// Saves a Telnet session with a proxy of its own (as a hand-edited, imported or scripted file
 /// would carry it) and connects it through the registry with the policy proxy lock set or not.
 fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {

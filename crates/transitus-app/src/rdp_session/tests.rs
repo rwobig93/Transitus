@@ -956,11 +956,8 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
     assert!(rdp.bar(&windows, main).is_some());
 }
 
-#[test]
-fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
-    let mut rdp = RdpSessions::default();
-    let mut windows = windows();
-    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+/// A certificate question of `tab`'s session and the receiver its session waits on.
+fn trust_ask(tab: TabId) -> (TrustAsk, tokio::sync::oneshot::Receiver<TrustDecision>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ask = TrustAsk {
         certificate: UntrustedCertificate {
@@ -976,12 +973,24 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
             },
         },
         reply: TrustReply::new(tx),
+        tab,
     };
+    (ask, rx)
+}
+
+#[test]
+fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, rx) = trust_ask(tab);
     let _ = rdp.update(Message::Trust(ask), &mut windows);
     assert!(rdp.has_prompt());
+    assert_eq!(rdp.tabs_waiting().collect::<Vec<_>>(), [tab]);
 
     // The session's question timed out: its future, and with it the receiver, is gone.
     drop(rx);
+    assert_eq!(rdp.tabs_waiting().count(), 0, "nobody waits for it");
     let _ = rdp.update(
         Message::Event {
             tab,
@@ -991,6 +1000,54 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
         &mut windows,
     );
     assert!(!rdp.has_prompt(), "the abandoned dialog is withdrawn");
+}
+
+#[test]
+fn a_certificate_question_marks_only_its_own_tab_until_it_is_answered() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let asking = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let other = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, mut rx) = trust_ask(asking);
+
+    let _ = rdp.update(Message::Trust(ask), &mut windows);
+    assert_eq!(rdp.tabs_waiting().collect::<Vec<_>>(), [asking]);
+    assert_ne!(asking, other);
+
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::Reject)),
+        &mut windows,
+    );
+    assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+    assert_eq!(rdp.tabs_waiting().count(), 0, "answered");
+}
+
+#[test]
+fn a_frame_marks_a_background_rdp_tab_as_changed_and_not_the_one_in_view() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let background = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let shown = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let changed = |windows: &WindowModes, id: TabId| {
+        windows
+            .main_workspace()
+            .and_then(|workspace| workspace.tabs().find(|tab| tab.id() == id))
+            .is_some_and(workspace::Tab::changed)
+    };
+
+    for tab in [background, shown] {
+        let _ = rdp.update(
+            Message::Event {
+                tab,
+                generation: 1,
+                event: RdpEvent::Frame,
+            },
+            &mut windows,
+        );
+    }
+
+    assert!(changed(&windows, background));
+    assert!(!changed(&windows, shown), "the active tab is in view");
 }
 
 /// A saved session on a closed local port sharing the clipboard as `sharing`.

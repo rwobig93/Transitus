@@ -310,15 +310,19 @@ impl Effects {
     }
 }
 
-/// Sends certificate questions from the session threads to the UI.
-struct AppPrompter(mpsc::UnboundedSender<TrustAsk>);
+/// Sends the certificate questions of one tab's session threads to the UI.
+struct AppPrompter {
+    asks: mpsc::UnboundedSender<TrustAsk>,
+    tab: TabId,
+}
 
 impl TrustPrompter for AppPrompter {
     fn ask(&self, certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
         let (tx, rx) = oneshot::channel();
-        let sent = self.0.send(TrustAsk {
+        let sent = self.asks.send(TrustAsk {
             certificate,
             reply: TrustReply::new(tx),
+            tab: self.tab,
         });
         Box::pin(async move {
             match sent {
@@ -368,7 +372,7 @@ pub struct RdpSessions {
     data_dir: Option<PathBuf>,
     vault: Option<Arc<Mutex<Vault>>>,
     trust: Option<Arc<CertificateTrust>>,
-    prompter: Arc<AppPrompter>,
+    trust_asks: mpsc::UnboundedSender<TrustAsk>,
     asks: Option<mpsc::UnboundedReceiver<TrustAsk>>,
     /// The buttons of the tab bodies, and their receiver until the prompt task takes it.
     tab_actions: mpsc::UnboundedSender<(TabId, TabAction)>,
@@ -407,7 +411,7 @@ impl Default for RdpSessions {
             data_dir: None,
             vault: None,
             trust: None,
-            prompter: Arc::new(AppPrompter(tx)),
+            trust_asks: tx,
             asks: Some(rx),
             tab_actions,
             tab_action_rx: Some(tab_action_rx),
@@ -472,6 +476,11 @@ impl RdpSessions {
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
+    }
+
+    /// The tabs an account dialog or a certificate question waits on.
+    pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.prompts.tabs_waiting()
     }
 
     /// Whether `tab` is an RDP tab.
@@ -817,7 +826,10 @@ impl RdpSessions {
         let env = SessionEnv {
             dialer,
             trust,
-            prompter: self.prompter.clone(),
+            prompter: Arc::new(AppPrompter {
+                asks: self.trust_asks.clone(),
+                tab,
+            }),
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,
         };
@@ -1131,6 +1143,12 @@ impl RdpSessions {
                 if !entry.first_frame {
                     entry.first_frame = true;
                     entry.sync_chrome();
+                }
+                if let Some(workspace) = windows
+                    .find_tab(tab)
+                    .and_then(|window| windows.workspace_mut(window))
+                {
+                    workspace.mark_changed(tab);
                 }
             }
             RdpEvent::ClipboardOffered => {

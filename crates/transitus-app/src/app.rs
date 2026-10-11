@@ -343,6 +343,7 @@ impl App {
     /// may open or close a modal dialog (see the module docs).
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.route(message);
+        self.refresh_tab_status();
         self.refresh_update_activity();
         if self.screen == Screen::Settings {
             self.settings.sync_updates(&self.updates);
@@ -775,6 +776,29 @@ impl App {
         for id in windows {
             if let Some(workspace) = self.windows.workspace_mut(id) {
                 workspace.set_broadcast_members(&members);
+            }
+        }
+    }
+
+    /// Gives every window's tabs the state of their terminal or RDP session and whether a
+    /// prompt waits on them, for their status marks (VNC tabs track their own). Any message
+    /// may change a connection or open or answer a prompt.
+    fn refresh_tab_status(&mut self) {
+        let mut waiting = self.sessions.tabs_waiting();
+        waiting.extend(self.rdp.tabs_waiting());
+        let signal = |tab| workspace::TabSignal {
+            connection: self
+                .sessions
+                .state(tab)
+                .or_else(|| self.rdp.state(tab))
+                .map(workspace::ConnState::from)
+                .unwrap_or_default(),
+            prompting: waiting.contains(&tab),
+        };
+        let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
+        for id in windows {
+            if let Some(workspace) = self.windows.workspace_mut(id) {
+                workspace.set_tab_signals(signal);
             }
         }
     }

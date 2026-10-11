@@ -606,11 +606,19 @@ impl VncSessions {
                 let current = vnc.is_current(generation);
                 let layout_changed = matches!(event, SessionEvent::DesktopLayout(_));
                 let follow = layout_changed || event == SessionEvent::Redraw;
+                let changed = current && matches!(event, SessionEvent::Redraw | SessionEvent::Bell);
                 let cursor = match &event {
                     SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
                     _ => None,
                 };
                 let task = vnc.on_session_event(display, generation, event);
+                if changed
+                    && let Some(workspace) = windows
+                        .find_tab(tab)
+                        .and_then(|window| windows.workspace_mut(window))
+                {
+                    workspace.mark_changed(tab);
+                }
                 // The monitor windows show the same pointer shape (7-6).
                 if let (Some(image), Some(group)) = (
                     cursor.and_then(tab::cursor_image),

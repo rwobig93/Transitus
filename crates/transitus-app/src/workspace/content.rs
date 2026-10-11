@@ -18,6 +18,7 @@ use iced::{Element, Length, Task};
 
 use super::Message;
 use crate::strings;
+use crate::theme::TabStatus;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 
@@ -134,6 +135,48 @@ pub trait Chrome: Any {
     fn keyboard_gained(&mut self) -> Task<Message> {
         Task::none()
     }
+
+    /// The tab's session state for its status mark, when the chrome tracks it itself; `None`
+    /// keeps what the app pushed with [`Tab::set_signal`].
+    fn signal(&self) -> Option<TabSignal> {
+        None
+    }
+}
+
+/// How far a tab's session got, as its status mark sees it; the workspace knows no session
+/// types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnState {
+    /// Not a session, or one that has not started.
+    #[default]
+    Unknown,
+    /// Connecting or reconnecting.
+    Connecting,
+    Live,
+    /// Disconnected, closed or failed.
+    Down,
+}
+
+/// What a tab's session reports for the tab's status mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabSignal {
+    pub connection: ConnState,
+    /// A prompt or question waits for an answer for this tab.
+    pub prompting: bool,
+}
+
+impl TabSignal {
+    /// The mark of a tab with this signal that has (`changed`) or has not shown new output
+    /// since it was last in view: waiting beats closed, which beats changed, then connected.
+    pub fn status(self, changed: bool) -> TabStatus {
+        match (self.prompting, self.connection, changed) {
+            (true, _, _) => TabStatus::Waiting,
+            (false, ConnState::Down, _) => TabStatus::Closed,
+            (false, _, true) => TabStatus::Changed,
+            (false, ConnState::Live, false) => TabStatus::Active,
+            (false, ConnState::Unknown | ConnState::Connecting, false) => TabStatus::Neutral,
+        }
+    }
 }
 
 /// A message from a tab's [`Chrome`]: the id of its display and a payload only the chrome
@@ -214,6 +257,10 @@ pub struct Tab {
     bell: bool,
     /// The send panel's current targets include the tab.
     broadcast_member: bool,
+    /// The tab showed new output while in the background.
+    changed: bool,
+    /// What the app last reported about the tab's session.
+    signal: TabSignal,
     _live: LiveGuard,
 }
 
@@ -234,6 +281,8 @@ impl Tab {
             host_title: None,
             bell: false,
             broadcast_member: false,
+            changed: false,
+            signal: TabSignal::default(),
             _live: tracker.guard(),
         }
     }
@@ -277,6 +326,29 @@ impl Tab {
 
     pub fn set_broadcast_member(&mut self, member: bool) {
         self.broadcast_member = member;
+    }
+
+    /// Whether the tab showed new output in the background and has not been shown since.
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    pub fn set_changed(&mut self, changed: bool) {
+        self.changed = changed;
+    }
+
+    /// Records what the app reports about the tab's session (a chrome's own signal wins).
+    pub fn set_signal(&mut self, signal: TabSignal) {
+        self.signal = signal;
+    }
+
+    /// The tab's status mark, from its chrome's signal or the app's and its `changed` flag.
+    pub fn status(&self) -> TabStatus {
+        self.chrome
+            .as_ref()
+            .and_then(|chrome| chrome.signal())
+            .unwrap_or(self.signal)
+            .status(self.changed)
     }
 
     /// The session key this tab is bound to (opaque to the workspace), if any.
@@ -476,5 +548,86 @@ mod tests {
         assert!(!tab.replace_placeholder(placeholder("other")));
         assert!(tab.content().display().is_some(), "a live display stays");
         assert_eq!(tracker.live(), 1);
+    }
+
+    #[test]
+    fn the_status_mark_puts_waiting_before_closed_before_changed_before_connected() {
+        use ConnState::{Connecting, Down, Live, Unknown};
+        use TabStatus::{Active, Changed, Closed, Neutral, Waiting};
+
+        // (connection, prompting, changed) -> mark, for every combination.
+        let table = [
+            ((Unknown, false, false), Neutral),
+            ((Unknown, false, true), Changed),
+            ((Unknown, true, false), Waiting),
+            ((Unknown, true, true), Waiting),
+            ((Connecting, false, false), Neutral),
+            ((Connecting, false, true), Changed),
+            ((Connecting, true, false), Waiting),
+            ((Connecting, true, true), Waiting),
+            ((Live, false, false), Active),
+            ((Live, false, true), Changed),
+            ((Live, true, false), Waiting),
+            ((Live, true, true), Waiting),
+            ((Down, false, false), Closed),
+            ((Down, false, true), Closed),
+            ((Down, true, false), Waiting),
+            ((Down, true, true), Waiting),
+        ];
+        for ((connection, prompting, changed), expected) in table {
+            let signal = TabSignal {
+                connection,
+                prompting,
+            };
+            assert_eq!(
+                signal.status(changed),
+                expected,
+                "{connection:?} prompting {prompting} changed {changed}"
+            );
+        }
+    }
+
+    /// A chrome that tracks its own session state.
+    struct Signalling(TabSignal);
+
+    impl Chrome for Signalling {
+        fn kind(&self) -> &str {
+            "signalling"
+        }
+
+        fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, Message> {
+            display.view().map(Message::RemoteDisplay)
+        }
+
+        fn update(&mut self, _message: &ChromeMessage) -> Task<Message> {
+            Task::none()
+        }
+
+        fn signal(&self) -> Option<TabSignal> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn a_tab_marks_what_the_app_reports_unless_its_chrome_tracks_the_session_itself() {
+        let tracker = LiveTracker::default();
+        let display = || Content::RemoteDisplay(Box::new(RemoteDisplay::blank()));
+        let mut tab = Tab::new(&tracker, "desk", None, display());
+        assert_eq!(tab.status(), TabStatus::Neutral, "nothing reported yet");
+
+        tab.set_signal(TabSignal {
+            connection: ConnState::Live,
+            prompting: false,
+        });
+        assert_eq!(tab.status(), TabStatus::Active);
+        tab.set_changed(true);
+        assert_eq!(tab.status(), TabStatus::Changed);
+        tab.set_changed(false);
+
+        assert!(tab.set_chrome(Box::new(Signalling(TabSignal {
+            connection: ConnState::Connecting,
+            prompting: true,
+        }))));
+        assert_eq!(tab.status(), TabStatus::Waiting, "the chrome's signal wins");
     }
 }

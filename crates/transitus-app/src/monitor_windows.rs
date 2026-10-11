@@ -44,6 +44,7 @@ use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 
 use crate::monitors;
 use crate::strings;
+use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::windows::{WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::TabId;
@@ -297,7 +298,7 @@ impl MonitorWindows {
             container(
                 container(text(strings::MONITOR_WINDOW_MODAL_BANNER).size(14))
                     .padding([4, 12])
-                    .style(container::bordered_box),
+                    .style(style::card),
             )
             .width(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)

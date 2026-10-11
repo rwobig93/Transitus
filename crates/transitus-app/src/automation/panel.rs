@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{self, button, column, container, row, scrollable, text};
+use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::CancelToken;
 use transitus_script::host::{LibraryScript, LogStream};
@@ -13,6 +13,7 @@ use super::RunEvent;
 use super::caps::ScriptCaps;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
+use crate::style;
 use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::selection_cue::marked;
 
@@ -161,7 +162,7 @@ impl ScriptsPanel {
                 )
                 .padding(GAP)
                 .width(Length::Fill)
-                .style(container::bordered_box),
+                .style(style::card),
             );
         }
         body.push(row![self.library_view(), self.runs_view()].spacing(GAP * 2.0))
@@ -198,7 +199,7 @@ impl ScriptsPanel {
             .align_y(Alignment::Center)
             .into()
         });
-        scrollable(column(rows).spacing(GAP))
+        style::scroll(column(rows).spacing(GAP))
             .width(Length::FillPortion(1))
             .height(Length::Fill)
             .into()
@@ -212,9 +213,9 @@ impl ScriptsPanel {
             row![
                 key_button(marked(text(label).size(TEXT_SIZE), chosen, TEXT_SIZE))
                     .style(if chosen {
-                        button::primary
+                        style::button_primary
                     } else {
-                        button::text
+                        style::button_ghost
                     })
                     .padding([2.0, 6.0])
                     .width(Length::Fill)
@@ -240,8 +241,8 @@ impl ScriptsPanel {
             })
             .unwrap_or_else(|| column![text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE)]);
         column![
-            scrollable(column(runs).spacing(GAP)).height(Length::FillPortion(1)),
-            scrollable(log.spacing(1.0).width(Length::Fill)).height(Length::FillPortion(2)),
+            style::scroll(column(runs).spacing(GAP)).height(Length::FillPortion(1)),
+            style::scroll(log.spacing(1.0).width(Length::Fill)).height(Length::FillPortion(2)),
         ]
         .spacing(GAP)
         .width(Length::FillPortion(2))
@@ -252,7 +253,7 @@ impl ScriptsPanel {
 fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
     key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
 }
 

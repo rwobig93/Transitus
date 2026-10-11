@@ -16,9 +16,7 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{
-    Row, button, column, container, mouse_area, responsive, row, space, stack, text,
-};
+use iced::widget::{Row, column, container, mouse_area, responsive, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
@@ -551,7 +549,7 @@ fn icon_button<'a>(
     named_icon_button(glyph, hint, on_press)
         .size(13.0)
         .padding([2.0, 6.0])
-        .style(button::text)
+        .style(style::button_ghost)
         .into()
 }
 

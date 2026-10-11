@@ -27,7 +27,7 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, row, text, text_input};
+use iced::widget::{column, row, text};
 use transitus_core::model::{
     ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice, RdpSmartCardShare,
 };
@@ -53,6 +53,7 @@ use super::store::EditorContext;
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 
@@ -1028,7 +1029,7 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
             strings::EDITOR_LABEL_VNC_USERNAME,
             username.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_VNC_USERNAME, &username)
+                style::text_field(strings::EDITOR_PLACEHOLDER_VNC_USERNAME, &username)
                     .on_input(move |v| vnc(VncEdit::Username(v)))
                     .into()
             },
@@ -1212,7 +1213,7 @@ fn rdp_view<'a>(
             strings::EDITOR_RDP_SCALE,
             scale.clone(),
             move || {
-                text_input(strings::EDITOR_RDP_SCALE_PLACEHOLDER, &scale)
+                style::text_field(strings::EDITOR_RDP_SCALE_PLACEHOLDER, &scale)
                     .on_input(move |v| rdp(RdpEdit::Scale(v)))
                     .into()
             },
@@ -1222,7 +1223,7 @@ fn rdp_view<'a>(
             strings::EDITOR_RDP_RECONNECTS,
             reconnects.clone(),
             move || {
-                text_input(strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER, &reconnects)
+                style::text_field(strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER, &reconnects)
                     .on_input(move |v| rdp(RdpEdit::Reconnects(v)))
                     .into()
             },
@@ -1299,7 +1300,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
             strings::EDITOR_RDP_DRIVE,
             shown_folder,
             move || {
-                text_input(strings::EDITOR_RDP_DRIVE_PLACEHOLDER, &folder)
+                style::text_field(strings::EDITOR_RDP_DRIVE_PLACEHOLDER, &folder)
                     .on_input(move |v| rdp(RdpEdit::DriveFolder(v)))
                     .into()
             },
@@ -1427,7 +1428,7 @@ fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Mes
             strings::EDITOR_LABEL_TELNET_TERMINAL,
             value.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE, &value)
+                style::text_field(strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE, &value)
                     .on_input(|v| {
                         Message::Edit(Edit::Protocol(ProtocolEdit::Telnet(
                             TelnetEdit::TerminalType(v),
@@ -1492,7 +1493,7 @@ fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Mes
             strings::EDITOR_LABEL_SERIAL_DEVICE,
             device.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_SERIAL_DEVICE, &device)
+                style::text_field(strings::EDITOR_PLACEHOLDER_SERIAL_DEVICE, &device)
                     .on_input(move |v| serial(SerialEdit::Device(v)))
                     .into()
             },
@@ -1502,7 +1503,7 @@ fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Mes
             strings::EDITOR_LABEL_SERIAL_BAUD,
             baud.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_BAUD, &baud)
+                style::text_field(strings::EDITOR_PLACEHOLDER_BAUD, &baud)
                     .on_input(move |v| serial(SerialEdit::BaudRate(v)))
                     .into()
             },

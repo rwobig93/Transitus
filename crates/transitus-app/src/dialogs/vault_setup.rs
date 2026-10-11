@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
 use transitus_vault::{
@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
@@ -498,7 +499,7 @@ impl VaultSetup {
         let dialog: Element<'_, Message> = container(content)
             .padding(16)
             .max_width(DIALOG_WIDTH)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         let keys = ModalKeys::new("vault-setup")
             .cancel(Message::Cancel)
@@ -572,7 +573,7 @@ impl VaultSetup {
                 space::horizontal(),
                 key_button(text(strings::VAULT_SETUP_CANCEL))
                     .id(CANCEL_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press_maybe(ready.then_some(Message::Cancel)),
                 key_button(text(strings::VAULT_SETUP_CREATE))
                     .id(CREATE_ID)

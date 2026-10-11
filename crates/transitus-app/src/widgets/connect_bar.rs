@@ -43,7 +43,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::widget::{self, Column, column, container, row, space, text, text_input};
+use iced::widget::{self, Column, column, container, row, space, text};
 use iced::{
     Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Task, Theme, Vector, font,
     mouse,
@@ -239,13 +239,12 @@ impl ConnectBar {
 
     pub fn view(&self, placement: Placement) -> Element<'_, Message> {
         let input = key_hook(
-            text_input(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
+            style::text_field(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
                 .id(self.input_id.clone())
                 .on_input(Message::Input)
                 .on_submit(Message::Submit)
                 .size(TEXT_BASE)
                 .padding([SPACE_XS, SPACE_SM])
-                .style(style::input)
                 .width(Length::Fill),
             Message::Arrow,
         )

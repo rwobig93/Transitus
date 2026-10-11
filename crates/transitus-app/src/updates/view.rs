@@ -30,7 +30,7 @@
 
 use std::path::Path;
 
-use iced::widget::{button, row, text};
+use iced::widget::{row, text};
 use iced::{Alignment, Element};
 use transitus_update::install::{MsiExitStatus, MsiInstallResult};
 use transitus_update::{
@@ -39,6 +39,7 @@ use transitus_update::{
 
 use super::Message;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 
 /// Id of the indicator button, so closing a dialog can give it focus back.
@@ -139,7 +140,7 @@ impl Indicator {
         )
         .id(INDICATOR_ID)
         .padding([0.0, 8.0])
-        .style(button::text)
+        .style(style::button_ghost)
         .on_press(Message::Open)
         .into()
     }

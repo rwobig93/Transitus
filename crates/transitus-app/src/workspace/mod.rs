@@ -161,6 +161,7 @@ use tiling::{GridContext, Tiling};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
+use crate::style;
 use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
@@ -1310,7 +1311,7 @@ impl Workspace {
             container(content)
                 .padding([4, 8])
                 .width(Length::Fill)
-                .style(container::rounded_box)
+                .style(style::card)
                 .into(),
         )
     }

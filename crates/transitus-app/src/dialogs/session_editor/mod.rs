@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, scrollable, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Size, Subscription, Task, window};
 use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
@@ -809,8 +809,7 @@ fn ready_view<'a>(
         Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
     };
-    let body = scrollable(container(content).padding([0.0, 8.0]).width(Length::Fill))
-        .style(style::scrollbar)
+    let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
 
     let mut notes = column![].spacing(style::SPACE_XS);

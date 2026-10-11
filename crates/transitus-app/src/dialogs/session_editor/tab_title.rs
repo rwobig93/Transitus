@@ -7,7 +7,7 @@
 //! does not parse blocks Save; no administrator policy governs the choice.
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{column, text};
 use transitus_core::model::{Session, TabTitle, TabTitleMode};
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
 
@@ -17,6 +17,7 @@ use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use crate::strings;
+use crate::style;
 
 /// One edit of the tab text choice.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,7 +137,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
                 strings::EDITOR_LABEL_TAB_TITLE_TEMPLATE,
                 template.clone(),
                 move || {
-                    text_input(strings::TAB_TITLE_TEMPLATE_PLACEHOLDER, &template)
+                    style::text_field(strings::TAB_TITLE_TEMPLATE_PLACEHOLDER, &template)
                         .on_input(|value| {
                             Message::Edit(Edit::TabTitle(TabTitleEdit::Template(value)))
                         })

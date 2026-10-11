@@ -117,7 +117,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::{
-    self, column, container, mouse_area, progress_bar, row, scrollable, space, text, text_input,
+    self, column, container, mouse_area, progress_bar, row, scrollable, space, text,
 };
 use iced::{
     Alignment, Element, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
@@ -1497,7 +1497,7 @@ fn within_remote(dir: &str, path: &str) -> bool {
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
     key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([1.0, 6.0])
-        .style(iced::widget::button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
         .into()
 }
@@ -1603,7 +1603,7 @@ impl SftpPanel {
         )
         .padding(GAP)
         .width(Length::Fill)
-        .style(container::bordered_box)
+        .style(style::card)
         .into()
     }
 
@@ -1672,7 +1672,7 @@ impl SftpPanel {
             Err(problem) => Some(strings::sftp_typed_path_problem(problem)),
         };
         let usable = typed.is_ok();
-        let path = text_input(strings::SFTP_TYPED_PLACEHOLDER, self.server.input())
+        let path = style::text_field(strings::SFTP_TYPED_PLACEHOLDER, self.server.input())
             .id(self.path_input_id(side))
             .on_input(move |input| Message::PathEdited(side, input))
             .size(TEXT_SIZE)
@@ -1742,7 +1742,7 @@ impl SftpPanel {
         };
         let bar = row![
             small_button(strings::SFTP_UP, pane.parent().map(|_| Message::Up(side))),
-            text_input(strings::SFTP_PATH_PLACEHOLDER, pane.input())
+            style::text_field(strings::SFTP_PATH_PLACEHOLDER, pane.input())
                 .id(self.path_input_id(side))
                 .on_input(move |input| Message::PathEdited(side, input))
                 .on_submit(Message::PathSubmitted(side))
@@ -1795,7 +1795,7 @@ impl SftpPanel {
         let status = status_line(pane, target);
 
         let list = pane_keys(
-            scrollable(list)
+            style::scroll(list)
                 .id(self.scroll_id(side))
                 .on_scroll(move |viewport| {
                     Message::Scrolled(side, viewport.absolute_offset().y, viewport.bounds().height)
@@ -1903,7 +1903,7 @@ impl SftpPanel {
         let mut bar = column![
             row![
                 text(strings::SFTP_CHMOD_LABEL).size(SMALL_TEXT_SIZE),
-                text_input(strings::SFTP_CHMOD_PLACEHOLDER, &self.chmod)
+                style::text_field(strings::SFTP_CHMOD_PLACEHOLDER, &self.chmod)
                     .id(self.chmod_input_id())
                     .on_input(Message::ChmodEdited)
                     .on_submit(Message::ChmodApply)
@@ -1967,7 +1967,7 @@ impl SftpPanel {
             };
             let name_row = row![
                 text(label).size(SMALL_TEXT_SIZE),
-                text_input(strings::SFTP_NAME_PLACEHOLDER, &edit.text)
+                style::text_field(strings::SFTP_NAME_PLACEHOLDER, &edit.text)
                     .id(self.edit_input_id())
                     .on_input(Message::EditEdited)
                     .on_submit(Message::EditApply)
@@ -2004,7 +2004,7 @@ impl SftpPanel {
         let words = text(ask.words()).size(SMALL_TEXT_SIZE).width(Length::Fill);
         let cancel = key_button(text(strings::SFTP_CANCEL).size(SMALL_TEXT_SIZE))
             .padding([1.0, 6.0])
-            .style(iced::widget::button::secondary)
+            .style(style::button_secondary)
             .on_press(Message::DeleteCancel)
             .id(self.delete_cancel_id());
         let line = match ask.phase {
@@ -2073,7 +2073,7 @@ impl SftpPanel {
                 .style(theme::secondary_text)
                 .into()
         } else {
-            scrollable(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
+            style::scroll(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
                 .height(Length::Fill)
                 .width(Length::Fill)
                 .into()
@@ -2081,7 +2081,7 @@ impl SftpPanel {
         container(column![heading, list].spacing(GAP).height(Length::Fill))
             .padding(GAP)
             .height(Length::Fill)
-            .style(container::bordered_box)
+            .style(style::card)
     }
 }
 

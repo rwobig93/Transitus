@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use tokio::sync::mpsc;
 
@@ -18,6 +18,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
@@ -218,9 +219,9 @@ impl RdpTab {
                     .id(action.id())
                     .on_press(*action);
                 let control = if index == 0 {
-                    control.style(button::primary)
+                    control.style(style::button_primary)
                 } else {
-                    control.style(button::secondary)
+                    control.style(style::button_secondary)
                 };
                 Element::from(control)
             });

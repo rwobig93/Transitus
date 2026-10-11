@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
 use transitus_core::profiles::{DefaultChange, NameProblem, Profiles, check_name};
@@ -22,6 +22,7 @@ use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
@@ -606,9 +607,9 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
                 .style(if chosen {
-                    button::primary
+                    style::button_primary
                 } else {
-                    button::secondary
+                    style::button_secondary
                 })
                 .on_press(ShellMessage::Select(entry.id))
                 .into()
@@ -622,7 +623,7 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(text(strings::PROFILES_NEW))
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
-            container(scrollable(list)).max_height(BODY_MAX_HEIGHT),
+            container(style::scroll(list)).max_height(BODY_MAX_HEIGHT),
         ]
         .spacing(8)
         .width(LIST_WIDTH)
@@ -639,11 +640,11 @@ impl<E: ProfileEditor> Shell<E> {
         };
         let name = row![
             text(strings::PROFILES_LABEL_NAME).width(80),
-            text_input(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
+            style::text_field(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
                 .on_input(ShellMessage::Name),
         ]
         .spacing(12);
-        let body = scrollable(
+        let body = style::scroll(
             container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
         )
         .width(Length::Fill);
@@ -671,10 +672,10 @@ impl<E: ProfileEditor> Shell<E> {
                 key_button(text(strings::EDITOR_KEEP_EDITING))
                     .id(KEEP_ID)
                     .on_press(ShellMessage::KeepEditing)
-                    .style(button::primary),
+                    .style(style::button_primary),
                 key_button(text(strings::EDITOR_DISCARD))
                     .on_press(ShellMessage::Discard)
-                    .style(button::danger),
+                    .style(style::button_danger),
             ]
             .spacing(8)
             .into(),
@@ -693,14 +694,14 @@ impl<E: ProfileEditor> Shell<E> {
                         .on_press(ShellMessage::Save),
                     key_button(text(default_label))
                         .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
-                        .style(button::secondary),
+                        .style(style::button_secondary),
                 ]
                 .spacing(8);
                 if E::Profile::DUPLICABLE {
                     actions = actions.push(
                         key_button(text(strings::PROFILES_DUPLICATE))
                             .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
-                            .style(button::secondary),
+                            .style(style::button_secondary),
                     );
                 }
                 actions
@@ -708,7 +709,7 @@ impl<E: ProfileEditor> Shell<E> {
                     .push(
                         key_button(text(strings::PROFILES_DELETE))
                             .on_press(ShellMessage::Delete)
-                            .style(button::danger),
+                            .style(style::button_danger),
                     )
                     .into()
             }
@@ -761,10 +762,10 @@ impl<E: ProfileEditor> Shell<E> {
                     key_button(text(strings::EDITOR_KEEP_EDITING))
                         .id(KEEP_ID)
                         .on_press(ShellMessage::KeepEditing)
-                        .style(button::primary),
+                        .style(style::button_primary),
                     key_button(text(confirm_label))
                         .on_press_maybe((!blocked).then_some(ShellMessage::ConfirmDelete))
-                        .style(button::danger),
+                        .style(style::button_danger),
                 ]
                 .spacing(8),
             )

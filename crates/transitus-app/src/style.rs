@@ -7,16 +7,12 @@
 //!
 //! Pass a function straight to a widget, for example `button(..).style(style::button_secondary)`
 //! or `container(..).style(style::panel)`.
-#![allow(
-    dead_code,
-    reason = "call sites move to these styles as the panels are restyled"
-)]
 
 use iced::overlay::menu;
 use iced::theme::palette::{Extended, Pair};
 use iced::widget::pick_list::{Status as ListStatus, Style as ListStyle};
-use iced::widget::{button, container, scrollable, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, border};
+use iced::widget::{Scrollable, TextInput, button, container, scrollable, text_input};
+use iced::{Background, Border, Color, Element, Shadow, Theme, border};
 
 use crate::theme::Derived;
 
@@ -27,7 +23,6 @@ pub const BORDER: f32 = 1.0;
 pub const SPACE_XS: f32 = 4.0;
 pub const SPACE_SM: f32 = 8.0;
 pub const SPACE_MD: f32 = 12.0;
-pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_BASE: f32 = 13.0;
 pub const TEXT_CHIP: f32 = 11.0;
@@ -90,12 +85,13 @@ pub fn card(theme: &Theme) -> container::Style {
 }
 
 /// A button in its disabled look: the fixed disabled colors, since a custom style bypasses
-/// iced's alpha halving of a disabled button.
+/// iced's alpha halving of a disabled button. It has no border of its own: the key widgets
+/// draw a dashed outline on its edge, which a solid border would fill in.
 fn button_disabled(theme: &Theme) -> button::Style {
     button::Style {
         background: fill(Derived::disabled_surface(theme)),
         text_color: Derived::disabled_text(theme),
-        border: outline(theme, RADIUS_SM),
+        border: border::rounded(RADIUS_SM),
         ..button::Style::default()
     }
 }
@@ -211,6 +207,14 @@ pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
+/// A single-line text field in the [`input`] look.
+pub fn text_field<'a, Message: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+) -> TextInput<'a, Message> {
+    text_input(placeholder, value).style(input)
+}
+
 /// The closed face of a drop-down.
 pub fn pick_list(theme: &Theme, status: ListStatus) -> ListStyle {
     let palette = theme.palette();
@@ -262,6 +266,13 @@ pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {
         },
         ..container::Style::default()
     }
+}
+
+/// A scrollable area with the [`scrollbar`] look.
+pub fn scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Scrollable<'a, Message> {
+    scrollable(content).style(scrollbar)
 }
 
 /// A scroll bar: a slim rail with a rounded thumb that takes the accent color under the pointer.
@@ -387,6 +398,10 @@ mod tests {
                     "{id}"
                 );
                 assert_eq!(disabled.text_color, Derived::disabled_text(&theme), "{id}");
+                assert_eq!(
+                    disabled.border.width, 0.0,
+                    "{id}: the dashed outline needs a bare edge"
+                );
                 assert_ne!(
                     disabled.text_color,
                     style(&theme, button::Status::Active).text_color,

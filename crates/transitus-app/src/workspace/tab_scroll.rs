@@ -21,6 +21,8 @@ use iced::widget::pane_grid::Pane;
 use iced::widget::{Row, mouse_area, scrollable};
 use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, mouse};
 
+use crate::style;
+
 use super::Message;
 use super::content::TabId;
 
@@ -55,7 +57,7 @@ impl TabScroll {
             .width(RAIL_WIDTH)
             .scroller_width(RAIL_WIDTH)
             .spacing(RAIL_GAP);
-        let strip = scrollable(tabs)
+        let strip = style::scroll(tabs)
             .id(Self::bar_id(pane))
             .direction(scrollable::Direction::Horizontal(rail));
         mouse_area(strip)

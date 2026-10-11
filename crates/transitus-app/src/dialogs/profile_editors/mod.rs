@@ -58,13 +58,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Task};
 
 use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 
@@ -449,9 +450,9 @@ impl Dialog {
                     ))
                     .on_press(Message::Switch(*ty))
                     .style(if selected {
-                        button::primary
+                        style::button_primary
                     } else {
-                        button::secondary
+                        style::button_secondary
                     });
                     underlined(if selected { tab.id(TAB_ID) } else { tab }, selected)
                 }))
@@ -473,14 +474,14 @@ impl Dialog {
                     key_button(text(strings::EDITOR_CLOSE))
                         .id(CLOSE_ID)
                         .on_press(Message::Close)
-                        .style(button::secondary),
+                        .style(style::button_secondary),
                 ],
             ]
             .spacing(12),
         )
         .padding(PADDING)
         .width(DIALOG_WIDTH)
-        .style(container::rounded_box)
+        .style(style::card)
         .into();
         self.keys().wrap(dialog)
     }

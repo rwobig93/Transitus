@@ -84,9 +84,7 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::tooltip::Position;
-use iced::widget::{
-    self, button, column, container, mouse_area, row, scrollable, space, text, text_input,
-};
+use iced::widget::{self, button, column, container, mouse_area, row, scrollable, space, text};
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
@@ -100,6 +98,7 @@ use self::model::{
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
+use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{named_icon_button, with_reason};
@@ -1265,7 +1264,7 @@ impl SessionTree {
             .labelled(true)
             .size(SMALL_TEXT_SIZE)
             .padding([2.0, 6.0])
-            .style(button::secondary)
+            .style(style::button_secondary)
         };
         row![
             small_button(strings::TREE_NEW_FOLDER, Some(Message::NewFolder)),
@@ -1297,7 +1296,7 @@ impl SessionTree {
     }
 
     fn search_bar(&self) -> Element<'_, Message> {
-        let input = text_input(strings::TREE_SEARCH_PLACEHOLDER, &self.search)
+        let input = style::text_field(strings::TREE_SEARCH_PLACEHOLDER, &self.search)
             .id(SEARCH_ID)
             .on_input(Message::SearchChanged)
             .size(TEXT_SIZE)
@@ -1390,7 +1389,7 @@ impl SessionTree {
             self.current_index(),
             Message::Key,
         );
-        scrollable(list)
+        style::scroll(list)
             .id(TREE_SCROLL_ID)
             .on_scroll(|viewport| Message::Scrolled {
                 offset_y: viewport.absolute_offset().y,
@@ -1407,7 +1406,7 @@ impl SessionTree {
         if let Some(rename) = self.rename.as_ref().filter(|r| r.node == node) {
             return row![
                 indent,
-                text_input(strings::TREE_NAME_PLACEHOLDER, &rename.buffer)
+                style::text_field(strings::TREE_NAME_PLACEHOLDER, &rename.buffer)
                     .id(RENAME_ID)
                     .on_input(Message::RenameChanged)
                     .on_submit(Message::RenameSubmit)
@@ -1435,7 +1434,7 @@ impl SessionTree {
             )
             .padding(0.0)
             .width(ARROW_WIDTH)
-            .style(button::text)
+            .style(style::button_ghost)
             .on_press(Message::ToggleFolder(id))
             .into(),
             _ => space::horizontal().width(ARROW_WIDTH).into(),
@@ -1595,7 +1594,7 @@ impl SessionTree {
         )
         .padding(GAP)
         .width(Length::Fill)
-        .style(container::bordered_box)
+        .style(style::card)
         .into()
     }
 }
@@ -1621,7 +1620,7 @@ fn small_key_button<'a>(
 ) -> crate::widgets::key_button::KeyButton<'a, Message> {
     key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
 }
 

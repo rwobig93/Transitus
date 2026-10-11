@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 use transitus_core::logging::Secret;
@@ -36,6 +36,7 @@ use super::monitor_picker::{self, MonitorPicker};
 use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::workspace::TabId;
 
@@ -372,11 +373,11 @@ impl PromptQueue {
             content =
                 content.push(text(strings::prompt_more_waiting(self.items.len() - 1)).size(12));
         }
-        let dialog: Element<'_, Message> = container(scrollable(content))
+        let dialog: Element<'_, Message> = container(style::scroll(content))
             .padding(16)
             .max_width(DIALOG_WIDTH)
             .max_height(640)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         Some(self.front_keys()?.wrap(dialog))
     }
@@ -391,7 +392,7 @@ fn account_view<'a>(
     let mut content = column![
         text(strings::RDP_ACCOUNT_TITLE).size(18),
         text(strings::rdp_account_intro(&request.target.endpoint())).size(13),
-        text_input(strings::RDP_USERNAME_PLACEHOLDER, username)
+        style::text_field(strings::RDP_USERNAME_PLACEHOLDER, username)
             .id(INPUT_ID)
             .on_input(Message::Username)
             .on_submit(Message::Submit),
@@ -399,7 +400,7 @@ fn account_view<'a>(
     .spacing(8);
     if request.needs_password {
         content = content.push(
-            text_input(strings::RDP_PASSWORD_PLACEHOLDER, password)
+            style::text_field(strings::RDP_PASSWORD_PLACEHOLDER, password)
                 .secure(true)
                 .on_input(Message::Password)
                 .on_submit(Message::Submit),
@@ -418,7 +419,7 @@ fn account_view<'a>(
             row![
                 space::horizontal(),
                 key_button(text(strings::PROMPT_CANCEL))
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Cancel),
                 if username.trim().is_empty() || !monitors.is_ready() {
                     submit
@@ -520,13 +521,13 @@ fn trust_view(certificate: &UntrustedCertificate, forbidden: bool) -> Element<'_
             // Accepting means moving focus to an accept button and pressing it.
             key_button(text(strings::RDP_CERT_REJECT))
                 .id(INPUT_ID)
-                .style(button::primary)
+                .style(style::button_primary)
                 .on_press(Message::Trust(TrustDecision::Reject)),
             key_button(text(strings::RDP_CERT_ACCEPT_ONCE))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(Message::Trust(TrustDecision::AcceptOnce)),
             key_button(text(strings::RDP_CERT_REMEMBER))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(Message::Trust(TrustDecision::AcceptAndRemember)),
         ]
         .spacing(8),
@@ -550,9 +551,9 @@ fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message>
     let mut buttons = row![space::horizontal()].spacing(8);
     for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
         let style = if index == 0 {
-            button::primary
+            style::button_primary
         } else {
-            button::danger
+            style::button_danger
         };
         let choice = key_button(text(label))
             .style(style)

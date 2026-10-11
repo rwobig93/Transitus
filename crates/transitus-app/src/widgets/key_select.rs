@@ -66,6 +66,8 @@ use iced::{
     Vector, keyboard, mouse, window,
 };
 
+use crate::style;
+
 use super::key_button::{
     ActivationKey, KeyOutcome, KeyState, draw_disabled_outline, draw_focus_ring, is_plain,
     is_pointer_press, not_allowed,
@@ -256,7 +258,9 @@ where
         };
         let forward = Rc::clone(&on_select);
         Self {
-            pick_list: PickList::new(options, selected, move |choice| forward(choice)),
+            pick_list: PickList::new(options, selected, move |choice| forward(choice))
+                .style(style::pick_list)
+                .menu_style(style::menu),
             on_select,
             targets,
             enabled,

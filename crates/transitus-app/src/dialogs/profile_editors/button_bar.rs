@@ -17,7 +17,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::button_bar::{ButtonAction, EscapedString, ParseError, ScriptHookId, Segment};
 use transitus_core::model::{Button, ButtonBar, CredentialRef};
@@ -26,6 +26,7 @@ use transitus_core::variables::Variable;
 use super::shell::ProfileEditor;
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::theme::{MONO_FONT, secondary_text};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
@@ -589,15 +590,15 @@ impl ButtonBarEditor {
             key_button(text(strings::BAR_INSERT_PASSWORD))
                 .id(draft.id(Part::InsertPassword))
                 .on_press_maybe(acts(Edit::InsertPassword(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::BAR_INSERT_USERNAME))
                 .id(draft.id(Part::InsertUsername))
                 .on_press_maybe(acts(Edit::InsertUsername(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::BAR_PASSWORD_ENTER))
                 .id(draft.id(Part::PasswordEnter))
                 .on_press_maybe(acts(Edit::PasswordEnter(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -607,7 +608,7 @@ impl ButtonBarEditor {
     fn row_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         let count = self.buttons.len();
         let action: Element<'a, Edit> = match draft.kind {
-            Kind::Send => text_input(strings::BAR_PLACEHOLDER_TEXT, &draft.text)
+            Kind::Send => style::text_field(strings::BAR_PLACEHOLDER_TEXT, &draft.text)
                 .id(draft.id(Part::Text))
                 .on_input(move |typed| Edit::Text(index, typed))
                 .font(MONO_FONT)
@@ -622,7 +623,7 @@ impl ButtonBarEditor {
             .into(),
         };
         let controls = row![
-            text_input(strings::BAR_PLACEHOLDER_LABEL, &draft.label)
+            style::text_field(strings::BAR_PLACEHOLDER_LABEL, &draft.label)
                 .id(draft.id(Part::Label))
                 .on_input(move |typed| Edit::Label(index, typed))
                 .width(LABEL_WIDTH),
@@ -635,15 +636,15 @@ impl ButtonBarEditor {
             key_button(text(strings::BAR_BUTTON_UP))
                 .id(draft.id(Part::Up))
                 .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::BAR_BUTTON_DOWN))
                 .id(draft.id(Part::Down))
                 .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::BAR_BUTTON_REMOVE))
                 .id(draft.id(Part::Remove))
                 .on_press(Edit::RemoveButton(index))
-                .style(button::danger),
+                .style(style::button_danger),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -673,7 +674,7 @@ impl ButtonBarEditor {
         container(cell)
             .padding(8)
             .width(Length::Fill)
-            .style(container::bordered_box)
+            .style(style::card)
             .into()
     }
 }

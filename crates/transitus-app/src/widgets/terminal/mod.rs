@@ -82,6 +82,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::selection::Selection;
 
 use crate::strings;
+use crate::style;
 use crate::widgets::context_menu::context_menu;
 use cell_pipeline::{PackedOverlay, TerminalPrimitive};
 use clipboard::{
@@ -855,7 +856,7 @@ impl Terminal {
                     .size(12),
                 )
                 .padding([2, 6])
-                .style(container::bordered_box),
+                .style(style::chip),
             )
             .width(Length::Fill)
             .height(Length::Fill)

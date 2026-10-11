@@ -25,7 +25,7 @@
 use std::net::Ipv6Addr;
 
 use iced::Element;
-use iced::widget::{button, column, text, text_input};
+use iced::widget::{column, text};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
@@ -41,6 +41,7 @@ use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 
 /// The longest host name DNS allows.
@@ -537,7 +538,7 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_NAME,
             general.name.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_NAME, &name)
+                style::text_field(strings::EDITOR_PLACEHOLDER_NAME, &name)
                     .id(name_id)
                     .on_input(|v| Message::Edit(Edit::Name(v)))
                     .into()
@@ -572,7 +573,7 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_HOST,
                 general.host.clone(),
                 move || {
-                    text_input(strings::EDITOR_PLACEHOLDER_HOST, &host)
+                    style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &host)
                         .on_input(|v| Message::Edit(Edit::Host(v)))
                         .into()
                 },
@@ -582,7 +583,7 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_PORT,
                 general.port.clone(),
                 move || {
-                    text_input(strings::EDITOR_PLACEHOLDER_PORT, &port)
+                    style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &port)
                         .on_input(|v| Message::Edit(Edit::Port(v)))
                         .into()
                 },
@@ -613,7 +614,7 @@ pub fn view<'a>(
     content = content.push(
         key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
             .id(ids.manage_credentials.clone())
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(Message::ManageCredentials),
     );
 
@@ -680,7 +681,7 @@ fn connect_through<'a>(
                 detail,
                 move || {
                     column![
-                        text_input(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
+                        style::text_field(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
                             .on_input(Message::JumpFilter),
                         choice_list(jumps.options, Some(&current), |v| {
                             Message::Edit(Edit::Jump(v))

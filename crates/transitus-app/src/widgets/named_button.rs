@@ -27,6 +27,7 @@ use iced::{
 };
 
 use super::key_button::{KeyState, is_pointer_press, key_button};
+use crate::style;
 
 /// Gap between a control and its tip, in logical pixels.
 const TIP_GAP: f32 = 4.0;
@@ -53,7 +54,7 @@ where
 {
     container(text(name.to_owned()).size(TIP_TEXT_SIZE))
         .padding(TIP_PADDING)
-        .style(container::bordered_box)
+        .style(style::chip)
         .into()
 }
 
@@ -354,7 +355,7 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
         padding: Padding::new(4.0),
         width: Length::Shrink,
         position: Position::Bottom,
-        style: Box::new(iced::widget::button::text),
+        style: Box::new(style::button_ghost),
     }
 }
 

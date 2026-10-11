@@ -65,7 +65,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iced::futures::future::BoxFuture;
-use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
+use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
@@ -91,6 +91,7 @@ use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::session_lock::UnlockHub;
 use crate::strings;
+use crate::style;
 use crate::vnc::input::Refusal;
 use crate::vnc::tab::VncTab;
 use crate::widgets::key_button::{KeyButton, key_button};
@@ -1274,7 +1275,7 @@ impl ButtonBarPanel {
                 )
                 .padding(GAP)
                 .width(Length::Fill)
-                .style(container::bordered_box),
+                .style(style::card),
             );
         }
         body = match (&self.pending, self.shown()) {
@@ -1362,7 +1363,7 @@ impl ButtonBarPanel {
             let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
             small_button(&entry.label, enabled.then_some(Message::Pressed(index)))
         });
-        scrollable(row(buttons).spacing(GAP).width(Length::Fill).wrap())
+        style::scroll(row(buttons).spacing(GAP).width(Length::Fill).wrap())
             .height(Length::Fill)
             .into()
     }
@@ -1391,7 +1392,7 @@ impl ButtonBarPanel {
                 .spacing(GAP);
         for (index, (prompt, value)) in pending.prompts.iter().zip(&pending.values).enumerate() {
             form = form.push(text(prompt.label.as_str()).size(TEXT_SIZE)).push(
-                text_input(strings::PROMPT_ANSWER_PLACEHOLDER, value)
+                style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, value)
                     .on_input(move |value| Message::PromptEdited(index, value))
                     .on_submit(Message::PromptSubmitted)
                     .size(TEXT_SIZE)
@@ -1423,7 +1424,7 @@ fn sleep(delay: Duration, plan: SendPlan) -> Task<Message> {
 fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
     key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
 }
 

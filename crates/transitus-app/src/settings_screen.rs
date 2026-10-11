@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::font::Weight;
-use iced::widget::{Column, column, container, row, scrollable, text, text_input};
-use iced::{Border, Element, Font, Length, Theme};
+use iced::widget::{Column, column, container, row, text};
+use iced::{Element, Font, Length};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::settings::{
@@ -38,7 +38,7 @@ use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::style;
-use crate::theme::{Derived, ThemeCatalog, secondary_text};
+use crate::theme::{ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -1324,7 +1324,7 @@ impl SettingsModel {
             content = content.push(card.into_element());
         }
 
-        scrollable(container(content).padding(16).width(Length::Fill)).into()
+        style::scroll(container(content).padding(16).width(Length::Fill)).into()
     }
 
     /// The sections of the screen in order, one card each.
@@ -1447,7 +1447,7 @@ impl SettingsModel {
                 key_select(options, Some(selected), |c| Message::Osc52Selected(c.value)).into()
             }
             (RowId::Pkcs11Module, true) => row![
-                text_input(strings::PKCS11_PLACEHOLDER, &self.pkcs11_draft)
+                style::text_field(strings::PKCS11_PLACEHOLDER, &self.pkcs11_draft)
                     .on_input(Message::Pkcs11Edited)
                     .on_submit(Message::Pkcs11Submitted)
                     .width(Length::Fill),
@@ -1551,7 +1551,7 @@ impl SettingsModel {
                 .into()
             }
             (RowId::TabTitleTemplate, true) => row![
-                text_input(
+                style::text_field(
                     strings::TAB_TITLE_TEMPLATE_PLACEHOLDER,
                     &self.tab_title_draft
                 )
@@ -1588,7 +1588,7 @@ impl SettingsModel {
                 .into()
             }
             (RowId::SendConfirmThreshold, true) => row![
-                text_input(strings::SEND_THRESHOLD_PLACEHOLDER, &self.threshold_draft)
+                style::text_field(strings::SEND_THRESHOLD_PLACEHOLDER, &self.threshold_draft)
                     .on_input(Message::SendThresholdEdited)
                     .on_submit(Message::SendThresholdSubmitted)
                     .width(Length::Fixed(100.0)),
@@ -1665,21 +1665,8 @@ impl<'a> SectionCard<'a> {
         container(self.body)
             .padding(style::SPACE_MD)
             .width(Length::Fill)
-            .style(Self::style)
+            .style(style::card)
             .into()
-    }
-
-    /// The border of the card over the page. The fill stays the page color: secondary text only
-    /// keeps its contrast floor on the page, not on the lifted panel fills.
-    fn style(theme: &Theme) -> container::Style {
-        container::Style {
-            border: Border {
-                color: Derived::border(theme),
-                width: style::BORDER,
-                radius: style::RADIUS_MD.into(),
-            },
-            ..container::Style::default()
-        }
     }
 }
 
@@ -3345,12 +3332,13 @@ mod tests {
     }
 
     #[test]
-    fn a_card_is_a_bordered_block_whose_secondary_text_keeps_its_contrast_floor() {
+    fn a_card_is_a_raised_bordered_block_whose_secondary_text_keeps_its_contrast_floor() {
         use crate::contrast::Floors;
+        use crate::theme::Derived;
 
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let card = SectionCard::style(&theme);
+            let card = style::card(&theme);
             assert_eq!(card.border.width, style::BORDER, "{}", app_theme.id);
             assert_eq!(
                 card.border.color,

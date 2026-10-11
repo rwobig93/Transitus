@@ -315,7 +315,7 @@ pub enum TabStatus {
 /// palette that already clears its floor keeps iced's look.
 ///
 /// iced derives `secondary`, `background.weak/strong` and `primary.weak` from the page color
-/// alone (`secondary.base` is also the fill of `button::secondary`), so the six palette colors
+/// alone (`secondary.base` is also the fill of the stock secondary button), so the six palette colors
 /// cannot lift them independently.
 pub struct Derived;
 

@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
@@ -68,6 +68,7 @@ use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
@@ -797,7 +798,7 @@ impl VaultManager {
         let dialog: Element<'_, Message> = container(content)
             .padding(16)
             .max_width(DIALOG_WIDTH)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         Some(keys.wrap(dialog))
     }
@@ -823,15 +824,15 @@ impl VaultManager {
                     .id(row_id(index))
                     .width(Length::Fill)
                     .style(if selected {
-                        button::primary
+                        style::button_primary
                     } else {
-                        button::secondary
+                        style::button_secondary
                     })
                     .on_press(Message::Select(entry.id))
                     .into()
             });
             content = content.push(
-                container(scrollable(column(rows).spacing(2)))
+                container(style::scroll(column(rows).spacing(2)))
                     .max_height(LIST_HEIGHT)
                     .width(Length::Fill),
             );
@@ -840,7 +841,7 @@ impl VaultManager {
         let pick = |label, id, message| {
             key_button(text(label))
                 .id(id)
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press_maybe(chosen.then_some(message))
         };
         content.push(
@@ -854,11 +855,11 @@ impl VaultManager {
                 space::horizontal(),
                 key_button(text(strings::VAULT_LOCK_BUTTON))
                     .id(LOCK_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Lock),
                 key_button(text(strings::VAULT_UNLOCK_CLOSE))
                     .id(CLOSE_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Close),
             ]
             .spacing(8),
@@ -892,14 +893,14 @@ impl VaultManager {
             text(title).size(18),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
-                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
+                style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
                     .id(NAME_ID)
                     .on_input(Message::Name)
                     .on_submit(Message::Save),
             ),
             Self::labelled(
                 strings::VAULT_ENTRY_USERNAME,
-                text_input(strings::VAULT_ENTRY_USERNAME_PLACEHOLDER, &form.username)
+                style::text_field(strings::VAULT_ENTRY_USERNAME_PLACEHOLDER, &form.username)
                     .id(USERNAME_ID)
                     .on_input(Message::Username)
                     .on_submit(Message::Save),
@@ -935,7 +936,7 @@ impl VaultManager {
                 let mut key = row![
                     key_button(text(strings::VAULT_ENTRY_PASTE_KEY))
                         .id(PASTE_ID)
-                        .style(button::secondary)
+                        .style(style::button_secondary)
                         .on_press(Message::PasteKey)
                 ]
                 .spacing(8)
@@ -946,7 +947,7 @@ impl VaultManager {
                         .push(
                             key_button(text(strings::VAULT_ENTRY_CLEAR_KEY))
                                 .id(CLEAR_KEY_ID)
-                                .style(button::secondary)
+                                .style(style::button_secondary)
                                 .on_press(Message::ClearKey),
                         );
                 }
@@ -954,7 +955,7 @@ impl VaultManager {
                     .push(Self::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
                     .push(Self::labelled(
                         strings::VAULT_ENTRY_KEY_FILE,
-                        text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
+                        style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
                             .id(KEY_PATH_ID)
                             .on_input(Message::KeyPath)
                             .on_submit(Message::Save),
@@ -975,7 +976,7 @@ impl VaultManager {
             EntryChoice::KeyFile => {
                 content = content.push(Self::labelled(
                     strings::VAULT_ENTRY_PATH,
-                    text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
+                    style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
                         .id(FILE_PATH_ID)
                         .on_input(Message::FilePath)
                         .on_submit(Message::Save),
@@ -998,7 +999,7 @@ impl VaultManager {
             text(strings::VAULT_MANAGER_RENAME_TITLE).size(18),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
-                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
+                style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
                     .id(NAME_ID)
                     .on_input(Message::Name)
                     .on_submit(Message::Save),
@@ -1017,7 +1018,7 @@ impl VaultManager {
                     space::horizontal(),
                     key_button(text(strings::VAULT_MANAGER_DISCARD))
                         .id(DISCARD_ID)
-                        .style(button::secondary)
+                        .style(style::button_secondary)
                         .on_press(Message::Discard),
                     key_button(text(strings::VAULT_MANAGER_KEEP_EDITING))
                         .id(KEEP_EDITING_ID)
@@ -1032,7 +1033,7 @@ impl VaultManager {
             space::horizontal(),
             key_button(text(strings::VAULT_MANAGER_BACK))
                 .id(BACK_ID)
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(Message::Back),
             key_button(text(strings::VAULT_MANAGER_SAVE))
                 .id(SAVE_ID)
@@ -1053,11 +1054,11 @@ impl VaultManager {
                 space::horizontal(),
                 key_button(text(strings::VAULT_MANAGER_KEEP))
                     .id(KEEP_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Back),
                 key_button(text(strings::VAULT_MANAGER_DELETE))
                     .id(CONFIRM_DELETE_ID)
-                    .style(button::danger)
+                    .style(style::button_danger)
                     .on_press(Message::ConfirmDelete),
             ]
             .spacing(8),

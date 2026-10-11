@@ -64,7 +64,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{self, button, container, row, space, text};
+use iced::widget::{self, container, row, space, text};
 use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -72,6 +72,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::style;
 use crate::title_bar::{self, Command, Grip, TitleBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
@@ -725,7 +726,7 @@ impl WindowModes {
             text(strings::window_mode_switch_confirm(tabs)),
             space::horizontal(),
             key_button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
-                .style(button::danger)
+                .style(style::button_danger)
                 .on_press(Message::ConfirmModeSwitch),
             key_button(text(strings::WINDOW_MODE_SWITCH_CANCEL))
                 .id(MODE_SWITCH_CANCEL_ID)
@@ -737,7 +738,7 @@ impl WindowModes {
             container(content)
                 .padding([4, 8])
                 .width(Length::Fill)
-                .style(container::rounded_box)
+                .style(style::card)
                 .into(),
         )
     }

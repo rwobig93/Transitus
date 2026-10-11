@@ -88,6 +88,7 @@ use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
 use crate::strings;
+use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
@@ -1537,7 +1538,7 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
     container(lines)
         .padding([2, 8])
         .width(Length::Fill)
-        .style(container::rounded_box)
+        .style(style::card)
         .into()
 }
 

@@ -10,7 +10,7 @@
 
 use iced::widget::pane_grid::{Axis, Pane};
 use iced::widget::text::IntoFragment;
-use iced::widget::{Row, Space, button, container, mouse_area, text, text_input, tooltip};
+use iced::widget::{Row, Space, button, container, mouse_area, text, tooltip};
 use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, window};
 
 use super::Message;
@@ -427,7 +427,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
 
     if let Some(buffer) = ctx.renaming {
         bar = bar.push(
-            text_input(strings::TILE_LABEL_PLACEHOLDER, buffer)
+            style::text_field(strings::TILE_LABEL_PLACEHOLDER, buffer)
                 .id(RENAME_INPUT_ID)
                 .on_input(Message::RenameInput)
                 .on_submit(Message::RenameCommit)
@@ -442,7 +442,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
                 ..iced::Font::DEFAULT
             }))
             .padding([2, 6])
-            .style(button::text)
+            .style(style::button_ghost)
             .on_press(Message::BeginRename(pane)),
         );
     }
@@ -457,7 +457,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         )
         .size(12.0)
         .padding([0.0, 4.0])
-        .style(button::text);
+        .style(style::button_ghost);
         let status = tab.status();
         let mut face = Row::new().spacing(6).align_y(Alignment::Center);
         // A bell is new output too; its own glyph already says so.
@@ -544,7 +544,7 @@ fn indicator<'a>(glyph: &'a str, hint: &'a str) -> Element<'a, Message> {
 fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
     container(text(content).size(12))
         .padding(4)
-        .style(container::bordered_box)
+        .style(style::chip)
         .into()
 }
 

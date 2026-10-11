@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
@@ -45,6 +45,7 @@ use super::{Hub, Message, Reply};
 use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
@@ -896,7 +897,7 @@ impl VncTab {
         } else {
             key_button(text(strings::SESSION_DISCONNECT).size(12))
                 .padding([1, 8])
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Disconnect))
         };
         let mode = if self.view_only {
@@ -906,7 +907,7 @@ impl VncTab {
         };
         let toggle = key_button(text(mode).size(12))
             .padding([1, 8])
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
         let mut summary = row![text(self.summary()).size(13), space::horizontal()]
             .spacing(8)
@@ -915,7 +916,7 @@ impl VncTab {
             summary = summary.push(
                 key_button(text(label).size(12))
                     .padding([1, 8])
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(self.message(Action::Monitors(request))),
             );
         }
@@ -933,7 +934,7 @@ impl VncTab {
         container(lines)
             .padding([2, 8])
             .width(Length::Fill)
-            .style(container::rounded_box)
+            .style(style::card)
             .into()
     }
 
@@ -965,9 +966,9 @@ impl VncTab {
         let mut buttons = row![].spacing(8);
         for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
             let style = if index == 0 {
-                button::primary
+                style::button_primary
             } else {
-                button::danger
+                style::button_danger
             };
             let choice = key_button(text(label))
                 .style(style)
@@ -1037,13 +1038,13 @@ impl VncTab {
         let buttons = row![
             key_button(text(strings::VNC_TRUST_REJECT))
                 .id(REJECT_ID)
-                .style(button::primary)
+                .style(style::button_primary)
                 .on_press(self.message(Action::Trust(TrustDecision::Reject))),
             key_button(text(strings::VNC_TRUST_ONCE))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Trust(TrustDecision::AcceptOnce))),
             key_button(text(strings::VNC_TRUST_STORE))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
         ]
         .spacing(8);
@@ -1052,7 +1053,7 @@ impl VncTab {
 
     fn password_view(&self) -> Element<'_, TabMessage> {
         let id = self.id();
-        let input = text_input(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
+        let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
             .secure(true)
             .on_input(move |value| TabMessage {
                 id,

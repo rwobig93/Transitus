@@ -13,9 +13,11 @@ use std::fmt;
 use std::time::Duration;
 
 use iced::Task;
-use iced::widget::{TextInput, text_input};
+use iced::widget::TextInput;
 use transitus_core::logging::Secret;
 use zeroize::Zeroizing;
+
+use crate::style;
 
 /// How long a shown secret stays visible.
 pub const REVEAL_FOR: Duration = Duration::from_secs(20);
@@ -75,7 +77,7 @@ impl SecretField {
         placeholder: &'a str,
         reveal: &Reveal,
     ) -> TextInput<'a, M> {
-        text_input(placeholder, &self.value)
+        style::text_field(placeholder, &self.value)
             .id(id)
             .secure(!reveal.is_shown())
     }

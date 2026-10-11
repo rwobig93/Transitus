@@ -26,7 +26,7 @@ use std::fmt;
 use std::time::Duration;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
 use transitus_vault::{Slot, Vault, VaultError};
@@ -34,6 +34,7 @@ use zeroize::Zeroizing;
 
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 
 /// The password field.
@@ -318,7 +319,7 @@ impl VaultUnlock {
         let mut content =
             column![text(strings::VAULT_UNLOCK_TITLE).size(18), text(intro)].spacing(10);
         if open.method == UnlockMethod::Password {
-            let field = text_input(strings::VAULT_UNLOCK_PLACEHOLDER, &open.draft)
+            let field = style::text_field(strings::VAULT_UNLOCK_PLACEHOLDER, &open.draft)
                 .id(PASSWORD_ID)
                 .secure(true)
                 .on_input_maybe(ready.then_some(Message::Input))
@@ -344,7 +345,7 @@ impl VaultUnlock {
             space::horizontal(),
             key_button(text(skip_label))
                 .id(SKIP_ID)
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press_maybe(ready.then_some(Message::Skip)),
         ]
         .spacing(8);
@@ -358,7 +359,7 @@ impl VaultUnlock {
         let dialog: Element<'_, Message> = container(content.push(buttons))
             .padding(16)
             .max_width(DIALOG_WIDTH)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         let keys = ModalKeys::new("vault-unlock")
             .cancel(Message::Skip)

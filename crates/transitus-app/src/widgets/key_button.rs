@@ -27,7 +27,7 @@
 //! ```ignore
 //! key_button(text("Accept"))
 //!     .padding([2.0, 6.0])
-//!     .style(button::primary)
+//!     .style(style::button_primary)
 //!     .id("accept-host-key")
 //!     .on_press_maybe(allowed.then_some(Message::Accept))
 //! ```
@@ -379,8 +379,8 @@ where
         self
     }
 
-    /// Any iced button style function: `button::primary`, `secondary`, `danger`, `text`, or a
-    /// closure.
+    /// Any iced button style function, such as `style::button_primary`, `button_secondary`,
+    /// `button_danger` or `button_ghost`, or a closure.
     #[must_use]
     pub fn style(mut self, style: impl Fn(&Theme, Status) -> Style + 'a) -> Self {
         self.button = self.button.style(style);
@@ -1034,7 +1034,7 @@ mod tests {
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Point;
-    use iced::widget::{Space, button, column, text_input};
+    use iced::widget::{Space, column, text_input};
     use iced_runtime::user_interface::UserInterface;
 
     use ActivationKey::{Enter, Space as SpaceKey};
@@ -1441,7 +1441,7 @@ mod tests {
                 .height(Length::Fixed(20.0)),
         )
         .on_press(Msg::First)
-        .style(button::primary)
+        .style(crate::style::button_primary)
         .into();
         test_support::draw_quads(view, focus, theme)
     }
@@ -1453,7 +1453,7 @@ mod tests {
                 .height(Length::Fixed(20.0)),
         )
         .on_press_maybe(enabled.then_some(Msg::First))
-        .style(button::primary)
+        .style(crate::style::button_primary)
         .into()
     }
 

@@ -873,9 +873,15 @@ fn a_tls_only_session_is_not_started_while_the_policy_forbids_it() {
     let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     rdp.gate = tls_only_forbidden();
 
-    for tab in [tls, nla] {
-        let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
-    }
+    // The first tab is hidden by the second, so it starts with the size of its first showing.
+    report_size(&mut rdp, &mut windows, tls);
+    let _ = rdp.update(
+        Message::StartDue {
+            tab: nla,
+            generation: 1,
+        },
+        &mut windows,
+    );
 
     assert_eq!(
         rdp.state(tls),
@@ -1268,4 +1274,89 @@ fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_a
     cancel(&mut rdp, &mut windows);
     let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
     assert!(asks_for_password(&rdp), "the status bar's reconnect too");
+}
+
+/// A tab opened behind another reports no size, so connecting it at the fallback time would
+/// start the desktop at the default size and resize it the first time the tab is shown.
+#[test]
+fn a_tab_that_is_not_shown_is_not_started_at_the_default_size() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
+    let main = windows.main_window();
+    let _other = windows
+        .workspace_mut(main)
+        .expect("the main workspace")
+        .open_content(
+            "other",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    assert!(!is_shown(&windows, tab), "the new tab covers it");
+
+    let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
+    assert!(rdp.entries[&tab].session.is_none(), "not started blind");
+    assert!(rdp.entries[&tab].waiting.is_some(), "still waiting");
+
+    // Its first showing reports the real size, which starts it with that size.
+    report_size(&mut rdp, &mut windows, tab);
+    assert!(rdp.entries[&tab].session.is_some());
+    assert_eq!(
+        rdp.entries[&tab].request,
+        Some(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0
+        })
+    );
+}
+
+#[test]
+fn a_size_equal_to_the_last_one_is_not_sent_to_the_session_again() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let entry = rdp.entries.get_mut(&tab).expect("the entry");
+    let request = DisplayRequest {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+    };
+    assert!(entry.note_request(request), "the first size is new");
+    assert!(!entry.note_request(request), "the same size again");
+    assert!(entry.note_request(DisplayRequest {
+        width: 801,
+        ..request
+    }));
+}
+
+/// The bar of an RDP tab is taller once it shows the keyboard cue and with a standing warning,
+/// which resized the desktop when focus moved to a tab with another bar; the slot gives every
+/// state, and a tab without a bar, the height of the tallest.
+#[test]
+fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
+    use crate::dialogs::keys::harness::natural_height;
+    use crate::session::bar_slot::BarSlot;
+
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.warnings(), [strings::RDP_NLA_OFF_WARNING]);
+
+    let bare = natural_height(bar_view(tab, entry, None));
+    let cued = natural_height(bar_view(tab, entry, Some(true)));
+    assert!(cued > bare + 10.0, "the cue line is part of the difference");
+
+    let slot = |shown: Option<Element<'_, Message>>| {
+        let tallest = rdp.tallest_bar_of(tab).expect("an RDP tab");
+        natural_height(BarSlot::new(shown).sized_by(tallest).into())
+    };
+    for cue in [None, Some(false), Some(true)] {
+        let height = slot(Some(bar_view(tab, entry, cue)));
+        assert!((height - cued).abs() < 0.01, "{cue:?}: {height} for {cued}");
+    }
+    assert!((slot(None) - cued).abs() < 0.01, "a tab without a bar");
 }

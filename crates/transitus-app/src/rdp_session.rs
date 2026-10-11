@@ -5,7 +5,8 @@
 //! Connect (session tree, quick connect, restored layout) -> the account dialog (user name,
 //! remembered per session for this run; the password from the session's vault credential, or
 //! typed) -> the tab opens with a [`RemoteDisplay`] -> the session starts once the display
-//! reported its size (or after [`START_FALLBACK`]) so the first desktop already fits -> its
+//! reported its size (or after [`START_FALLBACK`] while the tab is shown; a tab behind another
+//! waits for its first showing) so the first desktop already fits -> its
 //! events come back as [`Message::Event`]: connection state (the shared
 //! `session::connect::SessionConnection` machine), desktop size and negotiated scale, pointer
 //! shapes, frames -> the display's input and resize requests go to the session
@@ -981,7 +982,9 @@ impl RdpSessions {
                 }
             }
             Message::StartDue { tab, generation } => {
-                if self.current(tab, generation).is_some() {
+                // A tab that is not shown reports no size, so it would connect at the default
+                // one; it waits for the size of its first showing (`on_display`).
+                if self.current(tab, generation).is_some() && is_shown(windows, tab) {
                     return self.start(tab, windows);
                 }
                 Effects::none()
@@ -1198,12 +1201,14 @@ impl RdpSessions {
                 Effects::task(read.unwrap_or_else(Task::none))
             }
             remote_display::Event::Resize(request) => {
-                entry.request = Some(request);
+                let changed = entry.note_request(request);
                 if entry.monitors.is_some() {
                     // 7-3: the monitor layout is fixed; the tab's size is kept for later.
                     Effects::none()
                 } else if let Some(session) = &entry.session {
-                    session.request_display(request);
+                    if changed {
+                        session.request_display(request);
+                    }
                     Effects::none()
                 } else if entry.waiting.is_some() {
                     self.start(tab, windows)
@@ -1271,6 +1276,12 @@ impl RdpSessions {
         Some(bar_view(tab, entry, cue))
     }
 
+    /// The status bar of RDP tab `tab` with its keyboard cue line, the tallest it gets, if it
+    /// is an RDP tab.
+    pub fn tallest_bar_of(&self, tab: TabId) -> Option<Element<'_, Message>> {
+        Some(bar_view(tab, self.entries.get(&tab)?, Some(false)))
+    }
+
     /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
     /// the keyboard shortcuts act only on these.
     pub fn offered_actions(&self, tab: TabId) -> Vec<BarAction> {
@@ -1298,6 +1309,14 @@ fn display(windows: &mut WindowModes, tab: TabId) -> Option<&mut RemoteDisplay> 
     windows.workspace_mut(window)?.display_mut(tab)
 }
 
+/// Whether `tab` is the active tab of a tile, so its display is drawn and reports its size.
+fn is_shown(windows: &WindowModes, tab: TabId) -> bool {
+    windows
+        .find_tab(tab)
+        .and_then(|window| windows.workspace(window))
+        .is_some_and(|workspace| workspace.visible_tabs().any(|shown| shown.id() == tab))
+}
+
 /// Runs `apply` on the tab's display and every display of its monitor windows (7-3).
 fn for_each_display(
     windows: &mut WindowModes,
@@ -1317,6 +1336,11 @@ fn for_each_display(
 }
 
 impl Entry {
+    /// Remembers the size the tab's display asked for; whether it differs from the last one.
+    fn note_request(&mut self, request: DisplayRequest) -> bool {
+        self.request.replace(request) != Some(request)
+    }
+
     /// What the tab body shows now.
     fn snapshot(&self) -> Snapshot {
         Snapshot {

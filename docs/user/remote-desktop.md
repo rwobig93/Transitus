@@ -42,7 +42,7 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
-The desktop resolution follows the size of the tab or window. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
 
 ### When the connection fails
 

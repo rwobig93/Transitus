@@ -74,6 +74,7 @@ use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::{self, RdpSessions};
+use crate::session::bar_slot::BarSlot;
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
@@ -954,17 +955,40 @@ impl App {
         }
     }
 
-    /// The status bar of the session in `window`'s active tab (5-11), or nothing.
+    /// The status bar of the session in `window`'s active tab (5-11), in the room its
+    /// workspace reserves so a remote display keeps its size when the active tab changes.
     fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
-        self.sessions
+        let bar = self
+            .sessions
             .bar(&self.windows, window, |tab| self.session_sftp.is_open(tab))
             .map(|bar| bar.map(Message::Session))
             .or_else(|| {
                 self.rdp
                     .bar(&self.windows, window)
                     .map(|bar| bar.map(Message::Rdp))
-            })
-            .unwrap_or_else(Sessions::no_bar)
+            });
+        let mut slot = BarSlot::new(bar);
+        if let Some(workspace) = self
+            .windows
+            .workspace(window)
+            .filter(|workspace| BarSlot::<Message>::wanted_in(workspace))
+        {
+            for tab in workspace.tabs().map(|tab| tab.id()) {
+                let tallest = self
+                    .sessions
+                    .bar_of(tab, |tab| self.session_sftp.is_open(tab))
+                    .map(|bar| bar.map(Message::Session))
+                    .or_else(|| {
+                        self.rdp
+                            .tallest_bar_of(tab)
+                            .map(|bar| bar.map(Message::Rdp))
+                    });
+                if let Some(tallest) = tallest {
+                    slot = slot.sized_by(tallest);
+                }
+            }
+        }
+        slot.into()
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {

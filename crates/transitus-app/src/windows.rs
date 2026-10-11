@@ -124,6 +124,10 @@ pub struct ClosedWindow {
     pub refocus: Option<window::Id>,
 }
 
+/// The Linux window class (X11 class and Wayland app id); the launcher entry's `StartupWMClass`
+/// must equal it so a window groups under that entry.
+const APPLICATION_ID: &str = "transitus";
+
 /// How to open a window.
 #[derive(Clone, Debug)]
 pub struct WindowRequest {
@@ -135,6 +139,11 @@ impl WindowRequest {
     fn base_settings() -> window::Settings {
         window::Settings {
             icon: app_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: APPLICATION_ID.to_owned(),
+                ..Default::default()
+            },
             ..window::Settings::default()
         }
     }
@@ -523,6 +532,30 @@ mod tests {
         event: window::Event,
     ) -> Update<Message> {
         registry.update(Message::Event(id, event), std::convert::identity)
+    }
+
+    #[test]
+    fn the_launcher_entry_matches_the_window_class() {
+        let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/appimage/transitus.desktop");
+        let text = std::fs::read_to_string(desktop).unwrap();
+
+        let class = text
+            .lines()
+            .find_map(|line| line.strip_prefix("StartupWMClass="));
+
+        assert_eq!(class, Some(APPLICATION_ID));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_window_carries_the_application_id() {
+        let request = WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0));
+
+        assert_eq!(
+            request.settings().platform_specific.application_id,
+            APPLICATION_ID
+        );
     }
 
     #[test]

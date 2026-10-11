@@ -51,6 +51,9 @@ assets = [
     ["target/release/transitus", "usr/bin/transitus", "755"],
     ["target/release/transitus-cli", "usr/bin/transitus-cli", "755"],
     ["../../target/package/stage/deb/THIRD-PARTY-NOTICES", "usr/share/doc/transitus/THIRD-PARTY-NOTICES", "644"],
+    # The launcher entry and icon are the AppImage's own files (one source of truth).
+    ["../../packaging/appimage/transitus.desktop", "usr/share/applications/transitus.desktop", "644"],
+    ["../../packaging/appimage/transitus.png", "usr/share/icons/hicolor/256x256/apps/transitus.png", "644"],
     # Mode 755 (not the usual 644 for data files) is a deliberate,
     # documented simplification: cargo-deb applies one mode per asset glob,
     # and python-runtime/bin/python3.12 etc. must stay executable. A strict

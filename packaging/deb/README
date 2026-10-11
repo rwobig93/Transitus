@@ -7,12 +7,12 @@ in crates/transitus-app/Cargo.toml, not in this directory - see the
 [package.metadata.deb] section there and xtask/src/commands/package/deb.rs
 for how it is invoked.
 
-Decision: no Linux desktop entry is bundled in the .deb. The AppImage
-packager (packaging/appimage/, xtask/src/commands/package/appimage.rs) owns
-the one .desktop file and icon this project ships; duplicating it here
-would mean two independent copies to keep in sync for no benefit, since
-most Linux desktop environments do not distinguish deb- vs AppImage-sourced
-.desktop entries. A future item can add one to the .deb (via an
-`assets` entry pointing at packaging/appimage/transitus.desktop) once
-there is a concrete need for `apt`-installed Transitus to appear in an
-application launcher independent of the AppImage.
+Launcher entry and icon: the .deb installs the AppImage's own
+packaging/appimage/transitus.desktop and packaging/appimage/transitus.png
+(to /usr/share/applications/ and
+/usr/share/icons/hicolor/256x256/apps/) through two `assets` entries, so
+both packages share one copy of each file. The .desktop file's
+StartupWMClass must equal the window class the app sets
+(APPLICATION_ID in crates/transitus-app/src/windows.rs); a unit test checks
+it. After cargo-deb runs, DebPackager lists the package with `dpkg-deb -c`
+and fails the build if the binary, the .desktop file or the icon is missing.

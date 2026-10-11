@@ -108,7 +108,8 @@ impl<M> Default for Slots<'_, M> {
     }
 }
 
-const TOOLBAR_HEIGHT: f32 = 40.0;
+/// Height of the toolbar strip, which is also the main window's custom title bar.
+pub const TOOLBAR_HEIGHT: f32 = 40.0;
 const STATUS_BAR_HEIGHT: f32 = 28.0;
 const PADDING: f32 = 6.0;
 

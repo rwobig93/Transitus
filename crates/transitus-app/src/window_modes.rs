@@ -66,12 +66,13 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{self, button, container, row, space, text};
 use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
-use transitus_core::settings::WindowMode;
+use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_term::security_gate::SharedEscapePolicy;
 
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::title_bar::{self, Command, Grip, TitleBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
@@ -105,6 +106,8 @@ pub enum Message {
     CancelModeSwitch,
     /// A display message from a monitor window (7-3, `monitor_windows`).
     Monitor(monitor_windows::Message),
+    /// The title bar the app draws on that window (`title_bar`).
+    TitleBar(window::Id, title_bar::Message),
 }
 
 impl Message {
@@ -160,12 +163,24 @@ pub struct WindowModes {
     /// A modal dialog is open ([`WindowModes::set_modal`]); workspaces created meanwhile start
     /// without the keyboard too.
     modal: bool,
+    /// A press on a title bar that becomes a drag when the pointer moves.
+    grip: Grip,
 }
 
 impl WindowModes {
     /// Starts in `mode`, returning the task that opens the main window.
     pub fn new(mode: WindowMode, escape_policy: SharedEscapePolicy) -> (Self, Task<Message>) {
-        let mut registry = WindowRegistry::default();
+        Self::with_title_bar(mode, TitleBarStyle::default(), escape_policy)
+    }
+
+    /// Starts in `mode` with title bar `title_bar`, returning the task that opens the main
+    /// window.
+    pub fn with_title_bar(
+        mode: WindowMode,
+        title_bar: TitleBarStyle,
+        escape_policy: SharedEscapePolicy,
+    ) -> (Self, Task<Message>) {
+        let mut registry = WindowRegistry::with_title_bar(title_bar);
         let (main, open) = registry.open(
             WindowRole::Main,
             &WindowRequest::sized(MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
@@ -187,6 +202,7 @@ impl WindowModes {
             shutting_down: false,
             monitors: MonitorWindows::default(),
             modal: false,
+            grip: Grip::default(),
         };
         (modes, open.discard())
     }
@@ -442,6 +458,21 @@ impl WindowModes {
         self.registry.focus(id)
     }
 
+    // ---- Title bars (see `title_bar`) ----
+
+    /// The title bar the app draws on window `id`; `None` while the OS draws it, or for a
+    /// window that has none.
+    pub fn title_bar(&self, id: window::Id) -> Option<TitleBar> {
+        self.registry
+            .draws_title_bar(id)
+            .then(|| TitleBar::new(self.registry.is_maximized(id), self.grip.is_armed(id)))
+    }
+
+    /// Switches who draws the title bars, for the open windows and the next ones.
+    pub fn set_title_bar(&mut self, style: TitleBarStyle) -> Task<Message> {
+        self.registry.set_title_bar(style)
+    }
+
     // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
@@ -572,6 +603,11 @@ impl WindowModes {
                 }
                 task
             }
+            Message::TitleBar(id, message) => match self.grip.update(id, message) {
+                Some(Command::Close) => self.registry.close(id),
+                Some(command) => command.task(id),
+                None => Task::none(),
+            },
         }
     }
 
@@ -901,6 +937,50 @@ mod tests {
 
     fn tab_titles(workspace: &Workspace) -> Vec<&str> {
         workspace.tabs().map(Tab::title).collect()
+    }
+
+    // ---- Title bars ----
+
+    #[test]
+    fn the_app_draws_the_title_bars_of_custom_windows_and_follows_a_switch() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let other = h.open_session("router", "s1").window;
+        let (aux, _) = h.modes.open_aux_window(
+            WindowRole::SessionProperties,
+            &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
+        );
+        for id in [main, other, aux] {
+            assert!(h.modes.title_bar(id).is_some(), "{id:?}");
+        }
+
+        let switched = h.modes.set_title_bar(TitleBarStyle::Native);
+        assert_eq!(switched.units(), 3, "each window's decorations flip");
+        for id in [main, other, aux] {
+            assert!(h.modes.title_bar(id).is_none(), "{id:?}");
+        }
+
+        let (native, _) =
+            WindowModes::with_title_bar(WindowMode::Central, TitleBarStyle::Native, policy());
+        assert!(native.title_bar(native.main_window()).is_none());
+    }
+
+    #[test]
+    fn the_title_bar_closes_its_window_and_arms_a_drag_per_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let other = h.open_session("router", "s1").window;
+
+        h.send(Message::TitleBar(other, title_bar::Message::Pressed));
+        assert!(h.modes.grip.is_armed(other) && !h.modes.grip.is_armed(main));
+
+        h.send(Message::TitleBar(other, title_bar::Message::Close));
+        assert_eq!(
+            h.modes.registry().info(other).map(|info| info.lifecycle),
+            Some(windows::Lifecycle::Closing)
+        );
+        h.window_event(other, window::Event::Closed);
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
     }
 
     // ---- Mode switching ----

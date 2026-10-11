@@ -41,6 +41,27 @@ Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are 
 
 The mode is saved before the running app switches. If saving fails, or an administrator locks the setting, the app does not switch
 
+## Title bar
+
+By default Transitus draws the title bar of the main window, the extra windows and the session properties windows itself, in the theme's colors. In the main window the toolbar is part of it. Windows that show one monitor of a remote desktop are not changed
+
+| To | Do |
+| --- | --- |
+| Move a window | Drag an empty part of the title bar |
+| Maximize or restore | Double-click an empty part of the title bar, or use the middle button. While the window is maximized the button shows two boxes and is named Restore |
+| Minimize or close | Use the buttons at the right end of the title bar |
+| Resize | Drag any edge or corner of the window |
+| Open the window menu | Right-click an empty part of the title bar (Windows and Wayland) |
+
+Closing a session properties window with unsaved changes asks first, as the desktop's close button does. The buttons are also reached with **Tab** and pressed with **Enter** or **Space**
+
+To use the desktop's own title bar instead, open **Settings** and under **Title bar** pick **System: drawn by the desktop**. Open windows switch at once
+
+Platform notes:
+
+- Windows 11 shows its Snap Layouts menu when you hover the maximize button of a desktop title bar only. Pick the System title bar if you rely on it
+- Wayland draws no shadow around a window without the desktop's title bar; Transitus draws a thin border instead
+
 ## Saved layout
 
 Only the main window's workspace is saved and offered for restore. Extra windows are not saved and are closed when you exit

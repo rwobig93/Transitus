@@ -10,6 +10,7 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | --- | --- | --- | --- |
 | Theme | Dark, Light, High contrast dark, High contrast light, Follow system, Follow system including high contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
 | Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
+| Title bar | Transitus, System | Transitus | Under **Appearance**. Transitus draws the title bar of the main, session and session properties windows in the theme's colors; System gives them back the desktop's bar. Applies at once to open windows. Stored as `title_bar` (`Custom` or `Native`) in `settings.toml`; no administrator policy governs it. See [Title bar](window-modes.md#title-bar) |
 | Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
 | Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
 | Title report | Denied | Fixed | Shown for information |

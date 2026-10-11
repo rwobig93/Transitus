@@ -1,0 +1,670 @@
+//! The title bar the app draws itself on the main, workspace and session properties windows
+//! while the title bar setting is Custom (`TitleBarStyle`), so the window chrome follows the
+//! theme: the app icon with the window's title (or, in the main window, the toolbar), a drag area
+//! and the minimize, maximize or restore and close buttons, plus a 1 px border and resize zones
+//! along the edges and corners. Such windows open without OS decorations, and a change of the
+//! setting flips the decorations of the open ones (`windows::WindowRequest::settings_for`,
+//! `WindowRegistry::set_title_bar`). Remote monitor windows never get this bar.
+//!
+//! # Use
+//!
+//! [`WindowModes::title_bar`](crate::window_modes::WindowModes::title_bar) hands out the
+//! [`TitleBar`] of a window that has one. The window's content puts [`TitleBar::bar`] (main
+//! window, around the toolbar) or [`TitleBar::slim`] (other windows) at its top, and the whole
+//! window, dialogs included, goes through [`TitleBar::frame`], which draws the buttons above
+//! everything so they work while a dialog covers the window. Messages are routed to
+//! `WindowModes`, which turns them into window tasks with [`Grip::update`].
+//!
+//! # Platforms
+//!
+//! - Dragging the bar is the OS move (`window::drag`), started by the first pointer move after a
+//!   press, so a double click (maximize or restore) is never swallowed by the move. Windows keeps
+//!   Aero Snap and shake, and right-clicking the bar opens the system menu on Windows and Wayland
+//!   (X11 has none to show).
+//! - Windows 11 shows its Snap Layouts flyout only over a maximize button the OS itself hit-tests
+//!   (`HTMAXBUTTON` from `WM_NCHITTEST`); winit offers no hook for that hit test, so the flyout
+//!   does not appear over this button. Answering it would mean subclassing winit's window
+//!   procedure and replaying the button's hover and clicks from non-client messages; the Native
+//!   style is the way back to the flyout.
+//! - Wayland draws no border or shadow around an undecorated window, hence the border here.
+//!
+//! # Keyboard
+//!
+//! The buttons are named `key_button`s ([`named_icon_button`]): Tab reaches them (they come
+//! last in the window's focus order, so Shift+Tab from the first toolbar control lands on
+//! Close) and Enter or Space presses them. The OS shortcuts for windows keep working.
+
+use std::sync::OnceLock;
+
+use iced::mouse::Interaction;
+use iced::widget::{column, container, image, mouse_area, row, space, stack, text};
+use iced::window::{self, Direction};
+use iced::{Alignment, Border, Element, Length, Task, Theme};
+
+use crate::widgets::named_button::named_icon_button;
+use crate::{strings, style, windows};
+
+/// Height of the bar of workspace and session properties windows.
+pub const SLIM_HEIGHT: f32 = 32.0;
+/// Width of the resize zone along an edge, in logical pixels.
+const EDGE: f32 = 4.0;
+/// Side of the square resize zone at a corner.
+const CORNER: f32 = 8.0;
+const BUTTON_WIDTH: f32 = 40.0;
+/// The room the three buttons take at the right end of a bar.
+const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
+const ICON_SIZE: f32 = 16.0;
+const GLYPH_SIZE: f32 = 14.0;
+
+/// What the user did on a title bar.
+#[derive(Clone, Copy, Debug)]
+pub enum Message {
+    /// The pointer went down on the drag area; the next move starts a drag.
+    Pressed,
+    /// The pointer moved over the drag area while pressed.
+    Moved,
+    /// The pointer went up, or left the drag area, before it moved.
+    Released,
+    /// A double click on the drag area, or the maximize or restore button.
+    ToggleMaximize,
+    Minimize,
+    Close,
+    /// A press in the resize zone of an edge or corner.
+    Resize(Direction),
+    /// A right click on the drag area.
+    SystemMenu,
+}
+
+/// What a title bar asks of its window.
+#[derive(Clone, Copy, Debug)]
+pub enum Command {
+    Drag,
+    Resize(Direction),
+    Minimize,
+    ToggleMaximize,
+    /// Closing is the window owner's decision (a properties window asks first), so it is handed
+    /// back rather than done here.
+    Close,
+    SystemMenu,
+}
+
+impl Command {
+    /// The window task carrying out the command on window `id`.
+    pub fn task<M: Send + 'static>(self, id: window::Id) -> Task<M> {
+        match self {
+            Self::Drag => window::drag(id),
+            Self::Resize(direction) => window::drag_resize(id, direction),
+            Self::Minimize => window::minimize(id, true),
+            Self::ToggleMaximize => window::toggle_maximize(id),
+            Self::Close => window::close(id),
+            Self::SystemMenu => window::show_system_menu(id),
+        }
+    }
+}
+
+/// The press on a drag area that becomes a drag once the pointer moves. There is one pointer, so
+/// at most one window has one.
+#[derive(Debug, Default)]
+pub struct Grip {
+    armed: Option<window::Id>,
+}
+
+impl Grip {
+    /// Applies a title bar message of `window`; the command for its window, if any.
+    pub fn update(&mut self, window: window::Id, message: Message) -> Option<Command> {
+        match message {
+            Message::Pressed => {
+                self.armed = Some(window);
+                None
+            }
+            Message::Moved => {
+                let armed = self.armed == Some(window);
+                if armed {
+                    self.armed = None;
+                }
+                armed.then_some(Command::Drag)
+            }
+            Message::Released => {
+                self.armed = None;
+                None
+            }
+            Message::ToggleMaximize => {
+                self.armed = None;
+                Some(Command::ToggleMaximize)
+            }
+            Message::Minimize => Some(Command::Minimize),
+            Message::Close => Some(Command::Close),
+            Message::Resize(direction) => Some(Command::Resize(direction)),
+            Message::SystemMenu => Some(Command::SystemMenu),
+        }
+    }
+
+    /// Whether a press on `window`'s drag area waits for the pointer to move.
+    pub fn is_armed(&self, window: window::Id) -> bool {
+        self.armed == Some(window)
+    }
+}
+
+/// How one window's title bar looks now.
+#[derive(Clone, Copy, Debug)]
+pub struct TitleBar {
+    maximized: bool,
+    armed: bool,
+    drag_on_top: bool,
+}
+
+impl TitleBar {
+    /// The bar of a window that is `maximized` (no border or resize zones, a restore button),
+    /// whose drag area is `armed` by a press ([`Grip::is_armed`]).
+    pub fn new(maximized: bool, armed: bool) -> Self {
+        Self {
+            maximized,
+            armed,
+            drag_on_top: false,
+        }
+    }
+
+    /// Puts the drag area of [`Self::frame`] above the window's content: always for a slim bar,
+    /// and for the main window while a dialog covers its toolbar.
+    #[must_use]
+    pub fn drag_on_top(mut self, on_top: bool) -> Self {
+        self.drag_on_top = on_top;
+        self
+    }
+
+    /// The main window's bar, filling the toolbar strip: the icon and the app name, then
+    /// `content` (the toolbar), and room for the buttons [`Self::frame`] draws. Pressing where
+    /// no control of `content` takes the press drags the window.
+    pub fn bar<'a, M: Clone + 'a>(
+        &self,
+        content: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        let row = row![
+            identity(strings::APP_NAME.to_owned()),
+            content,
+            space().width(CONTROLS_WIDTH),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+        self.drag_area(row, wrap)
+    }
+
+    /// The bar of a workspace or session properties window: the icon and `title` on the bar's
+    /// strip, [`SLIM_HEIGHT`] high. Its drag area and buttons are drawn by [`Self::frame`].
+    pub fn slim<'a, M: 'a>(title: String) -> Element<'a, M> {
+        container(
+            row![
+                identity(title),
+                space::horizontal(),
+                space().width(CONTROLS_WIDTH)
+            ]
+            .align_y(Alignment::Center),
+        )
+        .height(SLIM_HEIGHT)
+        .width(Length::Fill)
+        .clip(true)
+        .style(style::bar)
+        .into()
+    }
+
+    /// The whole window `content`, whose bar is `bar_height` high, with the buttons over the
+    /// right end of the bar and, unless maximized, a border and the resize zones.
+    pub fn frame<'a, M: Clone + 'a>(
+        &self,
+        content: Element<'a, M>,
+        bar_height: f32,
+        wrap: impl Fn(Message) -> M + Clone + 'a,
+    ) -> Element<'a, M> {
+        let drag: Element<'a, M> = if self.drag_on_top {
+            self.drag_area(
+                space().width(Length::Fill).height(Length::Fill),
+                wrap.clone(),
+            )
+        } else {
+            space::horizontal().into()
+        };
+        let chrome = column![
+            row![drag, self.controls(&wrap)]
+                .height(bar_height)
+                .align_y(Alignment::Center),
+            space::vertical(),
+        ];
+        // The same widgets whether maximized or not, so the content keeps its state.
+        let (border, zones) = if self.maximized {
+            (0.0, space().into())
+        } else {
+            (style::BORDER, resize_zones(wrap))
+        };
+        stack![
+            container(stack![content, chrome])
+                .padding(border)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |theme| window_border(theme, border)),
+            zones,
+        ]
+        .into()
+    }
+
+    /// Minimize, maximize or restore, and close; the maximize button shows two boxes while
+    /// maximized, so the state does not rest on its name or color.
+    fn controls<'a, M: Clone + 'a>(&self, wrap: &impl Fn(Message) -> M) -> Element<'a, M> {
+        let (glyph, name) = if self.maximized {
+            (
+                strings::TITLE_BAR_RESTORE_GLYPH,
+                strings::TITLE_BAR_RESTORE_HINT,
+            )
+        } else {
+            (
+                strings::TITLE_BAR_MAXIMIZE_GLYPH,
+                strings::TITLE_BAR_MAXIMIZE_HINT,
+            )
+        };
+        let button = |glyph, name, message| {
+            named_icon_button(glyph, name, Some(wrap(message)))
+                .size(GLYPH_SIZE)
+                .width(BUTTON_WIDTH)
+                .padding([4.0, 0.0])
+                .style(style::button_header)
+        };
+        row![
+            button(
+                strings::TITLE_BAR_MINIMIZE_GLYPH,
+                strings::TITLE_BAR_MINIMIZE_HINT,
+                Message::Minimize,
+            ),
+            button(glyph, name, Message::ToggleMaximize),
+            button(
+                strings::TITLE_BAR_CLOSE_GLYPH,
+                strings::TITLE_BAR_CLOSE_HINT,
+                Message::Close,
+            )
+            .style(close_style),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// `content` as a drag area: press then move drags, a double click maximizes or restores,
+    /// a right click opens the system menu.
+    fn drag_area<'a, M: Clone + 'a>(
+        &self,
+        content: impl Into<Element<'a, M>>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        let mut area = mouse_area(content)
+            .on_press(wrap(Message::Pressed))
+            .on_double_click(wrap(Message::ToggleMaximize))
+            .on_right_press(wrap(Message::SystemMenu));
+        // Listening for moves only while pressed keeps hovering the bar from sending messages.
+        if self.armed {
+            area = area
+                .on_release(wrap(Message::Released))
+                .on_exit(wrap(Message::Released))
+                .on_move(move |_| wrap(Message::Moved));
+        }
+        area.into()
+    }
+}
+
+/// The app icon and `title`, at the left end of a bar.
+fn identity<'a, M: 'a>(title: String) -> Element<'a, M> {
+    row![
+        app_icon(),
+        text(title)
+            .size(style::TEXT_BASE)
+            .wrapping(text::Wrapping::None)
+    ]
+    .spacing(style::SPACE_SM)
+    .padding([0.0, style::SPACE_SM])
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The window icon's art, uploaded once (a handle made per frame would upload it each time).
+fn app_icon<'a, M: 'a>() -> Element<'a, M> {
+    static HANDLE: OnceLock<Option<image::Handle>> = OnceLock::new();
+    let handle = HANDLE.get_or_init(|| {
+        windows::app_icon_rgba()
+            .map(|rgba| image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels.clone()))
+    });
+    match handle {
+        Some(handle) => image(handle.clone())
+            .width(ICON_SIZE)
+            .height(ICON_SIZE)
+            .into(),
+        None => space().width(ICON_SIZE).into(),
+    }
+}
+
+/// The border, `width` wide, around an undecorated window in the theme's border color.
+fn window_border(theme: &Theme, width: f32) -> container::Style {
+    container::Style {
+        border: Border {
+            color: crate::theme::Derived::border(theme),
+            width,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The close button: quiet like the others, the danger fill only while the pointer is on it.
+fn close_style(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
+    use iced::widget::button::Status;
+    match status {
+        Status::Hovered | Status::Pressed => style::button_danger(theme, status),
+        Status::Active | Status::Disabled => style::button_header(theme, status),
+    }
+}
+
+/// The pointer shape over the resize zone of `direction`.
+const fn resize_cursor(direction: Direction) -> Interaction {
+    match direction {
+        Direction::North | Direction::South => Interaction::ResizingVertically,
+        Direction::East | Direction::West => Interaction::ResizingHorizontally,
+        Direction::NorthEast | Direction::SouthWest => Interaction::ResizingDiagonallyUp,
+        Direction::NorthWest | Direction::SouthEast => Interaction::ResizingDiagonallyDown,
+    }
+}
+
+/// The eight resize zones along the window's edges and corners; the rest lets the pointer
+/// through to the window below.
+fn resize_zones<'a, M: Clone + 'a>(wrap: impl Fn(Message) -> M + 'a) -> Element<'a, M> {
+    let zone = |direction, width: Length, height: Length| -> Element<'a, M> {
+        mouse_area(space().width(width).height(height))
+            .on_press(wrap(Message::Resize(direction)))
+            .interaction(resize_cursor(direction))
+            .into()
+    };
+    let (edge, corner, fill) = (Length::Fixed(EDGE), Length::Fixed(CORNER), Length::Fill);
+    column![
+        row![
+            zone(Direction::NorthWest, corner, corner),
+            zone(Direction::North, fill, edge),
+            zone(Direction::NorthEast, corner, corner),
+        ]
+        .height(CORNER),
+        row![
+            zone(Direction::West, edge, fill),
+            space::horizontal(),
+            zone(Direction::East, edge, fill),
+        ]
+        .height(Length::Fill),
+        row![
+            zone(Direction::SouthWest, corner, corner),
+            column![
+                space().height(CORNER - EDGE),
+                zone(Direction::South, fill, edge)
+            ],
+            zone(Direction::SouthEast, corner, corner),
+        ]
+        .height(CORNER),
+    ]
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::Named;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{Event, Point};
+
+    use super::*;
+    use crate::panels::focus_probe::Probe;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::named_button::ControlName;
+
+    /// The size of a `Probe`'s view.
+    const WIDTH: f32 = 900.0;
+    const HEIGHT: f32 = 700.0;
+
+    fn framed(bar: TitleBar) -> Element<'static, Message> {
+        bar.frame(space().into(), SLIM_HEIGHT, std::convert::identity)
+    }
+
+    fn press(probe: &mut Probe<'_, Message>, at: Point) -> Vec<Message> {
+        probe.send_at(&[Event::Mouse(Mouse::ButtonPressed(Button::Left))], at)
+    }
+
+    fn described(messages: &[Message]) -> String {
+        format!("{messages:?}")
+    }
+
+    #[test]
+    fn a_drag_starts_on_the_first_move_after_a_press_only() {
+        let (window, other) = (window::Id::unique(), window::Id::unique());
+        let mut grip = Grip::default();
+        assert!(grip.update(window, Message::Moved).is_none(), "not pressed");
+
+        assert!(grip.update(window, Message::Pressed).is_none());
+        assert!(grip.is_armed(window) && !grip.is_armed(other));
+        assert!(
+            grip.update(other, Message::Moved).is_none(),
+            "another window"
+        );
+        assert!(matches!(
+            grip.update(window, Message::Moved),
+            Some(Command::Drag)
+        ));
+        assert!(
+            grip.update(window, Message::Moved).is_none(),
+            "one drag per press"
+        );
+
+        let _ = grip.update(window, Message::Pressed);
+        let _ = grip.update(window, Message::Released);
+        assert!(
+            grip.update(window, Message::Moved).is_none(),
+            "released first"
+        );
+    }
+
+    #[test]
+    fn a_double_click_maximizes_without_dragging() {
+        let window = window::Id::unique();
+        let mut grip = Grip::default();
+        let mut commands = Vec::new();
+        for message in [
+            Message::Pressed,
+            Message::Released,
+            Message::Pressed,
+            Message::ToggleMaximize,
+            Message::Moved,
+        ] {
+            commands.extend(grip.update(window, message));
+        }
+        assert!(
+            matches!(commands[..], [Command::ToggleMaximize]),
+            "{commands:?}"
+        );
+    }
+
+    #[test]
+    fn each_button_and_zone_maps_to_its_window_command() {
+        let window = window::Id::unique();
+        let mut grip = Grip::default();
+        let mapped = [
+            Message::Minimize,
+            Message::ToggleMaximize,
+            Message::Close,
+            Message::Resize(Direction::SouthEast),
+            Message::SystemMenu,
+        ]
+        .map(|message| grip.update(window, message));
+        assert!(matches!(
+            mapped,
+            [
+                Some(Command::Minimize),
+                Some(Command::ToggleMaximize),
+                Some(Command::Close),
+                Some(Command::Resize(Direction::SouthEast)),
+                Some(Command::SystemMenu),
+            ]
+        ));
+        for command in mapped.into_iter().flatten() {
+            assert_eq!(command.task::<()>(window).units(), 1, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn every_edge_and_corner_resizes_in_its_direction_unless_maximized() {
+        let (right, bottom) = (WIDTH - 1.0, HEIGHT - 1.0);
+        let (mid_x, mid_y) = (WIDTH / 2.0, HEIGHT / 2.0);
+        let points = [
+            (Point::new(1.0, 1.0), Direction::NorthWest),
+            (Point::new(mid_x, 1.0), Direction::North),
+            (Point::new(right, 1.0), Direction::NorthEast),
+            (Point::new(1.0, mid_y), Direction::West),
+            (Point::new(right, mid_y), Direction::East),
+            (Point::new(1.0, bottom), Direction::SouthWest),
+            (Point::new(mid_x, bottom), Direction::South),
+            (Point::new(right, bottom), Direction::SouthEast),
+        ];
+        for (at, direction) in points {
+            let mut probe = Probe::new(framed(TitleBar::new(false, false)));
+            let sent = press(&mut probe, at);
+            let expected = format!("[Resize({direction:?})]");
+            assert_eq!(described(&sent), expected, "at {at:?}");
+
+            let mut probe = Probe::new(framed(TitleBar::new(true, false)));
+            let sent = press(&mut probe, at);
+            assert!(
+                !described(&sent).contains("Resize"),
+                "maximized at {at:?}: {sent:?}"
+            );
+        }
+        let mut probe = Probe::new(framed(TitleBar::new(false, false)));
+        assert!(
+            press(&mut probe, Point::new(mid_x, mid_y)).is_empty(),
+            "inside"
+        );
+        assert!(
+            press(&mut probe, Point::new(mid_x, EDGE + 1.0)).is_empty(),
+            "the bar under the edge is the content's"
+        );
+    }
+
+    #[test]
+    fn the_buttons_are_named_and_pressed_from_the_keyboard() {
+        for key in [Named::Enter, Named::Space] {
+            let mut probe = Probe::new(framed(TitleBar::new(false, false)));
+            let pressed = probe.activate_each(key);
+            assert_eq!(
+                described(&pressed.concat()),
+                "[Minimize, ToggleMaximize, Close]",
+                "{key:?}"
+            );
+        }
+
+        let names = |maximized| {
+            collect::<ControlName, Message>(framed(TitleBar::new(maximized, false)))
+                .into_iter()
+                .map(|name| (name.glyph, name.name))
+                .collect::<Vec<_>>()
+        };
+        let named = |glyph: &str, name: &str| (glyph.to_owned(), name.to_owned());
+        assert_eq!(
+            names(false),
+            [
+                named(
+                    strings::TITLE_BAR_MINIMIZE_GLYPH,
+                    strings::TITLE_BAR_MINIMIZE_HINT
+                ),
+                named(
+                    strings::TITLE_BAR_MAXIMIZE_GLYPH,
+                    strings::TITLE_BAR_MAXIMIZE_HINT
+                ),
+                named(
+                    strings::TITLE_BAR_CLOSE_GLYPH,
+                    strings::TITLE_BAR_CLOSE_HINT
+                ),
+            ]
+        );
+        assert_eq!(
+            names(true)[1],
+            named(
+                strings::TITLE_BAR_RESTORE_GLYPH,
+                strings::TITLE_BAR_RESTORE_HINT
+            ),
+            "a distinct glyph while maximized"
+        );
+        assert_ne!(
+            strings::TITLE_BAR_RESTORE_GLYPH,
+            strings::TITLE_BAR_MAXIMIZE_GLYPH
+        );
+    }
+
+    #[test]
+    fn the_bar_drags_maximizes_and_opens_the_system_menu() {
+        let bar = |bar: TitleBar| {
+            bar.frame(
+                container(bar.bar(space().into(), std::convert::identity))
+                    .height(SLIM_HEIGHT)
+                    .into(),
+                SLIM_HEIGHT,
+                std::convert::identity,
+            )
+        };
+        let on_bar = Point::new(200.0, SLIM_HEIGHT / 2.0);
+
+        let mut probe = Probe::new(bar(TitleBar::new(false, false)));
+        assert_eq!(described(&press(&mut probe, on_bar)), "[Pressed]");
+        assert_eq!(
+            described(&probe.send_at(
+                &[Event::Mouse(Mouse::CursorMoved { position: on_bar })],
+                on_bar
+            )),
+            "[]",
+            "moves are not listened for until pressed"
+        );
+        assert_eq!(
+            described(&press(&mut probe, on_bar)),
+            "[Pressed, ToggleMaximize]",
+            "the second press of a double click"
+        );
+        let right = probe.send_at(&[Event::Mouse(Mouse::ButtonPressed(Button::Right))], on_bar);
+        assert_eq!(described(&right), "[SystemMenu]");
+
+        let mut probe = Probe::new(bar(TitleBar::new(false, true)));
+        let moved = Point::new(210.0, SLIM_HEIGHT / 2.0);
+        let sent = probe.send_at(
+            &[Event::Mouse(Mouse::CursorMoved { position: moved })],
+            moved,
+        );
+        assert_eq!(described(&sent), "[Moved]", "armed by a press");
+    }
+
+    #[test]
+    fn a_drag_area_on_top_takes_the_press_from_the_content() {
+        let content = || -> Element<'static, Message> {
+            mouse_area(space().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::Close)
+                .into()
+        };
+        let on_bar = Point::new(200.0, SLIM_HEIGHT / 2.0);
+        let below = Point::new(200.0, SLIM_HEIGHT * 2.0);
+
+        let mut probe = Probe::new(TitleBar::new(false, false).frame(
+            content(),
+            SLIM_HEIGHT,
+            std::convert::identity,
+        ));
+        assert_eq!(
+            described(&press(&mut probe, on_bar)),
+            "[Close]",
+            "underneath"
+        );
+
+        let on_top = TitleBar::new(false, false).drag_on_top(true);
+        let mut probe = Probe::new(on_top.frame(content(), SLIM_HEIGHT, std::convert::identity));
+        assert_eq!(described(&press(&mut probe, on_bar)), "[Pressed]");
+        assert_eq!(
+            described(&press(&mut probe, below)),
+            "[Close]",
+            "only the bar's height"
+        );
+    }
+}

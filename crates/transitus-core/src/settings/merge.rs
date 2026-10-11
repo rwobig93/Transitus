@@ -10,7 +10,7 @@ use crate::tab_title::TabTitle;
 use super::policy::AdminPolicy;
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings, ThemeChoice,
-    UpdateMode, UserSettings, WindowMode,
+    TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -51,6 +51,8 @@ pub struct SshAlgorithmPolicy {
 pub struct EffectiveSettings {
     pub theme: ThemeChoice,
     pub window_mode: WindowMode,
+    /// Who draws the window title bars; only the user sets it.
+    pub title_bar: TitleBarStyle,
     pub update_mode: UpdateMode,
     pub session_logging_default: bool,
     pub osc52_policy: Osc52Policy,
@@ -269,6 +271,7 @@ pub fn resolve_settings(
         EffectiveSettings {
             theme,
             window_mode,
+            title_bar: user.unwrap_or(default).title_bar,
             update_mode,
             session_logging_default,
             osc52_policy,
@@ -334,6 +337,7 @@ mod tests {
         UserSettings {
             theme: ThemeChoice::Light,
             window_mode: WindowMode::SessionList,
+            title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
@@ -450,6 +454,9 @@ mod tests {
         assert!(!locked.pkcs11_module_path);
         assert_eq!(effective.terminal_input, user.terminal_input);
         assert_eq!(effective.tab_title, user.tab_title);
+        assert_eq!(effective.title_bar, TitleBarStyle::Native);
+        let (effective, _) = resolve_settings(&policy, None, &default);
+        assert_eq!(effective.title_bar, TitleBarStyle::Custom, "the default");
     }
 
     /// Acceptance criterion: no policy source present at all resolves to

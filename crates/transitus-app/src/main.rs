@@ -29,6 +29,7 @@ mod settings_screen;
 mod strings;
 mod style;
 mod theme;
+mod title_bar;
 mod updates;
 mod vnc;
 mod widgets;

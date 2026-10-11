@@ -25,6 +25,8 @@
 //!   and the size of the monitor a window is on (`window::monitor_size`).
 //! - No monitor enumeration (no list of monitors, positions or per-monitor scale): `monitors`
 //!   asks the platform directly (7-3; no window handle needed).
+//! - No maximize event: the registry asks `window::is_maximized` after each `Resized` of a
+//!   window with a title bar ([`WindowInfo::maximized`]), which the app's own title bar needs.
 //! - No z-order query and no "which window is focused" query: focus is known only from
 //!   `Focused`/`Unfocused` events, which the registry records. Stacking is the OS's; the
 //!   registry only chooses which window gets focus after the focused one closes.
@@ -48,6 +50,7 @@ use std::sync::OnceLock;
 
 use iced::window::{self, Position};
 use iced::{Point, Size, Subscription, Task, event};
+use transitus_core::settings::TitleBarStyle;
 
 /// A subscription message and the window whose event produced it. `None` marks a message that
 /// belongs to no single window (a timer) or that any window may deliver (the pointer release
@@ -95,6 +98,14 @@ pub enum WindowRole {
     SessionProperties,
 }
 
+impl WindowRole {
+    /// Whether the app draws this window's title bar when the style is
+    /// [`TitleBarStyle::Custom`]; remote monitor windows never have one.
+    pub fn has_title_bar(self) -> bool {
+        matches!(self, Self::Main | Self::Workspace | Self::SessionProperties)
+    }
+}
+
 /// Where a window is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifecycle {
@@ -114,6 +125,8 @@ pub struct WindowInfo {
     pub scale_factor: Option<f32>,
     /// Logical size of the monitor the window is on, when the platform reports it.
     pub monitor_size: Option<Size>,
+    /// Maximized, as last asked after a resize (iced reports no maximize event).
+    pub maximized: bool,
     /// Focus clock value when the window last gained focus; 0 if it never had focus.
     last_focused: u64,
 }
@@ -193,6 +206,23 @@ impl WindowRequest {
     pub fn settings(&self) -> &window::Settings {
         &self.settings
     }
+
+    /// The settings a window of `role` opens with under title bar `style`: a window the app
+    /// draws the title bar of has no OS decorations. On Windows such a window keeps the drop
+    /// shadow and rounded corners whatever the style, so switching it live looks the same.
+    pub fn settings_for(&self, role: WindowRole, style: TitleBarStyle) -> window::Settings {
+        let mut settings = self.settings.clone();
+        if role.has_title_bar() {
+            settings.decorations = style == TitleBarStyle::Native;
+            #[cfg(windows)]
+            {
+                settings.platform_specific.undecorated_shadow = true;
+                settings.platform_specific.corner_preference =
+                    window::settings::platform::CornerPreference::Round;
+            }
+        }
+        settings
+    }
 }
 
 /// Window lifecycle events the registry follows.
@@ -204,6 +234,8 @@ pub enum Message {
     ScaleFactor(window::Id, f32),
     /// The answer to the monitor-size query made when a window opened.
     MonitorSize(window::Id, Option<Size>),
+    /// The answer to the maximized query made after a window resized.
+    Maximized(window::Id, bool),
 }
 
 /// What [`WindowRegistry::update`] hands back.
@@ -220,18 +252,66 @@ pub struct WindowRegistry {
     windows: BTreeMap<window::Id, WindowInfo>,
     focused: Option<window::Id>,
     clock: u64,
+    /// Who draws the title bar of the windows whose role has one.
+    title_bar: TitleBarStyle,
 }
 
 impl WindowRegistry {
+    /// A registry whose windows open with title bar `style`.
+    pub fn with_title_bar(style: TitleBarStyle) -> Self {
+        Self {
+            title_bar: style,
+            ..Self::default()
+        }
+    }
+
     /// Opens a window and registers it. The task completes when the window exists.
     pub fn open(
         &mut self,
         role: WindowRole,
         request: &WindowRequest,
     ) -> (window::Id, Task<window::Id>) {
-        let (id, task) = window::open(request.settings.clone());
+        let (id, task) = window::open(request.settings_for(role, self.title_bar));
         self.insert(id, role);
         (id, task)
+    }
+
+    pub fn title_bar(&self) -> TitleBarStyle {
+        self.title_bar
+    }
+
+    /// Switches the title bar style of every open window with a title bar (their decorations
+    /// flip, see [`WindowRequest::settings_for`]) and of the windows opened from now on.
+    pub fn set_title_bar<M: Send + 'static>(&mut self, style: TitleBarStyle) -> Task<M> {
+        if style == self.title_bar {
+            return Task::none();
+        }
+        self.title_bar = style;
+        Task::batch(self.decorated_ids().map(window::toggle_decorations))
+    }
+
+    /// The windows a title bar style change applies to: those with a title bar not closing.
+    fn decorated_ids(&self) -> impl Iterator<Item = window::Id> + '_ {
+        self.windows
+            .iter()
+            .filter(|(_, info)| info.role.has_title_bar() && info.lifecycle != Lifecycle::Closing)
+            .map(|(id, _)| *id)
+    }
+
+    /// Whether the app draws the title bar of window `id` now.
+    pub fn draws_title_bar(&self, id: window::Id) -> bool {
+        self.title_bar == TitleBarStyle::Custom
+            && self.role(id).is_some_and(WindowRole::has_title_bar)
+    }
+
+    pub fn is_maximized(&self, id: window::Id) -> bool {
+        self.info(id).is_some_and(|info| info.maximized)
+    }
+
+    pub fn set_maximized(&mut self, id: window::Id, maximized: bool) {
+        if let Some(info) = self.windows.get_mut(&id) {
+            info.maximized = maximized;
+        }
     }
 
     /// Registers a window opened elsewhere (or a simulated one in tests).
@@ -243,6 +323,7 @@ impl WindowRegistry {
                 lifecycle: Lifecycle::Opening,
                 scale_factor: None,
                 monitor_size: None,
+                maximized: false,
                 last_focused: 0,
             },
         );
@@ -442,6 +523,16 @@ impl WindowRegistry {
                 self.set_monitor_size(id, size);
                 Task::none()
             }
+            Message::Event(id, window::Event::Resized(_))
+                if self.role(id).is_some_and(WindowRole::has_title_bar) =>
+            {
+                window::is_maximized(id)
+                    .map(move |maximized| wrap(Message::Maximized(id, maximized)))
+            }
+            Message::Maximized(id, maximized) => {
+                self.set_maximized(id, maximized);
+                Task::none()
+            }
             Message::Event(id, window::Event::Focused) => {
                 self.focus_gained(id);
                 Task::none()
@@ -475,28 +566,52 @@ fn lifecycle_event(event: iced::Event, _status: event::Status, id: window::Id) -
             | window::Event::Closed
             | window::Event::Focused
             | window::Event::Unfocused
-            | window::Event::Rescaled(_)),
+            | window::Event::Rescaled(_)
+            | window::Event::Resized(_)),
         ) => Some(Message::Event(id, event)),
         _ => None,
     }
 }
 
-/// The application icon shared by every window: the source art of `packaging/icons/transitus.ico`,
-/// decoded once. `None` (logged) if the embedded PNG cannot be decoded, which leaves the platform
-/// default icon.
-fn app_icon() -> Option<window::Icon> {
-    static ICON: OnceLock<Option<window::Icon>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        let icon = decode_icon(include_bytes!("../../../packaging/appimage/transitus.png"));
-        if let Err(error) = &icon {
-            tracing::warn!(%error, "the application icon could not be decoded");
-        }
-        icon.ok()
-    })
-    .clone()
+/// Pixels of an image: RGBA, 8 bits per channel, rows top to bottom.
+#[derive(Debug)]
+pub struct Rgba {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
+/// The application icon (the source art of `packaging/icons/transitus.ico`), decoded once for the
+/// window icons and the app's own title bar. `None` (logged) if the embedded PNG cannot be
+/// decoded, which leaves the platform default icon.
+pub fn app_icon_rgba() -> Option<&'static Rgba> {
+    static PIXELS: OnceLock<Option<Rgba>> = OnceLock::new();
+    PIXELS
+        .get_or_init(|| {
+            let pixels = decode_rgba(include_bytes!("../../../packaging/appimage/transitus.png"));
+            if let Err(error) = &pixels {
+                tracing::warn!(%error, "the application icon could not be decoded");
+            }
+            pixels.ok()
+        })
+        .as_ref()
+}
+
+/// The window icon every window shares (see [`app_icon_rgba`]).
+fn app_icon() -> Option<window::Icon> {
+    let rgba = app_icon_rgba()?;
+    window::icon::from_rgba(rgba.pixels.clone(), rgba.width, rgba.height)
+        .inspect_err(|error| tracing::warn!(%error, "the application icon was refused"))
+        .ok()
+}
+
+#[cfg(test)]
 fn decode_icon(png_bytes: &[u8]) -> Result<window::Icon, String> {
+    let rgba = decode_rgba(png_bytes)?;
+    window::icon::from_rgba(rgba.pixels, rgba.width, rgba.height).map_err(|error| error.to_string())
+}
+
+fn decode_rgba(png_bytes: &[u8]) -> Result<Rgba, String> {
     let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
@@ -515,7 +630,11 @@ fn decode_icon(png_bytes: &[u8]) -> Result<window::Icon, String> {
             .collect(),
         other => return Err(format!("unsupported icon format {other:?}")),
     };
-    window::icon::from_rgba(rgba, frame.width, frame.height).map_err(|error| error.to_string())
+    Ok(Rgba {
+        pixels: rgba,
+        width: frame.width,
+        height: frame.height,
+    })
 }
 
 #[cfg(test)]
@@ -788,7 +907,8 @@ mod tests {
         assert!(lifecycle_event(window_event(window::Event::Focused), status, id).is_some());
         assert!(lifecycle_event(window_event(window::Event::Rescaled(1.5)), status, id).is_some());
         assert!(
-            lifecycle_event(window_event(window::Event::Resized(Size::ZERO)), status, id).is_none()
+            lifecycle_event(window_event(window::Event::Resized(Size::ZERO)), status, id).is_some(),
+            "a resize may be a maximize or restore"
         );
         assert!(
             lifecycle_event(
@@ -843,6 +963,89 @@ mod tests {
             asking.settings().icon.is_some(),
             "the base settings are kept"
         );
+    }
+
+    #[test]
+    fn decorations_follow_the_role_and_the_title_bar_style() {
+        let request = WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0));
+        let titled = [
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::SessionProperties,
+        ];
+        for role in titled {
+            assert!(
+                !request
+                    .settings_for(role, TitleBarStyle::Custom)
+                    .decorations
+            );
+            assert!(
+                request
+                    .settings_for(role, TitleBarStyle::Native)
+                    .decorations
+            );
+        }
+        for style in [TitleBarStyle::Custom, TitleBarStyle::Native] {
+            assert!(
+                request
+                    .settings_for(WindowRole::RemoteMonitor, style)
+                    .decorations,
+                "an ordinary monitor window keeps the OS bar"
+            );
+            let fullscreen = WindowRequest::borderless_fullscreen_at(Point::ORIGIN)
+                .settings_for(WindowRole::RemoteMonitor, style);
+            assert!(fullscreen.fullscreen && !fullscreen.decorations);
+        }
+        let asking = request
+            .clone()
+            .asking_before_close()
+            .settings_for(WindowRole::SessionProperties, TitleBarStyle::Custom);
+        assert!(!asking.exit_on_close_request && asking.icon.is_some());
+    }
+
+    #[test]
+    fn switching_the_style_flips_the_decorations_of_titled_windows_only() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::RemoteMonitor,
+            WindowRole::SessionProperties,
+            WindowRole::Workspace,
+        ]);
+        let _: Task<()> = registry.close(ids[4]);
+        assert_eq!(registry.title_bar(), TitleBarStyle::Custom);
+        assert!(registry.draws_title_bar(ids[0]));
+        assert!(!registry.draws_title_bar(ids[2]));
+
+        let task: Task<()> = registry.set_title_bar(TitleBarStyle::Native);
+        assert_eq!(
+            task.units(),
+            3,
+            "main, workspace and properties; not closing"
+        );
+        assert!(!registry.draws_title_bar(ids[0]));
+        let again: Task<()> = registry.set_title_bar(TitleBarStyle::Native);
+        assert_eq!(again.units(), 0, "already native");
+        let back: Task<()> = registry.set_title_bar(TitleBarStyle::Custom);
+        assert_eq!(back.units(), 3);
+    }
+
+    #[test]
+    fn a_resize_asks_whether_a_titled_window_is_maximized() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::RemoteMonitor]);
+        let resized = |registry: &mut WindowRegistry, id| {
+            event(registry, id, window::Event::Resized(Size::new(1.0, 1.0)))
+                .task
+                .units()
+        };
+        assert_eq!(resized(&mut registry, ids[0]), 1);
+        assert_eq!(resized(&mut registry, ids[1]), 0, "no title bar to update");
+        assert!(!registry.is_maximized(ids[0]));
+
+        let _ = registry.update(Message::Maximized(ids[0], true), std::convert::identity);
+        assert!(registry.is_maximized(ids[0]));
+        let _ = registry.update(Message::Maximized(ids[0], false), std::convert::identity);
+        assert!(!registry.is_maximized(ids[0]));
     }
 
     #[test]

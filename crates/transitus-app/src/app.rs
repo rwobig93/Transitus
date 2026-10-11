@@ -87,6 +87,7 @@ use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, Vau
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
+use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::vnc::tab::VncTab;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
@@ -305,8 +306,11 @@ impl App {
         vault: Option<Vault>,
     ) -> (Self, Task<Message>) {
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
-        let (windows, open) =
-            WindowModes::new(settings.effective().window_mode, escape_policy.clone());
+        let (windows, open) = WindowModes::with_title_bar(
+            settings.effective().window_mode,
+            settings.effective().title_bar,
+            escape_policy.clone(),
+        );
         let mut panels = Panels::default();
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
@@ -448,6 +452,11 @@ impl App {
                         _ => changed,
                     };
                 }
+                // The open windows take a changed title bar setting at once.
+                return self
+                    .windows
+                    .set_title_bar(self.settings.effective().title_bar)
+                    .map(Message::Windows);
             }
             Message::SessionLock(session_lock::Message::Create) => {
                 return self.session_lock.open_setup().map(Message::VaultSetup);
@@ -503,6 +512,17 @@ impl App {
             Message::SystemThemeMode(mode) => {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
+            }
+            // A properties window's own close button asks about unsaved changes first, as the OS
+            // close button does.
+            Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::SessionProperties) => {
+                return self.route(Message::SessionProperties(
+                    window,
+                    session_editor::Message::CloseRequested,
+                ));
             }
             Message::Windows(message) => {
                 // A click into the main window's workspace takes the keyboard from its panels.
@@ -1167,9 +1187,36 @@ impl App {
     }
 
     /// Draws window `window`: the main window with its toolbar, panels and status bar, a
-    /// workspace window with only its tabs.
+    /// workspace window with only its tabs. With the custom title bar (`title_bar`) the toolbar
+    /// is the main window's bar and the other windows get a slim one; every dialog of the window
+    /// is inside the frame, so its buttons and resize zones stay usable.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let role = self.windows.role(window);
+        let content = self.window_content(window);
+        let Some(bar) = self.windows.title_bar(window) else {
+            return content;
+        };
+        let (height, drag_on_top) = if role == Some(WindowRole::Main) {
+            // The toolbar's own controls take presses unless a dialog covers them.
+            (layout::TOOLBAR_HEIGHT, self.modal_open())
+        } else {
+            (title_bar::SLIM_HEIGHT, true)
+        };
+        bar.drag_on_top(drag_on_top)
+            .frame(content, height, move |message| {
+                Message::Windows(window_modes::Message::TitleBar(window, message))
+            })
+    }
+
+    /// What [`App::view`] draws inside the title bar's frame.
+    fn window_content(&self, window: window::Id) -> Element<'_, Message> {
         let theme = self.active_theme().terminal_theme();
+        // A window without the main window's toolbar shows its title on a slim bar of its own;
+        // the slot stays when it is empty, so the content below keeps its widget state.
+        let slim: Element<'_, Message> = match self.windows.title_bar(window) {
+            Some(_) => TitleBar::slim(self.title(window)),
+            None => space().height(0).into(),
+        };
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
@@ -1185,6 +1232,7 @@ impl App {
             }
             Some(WindowRole::Workspace) => {
                 let content = column![
+                    slim,
                     self.windows
                         .workspace_window_view(window, theme)
                         .map(Message::Windows),
@@ -1205,9 +1253,11 @@ impl App {
                     .session_editors
                     .session_of(window)
                     .is_some_and(|session| self.has_open_tabs(session));
-                self.session_editors
+                let editor = self
+                    .session_editors
                     .view(window, live_tabs)
-                    .map(move |message| Message::SessionProperties(window, message))
+                    .map(move |message| Message::SessionProperties(window, message));
+                column![slim, editor].height(Length::Fill).into()
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -1299,8 +1349,16 @@ impl App {
         if let Some(vault) = self.session_lock.toolbar() {
             toolbar = toolbar.push(vault.map(Message::SessionLock));
         }
+        // With the custom title bar the toolbar is the window's bar, so no row is added.
+        let main = self.windows.main_window();
+        let toolbar = match self.windows.title_bar(main) {
+            Some(bar) => bar.bar(toolbar.into(), move |message| {
+                Message::Windows(window_modes::Message::TitleBar(main, message))
+            }),
+            None => toolbar.into(),
+        };
         let mut slots = layout::Slots {
-            toolbar: Some(toolbar.into()),
+            toolbar: Some(toolbar),
             workspace,
             status: Some(
                 self.updates
@@ -2142,6 +2200,61 @@ mod tests {
         ));
         assert!(!closing(&app, main));
         assert!(!app.windows.is_shutting_down());
+    }
+
+    #[test]
+    fn the_custom_title_bar_is_in_every_titled_window_and_switches_off_live() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+        use transitus_core::settings::TitleBarStyle;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let main = app.windows.main_window();
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let properties = properties_windows(&app)[0];
+        let buttons = |app: &App, window| {
+            let names = [
+                strings::TITLE_BAR_MINIMIZE_HINT,
+                strings::TITLE_BAR_MAXIMIZE_HINT,
+                strings::TITLE_BAR_CLOSE_HINT,
+            ];
+            collect::<ControlName, Message>(app.view(window))
+                .iter()
+                .filter(|control| names.contains(&control.name.as_str()))
+                .count()
+        };
+        assert_eq!(buttons(&app, main), 3, "the default is the custom bar");
+        assert_eq!(buttons(&app, properties), 3);
+        assert!(
+            collect::<ControlName, Message>(app.view(main))
+                .iter()
+                .any(|control| control.name == strings::CONNECT_BAR_NAME),
+            "the toolbar is in the bar"
+        );
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::TitleBarSelected(TitleBarStyle::Native),
+        ));
+        assert_eq!(buttons(&app, main), 0, "the OS bar is back");
+        assert_eq!(buttons(&app, properties), 0);
+        assert_eq!(app.windows.registry().title_bar(), TitleBarStyle::Native);
+    }
+
+    #[test]
+    fn the_title_bar_close_of_a_properties_window_goes_through_its_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let window = properties_windows(&app)[0];
+
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            window,
+            title_bar::Message::Close,
+        )));
+
+        assert!(!app.session_editors.is_open(window), "the editor decided");
+        assert!(closing(&app, window), "nothing to lose: it closes");
     }
 
     #[test]

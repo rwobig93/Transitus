@@ -77,7 +77,8 @@ cosmic-text = "0.15.0"
 fontdb = "0.23.0"
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
-iced = { version = "0.14.0", features = ["advanced", "tokio"] }
+# `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
+iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
 png = "0.18.1"
 # 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.

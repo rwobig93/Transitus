@@ -25,7 +25,8 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
-    ThemeChoice, TimeWindow, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
+    WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
@@ -57,6 +58,8 @@ const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
 pub enum RowId {
     Theme,
     WindowMode,
+    /// Who draws the window title bars.
+    TitleBar,
     Osc52Write,
     Osc52Read,
     TitleReport,
@@ -424,6 +427,7 @@ pub struct Row {
 enum Edit {
     Theme(ThemeChoice),
     WindowMode(WindowMode),
+    TitleBar(TitleBarStyle),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
@@ -446,6 +450,7 @@ impl Edit {
         match self {
             Edit::Theme(_) => RowId::Theme,
             Edit::WindowMode(_) => RowId::WindowMode,
+            Edit::TitleBar(_) => RowId::TitleBar,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
@@ -467,6 +472,7 @@ impl Edit {
         match self {
             Edit::Theme(theme) => user.theme = *theme,
             Edit::WindowMode(mode) => user.window_mode = *mode,
+            Edit::TitleBar(style) => user.title_bar = *style,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
@@ -492,6 +498,8 @@ pub enum Message {
     /// A window mode was picked. Not saved here: the app may first ask the user to confirm
     /// (see [`SettingsModel::take_window_mode_request`]).
     WindowModeSelected(WindowMode),
+    /// Saved at once; the app applies it to the open windows (`WindowModes::set_title_bar`).
+    TitleBarSelected(TitleBarStyle),
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
@@ -702,7 +710,8 @@ impl SettingsModel {
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
             // No administrator policy governs these.
-            RowId::CopyOnSelect
+            RowId::TitleBar
+            | RowId::CopyOnSelect
             | RowId::ConfirmMultilinePaste
             | RowId::AlternateScroll
             | RowId::TabTitleMode
@@ -790,6 +799,12 @@ impl SettingsModel {
                 strings::LABEL_WINDOW_MODE,
                 strings::window_mode_label(self.effective.window_mode).to_owned(),
                 note_for(self.row_state(RowId::WindowMode), strings::LOCKED_BY_POLICY),
+            ),
+            row(
+                RowId::TitleBar,
+                strings::LABEL_TITLE_BAR,
+                strings::title_bar_label(self.effective.title_bar).to_owned(),
+                None,
             ),
             row(
                 RowId::Osc52Write,
@@ -1142,6 +1157,7 @@ impl SettingsModel {
                 }
                 return;
             }
+            Message::TitleBarSelected(style) => Edit::TitleBar(style),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -1334,7 +1350,7 @@ impl SettingsModel {
         cards.extend([
             section(
                 strings::SECTION_APPEARANCE,
-                &[RowId::Theme, RowId::WindowMode],
+                &[RowId::Theme, RowId::WindowMode, RowId::TitleBar],
             ),
             section(
                 strings::SECTION_SECURITY,
@@ -1399,6 +1415,20 @@ impl SettingsModel {
                 };
                 key_select(options, Some(selected), |c| {
                     Message::WindowModeSelected(c.value)
+                })
+                .into()
+            }
+            (RowId::TitleBar, true) => {
+                let options = [TitleBarStyle::Custom, TitleBarStyle::Native].map(|value| Choice {
+                    value,
+                    label: strings::title_bar_label(value),
+                });
+                let selected = Choice {
+                    value: self.effective.title_bar,
+                    label: strings::title_bar_label(self.effective.title_bar),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::TitleBarSelected(c.value)
                 })
                 .into()
             }
@@ -2205,6 +2235,37 @@ mod tests {
             back.effective().terminal_input.copy_on_select,
             "others kept"
         );
+    }
+
+    #[test]
+    fn the_title_bar_row_saves_the_choice_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::TitleBar);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(
+            row.value,
+            strings::title_bar_label(TitleBarStyle::Custom),
+            "the default"
+        );
+
+        model.update(Message::TitleBarSelected(TitleBarStyle::Native));
+
+        assert_eq!(model.effective().title_bar, TitleBarStyle::Native);
+        assert_eq!(
+            find(&model, RowId::TitleBar).value,
+            strings::title_bar_label(TitleBarStyle::Native)
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().title_bar,
+            TitleBarStyle::Native,
+            "reached the disk"
+        );
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(find(&all_locked, RowId::TitleBar).state, RowState::Editable);
     }
 
     #[test]
@@ -3333,9 +3394,9 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::Probe;
 
-        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
-        /// API switch and the three terminal input switches.
-        const BASE_CONTROLS: usize = 9;
+        /// Theme, window mode, title bar and OSC 52 lists, the PKCS#11 field, its Apply button,
+        /// the local API switch and the three terminal input switches.
+        const BASE_CONTROLS: usize = 10;
         /// The session tab text list (the template field joins it in Template mode).
         const TAB_TITLE_CONTROLS: usize = 1;
         /// The vault's idle lock list.
@@ -3411,13 +3472,21 @@ mod tests {
             assert!(
                 matches!(
                     messages[2][..],
-                    [Message::Osc52Selected(Osc52Policy::Prompt)]
+                    [Message::TitleBarSelected(TitleBarStyle::Native)]
                 ),
                 "{:?}",
                 messages[2]
             );
+            assert!(
+                matches!(
+                    messages[3][..],
+                    [Message::Osc52Selected(Osc52Policy::Prompt)]
+                ),
+                "{:?}",
+                messages[3]
+            );
             // The PKCS#11 field, its button and every switch do nothing on Down.
-            for at in [3, 4, 5, 6, 7, 8] {
+            for at in [4, 5, 6, 7, 8, 9] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -3426,40 +3495,40 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[9][..],
+                    messages[10][..],
                     [Message::TabTitleModeSelected(TabTitleMode::Host)]
                 ),
                 "{:?}",
-                messages[9]
-            );
-            assert!(
-                messages[10].is_empty(),
-                "Down does nothing on the checks switch: {:?}",
                 messages[10]
             );
             assert!(
-                matches!(
-                    messages[11][..],
-                    [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
-                ),
-                "{:?}",
+                messages[11].is_empty(),
+                "Down does nothing on the checks switch: {:?}",
                 messages[11]
             );
             assert!(
-                messages[12].is_empty(),
-                "Down does nothing on Check now: {:?}",
+                matches!(
+                    messages[12][..],
+                    [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
+                ),
+                "{:?}",
                 messages[12]
             );
             assert!(
+                messages[13].is_empty(),
+                "Down does nothing on Check now: {:?}",
+                messages[13]
+            );
+            assert!(
                 matches!(
-                    messages[13][..],
+                    messages[14][..],
                     [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
                 ),
                 "{:?}",
-                messages[13]
+                messages[14]
             );
             // The panel switch, the threshold field and its button do nothing on Down.
-            for at in [14, 16, 17] {
+            for at in [15, 17, 18] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -3468,17 +3537,17 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[15][..],
+                    messages[16][..],
                     [Message::SendLineEndingSelected(LineEnding::Lf)]
                 ),
                 "{:?}",
-                messages[15]
+                messages[16]
             );
-            for (at, expected) in [(18, "Tofu"), (19, "StrictKex"), (20, "Legacy")] {
+            for (at, expected) in [(19, "Tofu"), (20, "StrictKex"), (21, "Legacy")] {
                 let ok = match (&messages[at][..], at) {
-                    ([Message::HostKeyTofuSelected(c)], 18)
-                    | ([Message::HostKeyStrictKexSelected(c)], 19)
-                    | ([Message::HostKeyLegacySelected(c)], 20) => c.0 == Some(true),
+                    ([Message::HostKeyTofuSelected(c)], 19)
+                    | ([Message::HostKeyStrictKexSelected(c)], 20)
+                    | ([Message::HostKeyLegacySelected(c)], 21) => c.0 == Some(true),
                     _ => false,
                 };
                 assert!(
@@ -3496,57 +3565,57 @@ mod tests {
             let messages = tap_each(&model, Named::Space, CONTROLS);
 
             assert!(
-                matches!(messages[4][..], [Message::Pkcs11Submitted]),
-                "{:?}",
-                messages[4]
-            );
-            assert!(
-                matches!(messages[5][..], [Message::LocalApiToggled(false)]),
+                matches!(messages[5][..], [Message::Pkcs11Submitted]),
                 "{:?}",
                 messages[5]
             );
             assert!(
-                matches!(messages[6][..], [Message::CopyOnSelectToggled(true)]),
+                matches!(messages[6][..], [Message::LocalApiToggled(false)]),
                 "{:?}",
                 messages[6]
             );
             assert!(
-                matches!(
-                    messages[7][..],
-                    [Message::ConfirmMultilinePasteToggled(false)]
-                ),
+                matches!(messages[7][..], [Message::CopyOnSelectToggled(true)]),
                 "{:?}",
                 messages[7]
             );
             assert!(
-                matches!(messages[8][..], [Message::AlternateScrollToggled(false)]),
+                matches!(
+                    messages[8][..],
+                    [Message::ConfirmMultilinePasteToggled(false)]
+                ),
                 "{:?}",
                 messages[8]
             );
             assert!(
-                messages[9].is_empty(),
-                "Space does nothing on the tab text list: {:?}",
+                matches!(messages[9][..], [Message::AlternateScrollToggled(false)]),
+                "{:?}",
                 messages[9]
             );
             assert!(
-                matches!(messages[10][..], [Message::UpdateChecksToggled(false)]),
-                "{:?}",
+                messages[10].is_empty(),
+                "Space does nothing on the tab text list: {:?}",
                 messages[10]
             );
             assert!(
-                matches!(messages[12][..], [Message::CheckForUpdates]),
+                matches!(messages[11][..], [Message::UpdateChecksToggled(false)]),
                 "{:?}",
-                messages[12]
+                messages[11]
             );
             assert!(
-                matches!(messages[14][..], [Message::PanelTabTitlesToggled(true)]),
+                matches!(messages[13][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[14]
+                messages[13]
             );
             assert!(
-                matches!(messages[17][..], [Message::SendThresholdSubmitted]),
+                matches!(messages[15][..], [Message::PanelTabTitlesToggled(true)]),
                 "{:?}",
-                messages[17]
+                messages[15]
+            );
+            assert!(
+                matches!(messages[18][..], [Message::SendThresholdSubmitted]),
+                "{:?}",
+                messages[18]
             );
         }
 
@@ -3557,8 +3626,8 @@ mod tests {
 
             let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
 
-            let start = &messages[12];
-            let end = &messages[13];
+            let start = &messages[13];
+            let end = &messages[14];
             assert!(
                 matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
                 "{start:?}"
@@ -3567,13 +3636,13 @@ mod tests {
                 matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
                 "{end:?}"
             );
-            for (at, sent) in messages.iter().enumerate().take(21).skip(14) {
+            for (at, sent) in messages.iter().enumerate().take(22).skip(15) {
                 assert!(
                     sent.is_empty(),
                     "Down does nothing on a weekday box {at}: {sent:?}"
                 );
             }
-            assert!(messages[21].is_empty(), "Check now: {:?}", messages[21]);
+            assert!(messages[22].is_empty(), "Check now: {:?}", messages[22]);
         }
 
         #[test]
@@ -3585,15 +3654,15 @@ mod tests {
 
             for (at, day) in Weekday::ALL.into_iter().enumerate() {
                 assert!(
-                    matches!(&messages[14 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
+                    matches!(&messages[15 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
                     "box {at}: {:?}",
-                    messages[14 + at]
+                    messages[15 + at]
                 );
             }
             assert!(
-                matches!(messages[21][..], [Message::CheckForUpdates]),
+                matches!(messages[22][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[21]
+                messages[22]
             );
         }
 
@@ -3670,11 +3739,11 @@ mod tests {
 
             let messages = tap_each(&model, Named::Space, CONTROLS + 2);
 
-            assert!(messages[10].is_empty(), "typing field: {:?}", messages[10]);
+            assert!(messages[11].is_empty(), "typing field: {:?}", messages[11]);
             assert!(
-                matches!(messages[11][..], [Message::TabTitleTemplateSubmitted]),
+                matches!(messages[12][..], [Message::TabTitleTemplateSubmitted]),
                 "{:?}",
-                messages[11]
+                messages[12]
             );
         }
 

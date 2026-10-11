@@ -3421,6 +3421,27 @@ pub fn session_properties_deleted(name: Option<&str>) -> String {
     }
 }
 
+// Custom title bar (18-19)
+pub const LABEL_TITLE_BAR: &str = "Title bar";
+
+pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> &'static str {
+    use transitus_core::settings::TitleBarStyle;
+    match style {
+        TitleBarStyle::Custom => "Transitus: in the theme's colors",
+        TitleBarStyle::Native => "System: drawn by the desktop",
+    }
+}
+
+pub const TITLE_BAR_MINIMIZE_GLYPH: &str = "─";
+pub const TITLE_BAR_MINIMIZE_HINT: &str = "Minimize";
+pub const TITLE_BAR_MAXIMIZE_GLYPH: &str = "□";
+pub const TITLE_BAR_MAXIMIZE_HINT: &str = "Maximize";
+/// Two overlapping boxes: a maximized window shows this instead of the single box.
+pub const TITLE_BAR_RESTORE_GLYPH: &str = "❐";
+pub const TITLE_BAR_RESTORE_HINT: &str = "Restore";
+pub const TITLE_BAR_CLOSE_GLYPH: &str = "✕";
+pub const TITLE_BAR_CLOSE_HINT: &str = "Close";
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

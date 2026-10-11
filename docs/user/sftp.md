@@ -43,6 +43,20 @@ Deleting is permanent: the server has no trash. The question names what goes and
 
 A long folder listing shows part of it and says `N more not shown; open a subfolder or narrow it down`
 
+### Right-click menu
+
+Right-click a row to select it and open a menu at the pointer with the actions the buttons and keys already offer. Choosing an item does exactly what the matching button does, with the same checks
+
+| Item | List | Same as |
+| --- | --- | --- |
+| **Open** | Both. Disabled for a file: `Only folders open` | Double-click, Enter |
+| **Upload** | This computer. Disabled until the server folder is known | **Upload >**, F5 |
+| **Download** | Server | **< Download**, F5 |
+| **Rename**, **Delete**, **New folder** | Server | The buttons of the same name, F2, Delete, F7 |
+| **Permissions** | Server | Moves the cursor to the **Permissions (octal)** box |
+
+Use the arrow keys, Home and End to move through the menu, Enter or Space to choose and Escape to close it. Clicking anywhere else only closes it. A disabled item shows the reason where its key would be
+
 ### From the keyboard
 
 Everything above works without a mouse. Press F6 to move into the panel, then Tab and Shift+Tab to step through the controls. Each file list is one stop: a frame around the list shows it has the keyboard. The buttons, the **If a file exists** choice and the transfer buttons are stops too (Enter or Space presses a button, and the arrow keys change the choice). With a list focused:
@@ -57,6 +71,7 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | F2 | Rename the selected server item (server list only). The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
 | Delete | Ask to delete the selected server item (server list only). The cursor moves to **Cancel** when the question appears; Tab reaches **Delete**, Enter presses the focused button and Escape cancels |
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks and the same **If a file exists** choice as the buttons and drag and drop, and holding the key starts only one transfer |
+| Menu key or Shift+F10 | Open the right-click menu below the selected row. Escape closes it and the cursor returns to the list |
 
 ### If a file already exists
 
@@ -103,7 +118,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 - A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
-- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open** and **Upload**
 - **If a file exists** offers **Stop with an error**, **Skip the file** and **Replace it**. SCP cannot continue a partial file, so there is no resume. For a folder upload the choice applies to the folder itself, not to the files in it
 - The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server
 

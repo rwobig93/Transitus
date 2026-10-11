@@ -48,9 +48,21 @@
 //! dragged one. The buttons (including the queue's Cancel, Retry and Remove) are focusable
 //! `key_button`s and the conflict policy a `key_select`.
 //!
+//! The Menu key or Shift+F10 on a list opens the context menu of the selected entry (see
+//! `menu`).
+//!
 //! F7 (New folder) and F2 (Rename) on the server list open a name row under the list; Enter
 //! applies it and Escape cancels it. Both are the messages the **New folder** and **Rename**
 //! buttons send, and the local list ignores them.
+//!
+//! # Context menu
+//!
+//! A right press on a row selects it and opens a menu at the pointer (`menu`): Open, Download or
+//! Upload, and on the server list Rename, Delete, New folder and Permissions. Each item sends
+//! the message of the button or key that does the same, so it adds no new operation. On a panel
+//! without SFTP the same menu opens on the server pane with what needs a listing disabled and
+//! the reason shown. Closing the menu gives the keyboard back to the list, except after an item
+//! that moves focus itself (Rename, New folder, Permissions).
 //!
 //! # Create and rename
 //!
@@ -95,6 +107,7 @@
 //! bytes before a request exists.
 
 mod browser;
+mod menu;
 mod typed;
 
 use std::collections::HashSet;
@@ -106,7 +119,9 @@ use std::time::Duration;
 use iced::widget::{
     self, column, container, mouse_area, progress_bar, row, scrollable, space, text, text_input,
 };
-use iced::{Alignment, Element, Length, Subscription, Task, Theme, event, mouse, time, window};
+use iced::{
+    Alignment, Element, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
+};
 use transitus_ssh::sftp::mode::{self, ModeError};
 use transitus_ssh::sftp::{
     DeleteLimits, DeletePlan, DeleteReport, EntryKind, FileEntry, PlanSkip, RemoteFs, plan_delete,
@@ -120,6 +135,7 @@ use transitus_ssh::transfer::{
 
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
+use self::menu::{MenuTarget, PanelMenu};
 pub use self::typed::PathProblem;
 use self::typed::RemotePath;
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
@@ -359,6 +375,16 @@ pub enum Message {
     Planned(Result<Planned, String>),
     ChmodEdited(String),
     ChmodApply,
+    /// Move keyboard focus to the permissions field (handled by `update`: it is a widget task).
+    ChmodFocus,
+    /// A right press on the row of this entry of the pane (or, with no entry, on the pane of a
+    /// server without SFTP): selects the row and opens the context menu at the point, relative
+    /// to the row.
+    ContextOpen(Side, Option<String>, Point),
+    /// The Menu key or Shift+F10 in this pane's list: open the context menu of the selection.
+    ContextKey(Side),
+    /// The context menu closed (handled by `update`: it gives keyboard focus back).
+    ContextClose,
     /// A chmod finished: the entry's name and the new octal mode, or the failure.
     Chmodded(Result<(String, String), String>),
     /// Open the name row to create a folder (only the server pane has one).
@@ -408,6 +434,9 @@ impl Message {
                 | Self::OpenSelected(Side::Remote)
                 | Self::ChmodEdited(_)
                 | Self::ChmodApply
+                | Self::ChmodFocus
+                | Self::ContextOpen(Side::Remote, Some(_), _)
+                | Self::ContextKey(Side::Remote)
                 | Self::NewFolderStart(Side::Remote)
                 | Self::RenameStart(Side::Remote)
                 | Self::DeleteStart(Side::Remote)
@@ -674,6 +703,7 @@ pub struct SftpPanel {
     visible: bool,
     /// A pane whose selection the keyboard moved: `update` scrolls it into view.
     reveal: Option<Side>,
+    menu: PanelMenu,
 }
 
 impl SftpPanel {
@@ -745,6 +775,7 @@ impl SftpPanel {
             seen: HashSet::new(),
             visible: true,
             reveal: None,
+            menu: PanelMenu::new(),
         };
         (panel, local_path)
     }
@@ -904,16 +935,37 @@ impl SftpPanel {
                 Vec::new()
             }
             Message::Pressed(side, name) => {
-                self.pane_mut(side).select(&name);
+                self.select_row(side, &name);
                 self.drag = Some(Drag {
                     from: side,
                     hover: None,
                 });
-                if side == Side::Remote {
-                    self.sync_chmod_field();
+                Vec::new()
+            }
+            Message::ContextOpen(side, Some(name), at) => {
+                self.select_row(side, &name);
+                self.menu
+                    .open_at(MenuTarget::Row(side), self.list_id(side), at);
+                Vec::new()
+            }
+            Message::ContextOpen(side, None, at) => {
+                self.menu
+                    .open_at(MenuTarget::Typed, self.path_input_id(side), at);
+                Vec::new()
+            }
+            Message::ContextKey(side) => {
+                if self.pane(side).selected().is_some() {
+                    self.menu
+                        .open_on_content(MenuTarget::Row(side), self.list_id(side));
+                    self.reveal = Some(side);
                 }
                 Vec::new()
             }
+            Message::ContextClose => {
+                drop(self.menu.close());
+                Vec::new()
+            }
+            Message::ChmodFocus => Vec::new(),
             Message::Activated(side, name) => {
                 self.drag = None;
                 self.open_entry(side, &name)
@@ -1096,6 +1148,14 @@ impl SftpPanel {
                 self.notice = None;
                 Vec::new()
             }
+        }
+    }
+
+    /// Selects the row of `name` in the pane.
+    fn select_row(&mut self, side: Side, name: &str) {
+        self.pane_mut(side).select(name);
+        if side == Side::Remote {
+            self.sync_chmod_field();
         }
     }
 
@@ -1365,6 +1425,20 @@ impl SftpPanel {
                 self.list_id(side)
             });
         }
+        if self.menu.is_open() && message.is_menu_item() {
+            self.menu.activated();
+        }
+        match message {
+            Message::ContextClose => return self.menu.close(),
+            Message::ChmodFocus => return widget::operation::focus(self.chmod_input_id()),
+            Message::ContextOpen(side, Some(_), _) => {
+                // A right press takes keyboard focus into the list, as a left press does.
+                let focus = widget::operation::focus(self.list_id(side));
+                self.step(message);
+                return focus;
+            }
+            _ => {}
+        }
         let starts = matches!(
             message,
             Message::NewFolderStart(_) | Message::RenameStart(_)
@@ -1440,6 +1514,7 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
         PaneCommand::Rename => Message::RenameStart(side),
         PaneCommand::NewFolder => Message::NewFolderStart(side),
         PaneCommand::Delete => Message::DeleteStart(side),
+        PaneCommand::Menu => Message::ContextKey(side),
     }
 }
 
@@ -1552,6 +1627,11 @@ impl SftpPanel {
         self.pane_id("edit", Side::Remote)
     }
 
+    /// The id of the permissions field.
+    fn chmod_input_id(&self) -> widget::Id {
+        self.pane_id("chmod", Side::Remote)
+    }
+
     /// The id of the Cancel button in the delete row.
     fn delete_cancel_id(&self) -> widget::Id {
         self.pane_id("delete-cancel", Side::Remote)
@@ -1651,7 +1731,7 @@ impl SftpPanel {
                 .on_enter(Message::DragEntered(side))
                 .on_exit(Message::DragExited(side));
         }
-        area.into()
+        self.with_typed_menu(area.into())
     }
 
     fn pane_view(&self, side: Side) -> Element<'_, Message> {
@@ -1802,7 +1882,7 @@ impl SftpPanel {
                 .height(Length::Fill)
                 .align_y(Alignment::Center),
         ];
-        mouse_area(
+        let row = mouse_area(
             container(line)
                 .height(ROW_HEIGHT)
                 .width(Length::Fill)
@@ -1811,8 +1891,8 @@ impl SftpPanel {
         )
         .on_press(Message::Pressed(side, entry.name.clone()))
         .on_double_click(Message::Activated(side, entry.name.clone()))
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+        .interaction(mouse::Interaction::Pointer);
+        self.with_row_menu(side, &entry.name, selected, row.into())
     }
 
     /// The chmod controls of the server pane: shown for the selected entry.
@@ -1824,6 +1904,7 @@ impl SftpPanel {
             row![
                 text(strings::SFTP_CHMOD_LABEL).size(SMALL_TEXT_SIZE),
                 text_input(strings::SFTP_CHMOD_PLACEHOLDER, &self.chmod)
+                    .id(self.chmod_input_id())
                     .on_input(Message::ChmodEdited)
                     .on_submit(Message::ChmodApply)
                     .size(TEXT_SIZE)
@@ -5070,6 +5151,268 @@ mod tests {
         assert_eq!(
             strings::sftp_local_permissions(None, true, ""),
             strings::SFTP_PERMISSIONS_UNKNOWN
+        );
+    }
+
+    // ---- Context menu (18-23) ----
+
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::context_menu::MenuNode;
+
+    type Item = (String, bool, Option<String>);
+
+    /// The open menu's items as the panel's view reports them.
+    fn menu_items(panel: &SftpPanel) -> Vec<Item> {
+        collect::<MenuNode, Message>(panel.content())
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item {
+                    label,
+                    enabled,
+                    reason,
+                } => Some((label, enabled, reason)),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    fn on(label: &str) -> Item {
+        (label.to_owned(), true, None)
+    }
+
+    fn off(label: &str, reason: &str) -> Item {
+        (label.to_owned(), false, Some(reason.to_owned()))
+    }
+
+    fn shown(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    /// Right presses on the row of `name` in `side`'s list. The window is swept for the row on
+    /// screen, so the press lands where the user's pointer would.
+    fn right_click_row(panel: &SftpPanel, side: Side, name: &str) -> Message {
+        let mut ui = Ui::new(panel.content());
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        for y in (0..700).step_by(4) {
+            for x in (0..900).step_by(24) {
+                let at = iced::Point::new(x as f32, y as f32);
+                for message in ui.send(std::slice::from_ref(&right), Some(at)) {
+                    if matches!(&message, Message::ContextOpen(s, Some(n), _) if *s == side && n == name)
+                    {
+                        return message;
+                    }
+                }
+            }
+        }
+        panic!("no row {name} on screen");
+    }
+
+    /// A server with a folder and a file in /srv and one file in the local folder.
+    async fn menu_rig() -> Rig {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/docs/inner.txt", b"i");
+        rig.fs.add_file("/srv/zed.txt", b"z");
+        rig.open_remote("/srv").await;
+        std::fs::write(rig.local_file("local.txt"), b"l").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn a_right_press_on_a_row_selects_it_and_opens_the_menu_of_its_pane() {
+        let mut rig = menu_rig().await;
+        assert!(menu_items(&rig.panel).is_empty(), "closed until asked");
+
+        let press = right_click_row(&rig.panel, Side::Remote, "zed.txt");
+        rig.send(press).await;
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("zed.txt"));
+        assert!(!rig.panel.drag_active(), "a right press starts no drag");
+        assert_eq!(
+            menu_items(&rig.panel),
+            [
+                off("Open", strings::SFTP_MENU_ONLY_FOLDERS),
+                on("Download"),
+                on("Rename"),
+                on("Delete"),
+                on("New folder"),
+                on("Permissions"),
+            ]
+        );
+
+        rig.send(Message::ContextClose).await;
+        let press = right_click_row(&rig.panel, Side::Remote, "docs");
+        rig.send(press).await;
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("docs"));
+        assert_eq!(menu_items(&rig.panel)[0], on("Open"), "a folder opens");
+
+        rig.send(Message::ContextClose).await;
+        let press = right_click_row(&rig.panel, Side::Local, "local.txt");
+        rig.send(press).await;
+        assert_eq!(rig.panel.pane(Side::Local).selected(), Some("local.txt"));
+        assert_eq!(
+            menu_items(&rig.panel),
+            [off("Open", strings::SFTP_MENU_ONLY_FOLDERS), on("Upload")],
+            "the local list offers what it can do"
+        );
+        assert_eq!(
+            rig.panel.pane(Side::Remote).selected(),
+            Some("docs"),
+            "the other list keeps its selection"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_menu_item_sends_the_message_of_its_toolbar_button_and_then_closes() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = menu_rig().await;
+        rig.send(Message::Pressed(Side::Remote, "docs".to_owned()))
+            .await;
+        rig.send(Message::DragCancelled).await;
+
+        let toolbar = shown(
+            &Probe::new(rig.panel.content())
+                .activate_each(Named::Space)
+                .concat(),
+        );
+        for button in [
+            "Transfer(Remote)",
+            "RenameStart(Remote)",
+            "DeleteStart(Remote)",
+            "NewFolderStart(Remote)",
+        ] {
+            assert!(toolbar.iter().any(|m| m == button), "{button}: {toolbar:?}");
+        }
+
+        let items = [
+            "OpenSelected(Remote)",
+            "Transfer(Remote)",
+            "RenameStart(Remote)",
+            "DeleteStart(Remote)",
+            "NewFolderStart(Remote)",
+            "ChmodFocus",
+        ];
+        for (downs, expected) in items.iter().enumerate() {
+            rig.panel.step(Message::ContextKey(Side::Remote));
+            let mut ui = Ui::new(rig.panel.content());
+            for _ in 0..downs {
+                assert!(ui.tap(Named::ArrowDown).is_empty());
+            }
+            assert_eq!(
+                shown(&ui.tap(Named::Enter)),
+                [(*expected).to_owned(), "ContextClose".to_owned()],
+                "item {downs}"
+            );
+            drop(ui);
+            rig.panel.step(Message::ContextClose);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_menu_key_and_shift_f10_open_the_menu_below_the_selected_row() {
+        let mut rig = menu_rig().await;
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+
+        let sent = keys.send(&mut rig, &tap(Named::ContextMenu)).await;
+        assert_eq!(shown(&sent), ["ContextKey(Remote)"]);
+        assert!(!rig.panel.menu.is_open(), "no selection, nothing to open");
+
+        keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+        keys.send(&mut rig, &tap(Named::ContextMenu)).await;
+        assert!(rig.panel.menu.is_open());
+        assert_eq!(menu_items(&rig.panel)[0], on("Open"), "docs is selected");
+
+        rig.send(Message::ContextClose).await;
+        assert!(!rig.panel.menu.is_open());
+        keys.send(&mut rig, &tap_with(Named::F10, Modifiers::SHIFT))
+            .await;
+        assert!(rig.panel.menu.is_open(), "Shift+F10 opens it too");
+    }
+
+    #[tokio::test]
+    async fn closing_refocuses_the_list_but_a_chosen_item_keeps_the_focus_it_took() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut rig = menu_rig().await;
+        let list = named(rig.panel.list_id(Side::Remote));
+        let open = Message::ContextOpen(Side::Remote, Some("zed.txt".to_owned()), Point::ORIGIN);
+
+        let opening = rig.panel.update(open.clone());
+        {
+            let mut probe = Probe::new(rig.panel.content());
+            probe.apply(opening);
+            assert_eq!(probe.focused(), Some(list.clone()), "a right press focuses");
+        }
+        let closing = rig.panel.update(Message::ContextClose);
+        {
+            let mut probe = Probe::new(rig.panel.content());
+            assert_eq!(probe.apply(closing), 1);
+            assert_eq!(probe.focused(), Some(list), "dismissed: back to the list");
+        }
+
+        drop(rig.panel.update(open));
+        let chosen = rig.panel.update(Message::RenameStart(Side::Remote));
+        let closing = rig.panel.update(Message::ContextClose);
+        let mut probe = Probe::new(rig.panel.content());
+        probe.apply(chosen);
+        let edit = probe.focused();
+        assert_eq!(edit, Some(named(rig.panel.edit_input_id())));
+        assert_eq!(probe.apply(closing), 0, "the close must not undo the focus");
+        assert_eq!(probe.focused(), edit);
+    }
+
+    #[tokio::test]
+    async fn the_typed_pane_menu_disables_what_needs_sftp_and_says_why() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("a.txt"), b"x").unwrap();
+        let needs_sftp = strings::SFTP_MENU_NEEDS_SFTP;
+        let no_path = strings::SFTP_MENU_NEEDS_REMOTE_PATH;
+
+        let pane = {
+            let mut ui = Ui::new(rig.panel.content());
+            let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+            (0..700)
+                .step_by(8)
+                .flat_map(|y| (0..900).step_by(24).map(move |x| (x, y)))
+                .find_map(|(x, y)| {
+                    let at = iced::Point::new(x as f32, y as f32);
+                    ui.send(std::slice::from_ref(&right), Some(at))
+                        .into_iter()
+                        .find(|m| matches!(m, Message::ContextOpen(Side::Remote, None, _)))
+                })
+                .expect("the typed pane reports a right press")
+        };
+        rig.send(pane).await;
+        assert_eq!(
+            menu_items(&rig.panel),
+            [
+                off("Download", no_path),
+                off("Upload", no_path),
+                off("New folder", needs_sftp),
+                off("Rename", needs_sftp),
+                off("Delete", needs_sftp),
+                off("Permissions", needs_sftp),
+            ]
+        );
+
+        rig.type_path("/flash/cfg").await;
+        assert_eq!(
+            menu_items(&rig.panel)[..2],
+            [
+                on("Download"),
+                off("Upload", strings::SFTP_MENU_NEEDS_LOCAL_ITEM)
+            ]
+        );
+        rig.select_local("a.txt").await;
+        assert_eq!(menu_items(&rig.panel)[..2], [on("Download"), on("Upload")]);
+
+        rig.send(Message::ContextClose).await;
+        let press = right_click_row(&rig.panel, Side::Local, "a.txt");
+        rig.send(press).await;
+        assert_eq!(
+            menu_items(&rig.panel),
+            [off("Open", strings::SFTP_MENU_ONLY_FOLDERS), on("Upload")]
         );
     }
 }

@@ -142,9 +142,12 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Scroll history by page | Shift+PageUp and Shift+PageDown |
 | Select cells, a block, a word, a line | Drag, Alt+drag, double click, triple click |
 | Open a link | Ctrl+click, then confirm |
+| Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
 A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+
+The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** asks for confirmation the same way the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 

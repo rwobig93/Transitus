@@ -3282,6 +3282,30 @@ pub const CONTEXT_MENU_NAME: &str = "Context menu";
 pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
 pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
 
+// SFTP and terminal context menus (18-23)
+pub const SFTP_MENU_OPEN: &str = "Open";
+pub const SFTP_MENU_UPLOAD: &str = "Upload";
+pub const SFTP_MENU_DOWNLOAD: &str = "Download";
+pub const SFTP_MENU_OPEN_KEYS: &str = "Enter";
+pub const SFTP_MENU_TRANSFER_KEYS: &str = "F5";
+pub const SFTP_MENU_RENAME_KEYS: &str = "F2";
+pub const SFTP_MENU_NEW_FOLDER_KEYS: &str = "F7";
+pub const SFTP_MENU_DELETE_KEYS: &str = "Delete";
+pub const SFTP_MENU_ONLY_FOLDERS: &str = "Only folders open";
+pub const SFTP_MENU_NO_SERVER_FOLDER: &str = "No server folder yet";
+pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
+pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";
+pub const SFTP_MENU_NEEDS_LOCAL_ITEM: &str = "Select a local item";
+pub const TERMINAL_MENU_COPY: &str = "Copy";
+pub const TERMINAL_MENU_PASTE: &str = "Paste";
+pub const TERMINAL_MENU_SELECT_ALL: &str = "Select all";
+pub const TERMINAL_MENU_CLEAR_SCROLLBACK: &str = "Clear scrollback";
+pub const TERMINAL_MENU_OPEN_LINK: &str = "Open link";
+pub const TERMINAL_MENU_COPY_KEYS: &str = "Ctrl+Shift+C";
+pub const TERMINAL_MENU_PASTE_KEYS: &str = "Ctrl+Shift+V";
+pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
+pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

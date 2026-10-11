@@ -227,6 +227,7 @@ impl App {
         let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.
         app.panels.load_persisted(paths.config_dir());
+        app.connect_bar.set_width(app.panels.connect_width());
         app.windows.load_persisted(paths.config_dir());
         let panels_ready = app.panels.sync();
         let session_tree_ready = app.open_session_tree(paths.data_dir());
@@ -513,6 +514,18 @@ impl App {
                 let focus = self.windows.focus_window(main).map(Message::Windows);
                 return Task::batch([focus, self.open_vault_manager()]);
             }
+            // With keyboard focus in the connect bar, the divider chord sizes the bar.
+            Message::Panels(panels::Message::ResizeDivider(heading))
+                if self.connect_bar.is_focused()
+                    && matches!(heading, panels::Heading::Left | panels::Heading::Right) =>
+            {
+                let step = if heading == panels::Heading::Right {
+                    panels::RESIZE_STEP
+                } else {
+                    -panels::RESIZE_STEP
+                };
+                return self.route_connect_bar(connect_bar::Message::ResizeBy(step));
+            }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
                 let sessions = self.after_windows_changed();
@@ -737,6 +750,10 @@ impl App {
         self.refresh_connect_matches();
         let task = match outcome {
             connect_bar::Outcome::None => Task::none(),
+            connect_bar::Outcome::Resized => {
+                self.panels.set_connect_width(self.connect_bar.width());
+                Task::none()
+            }
             // Escape gives the keyboard back to the workspace.
             connect_bar::Outcome::Closed => unfocus_all(),
             connect_bar::Outcome::OpenSession(id) => Task::batch([
@@ -1348,15 +1365,13 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        // The connect bar sits between the Settings button and the profile editors, in both
-        // modes.
+        // The connect bar follows the Settings button and takes the room up to the profile
+        // editors (at most its width), in both modes.
         let mut toolbar = row![
             layout::toolbar(Message::OpenSettings),
-            space::horizontal(),
             self.connect_bar
                 .view(Placement::Toolbar)
                 .map(Message::ConnectBar),
-            space::horizontal(),
             profile_editors::toolbar().map(Message::ProfileEditors),
         ]
         .width(Length::Fill)
@@ -1416,6 +1431,8 @@ impl App {
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
             self.panels_subscription(),
+            windows::scoped(self.connect_bar.subscription(), self.windows.main_window())
+                .map(|(_, message)| Message::ConnectBar(message)),
             self.chrome_subscription(),
             self.sftp_subscription(),
             self.session_tree_subscription(),
@@ -3173,6 +3190,63 @@ mod tests {
 
     fn bar(app: &mut App, message: connect_bar::Message) {
         let _ = app.update(Message::ConnectBar(message));
+    }
+
+    #[test]
+    fn resizing_the_toolbar_bar_saves_its_width_in_the_panel_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).ok();
+        assert_eq!(app.connect_bar.width(), app.panels.connect_width());
+
+        bar(&mut app, connect_bar::Message::ResizeStarted);
+        bar(&mut app, connect_bar::Message::ResizeMoved(500.0));
+        bar(&mut app, connect_bar::Message::ResizeMoved(560.0));
+        assert!(
+            saved().is_none_or(|text| !text.contains("connect_width")),
+            "nothing is written while the handle is held"
+        );
+        bar(&mut app, connect_bar::Message::ResizeEnded);
+
+        let expected = 960.0;
+        assert_eq!(app.connect_bar.width(), expected);
+        assert_eq!(app.panels.connect_width(), expected);
+        let text = saved().expect("the layout file");
+        assert!(text.contains("connect_width = 960.0"), "{text}");
+        drop(app.view(app.windows.main_window()));
+    }
+
+    #[test]
+    fn the_divider_chord_sizes_the_focused_connect_bar_and_otherwise_the_panels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let chord = |app: &mut App, heading| {
+            let _ = app.update(Message::Panels(panels::Message::ResizeDivider(heading)));
+        };
+        let start = app.connect_bar.width();
+
+        chord(&mut app, panels::Heading::Left);
+        assert_eq!(
+            app.connect_bar.width(),
+            start,
+            "the bar does not have focus"
+        );
+
+        let _ = app.connect_bar.focus::<Message>();
+        chord(&mut app, panels::Heading::Left);
+        assert_eq!(app.connect_bar.width(), start - panels::RESIZE_STEP);
+        assert_eq!(app.panels.connect_width(), start - panels::RESIZE_STEP);
+        chord(&mut app, panels::Heading::Right);
+        chord(&mut app, panels::Heading::Right);
+        assert_eq!(app.connect_bar.width(), start + panels::RESIZE_STEP);
+        chord(&mut app, panels::Heading::Up);
+        assert_eq!(
+            app.connect_bar.width(),
+            start + panels::RESIZE_STEP,
+            "up and down are for the drawer"
+        );
     }
 
     fn tile_prompt(app: &mut App, message: crate::workspace::Message) {

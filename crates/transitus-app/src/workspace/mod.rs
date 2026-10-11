@@ -1029,7 +1029,8 @@ impl Workspace {
             return;
         };
         let event = match prompt.bar.update(message) {
-            connect_bar::Outcome::None => return,
+            // The tile's bar has no resize handle.
+            connect_bar::Outcome::None | connect_bar::Outcome::Resized => return,
             connect_bar::Outcome::Closed => None,
             connect_bar::Outcome::OpenSession(id) => Some(Event::OpenSession(id)),
             connect_bar::Outcome::Connect(request) => Some(Event::ConnectRequested(request)),

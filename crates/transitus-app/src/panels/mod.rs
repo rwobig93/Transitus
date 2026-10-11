@@ -590,6 +590,21 @@ impl<M: Send + 'static> Panels<M> {
     }
 }
 
+impl<M: Send + 'static> Panels<M> {
+    /// The width of the toolbar's connect bar: the saved one, or the default.
+    pub fn connect_width(&self) -> f32 {
+        self.dock.layout().connect_width()
+    }
+
+    /// Keeps `width` (clamped) as the connect bar's width and saves it.
+    pub fn set_connect_width(&mut self, width: f32) {
+        let mut layout = self.dock.layout().clone();
+        layout.connect_width = Some(PanelLayout::clamp_connect_width(width));
+        self.dock.apply_layout(layout);
+        self.persist();
+    }
+}
+
 enum Event {
     Visible(bool),
     Focused(bool),
@@ -1397,6 +1412,33 @@ mod tests {
             let _ = stepped.update(Message::ResizeDivider(grow));
             assert_eq!(size_of(&stepped, slot), size_of(&dragged, slot), "{slot:?}");
         }
+    }
+
+    #[test]
+    fn the_connect_width_is_clamped_saved_and_loaded_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        panels.load_persisted(dir.path());
+        assert_eq!(panels.connect_width(), state::CONNECT_WIDTH_DEFAULT);
+        let saved = || {
+            LayoutStore::open(dir.path())
+                .expect("open")
+                .load()
+                .layout
+                .connect_width
+        };
+        assert_eq!(saved(), None);
+
+        panels.set_connect_width(640.0);
+        assert_eq!(panels.connect_width(), 640.0);
+        assert_eq!(saved(), Some(640.0));
+
+        panels.set_connect_width(1.0);
+        assert_eq!(saved(), Some(state::CONNECT_WIDTH_MIN));
+
+        let mut again = panels_with(&[("tree", Slot::Left)]);
+        again.load_persisted(dir.path());
+        assert_eq!(again.connect_width(), state::CONNECT_WIDTH_MIN);
     }
 
     #[test]

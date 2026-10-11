@@ -77,8 +77,8 @@ use uuid::Uuid;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
-use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::{strings, style};
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -933,7 +933,9 @@ impl SessionLock {
             ],
         };
         let buttons = buttons.iter().enumerate().map(|(index, (label, message))| {
-            let button = key_button(text(*label)).on_press(*message);
+            let button = key_button(text(*label))
+                .style(style::button_secondary)
+                .on_press(*message);
             let button = if index == 0 {
                 button.id(TOOLBAR_ID)
             } else {

@@ -27,6 +27,11 @@ const LAYOUT_FILE_NAME: &str = "panel-layout.toml";
 const MAX_LAYOUT_BACKUPS: usize = 3;
 /// Customised preferences kept for panels that are not registered at load.
 const MAX_UNREGISTERED_PREFS: usize = 64;
+/// The connect bar's width until the user resizes it; the toolbar shrinks it to the room left.
+pub const CONNECT_WIDTH_DEFAULT: f32 = 900.0;
+/// The narrowest and widest the user can make the connect bar.
+pub const CONNECT_WIDTH_MIN: f32 = 320.0;
+pub const CONNECT_WIDTH_MAX: f32 = 2000.0;
 /// Ids of the bottom panels in schema version 1 files, whose pin and collapse flags the
 /// drawer replaced.
 const V1_BOTTOM_PANELS: [&str; 3] = ["command-panel", "button-bars", "scripts"];
@@ -87,6 +92,11 @@ pub struct PanelLayout {
     /// so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawer: Option<PanelId>,
+    /// The width the user gave the toolbar's connect bar, in logical pixels; absent until the
+    /// user resizes it ([`PanelLayout::connect_width`] then gives the default). A plain value,
+    /// so also declared before the tables.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_width: Option<f32>,
     pub left: SlotPref,
     pub bottom: SlotPref,
     /// Preferences by panel id.
@@ -158,7 +168,23 @@ impl PanelLayout {
             let pref = self.slot_mut(slot);
             pref.size = slot.clamp_size(pref.size);
         }
+        self.connect_width = self.connect_width.map(Self::clamp_connect_width);
         self
+    }
+
+    /// The connect bar's width: the user's, or [`CONNECT_WIDTH_DEFAULT`].
+    pub fn connect_width(&self) -> f32 {
+        self.connect_width.unwrap_or(CONNECT_WIDTH_DEFAULT)
+    }
+
+    /// `width` within [`CONNECT_WIDTH_MIN`] and [`CONNECT_WIDTH_MAX`]; a value that is not a
+    /// positive finite number becomes the default.
+    pub fn clamp_connect_width(width: f32) -> f32 {
+        if width.is_finite() && width > 0.0 {
+            width.clamp(CONNECT_WIDTH_MIN, CONNECT_WIDTH_MAX)
+        } else {
+            CONNECT_WIDTH_DEFAULT
+        }
     }
 }
 
@@ -176,6 +202,7 @@ impl Default for PanelLayout {
             },
             edge_labels: false,
             drawer: None,
+            connect_width: None,
             panels: BTreeMap::new(),
         }
     }
@@ -290,6 +317,62 @@ mod tests {
 
         assert_eq!(outcome.layout, layout);
         assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn the_connect_width_defaults_round_trips_and_an_old_file_loads_without_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            PanelLayout::default().connect_width(),
+            CONNECT_WIDTH_DEFAULT
+        );
+
+        let mut layout = sample();
+        layout.connect_width = Some(777.0);
+        store(&dir).save(&layout).expect("save");
+        let loaded = store(&dir).load().layout;
+        assert_eq!(loaded.connect_width(), 777.0);
+        assert_eq!(loaded, layout);
+
+        let old = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            old.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\nedge_labels = true\n",
+        )
+        .expect("write");
+        let outcome = store(&old).load();
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert!(outcome.layout.edge_labels);
+        assert_eq!(outcome.layout.connect_width, None);
+        assert_eq!(outcome.layout.connect_width(), CONNECT_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn an_unset_connect_width_is_not_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        store(&dir).save(&PanelLayout::default()).expect("save");
+
+        let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(!text.contains("connect_width"), "{text}");
+    }
+
+    #[test]
+    fn a_hand_edited_connect_width_is_clamped_or_reset_on_load() {
+        let load = |value: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join(LAYOUT_FILE_NAME),
+                format!("schema_version = 2\nconnect_width = {value}\n"),
+            )
+            .expect("write");
+            store(&dir).load().layout.connect_width()
+        };
+
+        assert_eq!(load("10.0"), CONNECT_WIDTH_MIN);
+        assert_eq!(load("100000.0"), CONNECT_WIDTH_MAX);
+        assert_eq!(load("-4.0"), CONNECT_WIDTH_DEFAULT);
+        assert_eq!(load("nan"), CONNECT_WIDTH_DEFAULT);
+        assert_eq!(load("640.0"), 640.0);
     }
 
     fn customised() -> PanelPref {

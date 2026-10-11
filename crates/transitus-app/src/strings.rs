@@ -3398,6 +3398,11 @@ pub fn connect_bar_error(error: QuickConnectError) -> String {
     format!("{CONNECT_BAR_ERROR_MARK} {}", quick_connect_error(error))
 }
 
+// Connect bar resize (19-5)
+/// The name and hover tip of the handle on the toolbar connect bar's right edge.
+pub const CONNECT_BAR_RESIZE_NAME: &str =
+    "Resize connect bar (drag, or Ctrl+Alt+Shift+Left or Right while it has focus)";
+
 // Session properties window (18-24)
 /// Shown in a session's properties window while the session has open tabs.
 pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";

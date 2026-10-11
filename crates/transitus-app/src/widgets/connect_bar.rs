@@ -26,6 +26,14 @@
 //! the host gives Tab to focus traversal. A highlighted row is marked by the selection marker and
 //! bold text, not by color alone, and an error starts with a mark.
 //!
+//! # Width
+//!
+//! In the toolbar the bar is left-aligned and as wide as [`ConnectBar::width`] allows (the room
+//! left in the row caps it). A handle on its right edge resizes it: dragging it
+//! ([`Message::ResizeStarted`], [`Message::ResizeMoved`], [`Message::ResizeEnded`]) or a keyboard
+//! step ([`Message::ResizeBy`]). The host saves the width when [`Outcome::Resized`] says it
+//! changed.
+//!
 //! # Focus
 //!
 //! The bar reports when focus enters or leaves its controls ([`Message::Focused`]), so the host
@@ -43,10 +51,11 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::widget::{self, Column, column, container, row, space, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{self, Column, column, container, mouse_area, row, space, text};
 use iced::{
-    Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Task, Theme, Vector, font,
-    mouse,
+    Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme,
+    Vector, alignment, event, font, mouse, window,
 };
 use transitus_core::model::SessionId;
 
@@ -54,17 +63,23 @@ use super::annotated::annotate;
 use super::key_button::{is_pointer_press, key_button};
 use super::key_hook::{ArrowKey, has_focus, key_hook};
 use super::key_select::key_select;
-use super::named_button::ControlName;
+use super::named_button::{ControlName, with_reason};
 use super::selection_cue;
 use crate::dialogs::session_editor::SessionInfo;
 use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
+use crate::panels::state::{
+    CONNECT_WIDTH_DEFAULT, CONNECT_WIDTH_MAX, CONNECT_WIDTH_MIN, PanelLayout,
+};
 use crate::style::{self, SPACE_SM, SPACE_XS, TEXT_BASE, TEXT_SM};
+use crate::windows::FromWindow;
 use crate::{strings, theme};
 
 /// The most matches the list shows.
 pub const MAX_ROWS: usize = 20;
-/// The widest the bar gets in the toolbar.
-const TOOLBAR_MAX_WIDTH: f32 = 560.0;
+/// Width of the strip on the toolbar bar's right edge that is dragged to resize it.
+const HANDLE_WIDTH: f32 = 6.0;
+/// Height of that strip.
+const HANDLE_HEIGHT: f32 = 28.0;
 /// The widest the bar gets in a tile.
 const TILE_MAX_WIDTH: f32 = 520.0;
 
@@ -91,6 +106,14 @@ pub enum Message {
     Focused(bool),
     /// A press outside the bar and its list.
     Dismiss,
+    /// The resize handle was pressed; the pointer's moves now size the bar.
+    ResizeStarted,
+    /// The pointer moved to window x coordinate `x` while the handle is held.
+    ResizeMoved(f32),
+    /// The handle was released, wherever the pointer is.
+    ResizeEnded,
+    /// The keyboard grows (positive) or shrinks the bar by this many logical pixels.
+    ResizeBy(f32),
 }
 
 /// What the host must do after [`ConnectBar::update`].
@@ -103,6 +126,14 @@ pub enum Outcome {
     Connect(QuickConnect),
     /// Escape: blur the bar (toolbar) or close the prompt (tile).
     Closed,
+    /// The width changed for good (end of a drag, a keyboard step): save [`ConnectBar::width`].
+    Resized,
+}
+
+/// A resize drag. The pointer's first move sets `origin`, so the press needs no position.
+struct Drag {
+    origin: Option<f32>,
+    start_width: f32,
 }
 
 /// The bar's state. See the module docs.
@@ -118,6 +149,9 @@ pub struct ConnectBar {
     /// Whether the toolbar's floating list shows (closed by Escape, a press outside, a pick).
     list_open: bool,
     focused: bool,
+    /// The width the toolbar bar asks for; the room left in the toolbar row caps it.
+    width: f32,
+    drag: Option<Drag>,
 }
 
 impl ConnectBar {
@@ -133,6 +167,8 @@ impl ConnectBar {
             query: None,
             list_open: false,
             focused: false,
+            width: CONNECT_WIDTH_DEFAULT,
+            drag: None,
         }
     }
 
@@ -177,8 +213,58 @@ impl ConnectBar {
             }
             Message::Focused(focused) => self.focused = focused,
             Message::Dismiss => self.list_open = false,
+            Message::ResizeStarted => {
+                self.drag = Some(Drag {
+                    origin: None,
+                    start_width: self.width,
+                });
+            }
+            Message::ResizeMoved(x) => {
+                if let Some(drag) = self.drag.as_mut().filter(|_| x.is_finite()) {
+                    let origin = *drag.origin.get_or_insert(x);
+                    self.width = Self::bounded(drag.start_width + x - origin);
+                }
+            }
+            Message::ResizeEnded => {
+                if self.drag.take().is_some() {
+                    return Outcome::Resized;
+                }
+            }
+            Message::ResizeBy(delta) => {
+                let width = Self::bounded(self.width + delta);
+                if self.drag.is_none() && delta.is_finite() && width != self.width {
+                    self.width = width;
+                    return Outcome::Resized;
+                }
+            }
         }
         Outcome::None
+    }
+
+    /// `width` within the bounds. Not `PanelLayout::clamp_connect_width`: a drag past the edge
+    /// means "as small as allowed", not "unset".
+    fn bounded(width: f32) -> f32 {
+        width.clamp(CONNECT_WIDTH_MIN, CONNECT_WIDTH_MAX)
+    }
+
+    /// The width the toolbar bar asks for.
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Sets the width the toolbar bar asks for, for example from the saved layout.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = PanelLayout::clamp_connect_width(width);
+    }
+
+    /// Tracks the pointer while the handle is held. Each message names the window it came from
+    /// (see [`FromWindow`]); the release ends the drag wherever it lands.
+    pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
+        if self.drag.is_some() {
+            event::listen_with(drag_event)
+        } else {
+            Subscription::none()
+        }
     }
 
     /// Enter: the highlighted match, else what was typed as an ad hoc host.
@@ -271,11 +357,11 @@ impl ConnectBar {
                         .into()
                 });
                 let frame = BarFrame {
-                    content: named(controls, strings::CONNECT_BAR_NAME),
+                    content: named(controls.width(Length::Fill), strings::CONNECT_BAR_NAME),
                     popup,
                 };
-                container(Element::new(frame))
-                    .max_width(TOOLBAR_MAX_WIDTH)
+                let bar = row![Element::new(frame), resize_handle()].align_y(Alignment::Center);
+                container(container(bar).max_width(self.width).width(Length::Fill))
                     .width(Length::Fill)
                     .into()
             }
@@ -362,6 +448,52 @@ impl ConnectBar {
 
     pub fn error(&self) -> Option<QuickConnectError> {
         self.error
+    }
+}
+
+/// The strip on the toolbar bar's right edge that is dragged to resize it.
+fn resize_handle<'a>() -> Element<'a, Message> {
+    let grip = container(
+        container(space::vertical())
+            .width(style::BORDER)
+            .height(Length::Fill)
+            .style(grip_line),
+    )
+    .align_x(alignment::Horizontal::Center)
+    .width(HANDLE_WIDTH)
+    .height(HANDLE_HEIGHT);
+    let handle = mouse_area(grip)
+        .on_press(Message::ResizeStarted)
+        .interaction(mouse::Interaction::ResizingHorizontally);
+    with_reason(
+        named(handle, strings::CONNECT_BAR_RESIZE_NAME),
+        Some(strings::CONNECT_BAR_RESIZE_NAME),
+        Position::Bottom,
+    )
+}
+
+fn grip_line(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(theme::Derived::border(theme).into()),
+        ..container::Style::default()
+    }
+}
+
+/// The pointer's moves and the left button's release, for [`ConnectBar::subscription`].
+fn drag_event(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some((Some(window), Message::ResizeMoved(position.x)))
+        }
+        // Wherever the release lands, it ends the drag.
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some((None, Message::ResizeEnded))
+        }
+        _ => None,
     }
 }
 
@@ -848,6 +980,115 @@ mod tests {
             .collect();
         assert!(names.contains(&strings::CONNECT_BAR_NAME.to_owned()));
         assert!(names.contains(&strings::CONNECT_BAR_LIST_NAME.to_owned()));
+    }
+
+    fn pressed_at(bar: &ConnectBar, x: f32) -> Vec<Message> {
+        let press = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        Probe::new(bar.view(Placement::Toolbar)).send_at(&[press], Point::new(x, 14.0))
+    }
+
+    fn started(messages: &[Message]) -> bool {
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ResizeStarted))
+    }
+
+    #[test]
+    fn the_toolbar_bar_is_as_wide_as_its_width_and_the_handle_sits_on_its_right_edge() {
+        let mut bar = ConnectBar::new(INPUT);
+        assert_eq!(bar.width(), CONNECT_WIDTH_DEFAULT);
+        bar.set_width(500.0);
+
+        assert!(
+            started(&pressed_at(&bar, 497.0)),
+            "the handle is the last 6 px"
+        );
+        assert!(
+            !started(&pressed_at(&bar, 480.0)),
+            "the input is not the handle"
+        );
+        assert!(!started(&pressed_at(&bar, 520.0)), "nothing beyond the bar");
+
+        bar.set_width(700.0);
+        assert!(
+            !started(&pressed_at(&bar, 497.0)),
+            "the handle moved with the width"
+        );
+        assert!(started(&pressed_at(&bar, 697.0)));
+    }
+
+    #[test]
+    fn the_handle_has_a_name() {
+        let bar = ConnectBar::new(INPUT);
+        let names: Vec<String> = collect::<ControlName, Message>(bar.view(Placement::Toolbar))
+            .into_iter()
+            .map(|name| name.name)
+            .collect();
+        assert!(names.contains(&strings::CONNECT_BAR_RESIZE_NAME.to_owned()));
+    }
+
+    #[test]
+    fn dragging_the_handle_moves_the_width_and_the_release_reports_it() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(600.0);
+
+        assert_eq!(bar.update(Message::ResizeMoved(10.0)), Outcome::None);
+        assert_eq!(bar.width(), 600.0, "a move without a press does nothing");
+
+        assert_eq!(bar.update(Message::ResizeStarted), Outcome::None);
+        assert_eq!(bar.update(Message::ResizeMoved(600.0)), Outcome::None);
+        assert_eq!(bar.width(), 600.0, "the first move only sets the origin");
+        let _ = bar.update(Message::ResizeMoved(650.0));
+        assert_eq!(bar.width(), 650.0);
+        let _ = bar.update(Message::ResizeMoved(f32::NAN));
+        assert_eq!(bar.width(), 650.0, "a bogus coordinate is ignored");
+        let _ = bar.update(Message::ResizeMoved(-5000.0));
+        assert_eq!(bar.width(), CONNECT_WIDTH_MIN, "as small as allowed");
+        let _ = bar.update(Message::ResizeMoved(9000.0));
+        assert_eq!(bar.width(), CONNECT_WIDTH_MAX, "as large as allowed");
+        let _ = bar.update(Message::ResizeMoved(550.0));
+
+        assert_eq!(bar.update(Message::ResizeEnded), Outcome::Resized);
+        assert_eq!(bar.width(), 550.0);
+        assert_eq!(bar.update(Message::ResizeEnded), Outcome::None, "once");
+        let _ = bar.update(Message::ResizeMoved(800.0));
+        assert_eq!(bar.width(), 550.0, "moves after the release do nothing");
+    }
+
+    #[test]
+    fn the_subscription_listens_only_while_the_handle_is_held() {
+        let mut bar = ConnectBar::new(INPUT);
+        assert_eq!(bar.subscription().units(), 0);
+        let _ = bar.update(Message::ResizeStarted);
+        assert_eq!(bar.subscription().units(), 1);
+        let _ = bar.update(Message::ResizeEnded);
+        assert_eq!(bar.subscription().units(), 0);
+    }
+
+    #[test]
+    fn a_keyboard_step_sizes_the_bar_within_the_bounds() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(500.0);
+
+        assert_eq!(bar.update(Message::ResizeBy(24.0)), Outcome::Resized);
+        assert_eq!(bar.width(), 524.0);
+        assert_eq!(bar.update(Message::ResizeBy(-48.0)), Outcome::Resized);
+        assert_eq!(bar.width(), 476.0);
+
+        bar.set_width(CONNECT_WIDTH_MIN);
+        assert_eq!(
+            bar.update(Message::ResizeBy(-24.0)),
+            Outcome::None,
+            "nothing changed, nothing to save"
+        );
+        assert_eq!(bar.width(), CONNECT_WIDTH_MIN);
+
+        let _ = bar.update(Message::ResizeStarted);
+        assert_eq!(
+            bar.update(Message::ResizeBy(24.0)),
+            Outcome::None,
+            "not mid-drag"
+        );
     }
 
     #[test]

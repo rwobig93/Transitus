@@ -491,6 +491,7 @@ impl Dialog {
 pub fn toolbar<'a>() -> Element<'a, Message> {
     container(
         key_button(text(strings::PROFILES_TOOLBAR))
+            .style(style::button_secondary)
             .id(TOOLBAR_ID)
             .on_press(Message::Open(ProfileType::Color)),
     )

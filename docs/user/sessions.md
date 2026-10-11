@@ -25,6 +25,7 @@ The connect bar sits in the toolbar at the top of the window, in both window mod
 - With no match highlighted, Enter or **Connect** connects to what you typed, without saving anything: `host`, `host:port`, `user@host` or `user@host:port`. `[2001:db8::1]:2222` and a bare IPv6 address work too. Press Up from the first match to leave the list when a saved session matches but you want the typed host
 - What is not a valid entry, for example a URL or a space in the user or host, is refused with a reason that starts with `[!]`
 - Escape empties the bar and gives the keyboard back to the terminal
+- Drag the thin handle on the bar's right edge to make it wider or narrower (320 to 2000 pixels, 900 by default). With the keyboard in the bar, Ctrl+Alt+Shift+Right widens it and Ctrl+Alt+Shift+Left narrows it by one step. On a narrow window the bar shrinks to the room left beside the **Profiles** and **Vault** buttons. The width is remembered in `panel-layout.toml`
 
 The user before `@` is used like this:
 

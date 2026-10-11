@@ -1842,6 +1842,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
     let result = theme::FONT_FILES
         .into_iter()
         .fold(daemon, |daemon, font| daemon.font(font))
+        .font(crate::widgets::icon::ICON_FONT_FILE)
         .default_font(theme::MONO_FONT)
         .title(App::title)
         .theme(App::theme)

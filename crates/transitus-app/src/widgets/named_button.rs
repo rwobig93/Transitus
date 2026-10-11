@@ -21,11 +21,13 @@ use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer, text as advanced_text};
 use iced::widget::button::{Status, Style};
 use iced::widget::tooltip::Position;
-use iced::widget::{container, text, tooltip};
+use iced::widget::{container, row, text, tooltip};
 use iced::{
-    Element, Event, Length, Padding, Point, Rectangle, Size, Theme, Vector, keyboard, mouse,
+    Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Theme, Vector, keyboard,
+    mouse,
 };
 
+use super::icon::{ICON_FONT, Icon};
 use super::key_button::{KeyState, is_pointer_press, key_button};
 use crate::style;
 
@@ -35,6 +37,10 @@ const TIP_GAP: f32 = 4.0;
 const TIP_PADDING: f32 = 4.0;
 /// Text size of a tip.
 const TIP_TEXT_SIZE: f32 = 12.0;
+/// The text glyph of a button whose face is an [`Icon`].
+const NO_GLYPH: &str = "";
+/// Gap between an icon and the visible label beside it.
+const LABEL_GAP: f32 = 6.0;
 
 /// What a named control reports to widget operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,6 +356,7 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
         glyph,
         name,
         on_press,
+        icon: None,
         labelled: false,
         size: None,
         padding: Padding::new(4.0),
@@ -360,9 +367,22 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
     }
 }
 
+/// Like [`named_icon_button`], with the face drawn from the bundled icon font.
+#[allow(dead_code, reason = "the controls that use it are added separately")]
+pub fn named_icon<'a, Message: Clone + 'a>(
+    icon: Icon,
+    name: &'a str,
+    on_press: Option<Message>,
+) -> NamedButton<'a, Message> {
+    let mut button = named_icon_button(NO_GLYPH, name, on_press);
+    button.icon = Some(icon);
+    button
+}
+
 /// Builder for an icon-only control with a name. See the module docs.
 pub struct NamedButton<'a, Message> {
     glyph: &'a str,
+    icon: Option<Icon>,
     name: &'a str,
     on_press: Option<Message>,
     labelled: bool,
@@ -426,22 +446,38 @@ impl<'a, Message: Clone + 'a> NamedButton<'a, Message> {
 
 impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Message> {
     fn from(button: NamedButton<'a, Message>) -> Self {
-        let face = if button.labelled {
-            format!("{} {}", button.glyph, button.name)
+        let glyph = button
+            .icon
+            .map_or_else(|| button.glyph.to_owned(), |icon| icon.glyph().to_string());
+        // An icon is drawn in its own font, so a visible label is a separate text beside it.
+        let beside = button.icon.is_some() && button.labelled;
+        let face = if button.labelled && !beside {
+            format!("{} {}", glyph, button.name)
         } else {
-            button.glyph.to_owned()
+            glyph.clone()
         };
         let mut face = text(face).center();
+        if button.icon.is_some() {
+            face = face.font(ICON_FONT).shaping(advanced_text::Shaping::Basic);
+        }
         if let Some(size) = button.size {
             face = face.size(size);
         }
         // A button given a size centers its glyph in it.
-        if button.width != Length::Shrink {
+        if button.width != Length::Shrink && !beside {
             face = face.width(Length::Fill);
         }
-        if button.height != Length::Shrink {
+        if button.height != Length::Shrink && !beside {
             face = face.height(Length::Fill);
         }
+        let face: Element<'a, Message> = if beside {
+            row![face, text(button.name).center()]
+                .spacing(LABEL_GAP)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            face.into()
+        };
         let key = key_button(face)
             .padding(button.padding)
             .width(button.width)
@@ -451,7 +487,7 @@ impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Mes
         let control = focus_tip(
             key,
             ControlName {
-                glyph: button.glyph.to_owned(),
+                glyph,
                 name: button.name.to_owned(),
                 labelled: button.labelled,
             },
@@ -626,6 +662,26 @@ mod tests {
             }]
         );
         assert!(collect::<ControlName, ()>(view(true))[0].labelled);
+    }
+
+    #[test]
+    fn a_named_icon_reports_the_icon_codepoint_as_its_glyph() {
+        let view = |labelled| -> Element<'static, ()> {
+            named_icon(Icon::Pin, "Pin", Some(()))
+                .labelled(labelled)
+                .into()
+        };
+
+        for labelled in [false, true] {
+            assert_eq!(
+                collect::<ControlName, ()>(view(labelled)),
+                [ControlName {
+                    glyph: Icon::Pin.glyph().to_string(),
+                    name: "Pin".to_owned(),
+                    labelled,
+                }]
+            );
+        }
     }
 
     /// Source of `strings.rs`, to check the glyph and hint pairs.

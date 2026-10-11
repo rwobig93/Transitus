@@ -4,7 +4,8 @@
 //! (satisfying the license policy in `deny.toml`, 1-1) with a hand-maintained
 //! notice for the bundled python-build-standalone runtime (1-7 step 7),
 //! which is not a Rust crate and so `cargo-about` cannot see it, and the SIL
-//! OFL text for the bundled JetBrains Mono fonts.
+//! OFL text for the bundled JetBrains Mono fonts and the ISC/MIT text for the bundled Lucide
+//! icon font.
 //!
 //! Exposed as a standalone `xtask` subcommand *and* as a reusable
 //! [`ThirdPartyNoticesCommand::generate`] associated function, so
@@ -46,6 +47,15 @@ const BUNDLED_FONT_NOTICE: &str = concat!(
     "Source: https://github.com/JetBrains/JetBrainsMono\n",
     "License: SIL Open Font License, Version 1.1\n\n",
     include_str!("../../../crates/transitus-app/assets/fonts/OFL.txt"),
+);
+
+/// The bundled Lucide icon font's license (ISC, plus MIT for the icons derived from Feather).
+/// Embedded from the file the font ships next to, like [`BUNDLED_FONT_NOTICE`].
+const LUCIDE_FONT_NOTICE: &str = concat!(
+    "Lucide icon font (bundled, not a Rust crate)\n",
+    "Source: https://github.com/lucide-icons/lucide\n",
+    "License: ISC License, plus MIT License for the icons derived from Feather\n\n",
+    include_str!("../../../crates/transitus-app/assets/fonts/LUCIDE-LICENSE.txt"),
 );
 
 /// A single license grouping from `cargo about generate --format json`
@@ -187,6 +197,11 @@ impl ThirdPartyNoticesCommand {
         out.push_str(BUNDLED_FONT_NOTICE.trim_end());
         out.push('\n');
 
+        out.push_str(&"-".repeat(70));
+        out.push('\n');
+        out.push_str(LUCIDE_FONT_NOTICE.trim_end());
+        out.push('\n');
+
         out
     }
 }
@@ -284,6 +299,15 @@ mod tests {
         assert!(rendered.contains("JetBrains Mono"));
         assert!(rendered.contains("SIL OPEN FONT LICENSE Version 1.1"));
         assert!(rendered.contains("JetBrains Mono Project Authors"));
+    }
+
+    #[test]
+    fn render_includes_lucide_font_license() {
+        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
+
+        assert!(rendered.contains("Lucide icon font"));
+        assert!(rendered.contains("ISC License"));
+        assert!(rendered.contains("Cole Bemis"));
     }
 
     #[test]

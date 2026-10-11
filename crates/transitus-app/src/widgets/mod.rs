@@ -4,6 +4,7 @@ pub mod annotated;
 pub mod connect_bar;
 pub mod context_menu;
 pub mod focus_ops;
+pub mod icon;
 pub mod key_button;
 pub mod key_check;
 pub mod key_hook;

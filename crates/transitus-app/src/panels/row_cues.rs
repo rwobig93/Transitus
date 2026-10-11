@@ -138,7 +138,7 @@ pub(crate) mod paint {
 
     /// Draws `view` at `size` logical pixels, `scale` pixels each, on the software renderer,
     /// over `background`, in the bundled font and the theme's text color, as the running app
-    /// does. A scale above 1 gives thin glyph strokes whole pixels at full color, so a pixel
+    /// does, overlays included. A scale above 1 gives thin glyph strokes whole pixels at full color, so a pixel
     /// can reach the text color.
     pub fn render_scaled<'a, M: 'a>(
         view: Element<'a, M, Theme, iced::Renderer>,
@@ -171,6 +171,14 @@ pub(crate) mod paint {
             Size::new(size.width as f32, size.height as f32),
             Cache::default(),
             &mut renderer,
+        );
+        // The runtime lays overlays out in an update and draws only those, so run one first.
+        ui.update(
+            &[],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
         );
         ui.draw(
             &mut renderer,

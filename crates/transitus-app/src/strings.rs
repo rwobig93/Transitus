@@ -3229,6 +3229,12 @@ pub fn credential_with_username(name: &str, username: &str) -> String {
     format!("{name} ({username})")
 }
 
+// Context menu (18-21)
+pub const CONTEXT_MENU_NAME: &str = "Context menu";
+/// Shown after a disabled menu item that gives no reason.
+pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
+pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

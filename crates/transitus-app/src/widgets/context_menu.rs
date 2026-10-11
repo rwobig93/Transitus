@@ -1,0 +1,1448 @@
+//! A context menu: a floating list of actions over the window, opened by a right click on the
+//! wrapped content or by the host from the keyboard.
+//!
+//! # State
+//!
+//! The host owns whether the menu is open, in a [`ContextMenuState`], and passes it to
+//! [`context_menu`] in its view:
+//!
+//! - a right press over the content publishes `on_open` with the cursor position relative to the
+//!   content's top left corner; the host calls [`ContextMenuState::open_at`] with it. A press the
+//!   content captured itself (a terminal reporting the mouse to the server) opens nothing
+//! - the widget does not listen for keys while closed: the host recognizes the Menu key and
+//!   Shift+F10 with [`ContextMenuState::is_open_key`] and calls
+//!   [`ContextMenuState::open_anchored`] or [`ContextMenuState::open_on_content`]; a menu opened
+//!   that way starts with its first enabled item highlighted
+//! - every way of closing publishes `on_close`; the host answers it with
+//!   [`ContextMenuState::close`] and returns the [`Task`] it gives, which focuses the origin
+//!   widget named when the state was made
+//!
+//! # Keys (while open)
+//!
+//! - Up and Down move to the previous and next enabled item, wrapping at the ends; Home and End
+//!   jump to the first and last enabled item. Disabled items and separators are never highlighted
+//! - Enter or Space activates the highlighted item (a key repeat does not): the item's message is
+//!   published, then `on_close`
+//! - Escape and Tab close the menu
+//!
+//! Every other key is swallowed while the menu is open, so nothing under it reacts. A press
+//! outside the menu, with any button, only closes it: the press is not passed on, so it cannot
+//! trigger what lies under the pointer. The window losing focus closes the menu too.
+//!
+//! # Why the items are not key buttons
+//!
+//! A `key_button` takes keyboard focus and handles its own keys, so a menu built of them would
+//! leave the highlight to the focus chain: Tab would walk the items, and focus would stay in the
+//! overlay after it closed. The overlay owns the keys instead and draws its items itself, so the
+//! menu has one highlight, Tab closes it, and focus goes back to the origin on close.
+//!
+//! # Names
+//!
+//! iced 0.14 has no accessibility tree, so the menu reports a [`MenuNode`] for itself and one for
+//! each item to widget operations (as `named_button` does with its `ControlName`): the menu's
+//! name and close hint, and each item's label, whether it is enabled and why not.
+//!
+//! # Layering
+//!
+//! The runtime draws overlays after the whole base tree, each inside its own `with_layer`
+//! (`iced_runtime` `UserInterface::draw`, `iced_core` `overlay::Nested::draw`), and the renderers
+//! paint layers in the order they were started. Shader primitives (terminal, RDP, VNC) are drawn
+//! in a layer of the base tree, so the menu's later layer covers them; a test paints a base
+//! layer started after the menu's content and checks the menu still covers it.
+
+#![allow(dead_code, reason = "call sites adopt the menu one panel at a time")]
+
+use std::slice;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Quad};
+use iced::advanced::text::{
+    self as advanced_text, Alignment, LineHeight, Paragraph as _, Shaping, Text, Wrapping,
+};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, overlay};
+use iced::alignment::Vertical;
+use iced::keyboard::key::Named;
+use iced::{
+    Background, Color, Element, Event, Length, Pixels, Point, Rectangle, Size, Task, Theme, Vector,
+    border, keyboard, mouse, window,
+};
+
+use super::key_button::{is_plain, is_pointer_press};
+use super::selection_cue;
+use crate::strings;
+use crate::style::{self, BORDER, RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_BASE};
+use crate::theme::Derived;
+
+/// The narrowest a menu gets, in logical pixels.
+const MIN_WIDTH: f32 = 160.0;
+/// Height of a separator row; its line is [`BORDER`] thick in the middle.
+const SEPARATOR_HEIGHT: f32 = SPACE_SM + BORDER;
+
+/// One action of a menu.
+#[derive(Clone, Debug)]
+pub struct MenuItem<Message> {
+    label: String,
+    message: Message,
+    enabled: bool,
+    shortcut: Option<String>,
+    reason: Option<String>,
+}
+
+impl<Message> MenuItem<Message> {
+    /// An enabled item that publishes `message` when activated.
+    pub fn new(label: impl Into<String>, message: Message) -> Self {
+        Self {
+            label: label.into(),
+            message,
+            enabled: true,
+            shortcut: None,
+            reason: None,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// The keys that do the same outside the menu, shown right aligned.
+    #[must_use]
+    pub fn shortcut(mut self, hint: impl Into<String>) -> Self {
+        self.shortcut = Some(hint.into());
+        self
+    }
+
+    /// Why the item is disabled: shown in place of the shortcut and reported with its name. Not
+    /// used while the item is enabled.
+    #[must_use]
+    pub fn disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
+    /// The right aligned text: the shortcut of an enabled item, the reason (or the word
+    /// "unavailable") of a disabled one, so a disabled item reads as such without its color.
+    fn hint(&self) -> Option<&str> {
+        if self.enabled {
+            self.shortcut.as_deref()
+        } else {
+            Some(
+                self.reason
+                    .as_deref()
+                    .unwrap_or(strings::CONTEXT_MENU_UNAVAILABLE),
+            )
+        }
+    }
+
+    fn node(&self) -> MenuNode {
+        MenuNode::Item {
+            label: self.label.clone(),
+            enabled: self.enabled,
+            reason: if self.enabled {
+                None
+            } else {
+                self.reason.clone()
+            },
+        }
+    }
+}
+
+/// A row of a menu.
+#[derive(Clone, Debug)]
+pub enum MenuEntry<Message> {
+    Item(MenuItem<Message>),
+    /// A thin line between groups of items.
+    Separator,
+}
+
+impl<Message> From<MenuItem<Message>> for MenuEntry<Message> {
+    fn from(item: MenuItem<Message>) -> Self {
+        Self::Item(item)
+    }
+}
+
+impl<Message> MenuEntry<Message> {
+    fn is_enabled(&self) -> bool {
+        matches!(self, Self::Item(item) if item.enabled)
+    }
+}
+
+/// What the menu reports to widget operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuNode {
+    Menu {
+        name: &'static str,
+        hint: &'static str,
+    },
+    Item {
+        label: String,
+        enabled: bool,
+        /// Why the item is disabled; `None` while it is enabled.
+        reason: Option<String>,
+    },
+}
+
+/// A highlight move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuMove {
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+impl MenuMove {
+    pub fn from_key(key: &keyboard::Key) -> Option<Self> {
+        match key {
+            keyboard::Key::Named(Named::ArrowUp) => Some(Self::Previous),
+            keyboard::Key::Named(Named::ArrowDown) => Some(Self::Next),
+            keyboard::Key::Named(Named::Home) => Some(Self::First),
+            keyboard::Key::Named(Named::End) => Some(Self::Last),
+            _ => None,
+        }
+    }
+
+    /// The enabled entry the move lands on from `from`, wrapping at the ends; from no highlight
+    /// Down starts at the first enabled entry and Up at the last. `None` when nothing is enabled.
+    pub fn target<Message>(
+        self,
+        entries: &[MenuEntry<Message>],
+        from: Option<usize>,
+    ) -> Option<usize> {
+        let enabled: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_enabled())
+            .map(|(index, _)| index)
+            .collect();
+        let (&first, &last) = (enabled.first()?, enabled.last()?);
+        let mut enabled = enabled.into_iter();
+        Some(match (self, from) {
+            (Self::First, _) | (Self::Next, None) => first,
+            (Self::Last, _) | (Self::Previous, None) => last,
+            (Self::Next, Some(at)) => enabled.find(|&index| index > at).unwrap_or(first),
+            (Self::Previous, Some(at)) => enabled.rfind(|&index| index < at).unwrap_or(last),
+        })
+    }
+}
+
+/// Where an open menu opens from, relative to the wrapped content's top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Placement {
+    At(Point),
+    Anchored(Rectangle),
+    /// The whole wrapped content.
+    Content,
+}
+
+impl Placement {
+    /// The rectangle the menu opens from, given the content's bounds in window coordinates.
+    fn anchor(self, content: Rectangle) -> Rectangle {
+        let corner = Vector::new(content.x, content.y);
+        match self {
+            Self::At(at) => Rectangle::new(at + corner, Size::ZERO),
+            Self::Anchored(anchor) => anchor + corner,
+            Self::Content => content,
+        }
+    }
+
+    /// Whether the menu opened from the keyboard, so it starts with an item highlighted.
+    fn opened_by_keyboard(self) -> bool {
+        !matches!(self, Self::At(_))
+    }
+}
+
+/// The host's side of a context menu: whether it is open and where, and the widget that gets
+/// keyboard focus back when it closes.
+#[derive(Clone, Debug)]
+pub struct ContextMenuState {
+    origin: Id,
+    open: Option<Placement>,
+}
+
+impl ContextMenuState {
+    /// A closed menu that returns focus to the widget `origin` when it closes.
+    pub fn new(origin: impl Into<Id>) -> Self {
+        Self {
+            origin: origin.into(),
+            open: None,
+        }
+    }
+
+    /// Opens the menu at `at`, relative to the wrapped content's top left corner (what `on_open`
+    /// reports).
+    pub fn open_at(&mut self, at: Point) {
+        self.open = Some(Placement::At(at));
+    }
+
+    /// Opens the menu below `anchor` (or above it, where there is no room below), relative to the
+    /// wrapped content's top left corner.
+    pub fn open_anchored(&mut self, anchor: Rectangle) {
+        self.open = Some(Placement::Anchored(anchor));
+    }
+
+    /// Opens the menu below the whole wrapped content, for a content as small as a row.
+    pub fn open_on_content(&mut self) {
+        self.open = Some(Placement::Content);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Closes the menu; the returned task focuses the origin widget.
+    pub fn close<M: Send + 'static>(&mut self) -> Task<M> {
+        self.open = None;
+        iced::widget::operation::focus(self.origin.clone())
+    }
+
+    /// Whether a key press opens a context menu from the keyboard: the Menu key or Shift+F10.
+    pub fn is_open_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> bool {
+        match key {
+            keyboard::Key::Named(Named::ContextMenu) => is_plain(modifiers),
+            keyboard::Key::Named(Named::F10) => modifiers == keyboard::Modifiers::SHIFT,
+            _ => false,
+        }
+    }
+}
+
+/// Where the top left corner of a menu of `size` goes: at the bottom left corner of `anchor`
+/// (the cursor is an anchor of no size), flipped to end at the anchor's right edge or its top
+/// edge where it would leave `window`, then kept inside `window`.
+fn menu_origin(anchor: Rectangle, size: Size, window: Rectangle) -> Point {
+    let right = window.x + window.width;
+    let bottom = window.y + window.height;
+    let x = if anchor.x + size.width > right {
+        anchor.x + anchor.width - size.width
+    } else {
+        anchor.x
+    };
+    let below = anchor.y + anchor.height;
+    let y = if below + size.height > bottom {
+        anchor.y - size.height
+    } else {
+        below
+    };
+    let max_x = (right - size.width).max(window.x);
+    let max_y = (bottom - size.height).max(window.y);
+    Point::new(x.clamp(window.x, max_x), y.clamp(window.y, max_y))
+}
+
+/// How an item row is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ItemLook {
+    label: Color,
+    hint: Color,
+    fill: Option<Background>,
+    /// The leading marker, the highlight's cue that does not depend on color.
+    marker: &'static str,
+}
+
+impl ItemLook {
+    fn of(theme: &Theme, enabled: bool, highlighted: bool) -> Self {
+        if !enabled {
+            let grey = Derived::disabled_text(theme);
+            return Self {
+                label: grey,
+                hint: grey,
+                fill: None,
+                marker: selection_cue::marker(false),
+            };
+        }
+        let menu = style::menu(theme);
+        Self {
+            label: if highlighted {
+                menu.selected_text_color
+            } else {
+                menu.text_color
+            },
+            hint: Derived::secondary_text(theme),
+            fill: highlighted.then_some(menu.selected_background),
+            marker: selection_cue::marker(highlighted),
+        }
+    }
+}
+
+/// The widget's own state: what it shows of the host's placement.
+#[derive(Debug, Default)]
+struct MenuState {
+    shown: Option<Placement>,
+    highlight: Option<usize>,
+    /// Closed by the widget while the host has not caught up yet, so later events of the same
+    /// batch neither activate an item again nor reach the menu.
+    dismissed: bool,
+}
+
+impl MenuState {
+    /// Follows the host's placement; a new opening starts over.
+    fn sync<Message>(&mut self, placement: Option<Placement>, entries: &[MenuEntry<Message>]) {
+        if self.shown == placement {
+            return;
+        }
+        self.shown = placement;
+        self.dismissed = false;
+        self.highlight = placement
+            .filter(|p| p.opened_by_keyboard())
+            .and_then(|_| MenuMove::First.target(entries, None));
+    }
+
+    fn visible(&self) -> Option<Placement> {
+        self.shown.filter(|_| !self.dismissed)
+    }
+}
+
+/// Wraps `content` in a context menu of `entries`, open as `state` says. See the module docs.
+pub fn context_menu<'a, Message, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    entries: impl IntoIterator<Item = MenuEntry<Message>>,
+    state: &ContextMenuState,
+) -> ContextMenu<'a, Message, Renderer> {
+    ContextMenu {
+        content: content.into(),
+        entries: entries.into_iter().collect(),
+        placement: state.open,
+        on_open: None,
+        on_close: None,
+    }
+}
+
+/// Builder and widget of [`context_menu`].
+pub struct ContextMenu<'a, Message, Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    entries: Vec<MenuEntry<Message>>,
+    placement: Option<Placement>,
+    on_open: Option<Box<dyn Fn(Point) -> Message + 'a>>,
+    on_close: Option<Message>,
+}
+
+impl<'a, Message, Renderer> ContextMenu<'a, Message, Renderer> {
+    /// The message for a right press over the content, given the cursor relative to it.
+    #[must_use]
+    pub fn on_open(mut self, on_open: impl Fn(Point) -> Message + 'a) -> Self {
+        self.on_open = Some(Box::new(on_open));
+        self
+    }
+
+    /// The message published whenever the menu closes itself.
+    #[must_use]
+    pub fn on_close(mut self, message: Message) -> Self {
+        self.on_close = Some(message);
+        self
+    }
+}
+
+impl<'a, Message, Renderer> From<ContextMenu<'a, Message, Renderer>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: Clone + 'a,
+    Renderer: advanced_text::Renderer + 'a,
+{
+    fn from(menu: ContextMenu<'a, Message, Renderer>) -> Self {
+        Element::new(menu)
+    }
+}
+
+impl<Message, Renderer> Widget<Message, Theme, Renderer> for ContextMenu<'_, Message, Renderer>
+where
+    Message: Clone,
+    Renderer: advanced_text::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<MenuState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(MenuState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        if let (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)), Some(on_open)) =
+            (event, &self.on_open)
+            && let Some(at) = cursor.position_in(layout.bounds())
+        {
+            shell.publish(on_open(at));
+            shell.capture_event();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let Tree {
+            state, children, ..
+        } = tree;
+        let state = state.downcast_mut::<MenuState>();
+        state.sync(self.placement, &self.entries);
+
+        let content = self.content.as_widget_mut().overlay(
+            &mut children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        );
+        let menu = state.visible().map(|placement| {
+            overlay::Element::new(Box::new(MenuOverlay {
+                anchor: placement.anchor(layout.bounds() + translation),
+                entries: &self.entries,
+                on_close: self.on_close.as_ref(),
+                state,
+            }))
+        });
+
+        if content.is_none() && menu.is_none() {
+            return None;
+        }
+        Some(overlay::Group::with_children(content.into_iter().chain(menu).collect()).overlay())
+    }
+}
+
+/// The open menu, drawn over the window.
+struct MenuOverlay<'b, Message> {
+    /// What the menu opens from, in window coordinates.
+    anchor: Rectangle,
+    entries: &'b [MenuEntry<Message>],
+    on_close: Option<&'b Message>,
+    state: &'b mut MenuState,
+}
+
+impl<Message: Clone> MenuOverlay<'_, Message> {
+    fn close(&mut self, shell: &mut Shell<'_, Message>) {
+        self.state.dismissed = true;
+        if let Some(message) = self.on_close {
+            shell.publish(message.clone());
+        }
+        shell.request_redraw();
+    }
+
+    fn activate(&mut self, index: usize, shell: &mut Shell<'_, Message>) {
+        if let Some(MenuEntry::Item(item)) = self.entries.get(index)
+            && item.enabled
+        {
+            shell.publish(item.message.clone());
+            self.close(shell);
+        }
+    }
+
+    fn key_pressed(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        repeat: bool,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if !is_plain(modifiers) {
+            return;
+        }
+        match key {
+            keyboard::Key::Named(Named::Escape | Named::Tab) => self.close(shell),
+            keyboard::Key::Named(Named::Enter | Named::Space) => {
+                if let Some(index) = self.state.highlight.filter(|_| !repeat) {
+                    self.activate(index, shell);
+                }
+            }
+            _ => {
+                if let Some(step) = MenuMove::from_key(key) {
+                    self.state.highlight = step.target(self.entries, self.state.highlight);
+                    shell.request_redraw();
+                }
+            }
+        }
+    }
+}
+
+/// The index of the row under the cursor.
+fn entry_under(layout: Layout<'_>, cursor: mouse::Cursor) -> Option<usize> {
+    layout
+        .children()
+        .position(|row| cursor.is_over(row.bounds()))
+}
+
+fn measure<Renderer: advanced_text::Renderer>(renderer: &Renderer, content: &str) -> f32 {
+    Renderer::Paragraph::with_text(text_of(renderer, content, Size::INFINITE))
+        .min_bounds()
+        .width
+}
+
+fn text_of<Renderer: advanced_text::Renderer, C>(
+    renderer: &Renderer,
+    content: C,
+    bounds: Size,
+) -> Text<C, Renderer::Font> {
+    Text {
+        content,
+        bounds,
+        size: Pixels(TEXT_BASE),
+        line_height: LineHeight::default(),
+        font: renderer.default_font(),
+        align_x: Alignment::Left,
+        align_y: Vertical::Center,
+        shaping: Shaping::Advanced,
+        wrapping: Wrapping::None,
+    }
+}
+
+impl<Message, Renderer> overlay::Overlay<Message, Theme, Renderer> for MenuOverlay<'_, Message>
+where
+    Message: Clone,
+    Renderer: advanced_text::Renderer,
+{
+    /// The menu node holds one node per entry; an item's node holds its label and hint nodes.
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let marker = measure(renderer, selection_cue::MARKER);
+        let items = || {
+            self.entries.iter().filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item),
+                MenuEntry::Separator => None,
+            })
+        };
+        let label_width = items()
+            .map(|item| measure(renderer, &item.label))
+            .fold(0.0, f32::max);
+        let hint_widths: Vec<f32> = items()
+            .map(|item| item.hint().map_or(0.0, |hint| measure(renderer, hint)))
+            .collect();
+        let hint_width = hint_widths.iter().copied().fold(0.0, f32::max);
+        let hint_room = if hint_width > 0.0 {
+            SPACE_MD + hint_width
+        } else {
+            0.0
+        };
+        let width = (SPACE_SM + marker + label_width + hint_room + SPACE_SM)
+            .max(MIN_WIDTH - 2.0 * SPACE_XS);
+        let row_height = LineHeight::default().to_absolute(Pixels(TEXT_BASE)).0 + 2.0 * SPACE_XS;
+
+        let mut hints = hint_widths.into_iter();
+        let mut y = SPACE_XS;
+        let rows = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let row = match entry {
+                    MenuEntry::Item(_) => {
+                        let hint = hints.next().unwrap_or_default();
+                        layout::Node::with_children(
+                            Size::new(width, row_height),
+                            vec![
+                                layout::Node::new(Size::new(label_width, row_height))
+                                    .move_to(Point::new(SPACE_SM + marker, 0.0)),
+                                layout::Node::new(Size::new(hint, row_height))
+                                    .move_to(Point::new(width - SPACE_SM - hint, 0.0)),
+                            ],
+                        )
+                    }
+                    MenuEntry::Separator => layout::Node::new(Size::new(width, SEPARATOR_HEIGHT)),
+                }
+                .move_to(Point::new(SPACE_XS, y));
+                y += row.size().height;
+                row
+            })
+            .collect();
+
+        let size = Size::new(width + 2.0 * SPACE_XS, y + SPACE_XS);
+        let at = menu_origin(self.anchor, size, Rectangle::with_size(bounds));
+        layout::Node::with_children(size, rows).move_to(at)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+    ) {
+        let bounds = layout.bounds();
+        let menu = style::menu(theme);
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                border: menu.border,
+                shadow: menu.shadow,
+                ..Quad::default()
+            },
+            menu.background,
+        );
+        for (index, (entry, row)) in self.entries.iter().zip(layout.children()).enumerate() {
+            let row_bounds = row.bounds();
+            let item = match entry {
+                MenuEntry::Item(item) => item,
+                MenuEntry::Separator => {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: Rectangle {
+                                x: row_bounds.x + SPACE_XS,
+                                y: row_bounds.center_y() - BORDER / 2.0,
+                                width: row_bounds.width - 2.0 * SPACE_XS,
+                                height: BORDER,
+                            },
+                            ..Quad::default()
+                        },
+                        Derived::border(theme),
+                    );
+                    continue;
+                }
+            };
+            let look = ItemLook::of(theme, item.enabled, self.state.highlight == Some(index));
+            if let Some(fill) = look.fill {
+                renderer.fill_quad(
+                    Quad {
+                        bounds: row_bounds,
+                        border: border::rounded(RADIUS_SM),
+                        ..Quad::default()
+                    },
+                    fill,
+                );
+            }
+            let mut parts = row.children();
+            let label_at = parts.next().map_or(row_bounds, |part| part.bounds());
+            let hint_at = parts.next().map_or(row_bounds, |part| part.bounds());
+            let mut put = |content: &str, x: f32, color: Color| {
+                let text = text_of(renderer, content.to_owned(), row_bounds.size());
+                renderer.fill_text(text, Point::new(x, row_bounds.center_y()), color, bounds);
+            };
+            if !look.marker.is_empty() {
+                put(look.marker, row_bounds.x + SPACE_SM, look.label);
+            }
+            put(&item.label, label_at.x, look.label);
+            if let Some(hint) = item.hint() {
+                put(hint, hint_at.x, look.hint);
+            }
+        }
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, _renderer: &Renderer, operation: &mut dyn Operation) {
+        let mut menu = MenuNode::Menu {
+            name: strings::CONTEXT_MENU_NAME,
+            hint: strings::CONTEXT_MENU_CLOSE_HINT,
+        };
+        operation.custom(None, layout.bounds(), &mut menu);
+        for (entry, row) in self.entries.iter().zip(layout.children()) {
+            if let MenuEntry::Item(item) = entry {
+                operation.custom(None, row.bounds(), &mut item.node());
+            }
+        }
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if self.state.dismissed {
+            return;
+        }
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) => {
+                shell.capture_event();
+                self.key_pressed(key, *modifiers, *repeat, shell);
+            }
+            Event::Keyboard(_) => shell.capture_event(),
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let hovered =
+                    entry_under(layout, cursor).filter(|&index| self.entries[index].is_enabled());
+                if hovered.is_some() && hovered != self.state.highlight {
+                    self.state.highlight = hovered;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                shell.capture_event();
+                if !cursor.is_over(layout.bounds()) {
+                    self.close(shell);
+                } else if is_pointer_press(event)
+                    && let Some(index) = entry_under(layout, cursor)
+                {
+                    self.activate(index, shell);
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(_)) if cursor.is_over(layout.bounds()) => {
+                shell.capture_event();
+            }
+            Event::Window(window::Event::Unfocused) => self.close(shell),
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if !cursor.is_over(layout.bounds()) {
+            return mouse::Interaction::None;
+        }
+        match entry_under(layout, cursor).map(|index| &self.entries[index]) {
+            Some(MenuEntry::Item(item)) if item.enabled => mouse::Interaction::Pointer,
+            Some(MenuEntry::Item(_)) => mouse::Interaction::NotAllowed,
+            _ => mouse::Interaction::Idle,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::Renderer as _;
+    use iced::keyboard::key::Named;
+    use iced::widget::{column, container, space, stack, text};
+    use iced::{Length, Theme};
+
+    use super::super::annotated::probe::collect;
+    use super::super::key_button::key_button;
+    use super::super::key_button::test_support::{
+        Recorder, Ui, build, key_event, key_event_with, send,
+    };
+    use super::*;
+    use crate::panels::focus_probe::{Probe, named};
+    use crate::panels::row_cues::paint::{render, rgb8};
+    use crate::theme::ThemeCatalog;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Open(Point),
+        Close,
+        Act(&'static str),
+        Base,
+    }
+
+    const REASON: &str = "The clipboard is empty";
+
+    /// Enabled: 0 and 3. Disabled: 1 (with a reason) and 4. A separator at 2.
+    fn entries() -> Vec<MenuEntry<Msg>> {
+        vec![
+            MenuItem::new("Copy", Msg::Act("copy"))
+                .shortcut("Ctrl+Shift+C")
+                .into(),
+            MenuItem::new("Paste", Msg::Act("paste"))
+                .enabled(false)
+                .disabled_reason(REASON)
+                .into(),
+            MenuEntry::Separator,
+            MenuItem::new("Select all", Msg::Act("all")).into(),
+            MenuItem::new("Clear", Msg::Act("clear"))
+                .enabled(false)
+                .into(),
+        ]
+    }
+
+    fn menu<'a, R: advanced_text::Renderer + 'a>(
+        content: impl Into<Element<'a, Msg, Theme, R>>,
+        state: &ContextMenuState,
+    ) -> Element<'a, Msg, Theme, R> {
+        context_menu(content, entries(), state)
+            .on_open(Msg::Open)
+            .on_close(Msg::Close)
+            .into()
+    }
+
+    fn fill<'a, R: advanced_text::Renderer + 'a>() -> Element<'a, Msg, Theme, R> {
+        space().width(Length::Fill).height(Length::Fill).into()
+    }
+
+    /// A menu over a button that fills the 300 x 300 window.
+    fn over_button(state: &ContextMenuState) -> Ui<Msg> {
+        build(menu(key_button(fill()).on_press(Msg::Base), state))
+    }
+
+    /// A menu over an 80 x 20 content at (50, 50).
+    fn over_small(state: &ContextMenuState) -> Ui<Msg> {
+        build(
+            container(menu(space().width(80.0).height(20.0), state))
+                .padding(50.0)
+                .into(),
+        )
+    }
+
+    fn opened(open: impl FnOnce(&mut ContextMenuState)) -> ContextMenuState {
+        let mut state = ContextMenuState::new("origin");
+        open(&mut state);
+        state
+    }
+
+    fn press(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(button))
+    }
+
+    fn release(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(button))
+    }
+
+    fn key(ui: &mut Ui<Msg>, named: Named) -> Vec<Msg> {
+        send(ui, &[key_event(true, named, false)], None)
+    }
+
+    /// The quads of one frame (an update first, which is where the runtime lays out overlays).
+    fn quads(ui: &mut Ui<Msg>) -> Vec<Quad> {
+        send(ui, &[], None);
+        let mut renderer = Recorder::default();
+        ui.draw(
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            mouse::Cursor::Unavailable,
+        );
+        renderer.quads
+    }
+
+    /// The menu's own box: the first quad, as the content draws none.
+    fn menu_bounds(ui: &mut Ui<Msg>) -> Rectangle {
+        quads(ui).first().expect("the menu is drawn").bounds
+    }
+
+    /// The height of an item row on the recording renderer (its text has no size).
+    fn row_height() -> f32 {
+        LineHeight::default().to_absolute(Pixels(TEXT_BASE)).0 + 2.0 * SPACE_XS
+    }
+
+    /// The middle of entry `index` of a menu opened at (10, 10).
+    fn row_center(index: usize) -> Point {
+        let heights: Vec<f32> = entries()
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item(_) => row_height(),
+                MenuEntry::Separator => SEPARATOR_HEIGHT,
+            })
+            .collect();
+        let above: f32 = heights[..index].iter().sum();
+        Point::new(60.0, 10.0 + SPACE_XS + above + heights[index] / 2.0)
+    }
+
+    #[test]
+    fn a_right_press_on_the_content_reports_where_relative_to_it() {
+        let closed = ContextMenuState::new("origin");
+        let mut ui = build(container(menu(fill(), &closed)).padding(50.0).into());
+
+        let right = press(mouse::Button::Right);
+        assert_eq!(
+            send(
+                &mut ui,
+                slice::from_ref(&right),
+                Some(Point::new(60.0, 70.0))
+            ),
+            [Msg::Open(Point::new(10.0, 20.0))]
+        );
+        assert!(
+            send(&mut ui, &[right], Some(Point::new(20.0, 20.0))).is_empty(),
+            "a press beside the content opens nothing"
+        );
+        let left = press(mouse::Button::Left);
+        assert!(send(&mut ui, &[left], Some(Point::new(60.0, 70.0))).is_empty());
+        assert!(!closed.is_open());
+    }
+
+    #[test]
+    fn the_menu_opens_at_the_cursor_and_below_an_anchor() {
+        let at = opened(|s| s.open_at(Point::new(10.0, 20.0)));
+        assert!(at.is_open());
+        assert_eq!(
+            menu_bounds(&mut over_small(&at)).position(),
+            Point::new(60.0, 70.0)
+        );
+
+        let anchor = Rectangle::new(Point::new(5.0, 0.0), Size::new(40.0, 10.0));
+        let anchored = opened(|s| s.open_anchored(anchor));
+        assert_eq!(
+            menu_bounds(&mut over_small(&anchored)).position(),
+            Point::new(55.0, 60.0)
+        );
+
+        let on_content = opened(ContextMenuState::open_on_content);
+        assert_eq!(
+            menu_bounds(&mut over_small(&on_content)).position(),
+            Point::new(50.0, 70.0),
+            "below the content"
+        );
+    }
+
+    #[test]
+    fn the_menu_flips_at_the_right_and_bottom_edges() {
+        let window = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+        let size = Size::new(60.0, 40.0);
+        let at = |x, y| menu_origin(Rectangle::new(Point::new(x, y), Size::ZERO), size, window);
+
+        assert_eq!(at(30.0, 20.0), Point::new(30.0, 20.0));
+        assert_eq!(
+            at(190.0, 20.0),
+            Point::new(130.0, 20.0),
+            "left of the cursor"
+        );
+        assert_eq!(at(30.0, 90.0), Point::new(30.0, 50.0), "above the cursor");
+        assert_eq!(at(190.0, 90.0), Point::new(130.0, 50.0));
+
+        let anchor = Rectangle::new(Point::new(150.0, 70.0), Size::new(40.0, 10.0));
+        assert_eq!(
+            menu_origin(anchor, size, window),
+            Point::new(130.0, 30.0),
+            "ends at the anchor's right edge, above it"
+        );
+    }
+
+    #[test]
+    fn the_menu_stays_inside_the_window_wherever_it_opens() {
+        let window = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+        for size in [Size::new(60.0, 40.0), Size::new(190.0, 95.0)] {
+            for x in (0..=200).step_by(5) {
+                for y in (0..=100).step_by(5) {
+                    let anchor = Rectangle::new(Point::new(x as f32, y as f32), Size::ZERO);
+                    let at = menu_origin(anchor, size, window);
+                    let inside = at.x >= 0.0
+                        && at.y >= 0.0
+                        && at.x + size.width <= 200.0
+                        && at.y + size.height <= 100.0;
+                    assert!(inside, "{size:?} at {x},{y} lands at {at:?}");
+                }
+            }
+        }
+
+        let tall = Size::new(60.0, 140.0);
+        let anchor = Rectangle::new(Point::new(10.0, 50.0), Size::ZERO);
+        assert_eq!(
+            menu_origin(anchor, tall, window),
+            Point::new(10.0, 0.0),
+            "a menu taller than the window starts at its top"
+        );
+    }
+
+    #[test]
+    fn moves_skip_disabled_items_and_separators_and_wrap() {
+        let entries = entries();
+        let target = |step: MenuMove, from| step.target(&entries, from);
+
+        assert_eq!(target(MenuMove::Next, None), Some(0));
+        assert_eq!(target(MenuMove::Previous, None), Some(3));
+        assert_eq!(target(MenuMove::Next, Some(0)), Some(3));
+        assert_eq!(target(MenuMove::Next, Some(3)), Some(0));
+        assert_eq!(target(MenuMove::Previous, Some(3)), Some(0));
+        assert_eq!(target(MenuMove::Previous, Some(0)), Some(3));
+        assert_eq!(target(MenuMove::First, Some(3)), Some(0));
+        assert_eq!(target(MenuMove::Last, Some(0)), Some(3));
+
+        let none: Vec<MenuEntry<Msg>> = vec![
+            MenuItem::new("Paste", Msg::Act("paste"))
+                .enabled(false)
+                .into(),
+            MenuEntry::Separator,
+        ];
+        assert_eq!(MenuMove::Next.target(&none, None), None);
+        assert_eq!(
+            MenuMove::from_key(&keyboard::Key::Named(Named::Enter)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_keys_move_the_highlight_and_enter_activates_it_once() {
+        let state = opened(ContextMenuState::open_on_content);
+        for (keys, expected) in [
+            (vec![], "copy"),
+            (vec![Named::ArrowDown], "all"),
+            (vec![Named::ArrowDown, Named::ArrowDown], "copy"),
+            (vec![Named::ArrowUp], "all"),
+            (vec![Named::End], "all"),
+            (vec![Named::End, Named::Home], "copy"),
+        ] {
+            let mut ui = over_button(&state);
+            for step in &keys {
+                assert!(key(&mut ui, *step).is_empty(), "{keys:?}");
+            }
+            assert_eq!(
+                key(&mut ui, Named::Enter),
+                [Msg::Act(expected), Msg::Close],
+                "{keys:?}"
+            );
+            assert!(
+                key(&mut ui, Named::Enter).is_empty(),
+                "a closed menu activates nothing"
+            );
+        }
+
+        let mut ui = over_button(&state);
+        let repeat = key_event(true, Named::Enter, true);
+        assert!(send(&mut ui, &[repeat], None).is_empty(), "a repeat");
+        assert_eq!(key(&mut ui, Named::Space), [Msg::Act("copy"), Msg::Close]);
+    }
+
+    #[test]
+    fn a_menu_opened_by_the_pointer_has_no_highlight_until_a_move() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let mut ui = over_button(&state);
+        assert!(key(&mut ui, Named::Enter).is_empty());
+        assert!(key(&mut ui, Named::ArrowDown).is_empty());
+        assert_eq!(key(&mut ui, Named::Enter), [Msg::Act("copy"), Msg::Close]);
+    }
+
+    #[test]
+    fn escape_and_tab_close_the_menu_and_other_keys_stay_in_it() {
+        let state = opened(ContextMenuState::open_on_content);
+        for closing in [Named::Escape, Named::Tab] {
+            let mut ui = over_button(&state);
+            assert_eq!(key(&mut ui, closing), [Msg::Close], "{closing:?}");
+        }
+        let mut ui = over_button(&state);
+        let shift_tab = key_event_with(true, Named::Tab, false, keyboard::Modifiers::SHIFT);
+        assert_eq!(send(&mut ui, &[shift_tab], None), [Msg::Close]);
+
+        let mut ui = over_button(&state);
+        let (_, statuses) = ui.update(
+            &[
+                key_event(true, Named::F5, false),
+                key_event(false, Named::F5, false),
+            ],
+            mouse::Cursor::Unavailable,
+            &mut Recorder::default(),
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == iced::event::Status::Captured),
+            "nothing under an open menu gets a key"
+        );
+    }
+
+    #[test]
+    fn escape_closes_and_the_close_task_focuses_the_origin() {
+        let mut state = opened(ContextMenuState::open_on_content);
+        let view: Element<'_, Msg, Theme, iced::Renderer> = column![
+            key_button(text("Origin")).id("origin").on_press(Msg::Base),
+            context_menu(space().width(Length::Fill).height(100.0), entries(), &state)
+                .on_close(Msg::Close),
+        ]
+        .into();
+        let mut probe = Probe::new(view);
+
+        let escape = key_event(true, Named::Escape, false);
+        assert_eq!(probe.send(&[escape]), [Msg::Close]);
+        assert_eq!(probe.focused(), None);
+        assert_eq!(probe.apply(state.close::<Msg>()), 1);
+        assert_eq!(probe.focused(), Some(named("origin")));
+        assert!(!state.is_open());
+    }
+
+    #[test]
+    fn a_click_on_an_item_activates_it_and_a_disabled_one_does_nothing() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let left = press(mouse::Button::Left);
+        let mut ui = over_button(&state);
+
+        let on = |index| Some(row_center(index));
+        assert!(
+            send(&mut ui, slice::from_ref(&left), on(1)).is_empty(),
+            "disabled"
+        );
+        assert!(
+            send(&mut ui, slice::from_ref(&left), on(2)).is_empty(),
+            "separator"
+        );
+        assert_eq!(send(&mut ui, &[left], on(3)), [Msg::Act("all"), Msg::Close]);
+    }
+
+    #[test]
+    fn a_click_outside_closes_the_menu_and_reaches_nothing_under_it() {
+        let outside = Some(Point::new(250.0, 250.0));
+        let click = [press(mouse::Button::Left), release(mouse::Button::Left)];
+
+        let mut closed = over_button(&ContextMenuState::new("origin"));
+        assert_eq!(
+            send(&mut closed, &click, outside),
+            [Msg::Base],
+            "the button is there"
+        );
+
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let mut open = over_button(&state);
+        assert_eq!(send(&mut open, &click, outside), [Msg::Close]);
+
+        let mut open = over_button(&state);
+        assert_eq!(
+            send(&mut open, &[press(mouse::Button::Right)], outside),
+            [Msg::Close],
+            "a right press outside only closes"
+        );
+    }
+
+    #[test]
+    fn disabled_items_are_greyed_and_only_the_highlight_is_marked() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let disabled = ItemLook::of(&theme, false, false);
+            let plain = ItemLook::of(&theme, true, false);
+            let highlighted = ItemLook::of(&theme, true, true);
+
+            assert_eq!(disabled.label, Derived::disabled_text(&theme), "{id}");
+            assert_ne!(disabled.label, plain.label, "{id}");
+            assert_eq!(disabled.fill, None, "{id}");
+            assert_eq!(plain.fill, None, "{id}");
+            assert!(highlighted.fill.is_some(), "{id}");
+            assert_eq!(highlighted.marker, selection_cue::MARKER, "{id}");
+            assert_eq!(plain.marker, "", "{id}");
+            assert_eq!(disabled.marker, "", "{id}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_item_has_no_strike_and_the_highlight_fills_its_row() {
+        let at = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let pointer = quads(&mut over_small(&at));
+        assert_eq!(
+            pointer.len(),
+            2,
+            "the menu box and the separator: {pointer:?}"
+        );
+        assert_eq!(pointer[1].bounds.height, BORDER);
+
+        let keyboard = opened(ContextMenuState::open_on_content);
+        let drawn = quads(&mut over_small(&keyboard));
+        assert_eq!(drawn.len(), 3, "plus the highlight: {drawn:?}");
+        let (menu_box, highlight) = (drawn[0].bounds, drawn[1].bounds);
+        assert_eq!(
+            highlight.position(),
+            Point::new(menu_box.x + SPACE_XS, menu_box.y + SPACE_XS)
+        );
+        assert_eq!(highlight.height, row_height());
+    }
+
+    #[test]
+    fn a_disabled_item_says_why_where_the_shortcut_goes() {
+        let hints: Vec<Option<String>> = entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item.hint().map(str::to_owned)),
+                MenuEntry::Separator => None,
+            })
+            .collect();
+        assert_eq!(
+            hints,
+            [
+                Some("Ctrl+Shift+C".to_owned()),
+                Some(REASON.to_owned()),
+                None,
+                Some(strings::CONTEXT_MENU_UNAVAILABLE.to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_menu_and_its_items_report_their_names() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let item = |label: &str, enabled, reason: Option<&str>| MenuNode::Item {
+            label: label.to_owned(),
+            enabled,
+            reason: reason.map(str::to_owned),
+        };
+        assert_eq!(
+            collect::<MenuNode, Msg>(menu(fill(), &state)),
+            [
+                MenuNode::Menu {
+                    name: strings::CONTEXT_MENU_NAME,
+                    hint: strings::CONTEXT_MENU_CLOSE_HINT,
+                },
+                item("Copy", true, None),
+                item("Paste", false, Some(REASON)),
+                item("Select all", true, None),
+                item("Clear", false, None),
+            ]
+        );
+        let closed = ContextMenuState::new("origin");
+        assert!(collect::<MenuNode, Msg>(menu(fill(), &closed)).is_empty());
+    }
+
+    #[test]
+    fn the_menu_key_and_shift_f10_open_a_menu() {
+        let opens = |named: Named, modifiers| {
+            ContextMenuState::is_open_key(&keyboard::Key::Named(named), modifiers)
+        };
+        let none = keyboard::Modifiers::empty();
+        let shift = keyboard::Modifiers::SHIFT;
+        assert!(opens(Named::ContextMenu, none));
+        assert!(opens(Named::F10, shift));
+        assert!(!opens(Named::F10, none));
+        assert!(!opens(Named::F10, shift | keyboard::Modifiers::CTRL));
+        assert!(!opens(Named::ContextMenu, keyboard::Modifiers::CTRL));
+        assert!(!opens(Named::Enter, none));
+    }
+
+    /// Paints its bounds in a layer of its own, started after the menu's content was drawn: what
+    /// a shader primitive of the base tree (terminal, remote display) amounts to for layering.
+    struct LaterLayer(Color);
+
+    impl<M> Widget<M, Theme, iced::Renderer> for LaterLayer {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fill, Length::Fill)
+        }
+
+        fn layout(
+            &mut self,
+            _: &mut Tree,
+            _: &iced::Renderer,
+            limits: &layout::Limits,
+        ) -> layout::Node {
+            layout::Node::new(limits.max())
+        }
+
+        fn draw(
+            &self,
+            _: &Tree,
+            renderer: &mut iced::Renderer,
+            _: &Theme,
+            _: &renderer::Style,
+            layout: Layout<'_>,
+            _: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            renderer.with_layer(*viewport, |renderer| {
+                renderer.fill_quad(
+                    Quad {
+                        bounds: layout.bounds(),
+                        ..Quad::default()
+                    },
+                    self.0,
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn the_menu_paints_over_a_later_layer_of_the_base_tree() {
+        let red = Color::from_rgb8(255, 0, 0);
+        let state = opened(|s| s.open_at(Point::new(20.0, 20.0)));
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let view: Element<'_, Msg, Theme, iced::Renderer> =
+                stack![menu(fill(), &state), Element::new(LaterLayer(red))].into();
+            let background = theme.palette().background;
+            let image = render(view, &theme, Size::new(240, 160), background);
+
+            assert_eq!(
+                image.rgb(5, 5),
+                rgb8(red),
+                "{id}: the base layer is painted"
+            );
+            assert_eq!(
+                image.rgb(22, 40),
+                rgb8(Derived::raised_fill(&theme)),
+                "{id}: the menu covers it"
+            );
+        }
+    }
+}

@@ -83,7 +83,7 @@ use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
-use crate::session::spec::{local_username, quick_chain, session_chain};
+use crate::session::spec::{CredentialUsername, local_username, quick_chain, session_chain};
 use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
@@ -375,7 +375,8 @@ pub struct RdpSessions {
     tab_action_rx: Option<mpsc::UnboundedReceiver<(TabId, TabAction)>>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
-    /// User names entered this run, by tab key (the model has none).
+    /// User names entered this run, by tab key (the model has none); the account dialog
+    /// prefills the credential's username before them.
     usernames: HashMap<String, String>,
     /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
     /// key.
@@ -614,7 +615,10 @@ impl RdpSessions {
         let needs_password =
             !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
         let key = target.key.to_string();
-        let username = self.usernames.get(&key).cloned().unwrap_or_default();
+        let username = CredentialUsername::read(self.vault.as_deref(), target.credential)
+            .found()
+            .or_else(|| self.usernames.get(&key).cloned())
+            .unwrap_or_default();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         self.prompts.ask_account(

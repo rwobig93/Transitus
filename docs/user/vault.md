@@ -26,7 +26,7 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 
 | Action | What it does |
 | --- | --- |
-| **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference** |
+| **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP fills it into the connect dialog and VNC uses it when the session has no username of its own (see [User name](sessions.md#user-name)). A name typed at connect is never saved to the entry |
 | **Edit** | Changes the selected entry's name, username or secret. Empty the **Username** field to remove the username. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
 | **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |

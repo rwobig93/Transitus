@@ -3,12 +3,27 @@
 //!
 //! # Model gaps
 //!
-//! The 2-1 model has no SSH username and no auth order. The username is asked for once per
-//! session key and kept in memory ([`ConnectSpec::with_username`]); the auth order uses safe
-//! defaults (see `transports`).
+//! The 2-1 model has no SSH, Telnet or RDP username and no auth order; the auth order uses
+//! safe defaults (see `transports`).
+//!
+//! # Username precedence
+//!
+//! The username a connect uses is the first of:
+//!
+//! 1. the session's own saved username, where the protocol model has one (VNC only);
+//! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
+//!    connect so an edit of the credential applies to the next one;
+//! 3. a name typed earlier this run for the same session key (in memory, never saved);
+//! 4. the username prompt (SSH, SSH jump hosts of Telnet) or an empty account field (RDP).
+//!    VNC jump hosts use the local user's name instead, the VNC destination none.
+//!
+//! RDP always shows its account dialog, prefilled in this order. A typed or prompted name is
+//! never written to the credential or the session. An SSH connect whose credential sits behind
+//! the locked vault asks once to unlock it before it falls back to 3 and 4.
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
     CredentialRef, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session, SessionId,
@@ -20,6 +35,7 @@ use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
 };
+use transitus_vault::{Vault, VaultError};
 
 use super::status_bar::Protocol;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
@@ -207,6 +223,15 @@ impl ConnectSpec {
         }
     }
 
+    /// The credential whose username the connect uses: an SSH target's. A Telnet session's
+    /// credential is the device's login, not the jump hosts', so it is not used for them.
+    pub fn credential(&self) -> Option<CredentialRef> {
+        match &self.target {
+            Target::Ssh(ssh) => ssh.credential,
+            Target::Telnet { .. } | Target::Serial(_) => None,
+        }
+    }
+
     /// Sets the forwarding policy an SSH target connects under.
     pub fn with_forward_policy(mut self, policy: ForwardPolicy) -> Self {
         if let Target::Ssh(ssh) = &mut self.target {
@@ -219,7 +244,13 @@ impl ConnectSpec {
     /// session, an import or a hand-edited file cannot use it, and records what it removed.
     pub fn with_forwarding_gate(mut self, gate: &SshForwardingGate) -> Self {
         if let Target::Ssh(ssh) = &mut self.target {
-            ssh.denied = gate.restrict(&mut ssh.options);
+            // A spec gated before (it waited for a username or an unlock) keeps what was taken
+            // out then.
+            for feature in gate.restrict(&mut ssh.options) {
+                if !ssh.denied.contains(&feature) {
+                    ssh.denied.push(feature);
+                }
+            }
         }
         self
     }
@@ -418,6 +449,43 @@ pub(crate) mod test_proxy {
     impl Drop for Injected {
         fn drop(&mut self) {
             INJECTED.with(|injected| *injected.borrow_mut() = SystemProxy::default());
+        }
+    }
+}
+
+/// A credential's username as the vault holds it, read at connect time (see the module docs
+/// for where it ranks).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialUsername {
+    Found(String),
+    /// The vault is locked: unlocking it may reveal one.
+    Locked,
+    /// No vault, no credential, no username, or an entry that is missing or unreadable.
+    Absent,
+}
+
+impl CredentialUsername {
+    pub fn read(vault: Option<&Mutex<Vault>>, credential: Option<CredentialRef>) -> Self {
+        let (Some(vault), Some(credential)) = (vault, credential) else {
+            return Self::Absent;
+        };
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        match vault.username(credential) {
+            Ok(Some(name)) if !name.trim().is_empty() => Self::Found(name),
+            Ok(_) | Err(VaultError::EntryNotFound(_)) => Self::Absent,
+            Err(VaultError::Locked) => Self::Locked,
+            Err(err) => {
+                tracing::warn!(error = %err, "the credential's username could not be read from the vault");
+                Self::Absent
+            }
+        }
+    }
+
+    /// The username, or `None` when there is none or the vault is locked.
+    pub fn found(self) -> Option<String> {
+        match self {
+            Self::Found(name) => Some(name),
+            Self::Locked | Self::Absent => None,
         }
     }
 }
@@ -686,6 +754,12 @@ mod tests {
                 ForwardingFeature::PortForwarding,
                 ForwardingFeature::AgentForwarding
             ]
+        );
+        let again = closed.clone().with_forwarding_gate(&gate);
+        assert_eq!(
+            ssh_target(&again).denied,
+            target.denied,
+            "a spec gated again (after a username prompt) keeps its notices"
         );
     }
 

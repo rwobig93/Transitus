@@ -55,7 +55,15 @@ When you close and reopen Transitus, a saved tab layout is offered for restore: 
 
 ### User name
 
-Saved sessions do not store a user name yet. Transitus asks for it when you connect and remembers it until you close Transitus. The same name is used for jump hosts on the way
+Saved sessions do not store a user name yet. When an SSH session's vault credential has a username (see [Vault](vault.md#manage-credentials)), Transitus signs in with it and does not ask. Otherwise it asks when you connect and remembers the name until you close Transitus. The same name is used for jump hosts on the way. A Telnet session's jump hosts always use the remembered or typed name, not the Telnet credential
+
+Transitus uses the first of these:
+
+1. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
+2. The name you typed for this session earlier in this run
+3. The user name prompt
+
+If the credential is in a locked vault, Transitus first asks you to unlock it. If you skip, it goes on with 2 or 3. Connections started by a script never ask to unlock. A name you type is never saved to the credential or the session; change the credential in the credential manager instead
 
 ### Authentication
 

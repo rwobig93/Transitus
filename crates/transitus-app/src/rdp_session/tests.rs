@@ -1360,3 +1360,85 @@ fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
     }
     assert!((slot(None) - cued).abs() < 0.01, "a tab without a bar");
 }
+
+/// The username the account dialog for `target` opens with; the dialog is cancelled again.
+fn prefilled_username(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    target: RdpTarget,
+) -> String {
+    let _ = rdp.ask_account(Ok(target), None, false);
+    let name = rdp
+        .prompts
+        .account_username()
+        .expect("the account dialog")
+        .to_owned();
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), windows);
+    name
+}
+
+#[test]
+fn the_account_dialog_prefills_the_credential_username_before_a_name_typed_this_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned()))
+        .expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let password = || EntryKind::Password(Secret::new("pw".into()));
+    let named = transitus_vault::VaultEntry::new(password())
+        .with_username("alice")
+        .expect("a valid username");
+    let bare = transitus_vault::VaultEntry::new(password());
+    vault.put_entry(&named).expect("store the named credential");
+    vault.put_entry(&bare).expect("store the bare credential");
+    let vault = Arc::new(Mutex::new(vault));
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), Some(vault.clone()), false);
+    let mut windows = windows();
+    let base = local(target(RdpSecurity::Nla));
+    let using = |credential: CredentialRef| RdpTarget {
+        credential: Some(credential),
+        ..base.clone()
+    };
+    rdp.usernames.insert(base.key.to_string(), "bob".into());
+
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "alice",
+        "the credential's username beats the one typed this run"
+    );
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(bare.id)),
+        "bob",
+        "the typed one is the fallback"
+    );
+
+    // Signing in as somebody else is for this connect only; the credential keeps its name.
+    let _ = rdp.ask_account(Ok(using(named.id)), None, false);
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Username("dave".into())),
+        &mut windows,
+    );
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), &mut windows);
+    let stored = vault
+        .lock()
+        .expect("vault")
+        .username(named.id)
+        .expect("read the username");
+    assert_eq!(stored.as_deref(), Some("alice"));
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "alice"
+    );
+
+    // A locked vault reads nothing: the name typed this run, else an empty field.
+    vault.lock().expect("vault").lock();
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "dave"
+    );
+    rdp.usernames.clear();
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        ""
+    );
+}

@@ -29,7 +29,9 @@ use zeroize::Zeroizing;
 use super::VncKey;
 use super::multimonitor::{MonitorSplit, SplitSink};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::session::spec::{endpoint, local_username, quick_chain, session_chain};
+use crate::session::spec::{
+    CredentialUsername, endpoint, local_username, quick_chain, session_chain,
+};
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -137,12 +139,19 @@ impl VncTarget {
         registry
     }
 
-    /// The username SSH jump hosts log in with: the session's, else the local user's.
-    pub fn hop_username(&self) -> String {
+    /// The username saved with the session, if it is not blank.
+    fn saved_username(&self) -> Option<String> {
         self.settings
             .username
             .clone()
             .filter(|name| !name.trim().is_empty())
+    }
+
+    /// The username SSH jump hosts log in with: the session's, else `credential_username` (the
+    /// credential's), else the local user's.
+    pub fn hop_username(&self, credential_username: Option<String>) -> String {
+        self.saved_username()
+            .or(credential_username)
             .unwrap_or_else(local_username)
     }
 }
@@ -196,17 +205,21 @@ impl Recipe {
         }
     }
 
-    /// The typed password when there is one, else the stored one.
+    /// The credential's username from the unlocked vault.
+    pub fn stored_username(&self) -> Option<String> {
+        CredentialUsername::read(self.vault.as_deref(), self.target.credential).found()
+    }
+
+    /// The session's username, else the credential's; the typed password when there is one,
+    /// else the stored one.
     fn credentials(&self, typed: Option<&[u8]>) -> Credentials {
         let mut credentials = Credentials::new();
         if let Some(username) = self
             .target
-            .settings
-            .username
-            .as_ref()
-            .filter(|u| !u.is_empty())
+            .saved_username()
+            .or_else(|| self.stored_username())
         {
-            credentials = credentials.with_username(username.clone());
+            credentials = credentials.with_username(username);
         }
         match typed {
             Some(password) => credentials.with_password(password),
@@ -478,5 +491,77 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    /// A quick-connect recipe whose credential `alice-pw` (username `alice`) sits in an
+    /// unlocked vault; `saved` is the session's own username.
+    fn recipe_with_credential(saved: Option<&str>) -> (Recipe, tempfile::TempDir) {
+        use transitus_core::logging::Secret;
+        use transitus_rfb::security::MemoryPinStore;
+        use transitus_vault::{MasterPasswordKek, VaultEntry};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("alice-pw".to_owned())))
+            .with_username("alice")
+            .expect("a valid username");
+        vault.put_entry(&entry).expect("store the credential");
+        let recipe = Recipe {
+            target: VncTarget {
+                key: VncKey::Quick {
+                    host: "kvm.lan".into(),
+                    port: 5900,
+                },
+                title: "kvm".into(),
+                host: "kvm.lan".into(),
+                port: 5900,
+                settings: VncDisplaySettings {
+                    username: saved.map(str::to_owned),
+                    ..VncDisplaySettings::default()
+                },
+                credential: Some(entry.id),
+                chain: None,
+            },
+            vault: Some(Arc::new(Mutex::new(vault))),
+            pins: Arc::new(MemoryPinStore::new()),
+            forbid_changed_identity_update: false,
+            chains: None,
+            policy: ReconnectPolicy::default(),
+        };
+        (recipe, dir)
+    }
+
+    #[test]
+    fn the_session_username_comes_before_the_credential_username_and_a_locked_vault_gives_none() {
+        let hop = |recipe: &Recipe| recipe.target.hop_username(recipe.stored_username());
+        let login = |recipe: &Recipe| recipe.credentials(None).username().map(str::to_owned);
+
+        let (recipe, _dir) = recipe_with_credential(None);
+        assert_eq!(login(&recipe).as_deref(), Some("alice"));
+        assert_eq!(hop(&recipe), "alice");
+
+        let (recipe, _dir) = recipe_with_credential(Some("operator"));
+        assert_eq!(login(&recipe).as_deref(), Some("operator"));
+        assert_eq!(hop(&recipe), "operator");
+
+        let (recipe, _dir) = recipe_with_credential(Some("  "));
+        assert_eq!(
+            login(&recipe).as_deref(),
+            Some("alice"),
+            "a blank one is none"
+        );
+
+        let (recipe, _dir) = recipe_with_credential(None);
+        recipe
+            .vault
+            .as_deref()
+            .expect("vault")
+            .lock()
+            .expect("vault")
+            .lock();
+        assert_eq!(login(&recipe), None);
+        assert!(!recipe.has_stored_password());
+        assert_eq!(hop(&recipe), local_username());
     }
 }

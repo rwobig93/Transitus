@@ -204,6 +204,15 @@ impl PromptQueue {
         }
     }
 
+    /// The username field of the account dialog shown first, if that is one.
+    #[cfg(test)]
+    pub fn account_username(&self) -> Option<&str> {
+        match self.items.front()? {
+            Pending::Account { username, .. } => Some(username),
+            _ => None,
+        }
+    }
+
     pub fn ask_trust(&mut self, ask: TrustAsk) {
         self.items.push_back(Pending::Trust { ask });
     }

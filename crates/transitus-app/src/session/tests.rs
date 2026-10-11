@@ -46,6 +46,7 @@ use crate::panels::{PanelId, Panels};
 use crate::strings;
 use crate::workspace::{self, Content, TabId};
 
+mod credential_username;
 mod forward_policy;
 mod keepalive;
 mod ssh_options;

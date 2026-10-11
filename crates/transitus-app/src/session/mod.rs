@@ -87,7 +87,7 @@ use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
-use self::spec::{ConnectSpec, SessionKey, SpecError};
+use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
@@ -134,6 +134,13 @@ pub enum Message {
         host: String,
         port: u16,
         result: Result<String, String>,
+    },
+    /// The vault unlock asked for before reading the username of `spec`'s credential was
+    /// answered (unlocked or not: the vault is read again); the connect goes on without asking
+    /// again.
+    CredentialUnlocked {
+        spec: Box<ConnectSpec>,
+        tab: Option<TabId>,
     },
 }
 
@@ -214,6 +221,17 @@ struct LogSettings {
     directory: Option<PathBuf>,
 }
 
+/// How a connect goes on once [`Sessions::resolve_username`] looked for its username.
+#[derive(Debug)]
+enum Resolution {
+    /// Every username the connect needs is known.
+    Ready(ConnectSpec),
+    /// The credential's username is behind the locked vault: ask to unlock it first.
+    AskUnlock(ConnectSpec, UnlockHub),
+    /// Nothing supplies a username: ask the user.
+    Prompt(ConnectSpec),
+}
+
 /// Opens 5-4 chain connectors whose SSH hops log in as the given username.
 pub type ChainSource =
     Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
@@ -230,8 +248,12 @@ pub struct Sessions {
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
-    /// Usernames entered this run, by session key (the model has no username).
+    /// Usernames entered this run, by session key (the model has no username); a credential's
+    /// username beats them.
     usernames: HashMap<String, String>,
+    /// Where credential usernames are read and where a locked vault asks to be unlocked.
+    vault: Option<Arc<Mutex<Vault>>>,
+    unlock: Option<UnlockHub>,
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
     log: LogSettings,
@@ -266,6 +288,8 @@ impl Sessions {
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
+            vault: None,
+            unlock: None,
             tracker: None,
             data_dir: None,
             log: LogSettings {
@@ -341,6 +365,8 @@ impl Sessions {
             verifier = verifier.with_read_only(Arc::new(openssh));
         }
         let verifier = Arc::new(verifier);
+        self.vault.clone_from(&vault);
+        self.unlock.clone_from(&unlock);
         let env = ConnectEnv {
             data_dir: Some(data_dir.to_owned()),
             verifier: verifier.clone(),
@@ -537,8 +563,8 @@ impl Sessions {
         Effects::none()
     }
 
-    /// Connects `spec` into `tab` (a restored or disconnected tab) or a new tab, asking for the
-    /// username first when the model has none for it.
+    /// Connects `spec` into `tab` (a restored or disconnected tab) or a new tab, finding the
+    /// username first when the model has none for it ([`Self::resolve_username`]).
     pub fn connect_spec(
         &mut self,
         spec: ConnectSpec,
@@ -547,26 +573,69 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
+        self.connect_resolving(spec, tab, false, effective, locked, windows)
+    }
+
+    /// [`Self::connect_spec`]; `asked_unlock` once the vault unlock for the credential's
+    /// username was asked for this connect.
+    fn connect_resolving(
+        &mut self,
+        spec: ConnectSpec,
+        tab: Option<TabId>,
+        asked_unlock: bool,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
         self.log = self.log_settings(effective, locked);
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);
-        let key = spec.key.to_string();
-        let spec = match self.usernames.get(&key) {
-            Some(name) if spec.needs_username() => spec.with_username(name.clone()),
-            _ => spec,
+        let spec = match self.resolve_username(spec, asked_unlock) {
+            Resolution::Ready(spec) => spec,
+            Resolution::AskUnlock(spec, hub) => {
+                return Effects::task(Task::perform(async move { hub.ask().await }, move |_| {
+                    Message::CredentialUnlocked {
+                        spec: Box::new(spec),
+                        tab,
+                    }
+                }));
+            }
+            Resolution::Prompt(spec) => {
+                let outcome = self.prompts.ask_username(spec, default_username(), tab);
+                return self.focus(outcome);
+            }
         };
-        if spec.needs_username() {
-            let suggestion = default_username();
-            let outcome = self.prompts.ask_username(spec, suggestion, tab);
-            return self.focus(outcome);
-        }
-        if let Some(name) = spec.username() {
-            self.usernames.insert(key, name.to_owned());
-        }
         match tab {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
+        }
+    }
+
+    /// Finds the username `spec` connects with, in the order of the `spec` module docs: the
+    /// credential's (asking once to unlock the vault for it, unless `asked_unlock`, the connect
+    /// is unattended or nobody can answer), else one typed this run, else the prompt. Names
+    /// that did not come from the credential are kept for the next connect of the session key.
+    fn resolve_username(&mut self, spec: ConnectSpec, asked_unlock: bool) -> Resolution {
+        let key = spec.key.to_string();
+        if !spec.needs_username() {
+            if let Some(name) = spec.username() {
+                self.usernames.insert(key, name.to_owned());
+            }
+            return Resolution::Ready(spec);
+        }
+        match CredentialUsername::read(self.vault.as_deref(), spec.credential()) {
+            CredentialUsername::Found(name) => return Resolution::Ready(spec.with_username(name)),
+            CredentialUsername::Locked if !asked_unlock && !spec.unattended => {
+                if let Some(hub) = self.unlock.clone() {
+                    return Resolution::AskUnlock(spec, hub);
+                }
+            }
+            CredentialUsername::Locked | CredentialUsername::Absent => {}
+        }
+        match self.usernames.get(&key) {
+            Some(name) => Resolution::Ready(spec.with_username(name.clone())),
+            None => Resolution::Prompt(spec),
         }
     }
 
@@ -882,6 +951,9 @@ impl Sessions {
             // The panel lives in the app's panel dock; `App::update` handles this before it
             // reaches the registry (see `sftp`).
             Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::CredentialUnlocked { spec, tab } => {
+                self.connect_resolving(*spec, tab, true, effective, locked, windows)
+            }
             Message::OverrideDone { host, port, result } => {
                 let ok = result.is_ok();
                 self.prompts.override_finished(&host, port, result);

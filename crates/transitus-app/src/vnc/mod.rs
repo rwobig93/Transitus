@@ -348,18 +348,18 @@ impl VncSessions {
         target: VncTarget,
         env: &ConnectEnv<'_>,
     ) -> (VncTab, remote_display::RemoteDisplay) {
-        let chains = target
-            .chain
-            .as_ref()
-            .and_then(|_| (env.chains)(&target.hop_username()));
-        let recipe = Recipe {
+        let mut recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
             forbid_changed_identity_update: env.forbid_changed_identity_update,
-            chains,
+            chains: None,
             policy: self.policy,
             target,
         };
+        if recipe.target.chain.is_some() {
+            let username = recipe.target.hop_username(recipe.stored_username());
+            recipe.chains = (env.chains)(&username);
+        }
         VncTab::new(Arc::new(recipe), self.hub.clone())
     }
 

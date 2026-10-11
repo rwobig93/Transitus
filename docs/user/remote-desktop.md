@@ -42,7 +42,7 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
-The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The connect dialog's user name starts with the username of the session's vault credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
 
 ### When the connection fails
 
@@ -99,7 +99,7 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
-| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way |
+| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
 | Open view only | Off | No keyboard, pointer or clipboard is sent |
 | Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |

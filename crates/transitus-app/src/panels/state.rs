@@ -1,4 +1,5 @@
-//! The persisted panel layout: which panels are pinned or collapsed and how big each slot is.
+//! The persisted panel layout: which panels are pinned or collapsed, which bottom panel is the
+//! open drawer and how big each slot is.
 //!
 //! [`PanelLayout`] is plain data with no iced types, so [`super::dock::Dock`] can own and test
 //! the behaviour around it. [`LayoutStore`] saves it through 2-2's [`SingletonStore`] (atomic
@@ -15,7 +16,7 @@ use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
+use transitus_core::storage::{LoadError, Migrator, SingletonStore, StoreError, Versioned};
 
 use super::{PanelId, Slot};
 use crate::strings;
@@ -26,6 +27,11 @@ const LAYOUT_FILE_NAME: &str = "panel-layout.toml";
 const MAX_LAYOUT_BACKUPS: usize = 3;
 /// Customised preferences kept for panels that are not registered at load.
 const MAX_UNREGISTERED_PREFS: usize = 64;
+/// Ids of the bottom panels in schema version 1 files, whose pin and collapse flags the
+/// drawer replaced.
+const V1_BOTTOM_PANELS: [&str; 3] = ["command-panel", "button-bars", "scripts"];
+/// Id prefix of the per-session SFTP panels in schema version 1 files.
+const V1_SFTP_PANEL_PREFIX: &str = "sftp:";
 
 /// The persisted preferences of one slot.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,6 +83,10 @@ pub struct PanelLayout {
     /// keyboard focus. The bottom strip always shows both. Declared before the tables because
     /// TOML wants plain values first.
     pub edge_labels: bool,
+    /// The bottom panel open as the drawer; absent when the drawer is closed. A plain value,
+    /// so also declared before the tables.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawer: Option<PanelId>,
     pub left: SlotPref,
     pub bottom: SlotPref,
     /// Preferences by panel id.
@@ -84,8 +94,8 @@ pub struct PanelLayout {
 }
 
 impl PanelLayout {
-    /// The current schema version of the file.
-    pub const LAYOUT_SCHEMA_VERSION: u32 = 1;
+    /// The current schema version of the file. Version 2 added the bottom drawer.
+    pub const LAYOUT_SCHEMA_VERSION: u32 = 2;
 
     pub fn slot(&self, slot: Slot) -> &SlotPref {
         match slot {
@@ -119,8 +129,16 @@ impl PanelLayout {
 
     /// Drops what the file keeps for panels that are not registered: entries equal to the
     /// defaults say nothing, and at most [`MAX_UNREGISTERED_PREFS`] customised ones stay, the
-    /// first in id order. Entries of registered panels are never touched.
+    /// first in id order. Entries of registered panels are never touched. A drawer whose panel
+    /// is not registered is closed.
     pub fn prune_unregistered(&mut self, registered: &BTreeSet<PanelId>) {
+        if self
+            .drawer
+            .as_ref()
+            .is_some_and(|id| !registered.contains(id))
+        {
+            self.drawer = None;
+        }
         let mut kept = 0;
         self.panels.retain(|id, pref| {
             if registered.contains(&PanelId::new(id.as_str())) {
@@ -157,9 +175,26 @@ impl Default for PanelLayout {
                 size: Slot::Bottom.default_size(),
             },
             edge_labels: false,
+            drawer: None,
             panels: BTreeMap::new(),
         }
     }
+}
+
+/// Version 1 to 2: the bottom panels became drawer tabs. The drawer starts closed and the
+/// bottom panels' pin and collapse flags, which no longer mean anything, are dropped.
+fn migrate_v1_to_v2(mut value: toml::Value) -> Result<toml::Value, String> {
+    let table = value
+        .as_table_mut()
+        .ok_or_else(|| "the layout is not a table".to_owned())?;
+    table.insert("schema_version".to_owned(), toml::Value::Integer(2));
+    table.remove("drawer");
+    if let Some(toml::Value::Table(panels)) = table.get_mut("panels") {
+        panels.retain(|id, _| {
+            !(V1_BOTTOM_PANELS.contains(&id) || id.starts_with(V1_SFTP_PANEL_PREFIX))
+        });
+    }
+    Ok(value)
 }
 
 impl Versioned for PanelLayout {
@@ -185,8 +220,10 @@ pub struct LayoutStore {
 
 impl LayoutStore {
     pub fn open(config_dir: &Path) -> io::Result<Self> {
+        let migrator = Migrator::new().register(1, migrate_v1_to_v2);
         Ok(Self {
-            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?
+                .with_migrator(migrator),
         })
     }
 
@@ -390,6 +427,99 @@ mod tests {
         store.save(&outcome.layout).expect("save");
         let rewritten = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
         assert!(!rewritten.contains("[right]"), "{rewritten}");
+    }
+
+    fn written(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read")
+    }
+
+    #[test]
+    fn the_open_drawer_round_trips_and_a_closed_one_is_not_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        let mut layout = sample();
+        layout.drawer = Some(PanelId::new("scripts"));
+
+        store.save(&layout).expect("save");
+        assert!(
+            written(&dir).contains("schema_version = 2"),
+            "{}",
+            written(&dir)
+        );
+        assert!(
+            written(&dir).contains("drawer = \"scripts\""),
+            "{}",
+            written(&dir)
+        );
+        assert_eq!(store.load().layout, layout);
+
+        layout.drawer = None;
+        store.save(&layout).expect("save");
+        assert!(!written(&dir).contains("drawer"), "{}", written(&dir));
+        assert_eq!(store.load().layout.drawer, None);
+    }
+
+    #[test]
+    fn a_version_1_file_loads_with_the_drawer_closed_and_no_bottom_pins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\nedge_labels = true\n\n[left]\nvisible = true\nsize = 300.0\n\n\
+             [bottom]\nvisible = true\nsize = 200.0\n\n\
+             [panels.command-panel]\npinned = false\n\n[panels.button-bars]\ncollapsed = true\n\n\
+             [panels.scripts]\npinned = false\n\n[panels.\"sftp:host#0\"]\ncollapsed = true\n\n\
+             [panels.session-tree]\npinned = false\n",
+        )
+        .expect("write");
+
+        let outcome = store.load();
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        let layout = outcome.layout;
+        assert_eq!(layout.schema_version, PanelLayout::LAYOUT_SCHEMA_VERSION);
+        assert_eq!(layout.drawer, None);
+        assert!(layout.edge_labels);
+        assert_eq!(layout.bottom.size, 200.0, "the drawer keeps the old height");
+        let ids: Vec<_> = layout.panels.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["session-tree"], "left panels keep their flags");
+
+        store.save(&layout).expect("save");
+        assert!(
+            written(&dir).contains("schema_version = 2"),
+            "{}",
+            written(&dir)
+        );
+    }
+
+    #[test]
+    fn a_file_from_a_newer_version_falls_back_to_the_defaults_with_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 3\n\n[left]\nsize = 300.0\n",
+        )
+        .expect("write");
+
+        let outcome = store.load();
+
+        assert_eq!(outcome.layout, PanelLayout::default());
+        assert!(outcome.notice.is_some());
+    }
+
+    #[test]
+    fn pruning_closes_a_drawer_whose_panel_is_not_registered() {
+        let mut layout = PanelLayout {
+            drawer: Some(PanelId::new("sftp:gone#0")),
+            ..PanelLayout::default()
+        };
+        layout.prune_unregistered(&ids(&["scripts"]));
+        assert_eq!(layout.drawer, None);
+
+        layout.drawer = Some(PanelId::new("scripts"));
+        layout.prune_unregistered(&ids(&["scripts"]));
+        assert_eq!(layout.drawer, Some(PanelId::new("scripts")));
     }
 
     #[test]

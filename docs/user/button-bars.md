@@ -2,7 +2,7 @@
 
 Audience: end users who send the same commands to a session with one click
 
-A button bar is a named row of buttons in the **Button bars** panel at the bottom of the window. A button either sends a string to the active session, or runs a script from your script library
+A button bar is a named row of buttons in the **Button bars** panel, which opens from its tab at the bottom of the window. A button either sends a string to the active session, or runs a script from your script library
 
 ## Status
 

@@ -312,6 +312,10 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
     format!("Panel layout could not be saved: {reason}")
 }
 
+// Bottom drawer (18-16)
+/// The header button that closes the open bottom drawer.
+pub const DRAWER_CLOSE: &str = "Close";
+
 // Terminal widget (4-2)
 /// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.
 pub fn terminal_link_target(uri: &str) -> String {

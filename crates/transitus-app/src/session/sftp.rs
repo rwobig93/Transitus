@@ -4,7 +4,7 @@
 //!
 //! A connected SSH tab shows an "Open SFTP" button in its status bar; the panel is created when
 //! the user presses it and the button then reads "Close SFTP". Opening one on every connect
-//! would put a two-pane browser in the bottom dock for every shell tab (most are never used
+//! would put a two-pane browser in the bottom drawer for every shell tab (most are never used
 //! for file transfer) and would open an extra SFTP channel on servers that only offer a shell.
 //!
 //! # Life of a panel
@@ -23,9 +23,12 @@
 //!    `Sessions::close` on every `TabClosed`), and when the connection ends or is replaced by a
 //!    reconnect ([`SessionSftp::reconcile`], called after every session change).
 //!
+//! An opened panel becomes a tab of the bottom strip and opens as the bottom drawer. "Close SFTP"
+//! (and Ctrl+Shift+F) always closes the panel, whether or not the drawer shows it, so the
+//! button's label stays true.
+//!
 //! The panel key is `<session key>#<n>` with the smallest `n` no live panel of that session
-//! uses, so a session's pin and collapse state comes back on the next open and the layout file
-//! does not grow with every connection.
+//! uses, so the layout file does not grow with every connection.
 
 use std::collections::BTreeMap;
 use std::fmt;

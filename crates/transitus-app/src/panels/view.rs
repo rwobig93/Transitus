@@ -9,8 +9,8 @@ use super::dock::{SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
-use crate::widgets::selection_cue::underlined;
-use crate::{layout, strings};
+use crate::widgets::selection_cue::{marked, underlined};
+use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
 const HANDLE_THICKNESS: f32 = 5.0;
@@ -87,7 +87,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
         }
     }
 
-    /// The edge strip with one tab per non-docked panel.
+    /// The edge strip with one tab per non-docked panel; the bottom one has a tab per panel.
     fn strip<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
         let tabs = plan
             .tabs
@@ -105,7 +105,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .width(Length::Fill)
                 .height(plan.strip_thickness())
                 .padding(2.0)
-                .style(container::bordered_box)
+                .style(style::panel)
                 .into(),
         }
     }
@@ -132,7 +132,8 @@ impl<M: Clone + Send + 'static> Panels<M> {
         Some(stack![backdrop, anchored].into())
     }
 
-    /// A panel's header (title, pin and collapse buttons) above its content.
+    /// A panel's header (title, pin and collapse buttons, or the drawer's close button) above
+    /// its content.
     fn frame<'a>(
         &'a self,
         host: &'a dyn PanelHost<M>,
@@ -141,19 +142,23 @@ impl<M: Clone + Send + 'static> Panels<M> {
     ) -> Element<'a, M> {
         let id = host.id();
         let focused = self.dock.focus() == Some(&id);
-        let (pin_label, close_label) = if docked {
-            (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
+        let actions = if self.dock.slot_of(&id) == Some(Slot::Bottom) {
+            vec![header_button(
+                strings::DRAWER_CLOSE,
+                wrap(Message::CloseDrawer),
+            )]
         } else {
-            (strings::PANEL_PIN, strings::PANEL_HIDE)
-        };
-        let header = panel_header(
-            host.title(),
-            focused,
-            [
+            let (pin_label, close_label) = if docked {
+                (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
+            } else {
+                (strings::PANEL_PIN, strings::PANEL_HIDE)
+            };
+            vec![
                 header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
                 header_button(close_label, wrap(Message::ToggleCollapsed(id))),
-            ],
-        );
+            ]
+        };
+        let header = panel_header(host.title(), focused, actions);
 
         focus_frame(
             column![
@@ -254,14 +259,17 @@ fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<
         .into()
 }
 
-/// Whether an edge tab is emphasised: its panel is open as the overlay or collapsed from the
-/// docked area. The bar under the tab says the same as the fill, so it reads without color.
+/// Whether an edge tab is emphasised: its panel is open as the overlay or the drawer, or
+/// collapsed from the docked area. The bar under the tab says the same as the fill, so it reads
+/// without color.
 fn stands_out(tab: &Tab) -> bool {
     tab.open || tab.kind == TabKind::Collapsed
 }
 
 /// An edge tab: the panel's icon, its title as the name of the control (hover tooltip, and a tip
-/// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`.
+/// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`. A
+/// drawer tab is drawn as a tab of a tab strip and the open one is also led by the selection
+/// marker.
 fn tab_button<'a, M: Clone + Send + 'static>(
     slot: Slot,
     tab: &Tab,
@@ -270,16 +278,12 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
     let stands_out = stands_out(tab);
-    let style = if stands_out {
-        button::primary
-    } else {
-        button::secondary
-    };
+    let open = tab.open;
     let position = match slot {
         Slot::Left => tooltip::Position::Right,
         Slot::Bottom => tooltip::Position::Top,
     };
-    let button = named_icon_button(
+    let control = named_icon_button(
         host.icon(),
         host.title(),
         Some(wrap(Message::TabClicked(tab.id.clone()))),
@@ -292,9 +296,31 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     } else {
         Length::Shrink
     })
-    .position(position)
-    .style(style);
-    underlined(button, stands_out)
+    .position(position);
+    if tab.kind == TabKind::Drawer {
+        let control = control.style(move |theme, status| drawer_tab_style(theme, status, open));
+        marked(underlined(control, open), open, TAB_TEXT_SIZE)
+    } else {
+        let control = control.style(if stands_out {
+            button::primary
+        } else {
+            button::secondary
+        });
+        underlined(control, stands_out)
+    }
+}
+
+/// A drawer tab in the shared tab look of [`style::tab`]: the open tab active, a closed one
+/// taking the hover fill under the pointer.
+fn drawer_tab_style(theme: &Theme, status: button::Status, open: bool) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let tab = style::tab(theme, open, hovered);
+    button::Style {
+        background: tab.background,
+        text_color: tab.text_color.unwrap_or(theme.palette().text),
+        border: tab.border,
+        ..button::Style::default()
+    }
 }
 
 /// The draggable strip between a docked area and the workspace.
@@ -353,7 +379,8 @@ mod tests {
     }
 
     /// Tab reaches every button of the panel chrome and Enter or Space presses it: the pin and
-    /// collapse buttons of a docked panel's header, and the edge tab of a collapsed one.
+    /// collapse buttons of a docked panel's header, the close button of the open drawer and
+    /// every bottom tab.
     #[test]
     fn the_header_buttons_and_edge_tabs_are_reached_by_tab_and_pressed_by_enter_and_space() {
         use iced::keyboard::key::Named;
@@ -363,7 +390,8 @@ mod tests {
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
-        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("log")));
+        panels.register(Blank("cmd"), Slot::Bottom).expect("bottom");
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
         let mut slots = layout::Slots::default();
         panels.fill_slots(&mut slots, |message| message);
 
@@ -381,7 +409,15 @@ mod tests {
 
             let bottom = slots.bottom.take().expect("bottom slot");
             let pressed = debug(Probe::new(bottom).activate_each(key));
-            assert_eq!(pressed, ["[TabClicked(PanelId(\"log\"))]"], "{key:?}");
+            assert_eq!(
+                pressed,
+                [
+                    "[CloseDrawer]",
+                    "[TabClicked(PanelId(\"log\"))]",
+                    "[TabClicked(PanelId(\"cmd\"))]"
+                ],
+                "{key:?}"
+            );
 
             // `fill_slots` made fresh elements for the next key.
             slots = layout::Slots::default();
@@ -389,14 +425,12 @@ mod tests {
         }
     }
 
-    /// Panels `tree` (left) and `log` (bottom), both collapsed to edge tabs.
+    /// Panels `tree` (left, collapsed to an edge tab) and `log` (bottom, a closed drawer tab).
     fn collapsed_panels() -> Panels<Message> {
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
-        for id in ["tree", "log"] {
-            let _ = panels.update(Message::ToggleCollapsed(PanelId::new(id)));
-        }
+        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("tree")));
         panels
     }
 
@@ -473,6 +507,52 @@ mod tests {
         assert_eq!(cue(TabKind::AutoHide, false), [(Bar, false)]);
         assert_eq!(cue(TabKind::AutoHide, true), [(Bar, true)]);
         assert_eq!(cue(TabKind::Collapsed, false), [(Bar, true)]);
+    }
+
+    #[test]
+    fn only_the_open_drawer_tab_has_the_marker_and_the_bar() {
+        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+        use crate::widgets::selection_cue::probe::cues;
+
+        let host = Blank("log");
+        let cue = |open| {
+            let tab = Tab {
+                id: host.id(),
+                kind: TabKind::Drawer,
+                open,
+            };
+            let mut cues = cues(tab_button(Slot::Bottom, &tab, &host, true, |message| {
+                message
+            }));
+            cues.sort_by_key(|(shape, _)| *shape == Bar);
+            cues
+        };
+
+        assert_eq!(cue(false), [(Marker, false), (Bar, false)]);
+        assert_eq!(cue(true), [(Marker, true), (Bar, true)]);
+    }
+
+    #[test]
+    fn the_bottom_strip_is_drawn_with_the_drawer_closed_and_the_drawer_adds_its_height() {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let fill = |panels: &Panels<Message>| {
+            let mut slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+            (slots.bottom.is_some(), slots.extents.bottom)
+        };
+        let strip = super::super::dock::STRIP_THICKNESS;
+
+        assert_eq!(fill(&panels), (true, strip));
+
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let height = panels.dock().layout().bottom.size;
+        assert_eq!(fill(&panels), (true, strip + height));
+        let _ = panels.update(Message::ResizeDivider(super::super::Heading::Up));
+        assert_eq!(
+            fill(&panels),
+            (true, strip + height + super::super::RESIZE_STEP)
+        );
     }
 
     #[test]

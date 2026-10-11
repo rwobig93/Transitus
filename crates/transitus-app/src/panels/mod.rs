@@ -19,15 +19,16 @@
 //!    the normal route through `App::update`.
 //! 3. Register it once, in `App::with_parts`, after the `Panels` field exists:
 //!    `panels.register(SessionTree::new(), Slot::Left)`. The slot must be one of the panel's
-//!    [`slots`](PanelHost::slots); the panel starts pinned and expanded unless the saved layout
-//!    says otherwise.
+//!    [`slots`](PanelHost::slots); a left panel starts pinned and expanded and a bottom panel
+//!    as a closed drawer tab, unless the saved layout says otherwise.
 //! 4. Route the panel's own messages to it from `App::update` with
 //!    `self.panels.host_mut::<SessionTree>(&id)`, which returns the concrete panel so its
 //!    `update` can run. Panels may be registered and [`unregistered`](Panels::unregister) at
 //!    any time, which is how a panel per session works; saved preferences are kept by id.
 //!
 //! The optional hooks [`PanelHost::visibility_changed`] and [`PanelHost::focus_changed`] tell a
-//! panel when it becomes visible or hidden (docked, or shown as the overlay) and when it gains
+//! panel when it becomes visible or hidden (docked, open as the drawer, or shown as the overlay)
+//! and when it gains
 //! or loses focus. They run after each framework message and once from [`Panels::sync`], which
 //! `App::boot` calls so panels that start visible hear about it. A hook may return a `Task`,
 //! for example to focus a text input. A panel that can take keyboard input implements
@@ -40,22 +41,28 @@
 //!
 //! # What the framework guarantees
 //!
-//! - Pinned panels take layout space; unpinned ones auto-hide to an edge tab and slide in over
-//!   the workspace without moving it (see [`dock`]).
-//! - A slot with no docked panel shrinks to a thin edge strip of tabs.
-//! - Pin, collapse, slot visibility and sizes are saved to the config directory (see
-//!   [`state`]) and restored at startup; a missing or corrupt file means the defaults.
+//! - Left panels: pinned panels take layout space; unpinned ones auto-hide to an edge tab and
+//!   slide in over the workspace without moving it (see [`dock`]). A left slot with no docked
+//!   panel shrinks to a thin edge strip of tabs.
+//! - Bottom panels are tabs in a strip along the bottom that is always shown, titles included.
+//!   Clicking a tab opens that panel as the one *drawer* above the strip and focuses it;
+//!   clicking another tab switches the drawer, and clicking the open tab (or the drawer's
+//!   close button) closes it. The open tab is marked by a leading marker and a bar, not only
+//!   by its color. The drawer's height is resized like a slot and remembered.
+//! - Pin, collapse, the open drawer, slot visibility and sizes are saved to the config
+//!   directory (see [`state`]) and restored at startup; a missing or corrupt file means the
+//!   defaults.
 //!
 //! # Shortcuts
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Alt+Left, Ctrl+Alt+Down | Show or hide the left or bottom slot |
-//! | F6, Shift+F6 | Move focus to the next or previous panel, and out to the workspace |
+//! | Ctrl+Alt+Left, Ctrl+Alt+Down | Show or hide the left slot or the bottom drawer (the bottom strip stays) |
+//! | F6, Shift+F6 | Move focus to the next or previous panel (the session tree, then the open drawer), and out to the workspace |
 //! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
 //! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's left slot: it grows towards the right and shrinks towards the left |
-//! | Ctrl+Alt+Shift+Up, Down | The same for the bottom slot: Up grows it, Down shrinks it |
-//! | Escape | Close the auto-hide overlay |
+//! | Ctrl+Alt+Shift+Up, Down | The same for the focused drawer: Up grows it, Down shrinks it |
+//! | Escape | Close the auto-hide overlay; in the drawer, return focus to the workspace and leave the drawer open |
 //!
 //! A resize step is [`RESIZE_STEP`] logical pixels, clamped like a drag, and acts on the slot of
 //! the panel F6 focused (a panel that is only an overlay has no divider). The chords of the
@@ -172,7 +179,10 @@ pub enum Heading {
 pub const RESIZE_STEP: f32 = 24.0;
 
 /// A stable, unique panel identifier, also the key of the panel's saved preferences.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct PanelId(String);
 
 impl PanelId {
@@ -251,6 +261,8 @@ pub enum Message {
     TogglePinned(PanelId),
     /// The collapse button of a panel header was clicked.
     ToggleCollapsed(PanelId),
+    /// The close button of the drawer's header was clicked.
+    CloseDrawer,
     /// A slot's visibility shortcut was pressed.
     ToggleSlot(Slot),
     /// The overlay's backdrop was clicked or Escape was pressed.
@@ -403,6 +415,7 @@ impl<M: Send + 'static> Panels<M> {
                 self.dock.set_pinned(&id, !pinned);
             }
             Message::ToggleCollapsed(id) => self.dock.toggle_collapsed(&id),
+            Message::CloseDrawer => self.dock.close_drawer(),
             Message::ToggleSlot(slot) => self.dock.toggle_slot(slot),
             Message::DismissOverlay => self.dock.dismiss_overlay(),
             Message::FocusNext => self.dock.cycle_focus(false),
@@ -485,6 +498,14 @@ impl<M: Send + 'static> Panels<M> {
         let unfocus = if lost { unfocus_all() } else { Task::none() };
         hooks.push(unfocus.chain(Task::batch(gained)));
         Task::batch(hooks)
+    }
+
+    /// Opens the bottom panel `id` as the drawer without moving keyboard focus, for example
+    /// when a session's SFTP panel opens; does nothing for a panel of another slot.
+    pub fn open_drawer(&mut self, id: &PanelId) -> Task<M> {
+        self.dock.open_drawer(id);
+        self.persist();
+        self.sync()
     }
 
     /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
@@ -901,6 +922,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn drawer_hooks_fire_once_per_open_and_close() {
+        let mut panels = panels_with(&[("a", Slot::Bottom), ("b", Slot::Bottom)]);
+        let _ = panels.sync();
+        assert!(
+            log(&panels, "a").is_empty(),
+            "a closed drawer tab is not visible"
+        );
+
+        let _ = panels.update(Message::TabClicked(id("a")));
+        let _ = panels.sync();
+        assert_eq!(log(&panels, "a"), vec!["visible=true", "focus=true"]);
+
+        let _ = panels.update(Message::TabClicked(id("b")));
+        assert_eq!(
+            log(&panels, "a"),
+            vec!["visible=true", "focus=true", "visible=false", "focus=false"]
+        );
+        assert_eq!(log(&panels, "b"), vec!["visible=true", "focus=true"]);
+
+        // Focus leaving keeps the drawer, so only the focus hook fires.
+        let _ = panels.focus_workspace();
+        assert_eq!(
+            log(&panels, "b"),
+            vec!["visible=true", "focus=true", "focus=false"]
+        );
+
+        let _ = panels.update(Message::CloseDrawer);
+        let _ = panels.sync();
+        assert_eq!(
+            log(&panels, "b"),
+            vec!["visible=true", "focus=true", "focus=false", "visible=false"]
+        );
+        assert_eq!(log(&panels, "a").len(), 4, "a heard nothing more");
+    }
+
+    #[test]
+    fn escape_from_the_drawer_returns_focus_to_the_workspace_and_leaves_it_open() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::TabClicked(id("cmd")));
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+
+        let escape = press(Key::Named(Named::Escape), Modifiers::empty());
+        let dismiss = shortcut(&escape, event::Status::Ignored).expect("escape");
+        let _ = panels.update(dismiss);
+
+        assert_eq!(panels.dock().focus(), None);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(
+            log(&panels, "cmd"),
+            vec!["visible=true", "focus=true", "focus=false"]
+        );
+    }
+
+    #[test]
+    fn open_drawer_shows_a_bottom_panel_without_taking_focus_and_saves_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        panels.load_persisted(dir.path());
+
+        let _ = panels.open_drawer(&id("cmd"));
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().focus(), None);
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+        let mut restarted = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        restarted.load_persisted(dir.path());
+        assert_eq!(restarted.dock().drawer(), Some(&id("cmd")), "remembered");
+    }
+
     /// What F6 does to the real panels: each one it lands on gets a task that really focuses a
     /// control in that panel's own view, and focus can come back with Shift+F6.
     #[test]
@@ -942,25 +1033,26 @@ mod tests {
             (focus, probe.focused())
         };
 
-        let mut visited = Vec::new();
-        for _ in 0..3 {
-            let task = panels.update(Message::FocusNext);
+        // Each tab opens its panel as the drawer with the focus on its first control; F6 then
+        // leaves for the workspace and Shift+F6 comes back into the drawer.
+        for panel in [
+            CommandPanel::panel_id(),
+            ButtonBarPanel::panel_id(),
+            ScriptsPanel::panel_id(),
+        ] {
+            let task = panels.update(Message::TabClicked(panel.clone()));
             let (focus, control) = focused_control(&panels, task);
-            assert_eq!(control, Some(expected(&focus)), "F6 onto {focus}");
-            visited.push(focus);
+            assert_eq!(focus, panel);
+            assert_eq!(control, Some(expected(&focus)), "tab onto {focus}");
+
+            let _ = panels.update(Message::FocusNext);
+            assert_eq!(panels.dock().focus(), None);
+
+            let task = panels.update(Message::FocusPrevious);
+            let (focus, control) = focused_control(&panels, task);
+            assert_eq!(focus, panel);
+            assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
         }
-        visited.sort();
-        visited.dedup();
-        assert_eq!(visited.len(), 3, "F6 visited every panel: {visited:?}");
-
-        // Next F6 leaves the panels for the workspace: no panel is focused.
-        let _ = panels.update(Message::FocusNext);
-        assert_eq!(panels.dock().focus(), None);
-
-        // Shift+F6 from the workspace comes back into the last panel, on its control.
-        let task = panels.update(Message::FocusPrevious);
-        let (focus, control) = focused_control(&panels, task);
-        assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
     }
 
     #[test]
@@ -1120,8 +1212,14 @@ mod tests {
             (Slot::Left, Heading::Right, Heading::Left, Heading::Up),
             (Slot::Bottom, Heading::Up, Heading::Down, Heading::Left),
         ] {
-            let mut panels = panels_with(&[("tree", slot)]);
-            let _ = panels.update(Message::FocusNext);
+            // The bottom panel is opened as the drawer first, so F6 reaches it.
+            let focused = || {
+                let mut panels = panels_with(&[("tree", slot)]);
+                let _ = panels.open_drawer(&id("tree"));
+                let _ = panels.update(Message::FocusNext);
+                panels
+            };
+            let mut panels = focused();
             let start = size_of(&panels, slot);
 
             let _ = panels.update(Message::ResizeDivider(grow));
@@ -1154,8 +1252,7 @@ mod tests {
             let _ = dragged.update(Message::PointerMoved(Point::new(from, from)));
             let _ = dragged.update(Message::PointerMoved(Point::new(to, to)));
             let _ = dragged.update(Message::ResizeEnded);
-            let mut stepped = panels_with(&[("tree", slot)]);
-            let _ = stepped.update(Message::FocusNext);
+            let mut stepped = focused();
             let _ = stepped.update(Message::ResizeDivider(grow));
             assert_eq!(size_of(&stepped, slot), size_of(&dragged, slot), "{slot:?}");
         }
@@ -1283,7 +1380,7 @@ mod tests {
         let mut first = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         first.load_persisted(dir.path());
         let _ = first.update(Message::TogglePinned(id("tree")));
-        let _ = first.update(Message::ToggleCollapsed(id("cmd")));
+        let _ = first.update(Message::TabClicked(id("cmd")));
         let _ = first.update(Message::ToggleSlot(Slot::Left));
         let _ = first.update(Message::ResizeStarted(Slot::Bottom));
         let _ = first.update(Message::PointerMoved(Point::new(0.0, 500.0)));
@@ -1303,15 +1400,23 @@ mod tests {
 
         for restored in [&second, &third] {
             assert!(!restored.dock().is_pinned(&id("tree")));
-            assert!(restored.dock().is_collapsed(&id("cmd")));
             assert!(!restored.dock().is_slot_visible(Slot::Left));
             assert_eq!(
                 restored.dock().plan(Slot::Bottom).size,
                 first.dock().plan(Slot::Bottom).size
             );
-            assert_eq!(restored.dock().layout(), first.dock().layout());
             assert!(restored.notice().is_none());
         }
+        assert_eq!(second.dock().layout(), first.dock().layout());
+        assert_eq!(second.dock().drawer(), Some(&id("cmd")));
+        // Loading drops a drawer whose panel is not registered yet, as with a closed session's
+        // SFTP panel; the app registers its panels before loading.
+        assert_eq!(third.dock().drawer(), None);
+        let without_drawer = PanelLayout {
+            drawer: None,
+            ..first.dock().layout().clone()
+        };
+        assert_eq!(third.dock().layout(), &without_drawer);
     }
 
     #[test]

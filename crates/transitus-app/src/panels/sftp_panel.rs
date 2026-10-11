@@ -12,7 +12,8 @@
 //!    5-12, registers itself on the same queue for [`TransferProtocol::Scp`](transitus_ssh::transfer::TransferProtocol));
 //! 3. calls `App::open_sftp_for_session(OpenSpec { key, session_name, remote: sftp, queue,
 //!    local_start: None })`, which registers a `PanelHost` with the id
-//!    [`SftpKey::panel_id`] in the bottom slot and starts loading both panes;
+//!    [`SftpKey::panel_id`] in the bottom slot, opens it as the bottom drawer and starts loading
+//!    both panes;
 //! 4. when the session closes calls `App::close_sftp_for_session(&key)`, which cancels the
 //!    session's unfinished transfers and unregisters the panel.
 //!
@@ -155,8 +156,8 @@ impl SftpKey {
         Self(key.into())
     }
 
-    /// The panel's id, also the key of its saved pin and collapse state (which is kept for
-    /// every distinct id ever used: the layout file grows by one entry per key).
+    /// The panel's id, also its key in the saved panel layout (an entry is dropped when its
+    /// panel closes, see [`SftpHost::close_for_session`]).
     pub fn panel_id(&self) -> PanelId {
         PanelId::new(format!("{PANEL_ID_PREFIX}{}", self.0))
     }
@@ -2076,8 +2077,7 @@ impl PanelHost<app::Message> for SftpPanel {
         strings::SFTP_ICON
     }
 
-    /// The bottom slot lays panels side by side across the window, which suits two panes and a
-    /// queue.
+    /// The bottom drawer spans the window, which suits two panes and a queue.
     fn slots(&self) -> &[Slot] {
         &[Slot::Bottom]
     }
@@ -2152,9 +2152,9 @@ impl SftpHost {
             move |message| app::Message::Sftp(Event::Panel(id.clone(), message))
         });
         panels.register(panel, Slot::Bottom)?;
-        self.panels.push((key, id));
-        // Registering changes what is visible; let the framework tell the panel.
-        Ok(Task::batch([load, panels.sync()]))
+        self.panels.push((key, id.clone()));
+        // The new panel opens as the bottom drawer; the framework tells it it is visible.
+        Ok(Task::batch([load, panels.open_drawer(&id)]))
     }
 
     /// Closes a session's panel: cancels its unfinished transfers and unregisters it. Returns
@@ -3238,15 +3238,26 @@ mod tests {
         );
         drop(host.subscription(&panels));
 
-        for key in [&one, &two] {
-            let _ = panels.update(crate::panels::Message::TogglePinned(key.panel_id()));
-        }
+        assert_eq!(
+            panels.dock().drawer(),
+            Some(&two.panel_id()),
+            "the newest panel opens as the drawer"
+        );
+        let _ = panels.update(crate::panels::Message::TabClicked(one.panel_id()));
+        assert_eq!(panels.dock().drawer(), Some(&one.panel_id()));
         assert!(host.close_for_session(&mut panels, &one).is_some());
-        let saved = &panels.dock().layout().panels;
-        assert!(!saved.contains_key(one.panel_id().as_str()), "forgotten");
+        assert_eq!(
+            panels.dock().drawer(),
+            None,
+            "closing the drawer's session closes the drawer"
+        );
         assert!(
-            saved.contains_key(two.panel_id().as_str()),
-            "the other stays"
+            !panels
+                .dock()
+                .layout()
+                .panels
+                .contains_key(one.panel_id().as_str()),
+            "forgotten"
         );
         assert!(panels.host::<SftpPanel>(&one.panel_id()).is_none());
         assert!(!panels.dock().is_registered(&one.panel_id()));

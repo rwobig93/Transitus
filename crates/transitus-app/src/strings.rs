@@ -293,8 +293,6 @@ pub const fn verdict_label(verdict: Verdict) -> &'static str {
 pub const REPLIES_VALIDATED: &str = "Validated replies only";
 
 // --- Panels framework (4-4) ---
-pub const PANEL_PIN: &str = "Pin";
-pub const PANEL_UNPIN: &str = "Unpin";
 pub const PANEL_COLLAPSE: &str = "Collapse";
 pub const PANEL_HIDE: &str = "Hide";
 pub const PANEL_LAYOUT_FROM_BACKUP: &str =
@@ -315,6 +313,14 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
 // Bottom drawer (18-16)
 /// The header button that closes the open bottom drawer.
 pub const DRAWER_CLOSE: &str = "Close";
+
+// Session list hover (18-20)
+/// The pin button of a left panel's header shows the panel's state: a marker and a word on its
+/// face, the sentence naming the click as its name and tooltip.
+pub const PANEL_PINNED_FACE: &str = "[*] Pinned";
+pub const PANEL_PINNED_NAME: &str = "Pinned, click to auto-hide";
+pub const PANEL_AUTO_HIDE_FACE: &str = "[ ] Auto-hide";
+pub const PANEL_AUTO_HIDE_NAME: &str = "Auto-hide, click to pin";
 
 // Terminal widget (4-2)
 /// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.

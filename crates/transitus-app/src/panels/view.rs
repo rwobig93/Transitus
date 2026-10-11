@@ -6,6 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, space, stack, tex
 use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
+use super::press_observer::press_observer;
 use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
@@ -74,13 +75,12 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .iter()
             .filter_map(|id| self.host_ref(id))
             .map(|host| self.frame(host, true, wrap));
-        let handle = resize_handle(plan.slot, wrap);
         match plan.slot {
-            Slot::Left => row![fill(column(frames)), handle]
+            Slot::Left => container(with_handle(column(frames), plan.slot, wrap))
                 .width(plan.size)
                 .height(Length::Fill)
                 .into(),
-            Slot::Bottom => column![handle, fill(row(frames))]
+            Slot::Bottom => container(with_handle(row(frames), plan.slot, wrap))
                 .width(Length::Fill)
                 .height(plan.size)
                 .into(),
@@ -111,24 +111,31 @@ impl<M: Clone + Send + 'static> Panels<M> {
     }
 
     /// The overlay for the slot's open auto-hide panel: a backdrop that closes it when clicked
-    /// and the panel anchored to the slot's edge of the workspace.
+    /// (and tells when the pointer leaves the panel) and the panel anchored to the slot's edge
+    /// of the workspace, with the divider of the docked area. A press inside the panel focuses
+    /// it, which keeps an overlay the pointer opened.
     fn overlay_view<'a>(
         &'a self,
         plan: &SlotPlan,
         wrap: fn(Message) -> M,
     ) -> Option<Element<'a, M>> {
         let host = self.host_ref(plan.overlay.as_ref()?)?;
-        let panel = container(self.frame(host, false, wrap)).style(style::panel);
+        let panel = container(with_handle(self.frame(host, false, wrap), plan.slot, wrap))
+            .style(style::panel);
+        let panel = match plan.slot {
+            Slot::Left => panel.width(plan.size).height(Length::Fill),
+            Slot::Bottom => panel.width(Length::Fill).height(plan.size),
+        };
+        let panel = press_observer(panel, wrap(Message::PanelPressed(host.id())));
         let anchored = match plan.slot {
-            Slot::Left => container(panel.width(plan.size).height(Length::Fill))
-                .align_x(alignment::Horizontal::Left),
-            Slot::Bottom => container(panel.width(Length::Fill).height(plan.size))
-                .align_y(alignment::Vertical::Bottom),
+            Slot::Left => container(panel).align_x(alignment::Horizontal::Left),
+            Slot::Bottom => container(panel).align_y(alignment::Vertical::Bottom),
         }
         .width(Length::Fill)
         .height(Length::Fill);
-        let backdrop =
-            mouse_area(fill(space::horizontal())).on_press(wrap(Message::DismissOverlay));
+        let backdrop = mouse_area(fill(space::horizontal()))
+            .on_press(wrap(Message::DismissOverlay))
+            .on_enter(wrap(Message::OverlayLeft));
         Some(stack![backdrop, anchored].into())
     }
 
@@ -148,13 +155,16 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 wrap(Message::CloseDrawer),
             )]
         } else {
-            let (pin_label, close_label) = if docked {
-                (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
+            let close_label = if docked {
+                strings::PANEL_COLLAPSE
             } else {
-                (strings::PANEL_PIN, strings::PANEL_HIDE)
+                strings::PANEL_HIDE
             };
             vec![
-                header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
+                pin_button(
+                    self.dock.is_pinned(&id),
+                    wrap(Message::TogglePinned(id.clone())),
+                ),
                 header_button(close_label, wrap(Message::ToggleCollapsed(id))),
             ]
         };
@@ -277,6 +287,21 @@ fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<
         .into()
 }
 
+/// The pin button of a panel header. It shows the panel's state, not the action: a marker and a
+/// word (so it reads without color), with the full sentence as its name and tooltip.
+fn pin_button<'a, M: Clone + 'a>(pinned: bool, message: M) -> Element<'a, M> {
+    let (face, name) = if pinned {
+        (strings::PANEL_PINNED_FACE, strings::PANEL_PINNED_NAME)
+    } else {
+        (strings::PANEL_AUTO_HIDE_FACE, strings::PANEL_AUTO_HIDE_NAME)
+    };
+    named_icon_button(face, name, Some(message))
+        .size(TAB_TEXT_SIZE)
+        .padding([1.0, PADDING])
+        .style(style::button_header)
+        .into()
+}
+
 /// Whether an edge tab is emphasised: its panel is open as the overlay or the drawer, or
 /// collapsed from the docked area. The bar under the tab says the same as the fill, so it reads
 /// without color.
@@ -324,7 +349,14 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         } else {
             style::button_secondary
         });
-        underlined(control, stands_out)
+        let button = underlined(control, stands_out);
+        if tab.kind == TabKind::AutoHide {
+            mouse_area(button)
+                .on_enter(wrap(Message::TabHovered(tab.id.clone())))
+                .into()
+        } else {
+            button
+        }
     }
 }
 
@@ -346,6 +378,25 @@ fn divider_line(theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Derived::border(theme).into()),
         ..container::Style::default()
+    }
+}
+
+/// `content` filling the space beside the resize handle at the slot's inner edge.
+fn with_handle<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    slot: Slot,
+    wrap: fn(Message) -> M,
+) -> Element<'a, M> {
+    let handle = resize_handle(slot, wrap);
+    match slot {
+        Slot::Left => row![fill(content), handle]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        Slot::Bottom => column![handle, fill(content)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
     }
 }
 
@@ -385,7 +436,10 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
 
 #[cfg(test)]
 mod tests {
+    use iced::Point;
+
     use super::*;
+    use crate::panels::focus_probe::Probe;
     use crate::theme::{ThemeCatalog, floor};
     use crate::widgets::named_button::ControlName;
 
@@ -422,8 +476,6 @@ mod tests {
     #[test]
     fn the_header_buttons_and_edge_tabs_are_reached_by_tab_and_pressed_by_enter_and_space() {
         use iced::keyboard::key::Named;
-
-        use crate::panels::focus_probe::Probe;
 
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
@@ -590,6 +642,138 @@ mod tests {
         assert_eq!(
             fill(&panels),
             (true, strip + height + super::super::RESIZE_STEP)
+        );
+    }
+
+    fn pin_name(pinned: bool) -> ControlName {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut names = collect::<ControlName, Message>(pin_button(pinned, Message::CloseDrawer));
+        assert_eq!(names.len(), 1);
+        names.remove(0)
+    }
+
+    #[test]
+    fn the_pin_button_names_and_shows_its_state_in_words_not_only_color() {
+        let (pinned, unpinned) = (pin_name(true), pin_name(false));
+
+        assert_ne!(pinned.name, unpinned.name);
+        assert_ne!(pinned.glyph, unpinned.glyph);
+        assert_eq!(pinned.glyph, strings::PANEL_PINNED_FACE);
+        assert_eq!(unpinned.glyph, strings::PANEL_AUTO_HIDE_FACE);
+        assert!(pinned.glyph.chars().any(char::is_alphabetic), "a word");
+        assert!(pinned.glyph.starts_with('['), "and a marker shape");
+    }
+
+    #[test]
+    fn a_panel_header_shows_the_state_of_its_panel_on_the_pin_button() {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        let pin_faces = |panels: &Panels<Message>| {
+            let mut slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+            let element = slots.overlay.or(slots.left).expect("a panel");
+            collect::<ControlName, Message>(element)
+                .into_iter()
+                .map(|name| name.glyph)
+                .filter(|glyph| glyph.starts_with('['))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(pin_faces(&panels), [strings::PANEL_PINNED_FACE]);
+
+        let _ = panels.update(Message::TogglePinned(PanelId::new("tree")));
+        assert_eq!(pin_faces(&panels), [strings::PANEL_AUTO_HIDE_FACE]);
+    }
+
+    /// Panel `tree`, unpinned and open as the overlay.
+    fn open_overlay_panels() -> Panels<Message> {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        let _ = panels.update(Message::TogglePinned(PanelId::new("tree")));
+        panels
+    }
+
+    fn slots_of(panels: &Panels<Message>) -> layout::Slots<'_, Message> {
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+        slots
+    }
+
+    fn pointer(x: f32, y: f32) -> (iced::Event, Point) {
+        (
+            iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(x, y),
+            }),
+            Point::new(x, y),
+        )
+    }
+
+    fn press() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    #[test]
+    fn the_pointer_reaching_an_auto_hide_tab_hovers_it_and_a_pinned_tab_is_silent() {
+        let panels = open_overlay_panels();
+        let mut strip = Probe::new(slots_of(&panels).left.take().expect("strip"));
+        let (moved, at) = pointer(13.0, 13.0);
+
+        let messages = debug(vec![strip.send_at(&[moved], at)]);
+
+        assert_eq!(messages, ["[TabHovered(PanelId(\"tree\"))]"]);
+
+        let collapsed = collapsed_panels();
+        let mut pinned = Probe::new(slots_of(&collapsed).left.take().expect("strip"));
+        let (moved, at) = pointer(13.0, 13.0);
+        assert!(pinned.send_at(&[moved], at).is_empty());
+    }
+
+    #[test]
+    fn the_pointer_is_over_the_backdrop_only_outside_the_overlay_panel() {
+        let panels = open_overlay_panels();
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        // Over the panel's own blank area and its divider: still inside the panel.
+        for (x, y) in [(100.0, 300.0), (217.0, 300.0)] {
+            let (moved, at) = pointer(x, y);
+            assert!(
+                overlay.send_at(&[moved], at).is_empty(),
+                "({x}, {y}) is in the panel"
+            );
+        }
+
+        let (moved, at) = pointer(500.0, 300.0);
+        assert_eq!(
+            debug(vec![overlay.send_at(&[moved], at)]),
+            ["[OverlayLeft]"]
+        );
+    }
+
+    #[test]
+    fn a_press_inside_the_overlay_panel_is_reported_and_does_not_dismiss_it() {
+        let panels = open_overlay_panels();
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        let (moved, at) = pointer(100.0, 300.0);
+        let inside = overlay.send_at(&[moved, press()], at);
+        assert_eq!(debug(vec![inside]), ["[PanelPressed(PanelId(\"tree\"))]"]);
+
+        // The divider takes the press for the resize and the panel still hears of it.
+        let (moved, at) = pointer(217.0, 300.0);
+        let handle = overlay.send_at(&[moved, press()], at);
+        assert_eq!(
+            debug(vec![handle]),
+            ["[ResizeStarted(Left), PanelPressed(PanelId(\"tree\"))]"]
+        );
+
+        let (moved, at) = pointer(500.0, 300.0);
+        let outside = overlay.send_at(&[moved, press()], at);
+        assert!(
+            debug(vec![outside]).concat().contains("DismissOverlay"),
+            "a press outside still dismisses"
         );
     }
 

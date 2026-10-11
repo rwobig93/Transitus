@@ -135,6 +135,19 @@ impl<'a, M: 'a> Probe<'a, M> {
         messages
     }
 
+    /// Like [`send`](Self::send) with the pointer at `at`.
+    pub fn send_at(&mut self, events: &[iced::Event], at: iced::Point) -> Vec<M> {
+        let mut messages = Vec::new();
+        self.ui.update(
+            events,
+            iced::mouse::Cursor::Available(at),
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
     /// Tabs to each focusable widget in turn (`focus_next`, as the Tab key does) and taps `key`
     /// on it (a press then a release); returns the messages each tap produced, in focus order.
     /// Panics when `focus_next` does not land on the next widget in order, so a control the

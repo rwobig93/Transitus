@@ -16,6 +16,9 @@
 //!   slot's only docked panel. Clicking a tab opens that panel as the drawer, clicking the open
 //!   tab closes it; pin and collapse flags play no part. The drawer is shown only while the
 //!   bottom slot is visible.
+//! - Pointing at an auto-hidden panel's edge tab opens it as a *hover* overlay without moving
+//!   focus, and leaving the overlay closes it again. Focusing the panel (a click inside it, F6,
+//!   a click on its tab) makes it stay open like one opened by click.
 //! - Focus is either a panel or the workspace (`None`). Focusing an unpinned panel opens it as
 //!   the overlay; moving focus anywhere else closes it again. Focusing a bottom panel opens it
 //!   as the drawer, which stays open when focus moves away.
@@ -132,6 +135,8 @@ pub struct Dock {
     layout: PanelLayout,
     entries: Vec<Entry>,
     overlay: Option<PanelId>,
+    /// The overlay was opened by pointing at its tab and nothing has focused it since.
+    hover_opened: bool,
     focus: Option<PanelId>,
     drag: Option<Drag>,
 }
@@ -148,6 +153,7 @@ impl Dock {
             layout: layout.sanitized(),
             entries: Vec::new(),
             overlay: None,
+            hover_opened: false,
             focus: None,
             drag: None,
         }
@@ -384,9 +390,32 @@ impl Dock {
         if self.drawer() == Some(id) {
             self.close_drawer();
         } else if self.auto_hides(id) && self.overlay.as_ref() == Some(id) {
-            self.dismiss_overlay();
+            if self.hover_opened {
+                // Clicking the tab of an overlay the pointer opened keeps it open.
+                self.set_focus(Some(id));
+            } else {
+                self.dismiss_overlay();
+            }
         } else {
             self.set_focus(Some(id));
+        }
+    }
+
+    /// The pointer reached the edge tab of `id`: an unpinned panel opens as the overlay without
+    /// taking focus. Does nothing for any other panel or while another panel's overlay is open.
+    pub fn hover_open(&mut self, id: &PanelId) {
+        if self.auto_hides(id) && self.overlay.is_none() {
+            self.overlay = Some(id.clone());
+            self.hover_opened = true;
+        }
+    }
+
+    /// The pointer left the overlay: closes it when the pointer opened it and nothing has
+    /// focused it since.
+    pub fn hover_close(&mut self) {
+        if self.hover_opened && self.focus.as_ref() != self.overlay.as_ref() {
+            self.overlay = None;
+            self.normalize();
         }
     }
 
@@ -396,6 +425,7 @@ impl Dock {
     pub fn set_focus(&mut self, target: Option<&PanelId>) {
         let target = target.filter(|id| self.is_registered(id));
         self.overlay = None;
+        self.hover_opened = false;
         if let Some(id) = target
             && !self.is_docked(id)
         {
@@ -438,6 +468,7 @@ impl Dock {
     /// the drawer returns to the workspace too, with the drawer left open.
     pub fn dismiss_overlay(&mut self) {
         self.overlay = None;
+        self.hover_opened = false;
         if self.focus.is_some() && self.focus.as_ref() == self.drawer() {
             self.focus = None;
         }
@@ -519,6 +550,7 @@ impl Dock {
         {
             self.overlay = None;
         }
+        self.hover_opened &= self.overlay.is_some();
         if let Some(id) = self.focus.clone()
             && !(self.is_docked(&id) || self.overlay.as_ref() == Some(&id))
         {
@@ -1015,5 +1047,123 @@ mod tests {
         dock.toggle_collapsed(&id("cmd"));
         assert_eq!(dock.drawer(), Some(&id("cmd")));
         assert_eq!(dock.focus(), None, "only a tab click or F6 takes focus");
+    }
+
+    /// `tree` and `hosts` unpinned (edge tabs), `log` in the bottom slot.
+    fn auto_hide_dock() -> Dock {
+        let mut dock = dock_with(&[
+            ("tree", Slot::Left),
+            ("hosts", Slot::Left),
+            ("log", Slot::Bottom),
+        ]);
+        dock.set_pinned(&id("tree"), false);
+        dock.set_pinned(&id("hosts"), false);
+        dock
+    }
+
+    #[test]
+    fn hovering_an_auto_hide_tab_opens_the_overlay_without_taking_focus() {
+        let mut dock = auto_hide_dock();
+
+        dock.hover_open(&id("tree"));
+
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.focus(), None);
+        assert!(dock.plan(Slot::Left).tabs[0].open);
+        assert_eq!(
+            dock.plan(Slot::Left).extent(),
+            STRIP_THICKNESS,
+            "the workspace does not move"
+        );
+    }
+
+    #[test]
+    fn hovering_a_pinned_collapsed_bottom_or_unknown_tab_opens_nothing() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
+        dock.hover_open(&id("tree"));
+        assert_eq!(dock.overlay(), None, "pinned and docked");
+
+        dock.toggle_collapsed(&id("tree"));
+        dock.hover_open(&id("tree"));
+        assert_eq!(dock.overlay(), None, "pinned and collapsed");
+
+        dock.hover_open(&id("log"));
+        dock.hover_open(&id("missing"));
+        assert_eq!(dock.overlay(), None);
+        assert_eq!(dock.drawer(), None);
+    }
+
+    #[test]
+    fn leaving_the_overlay_closes_one_the_pointer_opened() {
+        let mut dock = auto_hide_dock();
+        dock.hover_open(&id("tree"));
+
+        dock.hover_close();
+
+        assert_eq!(dock.overlay(), None);
+    }
+
+    #[test]
+    fn leaving_the_overlay_keeps_one_opened_by_click_or_f6() {
+        let mut dock = auto_hide_dock();
+        dock.tab_clicked(&id("tree"));
+        dock.hover_close();
+        assert_eq!(dock.overlay(), Some(&id("tree")), "opened by click");
+
+        dock.set_focus(None);
+        dock.cycle_focus(false);
+        dock.hover_close();
+        assert_eq!(dock.overlay(), Some(&id("tree")), "opened by F6");
+    }
+
+    #[test]
+    fn focusing_a_hover_opened_overlay_makes_it_stay() {
+        let mut dock = auto_hide_dock();
+        dock.hover_open(&id("tree"));
+
+        dock.set_focus(Some(&id("tree")));
+        dock.hover_close();
+
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("tree")));
+    }
+
+    #[test]
+    fn clicking_the_tab_of_a_hover_opened_overlay_keeps_it_open_and_a_second_click_closes_it() {
+        let mut dock = auto_hide_dock();
+        dock.hover_open(&id("tree"));
+
+        dock.tab_clicked(&id("tree"));
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("tree")));
+
+        dock.tab_clicked(&id("tree"));
+        assert_eq!(dock.overlay(), None);
+    }
+
+    #[test]
+    fn a_second_tab_does_not_replace_an_open_overlay_by_hover() {
+        let mut dock = auto_hide_dock();
+        dock.hover_open(&id("tree"));
+
+        dock.hover_open(&id("hosts"));
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+
+        dock.tab_clicked(&id("tree"));
+        dock.hover_open(&id("hosts"));
+        assert_eq!(dock.overlay(), Some(&id("tree")), "also while click-opened");
+    }
+
+    #[test]
+    fn after_hover_closed_an_overlay_another_tab_can_open_by_hover() {
+        let mut dock = auto_hide_dock();
+        dock.hover_open(&id("tree"));
+        dock.hover_close();
+
+        dock.hover_open(&id("hosts"));
+
+        assert_eq!(dock.overlay(), Some(&id("hosts")));
+        dock.hover_close();
+        assert_eq!(dock.overlay(), None);
     }
 }

@@ -44,6 +44,13 @@
 //! - Left panels: pinned panels take layout space; unpinned ones auto-hide to an edge tab and
 //!   slide in over the workspace without moving it (see [`dock`]). A left slot with no docked
 //!   panel shrinks to a thin edge strip of tabs.
+//! - An unpinned left panel opens as an overlay when the pointer reaches its edge tab, without
+//!   taking focus (so it never steals the terminal's keys), and closes when the pointer leaves
+//!   it. Pressing inside the overlay, F6 or clicking its tab focuses it, and then it stays
+//!   until Escape, a click outside or focus moving on. [`PanelHost::keeps_open`] holds it open
+//!   while a drag or a menu needs it, and a divider drag never closes it. The overlay is
+//!   resized by the same divider as the docked area. Hover is mouse-only: F6 and Escape do
+//!   everything it does.
 //! - Bottom panels are tabs in a strip along the bottom that is always shown, titles included.
 //!   Clicking a tab opens that panel as the one *drawer* above the strip and focuses it;
 //!   clicking another tab switches the drawer, and clicking the open tab (or the drawer's
@@ -81,6 +88,7 @@ pub mod command_panel;
 // The tabs the send panel and button bars write to.
 #[cfg(test)]
 pub(crate) mod focus_probe;
+mod press_observer;
 pub(crate) mod row_cues;
 pub mod send_sink;
 mod view;
@@ -228,6 +236,12 @@ pub trait PanelHost<M: 'static>: Any {
     fn focus_changed(&mut self, _focused: bool) -> Task<M> {
         Task::none()
     }
+
+    /// The panel is busy with something that must survive the pointer leaving it (a row drag, an
+    /// open context menu), so an overlay the pointer opened stays open.
+    fn keeps_open(&self) -> bool {
+        false
+    }
 }
 
 /// Why [`Panels::register`] refused a panel.
@@ -267,6 +281,12 @@ pub enum Message {
     ToggleSlot(Slot),
     /// The overlay's backdrop was clicked or Escape was pressed.
     DismissOverlay,
+    /// The pointer reached the edge tab of an auto-hide panel.
+    TabHovered(PanelId),
+    /// The pointer left the overlay for the backdrop around it.
+    OverlayLeft,
+    /// The pointer was pressed inside the overlay panel.
+    PanelPressed(PanelId),
     FocusNext,
     FocusPrevious,
     /// A resize handle was pressed.
@@ -418,6 +438,13 @@ impl<M: Send + 'static> Panels<M> {
             Message::CloseDrawer => self.dock.close_drawer(),
             Message::ToggleSlot(slot) => self.dock.toggle_slot(slot),
             Message::DismissOverlay => self.dock.dismiss_overlay(),
+            Message::TabHovered(id) => self.dock.hover_open(&id),
+            Message::OverlayLeft => {
+                if !self.overlay_keeps_open() {
+                    self.dock.hover_close();
+                }
+            }
+            Message::PanelPressed(id) => self.dock.set_focus(Some(&id)),
             Message::FocusNext => self.dock.cycle_focus(false),
             Message::FocusPrevious => self.dock.cycle_focus(true),
             Message::ResizeStarted(slot) => self.dock.begin_resize(slot),
@@ -446,6 +473,17 @@ impl<M: Send + 'static> Panels<M> {
         }
         self.persist();
         self.sync()
+    }
+
+    /// Whether leaving the overlay must not close it: a resize drag is running or the overlay
+    /// panel asks to stay open.
+    fn overlay_keeps_open(&self) -> bool {
+        self.dock.resizing().is_some()
+            || self
+                .dock
+                .overlay()
+                .and_then(|id| self.hosts.iter().find(|host| host.id() == *id))
+                .is_some_and(|host| host.keeps_open())
     }
 
     /// Sends the visibility and focus hooks for whatever changed since the last call.
@@ -1117,6 +1155,109 @@ mod tests {
         .expect("shift+f6");
         let _ = panels.update(previous);
         assert_eq!(panels.dock().focus(), None);
+    }
+
+    /// A panel that can say it needs to stay open.
+    struct Busy {
+        busy: bool,
+    }
+
+    impl PanelHost<()> for Busy {
+        fn id(&self) -> PanelId {
+            id("tree")
+        }
+        fn title(&self) -> &str {
+            "tree"
+        }
+        fn icon(&self) -> &str {
+            "T"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Left]
+        }
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+        fn keeps_open(&self) -> bool {
+            self.busy
+        }
+    }
+
+    /// An unpinned `tree` panel, so its edge tab opens it as an overlay.
+    fn auto_hide_panels() -> Panels<()> {
+        let mut panels = Panels::default();
+        panels
+            .register(Busy { busy: false }, Slot::Left)
+            .expect("register");
+        panels.dock.set_pinned(&id("tree"), false);
+        panels
+    }
+
+    #[test]
+    fn hovering_the_tab_opens_the_overlay_and_leaving_it_closes_it_without_moving_focus() {
+        let mut panels = auto_hide_panels();
+
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")));
+        assert_eq!(panels.dock().focus(), None, "hover never takes the keys");
+
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), None);
+        assert_eq!(panels.dock().focus(), None);
+    }
+
+    #[test]
+    fn hovering_the_tab_of_a_pinned_or_collapsed_panel_opens_nothing() {
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        assert_eq!(panels.dock().overlay(), None);
+
+        let _ = panels.update(Message::ToggleCollapsed(id("tree")));
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        assert_eq!(panels.dock().overlay(), None);
+    }
+
+    #[test]
+    fn leaving_an_overlay_opened_by_click_or_f6_keeps_it() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabClicked(id("tree")));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")), "click");
+
+        let _ = panels.update(Message::FocusNext);
+        let _ = panels.update(Message::FocusNext);
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")), "F6");
+    }
+
+    #[test]
+    fn pressing_inside_a_hover_opened_overlay_focuses_it_and_makes_it_stay() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabHovered(id("tree")));
+
+        let _ = panels.update(Message::PanelPressed(id("tree")));
+        let _ = panels.update(Message::OverlayLeft);
+
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")));
+        assert_eq!(panels.dock().focus(), Some(&id("tree")));
+    }
+
+    #[test]
+    fn leaving_is_ignored_while_the_panel_keeps_itself_open_or_a_divider_drags() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        panels.host_mut::<Busy>(&id("tree")).expect("busy").busy = true;
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")), "busy");
+
+        panels.host_mut::<Busy>(&id("tree")).expect("busy").busy = false;
+        let _ = panels.update(Message::ResizeStarted(Slot::Left));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")), "dragging");
+
+        let _ = panels.update(Message::ResizeEnded);
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().overlay(), None);
     }
 
     #[test]

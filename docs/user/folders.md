@@ -29,6 +29,14 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 
 The right-click menu opens as a row of actions above the list, because the toolkit cannot place a menu at the pointer
 
+### Pin or auto-hide the session list
+
+The pin button in the header of the Sessions panel shows how the panel is kept: **[*] Pinned** means it stays open next to the sessions and takes its own space, **[ ] Auto-hide** means it takes no space and slides in over the sessions when you need it. Click the button to switch. **Collapse** shrinks a pinned panel to its tab at the left edge
+
+An auto-hidden list shows only its tab at the left edge. Point at the tab and the list opens over the sessions without taking the keyboard from the session you are typing in. Move the pointer off the list and it closes. Click inside the list, press F6 or click its tab to keep it open: it then stays until you press Escape, click outside it or move the keyboard elsewhere. Drag the list's right edge to change its width. Pointing is optional: F6 opens and focuses the list and Escape closes it
+
+New and existing installs start pinned
+
 ### Keyboard
 
 Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop between the search box and the quick connect bar). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button, including the menu actions, takes Tab, and Enter or Space presses it

@@ -6,8 +6,9 @@
 //!
 //! # Secrets
 //!
-//! A vault reference (`{vault:<credential id>}`) resolves to the credential's password. That
-//! plaintext is held only inside a [`ResolvedString`], which
+//! A vault reference (`{vault:<credential id>}`, or `{vault-user:<credential id>}` for the
+//! username) resolves to the credential's password or username. That plaintext is held only
+//! inside a [`ResolvedString`], which
 //!
 //! - keeps the bytes to write in a [`Secret`], so `Debug` and `Serialize` show `[REDACTED]`;
 //! - has no getter for them: the only way out is [`ResolvedString::write_with`], the final
@@ -90,6 +91,8 @@ pub enum Variable {
     Prompt(PromptSpec),
     /// The password of a vault credential.
     Vault(CredentialRef),
+    /// The username of a vault credential.
+    VaultUser(CredentialRef),
 }
 
 /// Why a variable token is not valid.
@@ -105,8 +108,13 @@ pub enum VariableError {
 
 impl Variable {
     /// Parses the text between the braces of a variable token: `host`, `prompt:Label|default`
-    /// or `vault:<uuid>`. (`key` and `delay` tokens are not variables.)
+    /// `vault:<uuid>` or `vault-user:<uuid>`. (`key` and `delay` tokens are not variables.)
     pub fn parse(token: &str) -> Result<Self, VariableError> {
+        let credential = |id: &str| {
+            id.parse::<uuid::Uuid>()
+                .map(CredentialRef)
+                .map_err(|_| VariableError::BadCredential(id.to_owned()))
+        };
         if let Some(builtin) = Builtin::from_name(token) {
             return Ok(Self::Builtin(builtin));
         }
@@ -121,10 +129,8 @@ impl Variable {
                     default: default.to_owned(),
                 }))
             }
-            Some(("vault", id)) => id
-                .parse::<uuid::Uuid>()
-                .map(|id| Self::Vault(CredentialRef(id)))
-                .map_err(|_| VariableError::BadCredential(id.to_owned())),
+            Some(("vault", id)) => credential(id).map(Self::Vault),
+            Some(("vault-user", id)) => credential(id).map(Self::VaultUser),
             _ => Err(VariableError::Unknown(token.to_owned())),
         }
     }
@@ -256,21 +262,34 @@ impl PromptAnswers {
     }
 }
 
-/// Why a credential's password could not be read.
+/// Why a credential's password or username could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
-    /// No vault, or it is locked.
+    /// No vault, or it cannot be read.
     #[error("the vault is not available")]
     Unavailable,
+    /// The vault exists but is locked; unlocking it may let a retry succeed.
+    #[error("the vault is locked")]
+    Locked,
     #[error("the credential does not exist")]
     NotFound,
     #[error("the credential has no password")]
     NoPassword,
+    #[error("the credential has no username")]
+    NoUsername,
 }
 
-/// Where vault references get their password; implemented over the real vault by the app.
+/// Where vault references get their password and username; implemented over the real vault by
+/// the app.
 pub trait SecretSource {
     fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError>;
+
+    fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError>;
+
+    /// Whether the vault holds the credential: `None` when that cannot be told (no vault).
+    fn exists(&self, _credential: CredentialRef) -> Option<bool> {
+        None
+    }
 }
 
 /// Why a string could not be resolved. Never carries a value, only names and ids.
@@ -354,7 +373,14 @@ enum Part {
         /// Set when the bytes are this key token's.
         key: Option<KeyToken>,
     },
-    Vault(CredentialRef),
+    Vault(CredentialRef, VaultField),
+}
+
+/// Which part of a vault credential a reference reads.
+#[derive(Clone, Copy)]
+enum VaultField {
+    Password,
+    Username,
 }
 
 /// Resolves parsed segments for one session. See the module docs.
@@ -407,20 +433,26 @@ impl VariableResolver<'_> {
                     });
                 }
                 Segment::Variable(Variable::Vault(credential)) => {
-                    parts.push(Part::Vault(*credential));
+                    parts.push(Part::Vault(*credential, VaultField::Password));
+                }
+                Segment::Variable(Variable::VaultUser(credential)) => {
+                    parts.push(Part::Vault(*credential, VaultField::Username));
                 }
             }
         }
-        // Fetch the passwords before the output buffer exists, then size it exactly: a growing
-        // `Vec` would leave unwiped copies of the secret behind in its old allocations (12-4).
-        let mut passwords = Vec::new();
+        // Fetch the vault values before the output buffer exists, then size it exactly: a
+        // growing `Vec` would leave unwiped copies of the secret behind in its old allocations
+        // (12-4).
+        let mut fetched = Vec::new();
         for part in &parts {
-            if let Part::Vault(credential) = part {
-                passwords.push(self.secrets.password(*credential).map_err(|source| {
-                    ResolveError::Secret {
-                        credential: *credential,
-                        source,
-                    }
+            if let Part::Vault(credential, field) = part {
+                let value = match field {
+                    VaultField::Password => self.secrets.password(*credential),
+                    VaultField::Username => self.secrets.username(*credential),
+                };
+                fetched.push(value.map_err(|source| ResolveError::Secret {
+                    credential: *credential,
+                    source,
                 })?);
             }
         }
@@ -428,17 +460,17 @@ impl VariableResolver<'_> {
             .iter()
             .map(|part| match part {
                 Part::Plain { wire, .. } => wire.len(),
-                Part::Vault(_) => 0,
+                Part::Vault(..) => 0,
             })
             .sum::<usize>()
-            + passwords
+            + fetched
                 .iter()
-                .map(|password| password.expose_secret().len())
+                .map(|value| value.expose_secret().len())
                 .sum::<usize>();
         let mut wire = Vec::with_capacity(size);
         let mut log = String::new();
         let mut keys = Vec::new();
-        let mut passwords = passwords.iter();
+        let mut fetched = fetched.iter();
         for part in &parts {
             match part {
                 Part::Plain {
@@ -450,9 +482,9 @@ impl VariableResolver<'_> {
                     wire.extend_from_slice(bytes);
                     log.push_str(text);
                 }
-                Part::Vault(_) => {
-                    if let Some(password) = passwords.next() {
-                        wire.extend_from_slice(password.expose_secret().as_bytes());
+                Part::Vault(..) => {
+                    if let Some(value) = fetched.next() {
+                        wire.extend_from_slice(value.expose_secret().as_bytes());
                     }
                     log.push_str(REDACTED);
                 }
@@ -474,9 +506,11 @@ mod tests {
     use crate::button_bar::EscapedString;
 
     const PASSWORD: &str = "hunter2-very-secret";
+    const USERNAME: &str = "svc-backup";
 
     struct Vault {
         credential: CredentialRef,
+        username: Option<&'static str>,
         reads: Mutex<u32>,
     }
 
@@ -484,7 +518,15 @@ mod tests {
         fn new(credential: CredentialRef) -> Self {
             Self {
                 credential,
+                username: Some(USERNAME),
                 reads: Mutex::new(0),
+            }
+        }
+
+        fn without_username(credential: CredentialRef) -> Self {
+            Self {
+                username: None,
+                ..Self::new(credential)
             }
         }
 
@@ -501,6 +543,16 @@ mod tests {
             } else {
                 Err(SecretError::NotFound)
             }
+        }
+
+        fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+            *self.reads.lock().expect("lock") += 1;
+            if credential != self.credential {
+                return Err(SecretError::NotFound);
+            }
+            self.username
+                .map(|name| Secret::new(name.to_owned()))
+                .ok_or(SecretError::NoUsername)
         }
     }
 
@@ -798,6 +850,90 @@ mod tests {
             ResolveError::Secret {
                 credential: other,
                 source: SecretError::NotFound
+            }
+        );
+    }
+
+    #[test]
+    fn a_vault_user_reference_resolves_the_username_and_is_redacted_in_the_log() {
+        let credential = CredentialRef::random();
+        let vault = Vault::new(credential);
+
+        let resolved = resolve_with(
+            &format!(
+                "{{vault-user:{0}}}\\r{{delay:10ms}}{{vault:{0}}}\\r",
+                credential.0
+            ),
+            &context(),
+            &vault,
+            &PromptAnswers::default(),
+        )
+        .expect("resolves");
+
+        // The delay is the sender's concern; both values land in one exactly sized buffer.
+        assert_eq!(
+            wire(&resolved),
+            format!("{USERNAME}\r{PASSWORD}\r").into_bytes()
+        );
+        assert_eq!(resolved.log_text(), "***\r***\r");
+        let debug = format!("{resolved:?}");
+        assert!(!debug.contains(USERNAME), "debug output: {debug}");
+        assert!(!debug.contains(PASSWORD), "debug output: {debug}");
+    }
+
+    #[test]
+    fn the_buffer_is_sized_exactly_for_both_vault_fields() {
+        let credential = CredentialRef::random();
+        let vault = Vault::new(credential);
+
+        let resolved = resolve_with(
+            &format!("{{vault-user:{0}}}:{{vault:{0}}}", credential.0),
+            &context(),
+            &vault,
+            &PromptAnswers::default(),
+        )
+        .expect("resolves");
+
+        assert_eq!(
+            resolved.wire.expose_secret().capacity(),
+            wire(&resolved).len()
+        );
+    }
+
+    #[test]
+    fn a_vault_user_token_needs_a_credential_id() {
+        assert!(matches!(
+            EscapedString::parse("{vault-user:not-a-uuid}"),
+            Err(crate::button_bar::ParseError::Variable(
+                VariableError::BadCredential(_)
+            ))
+        ));
+        assert!(matches!(
+            EscapedString::parse("{vault-user}"),
+            Err(crate::button_bar::ParseError::Variable(
+                VariableError::Unknown(_)
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_credential_without_a_username_reports_no_username() {
+        let credential = CredentialRef::random();
+        let vault = Vault::without_username(credential);
+
+        let err = resolve_with(
+            &format!("{{vault-user:{}}}", credential.0),
+            &context(),
+            &vault,
+            &PromptAnswers::default(),
+        )
+        .expect_err("no username");
+
+        assert_eq!(
+            err,
+            ResolveError::Secret {
+                credential,
+                source: SecretError::NoUsername
             }
         );
     }

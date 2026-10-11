@@ -549,14 +549,17 @@ enum Place {
     Session,
     DefaultProxy,
     ButtonBar,
+    /// A bar that names only the credential's username.
+    ButtonBarUsername,
     Script,
 }
 
 impl Place {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Session,
         Self::DefaultProxy,
         Self::ButtonBar,
+        Self::ButtonBarUsername,
         Self::Script,
     ];
 
@@ -581,14 +584,20 @@ impl Place {
                     .save(&settings)
                     .expect("save");
             }
-            Self::ButtonBar => {
+            Self::ButtonBar | Self::ButtonBarUsername => {
+                let token = if matches!(self, Self::ButtonBar) {
+                    "vault"
+                } else {
+                    "vault-user"
+                };
                 let bar = ButtonBar {
                     id: ButtonBarId::random(),
                     name: "bar".to_owned(),
                     buttons: vec![Button {
                         label: "login".to_owned(),
                         action: ButtonAction::SendString(
-                            EscapedString::parse(&format!("{{vault:{}}}\\r", id.0)).expect("text"),
+                            EscapedString::parse(&format!("{{{token}:{}}}\\r", id.0))
+                                .expect("text"),
                         ),
                     }],
                     schema_version: ButtonBar::SCHEMA_VERSION,
@@ -618,7 +627,10 @@ impl Place {
         let expected = Uses {
             sessions: Some(usize::from(matches!(self, Self::Session))),
             default_proxy: Some(matches!(self, Self::DefaultProxy)),
-            button_bars: Some(usize::from(matches!(self, Self::ButtonBar))),
+            button_bars: Some(usize::from(matches!(
+                self,
+                Self::ButtonBar | Self::ButtonBarUsername
+            ))),
             scripts: Some(usize::from(matches!(self, Self::Script))),
         };
         *uses == expected
@@ -685,7 +697,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
         let dir = tempfile::tempdir().expect("dir");
         let sources = Sources::new(dir.path(), dir.path());
         match place {
-            Place::Session | Place::ButtonBar | Place::DefaultProxy => {
+            Place::Session | Place::ButtonBar | Place::ButtonBarUsername | Place::DefaultProxy => {
                 place.write(dir.path(), id);
                 corrupt(dir.path());
             }

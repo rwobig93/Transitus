@@ -6,7 +6,9 @@
 //! `defaults::BarDefaults`). This editor owns the buttons: each is a label plus either a text to
 //! send (the syntax of `transitus_core::button_bar`, checked while typing) or a script of the
 //! library to run. Nothing here resolves a variable or reads the vault: the preview shows
-//! variables and keys by name.
+//! variables and keys by name. A send button also offers a picker over the vault's credentials
+//! (handed in as names, never secrets) that writes the `{vault:<id>}` and `{vault-user:<id>}`
+//! tokens, so no credential id is typed by hand.
 //!
 //! A save needs every button valid, and a script hook has to name a script the library has (the
 //! rule an import applies), so a bar cannot be saved with a button that does nothing.
@@ -18,10 +20,11 @@ use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 use transitus_core::button_bar::{ButtonAction, EscapedString, ParseError, ScriptHookId, Segment};
-use transitus_core::model::{Button, ButtonBar};
+use transitus_core::model::{Button, ButtonBar, CredentialRef};
 use transitus_core::variables::Variable;
 
 use super::shell::ProfileEditor;
+use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::theme::{MONO_FONT, secondary_text};
 use crate::widgets::key_button::key_button;
@@ -38,6 +41,38 @@ pub const MAX_TEXT_BYTES: usize = 4096;
 const ADD_ID: &str = "bar-button-add";
 const LABEL_WIDTH: f32 = 180.0;
 const KIND_WIDTH: f32 = 130.0;
+const CREDENTIAL_WIDTH: f32 = 260.0;
+
+/// A vault credential offered by the picker. `Debug` leaves the name out: it is the user's
+/// label and username, which stay out of logs.
+#[derive(Clone, PartialEq, Eq)]
+struct CredentialChoice {
+    id: CredentialRef,
+    name: String,
+}
+
+impl CredentialChoice {
+    fn of(credential: &CredentialName) -> Self {
+        Self {
+            id: credential.id,
+            name: credential.display(),
+        }
+    }
+}
+
+impl fmt::Debug for CredentialChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialChoice")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for CredentialChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
 
 /// What a button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +115,14 @@ pub enum Edit {
     Kind(usize, Kind),
     Text(usize, String),
     Hook(usize, String),
+    /// The credential the row's insert buttons act on (not part of the bar).
+    PickCredential(usize, CredentialRef),
+    /// Appends the picked credential's password token to the text.
+    InsertPassword(usize),
+    /// Appends the picked credential's username token to the text.
+    InsertUsername(usize),
+    /// Replaces the text with the picked credential's password and Enter.
+    PasswordEnter(usize),
 }
 
 /// The parts of a row that take focus.
@@ -91,6 +134,10 @@ enum Part {
     Up,
     Down,
     Remove,
+    Credential,
+    InsertPassword,
+    InsertUsername,
+    PasswordEnter,
 }
 
 impl Part {
@@ -102,6 +149,10 @@ impl Part {
             Self::Up => "up",
             Self::Down => "down",
             Self::Remove => "remove",
+            Self::Credential => "credential",
+            Self::InsertPassword => "insert-password",
+            Self::InsertUsername => "insert-username",
+            Self::PasswordEnter => "password-enter",
         }
     }
 }
@@ -118,6 +169,8 @@ struct ButtonDraft {
     /// `text` parsed, kept so typing parses once and the view and the save only read it.
     parsed: Result<EscapedString, ParseError>,
     hook: Option<String>,
+    /// The credential picked for the insert buttons: a helper of the editor, never saved.
+    pick: Option<CredentialRef>,
 }
 
 impl ButtonDraft {
@@ -129,6 +182,27 @@ impl ButtonDraft {
             text: String::new(),
             parsed: EscapedString::parse(""),
             hook: None,
+            pick: None,
+        }
+    }
+
+    /// Appends the `token` (`vault` or `vault-user`) of the picked credential to the text.
+    fn append_credential(&mut self, token: &str) {
+        if let Some(id) = self.pick {
+            let mut text = std::mem::take(&mut self.text);
+            text.push_str(&format!("{{{token}:{}}}", id.0));
+            self.set_text(text);
+        }
+    }
+
+    /// Makes the button send the picked credential's password and Enter; an empty label takes
+    /// the credential's name.
+    fn password_enter(&mut self, name: &str) {
+        if let Some(id) = self.pick {
+            self.set_text(format!("{{vault:{}}}\\r", id.0));
+            if self.label.trim().is_empty() {
+                self.label = name.chars().take(MAX_LABEL_CHARS).collect();
+            }
         }
     }
 
@@ -207,8 +281,9 @@ impl ButtonDraft {
     }
 
     /// What the button sends, with variables and keys by name: nothing is resolved and the vault
-    /// is never read.
-    fn preview(&self) -> Option<String> {
+    /// is never read. A credential among `credentials` is named, any other is anonymous.
+    fn preview(&self, credentials: &[CredentialChoice]) -> Option<String> {
+        let named = |id: &CredentialRef| credentials.iter().find(|choice| choice.id == *id);
         let string = self
             .parsed
             .as_ref()
@@ -231,7 +306,14 @@ impl ButtonDraft {
                     Segment::Variable(Variable::Prompt(prompt)) => {
                         strings::bar_preview_prompt(&prompt.label)
                     }
-                    Segment::Variable(Variable::Vault(_)) => strings::BAR_PREVIEW_VAULT.to_owned(),
+                    Segment::Variable(Variable::Vault(id)) => named(id).map_or_else(
+                        || strings::BAR_PREVIEW_VAULT.to_owned(),
+                        |choice| strings::bar_preview_password(&choice.name),
+                    ),
+                    Segment::Variable(Variable::VaultUser(id)) => named(id).map_or_else(
+                        || strings::BAR_PREVIEW_VAULT_USER.to_owned(),
+                        |choice| strings::bar_preview_username(&choice.name),
+                    ),
                 })
                 .collect(),
         )
@@ -258,6 +340,8 @@ pub struct ButtonBarEditor {
     buttons: Vec<ButtonDraft>,
     /// The names of the library scripts a button can run.
     scripts: Arc<[String]>,
+    /// The vault's credentials the picker offers, by name only.
+    credentials: Arc<[CredentialChoice]>,
     next_uid: u64,
     /// The control that gets focus after the last edit, until [`ProfileEditor::take_focus`].
     focus: Option<Id>,
@@ -300,6 +384,7 @@ impl ProfileEditor for ButtonBarEditor {
             saved: Vec::new(),
             buttons: Vec::new(),
             scripts: Arc::default(),
+            credentials: Arc::default(),
             next_uid: 0,
             focus: None,
         };
@@ -310,6 +395,10 @@ impl ProfileEditor for ButtonBarEditor {
 
     fn set_scripts(&mut self, scripts: Arc<[String]>) {
         self.scripts = scripts;
+    }
+
+    fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
+        self.credentials = credentials.iter().map(CredentialChoice::of).collect();
     }
 
     fn take_focus(&mut self) -> Option<Id> {
@@ -372,6 +461,34 @@ impl ProfileEditor for ButtonBarEditor {
                 if let Some(draft) = self.buttons.get_mut(index) {
                     draft.hook = Some(hook);
                 }
+            }
+            Edit::PickCredential(index, id) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.pick = Some(id);
+                }
+            }
+            Edit::InsertPassword(index) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.append_credential("vault");
+                }
+                self.focus_part(index, Part::Text);
+            }
+            Edit::InsertUsername(index) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.append_credential("vault-user");
+                }
+                self.focus_part(index, Part::Text);
+            }
+            Edit::PasswordEnter(index) => {
+                let credentials = Arc::clone(&self.credentials);
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    let name = draft
+                        .pick
+                        .and_then(|id| credentials.iter().find(|choice| choice.id == id))
+                        .map_or("", |choice| choice.name.as_str());
+                    draft.password_enter(name);
+                }
+                self.focus_part(index, Part::Text);
             }
             Edit::RemoveButton(_) | Edit::MoveUp(_) | Edit::MoveDown(_) => {}
         }
@@ -447,6 +564,46 @@ impl ProfileEditor for ButtonBarEditor {
 }
 
 impl ButtonBarEditor {
+    /// The credential picker of a send row and the buttons that write its tokens; a hint when
+    /// the vault has nothing to pick.
+    fn credential_row<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
+        if self.credentials.is_empty() {
+            return text(strings::BAR_NO_CREDENTIALS)
+                .size(12)
+                .style(secondary_text)
+                .into();
+        }
+        let picked = draft
+            .pick
+            .and_then(|id| self.credentials.iter().find(|choice| choice.id == id));
+        let acts = |edit: Edit| picked.map(|_| edit);
+        row![
+            key_select(
+                &*self.credentials,
+                picked,
+                move |choice: CredentialChoice| { Edit::PickCredential(index, choice.id) }
+            )
+            .placeholder(strings::BAR_PLACEHOLDER_CREDENTIAL)
+            .id(draft.id(Part::Credential))
+            .width(CREDENTIAL_WIDTH),
+            key_button(text(strings::BAR_INSERT_PASSWORD))
+                .id(draft.id(Part::InsertPassword))
+                .on_press_maybe(acts(Edit::InsertPassword(index)))
+                .style(button::secondary),
+            key_button(text(strings::BAR_INSERT_USERNAME))
+                .id(draft.id(Part::InsertUsername))
+                .on_press_maybe(acts(Edit::InsertUsername(index)))
+                .style(button::secondary),
+            key_button(text(strings::BAR_PASSWORD_ENTER))
+                .id(draft.id(Part::PasswordEnter))
+                .on_press_maybe(acts(Edit::PasswordEnter(index)))
+                .style(button::secondary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     fn row_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         let count = self.buttons.len();
         let action: Element<'a, Edit> = match draft.kind {
@@ -492,6 +649,9 @@ impl ButtonBarEditor {
         .align_y(Alignment::Center);
 
         let mut cell = column![controls].spacing(4);
+        if draft.kind == Kind::Send {
+            cell = cell.push(self.credential_row(index, draft));
+        }
         if draft.kind == Kind::Script && self.scripts.is_empty() {
             cell = cell.push(text(strings::BAR_NO_SCRIPTS).size(12).style(secondary_text));
         }
@@ -502,7 +662,7 @@ impl ButtonBarEditor {
                     .style(text::danger),
             );
         }
-        if let Some(preview) = draft.preview() {
+        if let Some(preview) = draft.preview(&self.credentials) {
             cell = cell.push(
                 text(strings::bar_preview(&preview))
                     .size(12)
@@ -805,7 +965,7 @@ mod tests {
         );
 
         assert_eq!(
-            editor.buttons[0].preview().as_deref(),
+            editor.buttons[0].preview(&editor.credentials).as_deref(),
             Some(
                 "ssh {x} <user>@<host>\\r<ctrl-c><wait 500 ms><wait 2 s><ask Name>\
                  <vault password>"
@@ -813,20 +973,174 @@ mod tests {
         );
         editor.edit(Edit::Text(0, "oops\\q".to_owned()));
         assert_eq!(
-            editor.buttons[0].preview(),
+            editor.buttons[0].preview(&editor.credentials),
             None,
             "an invalid text has none"
         );
         editor.edit(Edit::Text(0, String::new()));
-        assert_eq!(editor.buttons[0].preview(), None, "nothing to show");
+        assert_eq!(
+            editor.buttons[0].preview(&editor.credentials),
+            None,
+            "nothing to show"
+        );
         editor.edit(Edit::Text(0, "x".to_owned()));
         editor.edit(Edit::Kind(0, Kind::Script));
-        assert_eq!(editor.buttons[0].preview(), None, "a script sends nothing");
+        assert_eq!(
+            editor.buttons[0].preview(&editor.credentials),
+            None,
+            "a script sends nothing"
+        );
         assert_eq!(
             strings::bar_preview("<host>\\r"),
             "Sends: <host>\\r",
             "the line is introduced"
         );
+    }
+
+    fn credential(label: &str) -> CredentialName {
+        CredentialName::new(CredentialRef::random(), Some(label.to_owned()))
+    }
+
+    /// An editor over a blank bar that offers `credentials`, with one send button picked on the
+    /// first of them.
+    fn picking(credentials: &[CredentialName]) -> ButtonBarEditor {
+        let mut editor = empty_editor();
+        editor.set_credentials(credentials.to_vec().into());
+        add_send(&mut editor, "", "");
+        editor.edit(Edit::PickCredential(0, credentials[0].id));
+        editor
+    }
+
+    #[test]
+    fn inserting_the_password_or_the_username_appends_its_token_to_the_text() {
+        let prod = credential("prod");
+        let mut editor = picking(std::slice::from_ref(&prod));
+        editor.edit(Edit::Text(0, "login ".to_owned()));
+
+        editor.edit(Edit::InsertPassword(0));
+        assert_eq!(
+            editor.buttons[0].text,
+            format!("login {{vault:{}}}", prod.id.0)
+        );
+        assert_eq!(
+            editor.take_focus(),
+            Some(editor.buttons[0].id(Part::Text)),
+            "the text field takes the focus, and so the cursor goes to its end"
+        );
+        editor.edit(Edit::InsertUsername(0));
+
+        assert_eq!(
+            editor.buttons[0].text,
+            format!("login {{vault:{0}}}{{vault-user:{0}}}", prod.id.0)
+        );
+        assert!(editor.buttons[0].parsed.is_ok(), "the tokens parse");
+    }
+
+    #[test]
+    fn nothing_is_inserted_before_a_credential_is_picked() {
+        let mut editor = empty_editor();
+        editor.set_credentials(vec![credential("prod")].into());
+        add_send(&mut editor, "L", "x");
+
+        for edit in [
+            Edit::InsertPassword(0),
+            Edit::InsertUsername(0),
+            Edit::PasswordEnter(0),
+        ] {
+            editor.edit(edit);
+        }
+
+        assert_eq!(editor.buttons[0].text, "x");
+        assert_eq!(editor.buttons[0].label, "L");
+    }
+
+    #[test]
+    fn password_plus_enter_writes_exactly_the_token_and_enter_and_the_saved_bar_keeps_it() {
+        let prod = credential("prod-sw1");
+        let mut editor = picking(std::slice::from_ref(&prod));
+
+        editor.edit(Edit::PasswordEnter(0));
+
+        let expected = format!("{{vault:{}}}\\r", prod.id.0);
+        assert_eq!(editor.buttons[0].text, expected);
+        assert_eq!(
+            editor.buttons[0].label, "prod-sw1",
+            "an empty label takes the name"
+        );
+        let bar = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("builds");
+        let ButtonAction::SendString(sent) = &bar.buttons[0].action else {
+            panic!("a send button");
+        };
+        assert_eq!(sent.source(), expected);
+        assert_eq!(sent.credentials(), vec![prod.id]);
+        let reopened = editor_over(&bar, &LIBRARY);
+        assert_eq!(reopened.buttons[0].text, expected);
+    }
+
+    #[test]
+    fn password_plus_enter_keeps_a_label_that_is_already_there() {
+        let mut editor = picking(&[credential("prod")]);
+        editor.edit(Edit::Label(0, "Mine".to_owned()));
+
+        editor.edit(Edit::PasswordEnter(0));
+
+        assert_eq!(editor.buttons[0].label, "Mine");
+    }
+
+    #[test]
+    fn the_credential_pick_is_a_helper_and_does_not_make_the_bar_dirty() {
+        let credentials = [credential("prod"), credential("lab")];
+        let bar = sample();
+        let mut editor = editor_over(&bar, &LIBRARY);
+        editor.set_credentials(credentials.to_vec().into());
+
+        editor.edit(Edit::PickCredential(0, credentials[1].id));
+
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.build(&bar).expect("build"), bar);
+    }
+
+    #[test]
+    fn the_preview_names_a_listed_credential_and_keeps_the_plain_text_for_an_unlisted_one() {
+        let prod = credential("prod");
+        let stranger = CredentialRef::random();
+        let mut editor = empty_editor();
+        editor.set_credentials(vec![prod.clone()].into());
+        add_send(
+            &mut editor,
+            "P",
+            &format!(
+                "{{vault:{0}}}{{vault-user:{0}}}{{vault:{1}}}{{vault-user:{1}}}",
+                prod.id.0, stranger.0
+            ),
+        );
+
+        assert_eq!(
+            editor.buttons[0].preview(&editor.credentials).as_deref(),
+            Some("<password of prod><username of prod><vault password><vault username>")
+        );
+    }
+
+    #[test]
+    fn a_choice_prints_no_name_in_debug_output() {
+        let secretive =
+            CredentialName::new(CredentialRef::random(), Some("secret label".to_owned()))
+                .with_username(Some("secret user".to_owned()));
+        let choice = CredentialChoice::of(&secretive);
+
+        let printed = format!("{choice:?} {:?}", Edit::PickCredential(0, choice.id));
+
+        assert!(!printed.contains("secret"), "{printed}");
+        assert_eq!(choice.to_string(), "secret label (secret user)");
+    }
+
+    #[test]
+    fn the_view_builds_with_credentials_to_pick_from() {
+        let mut editor = picking(&[credential("prod"), credential("lab")]);
+        add_script(&mut editor, "S", "backup.lua");
+        drop(editor.view());
     }
 
     mod keyboard {
@@ -879,6 +1193,51 @@ mod tests {
             ]
             .into();
             assert_eq!(order, expected);
+        }
+
+        #[test]
+        fn the_credential_controls_follow_the_row_in_the_tab_order_and_act_once_one_is_picked() {
+            let prod = credential("prod");
+            let mut editor = empty_editor();
+            editor.set_credentials(vec![prod.clone()].into());
+            add_send(&mut editor, "First", "one");
+            let row = |part: &str| id(1, part);
+            let leading = [row("label"), row("kind"), row("text"), row("remove")];
+
+            let before = tab_order(&editor);
+            let expected: Vec<String> = leading
+                .iter()
+                .cloned()
+                .chain([
+                    row("credential"),
+                    // The insert buttons wait for a pick.
+                    format!("{:?}", Id::new(ADD_ID)),
+                ])
+                .collect();
+            assert_eq!(before, expected);
+
+            editor.edit(Edit::PickCredential(0, prod.id));
+            let after = tab_order(&editor);
+            let expected: Vec<String> = leading
+                .iter()
+                .cloned()
+                .chain([
+                    row("credential"),
+                    row("insert-password"),
+                    row("insert-username"),
+                    row("password-enter"),
+                    format!("{:?}", Id::new(ADD_ID)),
+                ])
+                .collect();
+            assert_eq!(after, expected);
+
+            let mut ui = Ui::new(editor.view());
+            ui.focus(Id::from("bar-button-1-password-enter".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[PasswordEnter(0)]");
+            ui.focus(Id::from("bar-button-1-insert-password".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[InsertPassword(0)]");
+            ui.focus(Id::from("bar-button-1-insert-username".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[InsertUsername(0)]");
         }
 
         #[test]
@@ -1128,6 +1487,41 @@ mod tests {
                         action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
                     },
                 ]
+            );
+            f.send(ShellMessage::Select(stored[0].id));
+            let reopened = f.shell.editor().expect("open");
+            assert!(!reopened.is_dirty());
+            assert_eq!(reopened.build(&stored[0]).expect("build"), stored[0]);
+        }
+
+        #[test]
+        fn a_password_and_enter_button_is_saved_and_read_back_through_the_dialog() {
+            let mut f = fixture();
+            let prod = credential("prod");
+            f.shell.set_credentials(vec![prod.clone()].into());
+
+            f.create_with(
+                "Ops",
+                &LIBRARY,
+                [
+                    Edit::AddButton,
+                    Edit::PickCredential(0, prod.id),
+                    Edit::PasswordEnter(0),
+                ]
+                .into_iter()
+                .map(ShellMessage::Edit)
+                .collect(),
+            );
+
+            assert!(f.shell.problems().is_empty());
+            let stored = f.stored();
+            assert_eq!(stored[0].buttons.len(), 1);
+            assert_eq!(stored[0].buttons[0].label, "prod");
+            assert_eq!(
+                stored[0].buttons[0].action,
+                ButtonAction::SendString(
+                    EscapedString::parse(&format!("{{vault:{}}}\\r", prod.id.0)).expect("parse"),
+                )
             );
             f.send(ShellMessage::Select(stored[0].id));
             let reopened = f.shell.editor().expect("open");

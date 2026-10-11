@@ -1,14 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-use transitus_core::button_bar::{ButtonAction, Segment};
+use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
     ButtonBar, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
     KeepaliveProfileId, ProtocolConfig, ProxyRef, Session, SessionId, SshConfigProfile,
     SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
-use transitus_core::variables::Variable;
 use transitus_vault::{KdfParams, Vault, VaultEntry, VaultError};
 
 use crate::bundle::{Entities, ImportBundle};
@@ -166,10 +165,7 @@ impl<'a> Exporter<'a> {
         }
         for button in bars.iter().flat_map(|bar| &bar.buttons) {
             if let ButtonAction::SendString(text) = &button.action {
-                refs.extend(text.segments().iter().filter_map(|segment| match segment {
-                    Segment::Variable(Variable::Vault(credential)) => Some(*credential),
-                    _ => None,
-                }));
+                refs.extend(text.credentials());
             }
         }
         refs.sort_by_key(|credential| credential.0);

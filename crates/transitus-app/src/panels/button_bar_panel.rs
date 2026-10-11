@@ -36,6 +36,12 @@
 //! a click starts it in the scripts panel, and importing a bar whose hook names no library
 //! script is refused.
 //!
+//! A click that needs a locked vault asks the user to unlock it ([`UnlockAsk`], the same
+//! dialog as connections use) and then resumes each plan at the chunk that needed it, so the
+//! text before it is not sent twice. One request covers every target of a click; a plan that
+//! was already asked about fails with the notice instead of asking again. The automation
+//! [`ButtonBarPanel::invoke`] never asks.
+//!
 //! # Edits from other processes
 //!
 //! A second window, a sync tool or a script may write a bar or the assignments file while the
@@ -58,6 +64,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use iced::futures::future::BoxFuture;
 use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
@@ -71,7 +78,7 @@ use transitus_core::model::{
 };
 use transitus_core::storage::{LoadError, SingletonStore, StoreChange, StoreWatcher, TypedStore};
 use transitus_core::variables::{
-    DateTime, PromptAnswers, PromptSpec, SecretError, SecretSource, SessionContext,
+    DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     VariableResolver,
 };
 use transitus_vault::{EntryKind, Vault, VaultError};
@@ -82,6 +89,7 @@ use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
+use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::vnc::input::Refusal;
 use crate::vnc::tab::VncTab;
@@ -106,22 +114,65 @@ const TICK: Duration = Duration::from_secs(1);
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 
-/// Reads passwords from the app's vault, one credential at a time, at the moment of writing.
+/// Reads passwords and usernames from the app's vault, one credential at a time, at the moment
+/// of writing.
 pub struct VaultSecrets(Option<Arc<Mutex<Vault>>>);
+
+impl VaultSecrets {
+    fn read_error(err: &VaultError) -> SecretError {
+        match err {
+            VaultError::Locked => SecretError::Locked,
+            VaultError::EntryNotFound(_) => SecretError::NotFound,
+            _ => SecretError::Unavailable,
+        }
+    }
+}
 
 impl SecretSource for VaultSecrets {
     fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
         let vault = self.0.as_ref().ok_or(SecretError::Unavailable)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = match vault.get_entry(credential) {
-            Ok(loaded) => loaded.into_value(),
-            Err(VaultError::EntryNotFound(_)) => return Err(SecretError::NotFound),
-            Err(_) => return Err(SecretError::Unavailable),
-        };
+        let entry = vault
+            .get_entry(credential)
+            .map_err(|err| Self::read_error(&err))?
+            .into_value();
         match &entry.kind {
             EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
             EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => Err(SecretError::NoPassword),
         }
+    }
+
+    fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+        let vault = self.0.as_ref().ok_or(SecretError::Unavailable)?;
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        vault
+            .username(credential)
+            .map_err(|err| Self::read_error(&err))?
+            .map(Secret::new)
+            .ok_or(SecretError::NoUsername)
+    }
+
+    fn exists(&self, credential: CredentialRef) -> Option<bool> {
+        let vault = self.0.as_ref()?;
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        vault
+            .list_entries()
+            .ok()
+            .map(|entries| entries.contains(&credential))
+    }
+}
+
+/// Asks the user to unlock the vault and waits for the answer: the seam that lets a click on a
+/// button that needs a locked vault unlock it, and lets tests answer without a dialog.
+pub trait UnlockAsk: Send + Sync {
+    /// `true` once the vault is unlocked, `false` when the user skipped or nobody can answer.
+    fn ask(&self) -> BoxFuture<'static, bool>;
+}
+
+impl UnlockAsk for UnlockHub {
+    fn ask(&self) -> BoxFuture<'static, bool> {
+        let hub = self.clone();
+        Box::pin(async move { hub.ask().await })
     }
 }
 
@@ -223,6 +274,9 @@ pub struct SendPlan {
     text: EscapedString,
     /// Index of the next chunk (see [`EscapedString::chunks`]).
     next: usize,
+    /// Set once the user was asked to unlock the vault for this plan: a vault that is locked
+    /// again after that fails the send instead of asking a second time.
+    asked_unlock: bool,
 }
 
 impl SendPlan {
@@ -237,6 +291,7 @@ impl SendPlan {
             answers: PromptAnswers::defaults(&text.prompts()),
             text,
             next: 0,
+            asked_unlock: false,
         }
     }
 }
@@ -248,6 +303,25 @@ impl std::fmt::Debug for SendPlan {
             .field("text", &self.text)
             .field("next", &self.next)
             .finish_non_exhaustive()
+    }
+}
+
+/// Why a send step stopped.
+enum SendError {
+    /// The notice to show.
+    Failed(String),
+    /// The vault is locked: the plan, set to resume at the chunk that needs it (the chunks
+    /// before it were already written), can go on once the vault is unlocked.
+    VaultLocked(Box<SendPlan>),
+}
+
+impl SendError {
+    /// The notice for a caller that does not ask to unlock.
+    fn into_notice(self) -> String {
+        match self {
+            Self::Failed(notice) => notice,
+            Self::VaultLocked(_) => strings::BUTTON_BARS_VAULT_LOCKED.to_owned(),
+        }
     }
 }
 
@@ -368,6 +442,9 @@ pub enum Message {
     PromptCancelled,
     /// A delay in a string elapsed; write the rest.
     Resume(SendPlan),
+    /// The user answered the request to unlock the vault for the plans that waited on it
+    /// (`true` once it is unlocked).
+    VaultAnswered(Vec<SendPlan>, bool),
     Export,
     Import,
     ClipboardRead(Option<String>),
@@ -393,6 +470,11 @@ impl std::fmt::Debug for Message {
             Self::Confirmed => f.write_str("Confirmed"),
             Self::PromptCancelled => f.write_str("PromptCancelled"),
             Self::Resume(plan) => f.debug_tuple("Resume").field(plan).finish(),
+            Self::VaultAnswered(plans, unlocked) => f
+                .debug_tuple("VaultAnswered")
+                .field(plans)
+                .field(unlocked)
+                .finish(),
             Self::Export => f.write_str("Export"),
             Self::Import => f.write_str("Import"),
             Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
@@ -490,6 +572,8 @@ pub struct ButtonBarPanel {
     groups: Vec<BroadcastGroup>,
     send_to: SendChoice,
     secrets: Box<dyn SecretSource>,
+    /// Where a click asks to unlock a locked vault; `None` without a vault or in tests.
+    unlock: Option<Arc<dyn UnlockAsk>>,
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
@@ -508,6 +592,7 @@ impl Default for ButtonBarPanel {
             groups: Vec::new(),
             send_to: SendChoice::default(),
             secrets: Box::new(VaultSecrets(None)),
+            unlock: None,
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
@@ -589,6 +674,11 @@ impl ButtonBarPanel {
         }
         self.sort_bars();
         self.repo = Some(repo);
+    }
+
+    /// Where a click asks the user to unlock the vault; without it a locked vault just says so.
+    pub fn set_unlock(&mut self, hub: Option<UnlockHub>) {
+        self.unlock = hub.map(|hub| Arc::new(hub) as Arc<dyn UnlockAsk>);
     }
 
     /// Replaces the script engine (8-2's library hooks, set by `Automation::open`).
@@ -799,6 +889,15 @@ impl ButtonBarPanel {
             }
             Message::PromptCancelled => self.pending = None,
             Message::Resume(plan) => return self.run(plan, sink),
+            Message::VaultAnswered(plans, true) => {
+                return Task::batch(plans.into_iter().map(|mut plan| {
+                    plan.asked_unlock = true;
+                    self.run(plan, sink)
+                }));
+            }
+            Message::VaultAnswered(_, false) => {
+                self.notice = Some(strings::BUTTON_BARS_VAULT_LOCKED.to_owned());
+            }
             Message::Export => return self.export(),
             Message::Import => return iced::clipboard::read().map(Message::ClipboardRead),
             Message::ClipboardRead(text) => self.import(text),
@@ -902,7 +1001,7 @@ impl ButtonBarPanel {
                 }
                 self.advance(&SendPlan::new(&session, text), sink)
                     .map(|written| written.task)
-                    .map_err(InvokeError::Failed)
+                    .map_err(|err| InvokeError::Failed(err.into_notice()))
             }
         }
     }
@@ -911,19 +1010,22 @@ impl ButtonBarPanel {
     /// involved or one was skipped.
     fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
         let (mut tasks, mut failure, mut failed, mut skipped) = (Vec::new(), None, 0, 0);
+        let mut locked = Vec::new();
         for plan in &send.plans {
             match self.advance(plan, sink) {
                 Ok(written) => {
                     tasks.push(written.task);
                     skipped = skipped.max(written.skipped);
                 }
-                Err(err) => {
+                Err(SendError::Failed(err)) => {
                     failed += 1;
                     failure = Some(err);
                 }
+                Err(SendError::VaultLocked(plan)) => locked.push(*plan),
             }
         }
-        self.notice = if send.is_reported() {
+        // The count is reported only when nothing waits on the vault: those sends finish later.
+        self.notice = if send.is_reported() && locked.is_empty() {
             Some(strings::button_bars_group_sent(
                 send.plans.len() - failed,
                 &send.not_connected,
@@ -933,7 +1035,21 @@ impl ButtonBarPanel {
             failure
         };
         self.note_skipped(skipped);
+        if !locked.is_empty() {
+            tasks.push(self.ask_unlock(locked));
+        }
         Task::batch(tasks)
+    }
+
+    /// One request to unlock the vault for every plan that waits on it; the answer comes back
+    /// as [`Message::VaultAnswered`].
+    fn ask_unlock(&self, plans: Vec<SendPlan>) -> Task<Message> {
+        match &self.unlock {
+            Some(unlock) => Task::perform(unlock.ask(), move |unlocked| {
+                Message::VaultAnswered(plans, unlocked)
+            }),
+            None => Task::none(),
+        }
     }
 
     /// Adds to the notice that characters had no key on a VNC tab.
@@ -956,14 +1072,15 @@ impl ButtonBarPanel {
                 self.note_skipped(written.skipped);
                 written.task
             }
-            Err(notice) => {
+            Err(SendError::Failed(notice)) => {
                 self.notice = Some(notice);
                 Task::none()
             }
+            Err(SendError::VaultLocked(plan)) => self.ask_unlock(vec![*plan]),
         }
     }
 
-    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Written, String> {
+    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Written, SendError> {
         let chunks = plan.text.chunks();
         let mut skipped = 0;
         for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
@@ -976,7 +1093,7 @@ impl ButtonBarPanel {
                         skipped,
                     });
                 }
-                Chunk::Write(segments) => skipped += self.write(plan, segments, sink)?,
+                Chunk::Write(segments) => skipped += self.write(plan, index, segments, sink)?,
             }
         }
         Ok(Written {
@@ -985,30 +1102,51 @@ impl ButtonBarPanel {
         })
     }
 
-    /// Resolves `segments` and hands them to the session; the only place a secret is read. A
-    /// VNC tab is typed into, and the number of characters it had no key for comes back.
+    /// Resolves the chunk `index` (`segments`) and hands it to the session; the only place a
+    /// secret is read. A VNC tab is typed into, and the number of characters it had no key for
+    /// comes back. A locked vault stops the chunk before anything of it is written.
     fn write(
         &self,
         plan: &SendPlan,
+        index: usize,
         segments: &[Segment],
         sink: &dyn SendSink,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, SendError> {
         let resolved = VariableResolver {
             context: &plan.context,
             secrets: &*self.secrets,
             answers: &plan.answers,
         }
         .resolve(segments)
-        .map_err(|err| strings::button_bars_resolve_error(&err))?;
+        .map_err(|err| self.resolve_failure(plan, index, &err))?;
         tracing::debug!(tab = ?plan.tab, sent = resolved.log_text(), "button bar text sent");
         match plan.kind {
             TabKind::Terminal => resolved
                 .write_with(|bytes| sink.send(plan.tab, bytes))
                 .then_some(0)
-                .ok_or_else(|| strings::BUTTON_BARS_SEND_FAILED.to_owned()),
+                .ok_or_else(|| SendError::Failed(strings::BUTTON_BARS_SEND_FAILED.to_owned())),
             TabKind::Vnc => resolved
                 .write_pieces_with(|pieces| sink.type_pieces(plan.tab, pieces))
-                .map_err(strings::vnc_send_refused),
+                .map_err(|refusal| SendError::Failed(strings::vnc_send_refused(refusal))),
+        }
+    }
+
+    /// A locked vault asks to be unlocked, once per plan; any other failure is a notice.
+    fn resolve_failure(&self, plan: &SendPlan, chunk: usize, err: &ResolveError) -> SendError {
+        let locked = matches!(
+            err,
+            ResolveError::Secret {
+                source: SecretError::Locked,
+                ..
+            }
+        );
+        if locked && self.unlock.is_some() && !plan.asked_unlock {
+            SendError::VaultLocked(Box::new(SendPlan {
+                next: chunk,
+                ..plan.clone()
+            }))
+        } else {
+            SendError::Failed(strings::button_bars_resolve_error(err))
         }
     }
 
@@ -1041,6 +1179,7 @@ impl ButtonBarPanel {
             }
         };
         let count = imported.len();
+        let missing = self.missing_credentials(&imported);
         for bar in imported {
             if let Err(err) = self.save_bar(&bar) {
                 self.notice = Some(err);
@@ -1053,7 +1192,33 @@ impl ButtonBarPanel {
             self.bars.push(bar);
         }
         self.sort_bars();
-        self.notice = Some(strings::button_bars_imported(count));
+        let imported = strings::button_bars_imported(count);
+        self.notice = Some(if missing == 0 {
+            imported
+        } else {
+            format!(
+                "{imported}; {}",
+                strings::button_bars_imported_missing(missing)
+            )
+        });
+    }
+
+    /// How many credentials the buttons of `bars` use that the vault does not hold; none are
+    /// counted when there is no vault to ask.
+    fn missing_credentials(&self, bars: &[ButtonBar]) -> usize {
+        let mut used: Vec<CredentialRef> = Vec::new();
+        for button in bars.iter().flat_map(|bar| &bar.buttons) {
+            if let ButtonAction::SendString(text) = &button.action {
+                for credential in text.credentials() {
+                    if !used.contains(&credential) {
+                        used.push(credential);
+                    }
+                }
+            }
+        }
+        used.into_iter()
+            .filter(|credential| self.secrets.exists(*credential) == Some(false))
+            .count()
     }
 
     fn save_bar(&self, bar: &ButtonBar) -> Result<(), String> {
@@ -1304,6 +1469,7 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use transitus_core::button_bar::{Piece, ScriptHookId};
     use transitus_core::model::Button;
@@ -1312,6 +1478,7 @@ mod tests {
     use super::*;
 
     const PASSWORD: &str = "s3cret-pass";
+    const USERNAME: &str = "svc-backup";
 
     #[derive(Default)]
     struct Recorder {
@@ -1384,6 +1551,135 @@ mod tests {
                 Err(SecretError::NotFound)
             }
         }
+
+        fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+            if credential == self.0 {
+                Ok(Secret::new(USERNAME.to_owned()))
+            } else {
+                Err(SecretError::NotFound)
+            }
+        }
+    }
+
+    /// One credential in a vault whose lock the test flips; reads fail with `Locked` meanwhile.
+    struct LockableVault {
+        credential: CredentialRef,
+        locked: Arc<AtomicBool>,
+    }
+
+    impl LockableVault {
+        fn read(
+            &self,
+            credential: CredentialRef,
+            value: &str,
+        ) -> Result<Secret<String>, SecretError> {
+            if self.locked.load(Ordering::SeqCst) {
+                Err(SecretError::Locked)
+            } else if credential == self.credential {
+                Ok(Secret::new(value.to_owned()))
+            } else {
+                Err(SecretError::NotFound)
+            }
+        }
+    }
+
+    impl SecretSource for LockableVault {
+        fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+            self.read(credential, PASSWORD)
+        }
+
+        fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+            self.read(credential, USERNAME)
+        }
+    }
+
+    /// Answers every request to unlock; `unlocks` says whether the answer also opens the vault.
+    struct FakeAsk {
+        locked: Arc<AtomicBool>,
+        answer: bool,
+        unlocks: bool,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl UnlockAsk for FakeAsk {
+        fn ask(&self) -> BoxFuture<'static, bool> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let (locked, answer, unlocks) = (Arc::clone(&self.locked), self.answer, self.unlocks);
+            Box::pin(async move {
+                if unlocks {
+                    locked.store(false, Ordering::SeqCst);
+                }
+                answer
+            })
+        }
+    }
+
+    /// A locked vault with `credential`, and a panel that asks `answer` to unlock it.
+    struct LockedRig {
+        panel: ButtonBarPanel,
+        locked: Arc<AtomicBool>,
+        asked: Arc<AtomicUsize>,
+        credential: CredentialRef,
+        _dir: tempfile::TempDir,
+    }
+
+    impl LockedRig {
+        fn new(button: &str, answer: bool, unlocks: bool) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let credential = CredentialRef::random();
+            let text = button.replace("ID", &credential.0.to_string());
+            let mut panel = panel_with(&dir, vec![bar("Login", &[("Login", send(&text))])]);
+            let locked = Arc::new(AtomicBool::new(true));
+            let asked = Arc::new(AtomicUsize::new(0));
+            panel.secrets = Box::new(LockableVault {
+                credential,
+                locked: Arc::clone(&locked),
+            });
+            panel.unlock = Some(Arc::new(FakeAsk {
+                locked: Arc::clone(&locked),
+                answer,
+                unlocks,
+                asked: Arc::clone(&asked),
+            }));
+            panel.set_active(Some(active(None)));
+            Self {
+                panel,
+                locked,
+                asked,
+                credential,
+                _dir: dir,
+            }
+        }
+
+        fn asks(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The messages `task` yields without waiting for a timer.
+    fn outputs(task: Task<Message>) -> Vec<Message> {
+        use std::task::{Context, Poll, Waker};
+
+        use iced::futures::StreamExt;
+
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let mut messages = Vec::new();
+        // A task yields to the runtime once before it starts, so a few polls get past that;
+        // one that is still waiting after them (a timer) yields nothing here.
+        let mut idle = 0;
+        loop {
+            let next = std::pin::pin!(stream.next());
+            match std::future::Future::poll(next, &mut context) {
+                Poll::Ready(Some(iced_runtime::Action::Output(message))) => messages.push(message),
+                Poll::Ready(Some(_)) => {}
+                Poll::Ready(None) => return messages,
+                Poll::Pending if idle < 8 => idle += 1,
+                Poll::Pending => return messages,
+            }
+        }
     }
 
     fn send(text: &str) -> ButtonAction {
@@ -1438,7 +1734,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let kek = MasterPasswordKek::new(Secret::new("correct horse".to_owned())).expect("kek");
         let mut vault = Vault::create(dir.path(), &kek).expect("create vault");
-        let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())));
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())))
+            .with_username(USERNAME)
+            .expect("username");
         let key = VaultEntry::new(EntryKind::KeyFileRef("id_rsa".into()));
         let (entry_id, key_id) = (entry.id, key.id);
         vault.put_entry(&entry).expect("put");
@@ -1448,24 +1746,315 @@ mod tests {
 
         let password = secrets.password(entry_id).expect("password");
         assert_eq!(password.expose_secret(), PASSWORD);
+        let username = secrets.username(entry_id).expect("username");
+        assert_eq!(username.expose_secret(), USERNAME);
         assert_eq!(
             secrets.password(CredentialRef::random()).err(),
+            Some(SecretError::NotFound)
+        );
+        assert_eq!(
+            secrets.username(CredentialRef::random()).err(),
             Some(SecretError::NotFound)
         );
         assert_eq!(
             secrets.password(key_id).err(),
             Some(SecretError::NoPassword)
         );
+        assert_eq!(
+            secrets.username(key_id).err(),
+            Some(SecretError::NoUsername)
+        );
 
         vault.lock().expect("lock").lock();
+        assert_eq!(secrets.password(entry_id).err(), Some(SecretError::Locked));
+        assert_eq!(secrets.username(entry_id).err(), Some(SecretError::Locked));
         assert_eq!(
-            secrets.password(entry_id).err(),
-            Some(SecretError::Unavailable)
+            secrets.exists(entry_id),
+            Some(true),
+            "the file names are listed while locked"
         );
+        assert_eq!(secrets.exists(CredentialRef::random()), Some(false));
         assert_eq!(
             VaultSecrets(None).password(entry_id).err(),
             Some(SecretError::Unavailable)
         );
+        assert_eq!(VaultSecrets(None).exists(entry_id), None);
+    }
+
+    #[test]
+    fn a_vault_user_reference_writes_the_username_and_keeps_it_out_of_the_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credential = CredentialRef::random();
+        let login = bar(
+            "Login",
+            &[("User", send(&format!("{{vault-user:{}}}\\r", credential.0)))],
+        );
+        let mut panel = panel_with(&dir, vec![login]);
+        panel.secrets = Box::new(OneCredential(credential));
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written(), format!("{USERNAME}\r").into_bytes());
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_locked_vault_asks_once_and_then_sends_the_same_string() {
+        let mut rig = LockedRig::new("user{delay:10ms}{vault:ID}\\r", true, true);
+        let sink = Recorder::default();
+        let plan = SendPlan::new(
+            &active(None),
+            EscapedString::parse(&format!(
+                "user{{delay:10ms}}{{vault:{}}}\\r",
+                rig.credential.0
+            ))
+            .expect("parses"),
+        );
+
+        let _pause = rig.panel.run(plan.clone(), &sink);
+        assert_eq!(
+            sink.written(),
+            b"user",
+            "the text before the delay goes out"
+        );
+        let mut resume = plan;
+        resume.next = 2;
+        let asking = rig.panel.update(Message::Resume(resume), &sink);
+
+        assert_eq!(rig.asks(), 1);
+        assert_eq!(
+            sink.written(),
+            b"user",
+            "nothing of the password before the answer"
+        );
+        assert_eq!(rig.panel.notice, None);
+        let mut answers = outputs(asking);
+        assert_eq!(answers.len(), 1);
+        let Some(Message::VaultAnswered(plans, true)) = answers.pop() else {
+            panic!("the answer is a VaultAnswered(.., true): {answers:?}");
+        };
+        assert_eq!(plans.len(), 1);
+        assert_eq!(
+            plans[0].next, 2,
+            "resumes at the chunk that needed the vault"
+        );
+        assert!(!rig.locked.load(Ordering::SeqCst));
+
+        let _ = rig.panel.update(Message::VaultAnswered(plans, true), &sink);
+
+        assert_eq!(
+            sink.written(),
+            format!("user{PASSWORD}\r").into_bytes(),
+            "the text before the failing chunk is not sent twice"
+        );
+        assert_eq!(rig.asks(), 1);
+        assert_eq!(rig.panel.notice, None);
+    }
+
+    #[test]
+    fn a_click_on_a_locked_vault_sends_nothing_until_it_is_unlocked() {
+        let mut rig = LockedRig::new("a{vault:ID}", true, true);
+        let sink = Recorder::default();
+
+        let asking = rig.panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(rig.asks(), 1);
+        assert!(sink.written().is_empty());
+        for answer in outputs(asking) {
+            let _ = rig.panel.update(answer, &sink);
+        }
+        assert_eq!(sink.written(), format!("a{PASSWORD}").into_bytes());
+    }
+
+    #[test]
+    fn a_vault_locked_again_after_the_unlock_fails_without_asking_a_second_time() {
+        // The user answers yes, but the vault is locked again by the time the string resolves.
+        let mut rig = LockedRig::new("{vault:ID}\\r", true, false);
+        let sink = Recorder::default();
+
+        let asking = rig.panel.update(Message::Pressed(0), &sink);
+        for answer in outputs(asking) {
+            let again = rig.panel.update(answer, &sink);
+            assert!(outputs(again).is_empty(), "no second request");
+        }
+
+        assert_eq!(rig.asks(), 1);
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            rig.panel.notice.as_deref(),
+            Some(strings::BUTTON_BARS_VAULT_LOCKED)
+        );
+    }
+
+    #[test]
+    fn a_skipped_unlock_writes_nothing_and_says_the_vault_is_locked() {
+        let mut rig = LockedRig::new("{vault:ID}\\r", false, false);
+        let sink = Recorder::default();
+
+        let asking = rig.panel.update(Message::Pressed(0), &sink);
+        let answers = outputs(asking);
+        assert!(matches!(
+            &answers[..],
+            [Message::VaultAnswered(plans, false)] if plans.len() == 1
+        ));
+        for answer in answers {
+            let _ = rig.panel.update(answer, &sink);
+        }
+
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            rig.panel.notice.as_deref(),
+            Some(strings::BUTTON_BARS_VAULT_LOCKED)
+        );
+        assert_eq!(rig.asks(), 1);
+    }
+
+    #[test]
+    fn without_a_way_to_ask_a_locked_vault_keeps_the_plain_notice() {
+        let mut rig = LockedRig::new("{vault:ID}\\r", true, true);
+        rig.panel.unlock = None;
+        let sink = Recorder::default();
+
+        let task = rig.panel.update(Message::Pressed(0), &sink);
+
+        assert!(outputs(task).is_empty());
+        assert_eq!(rig.asks(), 0);
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            rig.panel.notice.as_deref(),
+            Some("The vault is locked or not available")
+        );
+    }
+
+    #[test]
+    fn a_group_send_to_several_locked_sessions_asks_exactly_once() {
+        let mut rig = LockedRig::new("{vault:ID}\\r", true, true);
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 10);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let login = rig.panel.bars.clone();
+        let mut group = group_panel(&dir, login, &members, &ids);
+        group.secrets = std::mem::replace(&mut rig.panel.secrets, Box::new(VaultSecrets(None)));
+        group.unlock = rig.panel.unlock.take();
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let asking = group.update(Message::Pressed(0), &sink);
+
+        assert_eq!(rig.asks(), 1, "one request for both sessions");
+        assert!(sink.written().is_empty());
+        let answers = outputs(asking);
+        assert!(matches!(
+            &answers[..],
+            [Message::VaultAnswered(plans, true)] if plans.len() == 2
+        ));
+        for answer in answers {
+            let _ = group.update(answer, &sink);
+        }
+        let expected = format!("{PASSWORD}\r").into_bytes();
+        assert_eq!(sink.written_to(TabId::test(1)), expected);
+        assert_eq!(sink.written_to(TabId::test(2)), expected);
+        assert_eq!(rig.asks(), 1);
+    }
+
+    #[test]
+    fn invoke_never_opens_the_unlock_dialog() {
+        let mut rig = LockedRig::new("{vault:ID}\\r", true, true);
+        let bar = rig.panel.bars[0].id;
+        let tab = active(None);
+        let sink = Recorder::with_sessions(vec![tab.clone()]);
+
+        let result = rig.panel.invoke(tab.tab, bar, 0, &sink);
+
+        assert_eq!(
+            result.err(),
+            Some(InvokeError::Failed(
+                strings::BUTTON_BARS_VAULT_LOCKED.to_owned()
+            ))
+        );
+        assert_eq!(rig.asks(), 0);
+        assert!(sink.written().is_empty());
+    }
+
+    #[test]
+    fn the_unlock_message_prints_no_prompt_answers() {
+        let mut plan = SendPlan::new(
+            &active(None),
+            EscapedString::parse("{prompt:Pw}").expect("parses"),
+        );
+        plan.answers.set("Pw", "hunter2");
+        let printed = format!("{:?}", Message::VaultAnswered(vec![plan], true));
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn importing_a_bar_names_the_credentials_this_vault_lacks() {
+        struct Holding(CredentialRef);
+        impl SecretSource for Holding {
+            fn password(&self, _: CredentialRef) -> Result<Secret<String>, SecretError> {
+                Err(SecretError::Locked)
+            }
+
+            fn username(&self, _: CredentialRef) -> Result<Secret<String>, SecretError> {
+                Err(SecretError::Locked)
+            }
+
+            fn exists(&self, credential: CredentialRef) -> Option<bool> {
+                Some(credential == self.0)
+            }
+        }
+
+        let (held, absent, also_absent) = (
+            CredentialRef::random(),
+            CredentialRef::random(),
+            CredentialRef::random(),
+        );
+        let text = |bars: Vec<ButtonBar>| {
+            let source_dir = tempfile::tempdir().expect("tempdir");
+            let panel = panel_with(&source_dir, bars);
+            BarExport::from_bars(panel.bars.iter())
+                .to_toml()
+                .expect("export")
+        };
+        let import = |text: String| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut panel = panel_with(&dir, Vec::new());
+            panel.secrets = Box::new(Holding(held));
+            let _ = panel.update(Message::ClipboardRead(Some(text)), &Recorder::default());
+            panel.notice.expect("a notice")
+        };
+
+        let only_held = text(vec![bar(
+            "Held",
+            &[("Pw", send(&format!("{{vault:{}}}", held.0)))],
+        )]);
+        assert_eq!(import(only_held), "Imported 1 button bar");
+
+        let two_missing = text(vec![bar(
+            "Gone",
+            &[
+                (
+                    "Pw",
+                    send(&format!("{{vault:{0}}}{{vault-user:{0}}}", absent.0)),
+                ),
+                ("User", send(&format!("{{vault-user:{}}}", also_absent.0))),
+                ("Held", send(&format!("{{vault:{}}}", held.0))),
+            ],
+        )]);
+        let notice = import(two_missing);
+        assert_eq!(
+            notice,
+            format!(
+                "Imported 1 button bar; {}",
+                strings::button_bars_imported_missing(2)
+            )
+        );
+        assert!(notice.contains("2 credentials"), "{notice}");
     }
 
     #[test]
@@ -1553,6 +2142,7 @@ mod tests {
             text: EscapedString::parse(&format!("a{{delay:1s}}{{vault:{}}}", credential.0))
                 .expect("parses"),
             next: 0,
+            asked_unlock: false,
         };
 
         let _pause = panel.run(plan.clone(), &sink);

@@ -5,11 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use transitus_core::button_bar::{ButtonAction, Segment};
+use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
 use transitus_core::settings::{self, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
-use transitus_core::variables::Variable;
 use transitus_script::api::EngineId;
 use transitus_script::host::{EngineRegistry, Manifest, Script, ScriptLibrary};
 
@@ -121,13 +120,9 @@ impl Sources {
         let mut count = 0;
         for bar in store.list().ok()? {
             let bar = store.load(bar).ok()?.into_value();
-            let named = bar.buttons.iter().any(|button| {
-                match &button.action {
-                ButtonAction::SendString(text) => text.segments().iter().any(|segment| {
-                    matches!(segment, Segment::Variable(Variable::Vault(used)) if *used == id)
-                }),
+            let named = bar.buttons.iter().any(|button| match &button.action {
+                ButtonAction::SendString(text) => text.credentials().contains(&id),
                 ButtonAction::RunScriptHook(_) => false,
-            }
             });
             count += usize::from(named);
         }

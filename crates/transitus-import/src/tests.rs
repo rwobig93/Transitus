@@ -407,6 +407,30 @@ fn the_default_export_contains_no_credentials() {
 }
 
 #[test]
+fn a_bar_that_names_only_a_username_still_exports_its_credential() {
+    let mut source = Install::new();
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+        .with_username("svc")
+        .expect("username");
+    source.vault.put_entry(&entry).expect("put entry");
+    let bar = bar("Ops", &format!("{{vault-user:{}}}\\r", entry.id.0));
+    source.save(&bar);
+    let selection = Selection {
+        button_bars: vec![bar.id],
+        include_credentials: true,
+        ..Selection::default()
+    };
+
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&selection)
+        .expect("bundle");
+
+    let ids: Vec<_> = bundle.credentials.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, vec![entry.id]);
+}
+
+#[test]
 fn credentials_round_trip_only_on_explicit_request() {
     let mut source = Install::new();
     let sample = Sample::seed(&mut source);

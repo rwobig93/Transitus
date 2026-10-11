@@ -2393,7 +2393,8 @@ pub fn button_bars_resolve_error(error: &transitus_core::variables::ResolveError
         }
         ResolveError::Unanswered(label) => format!("No value was given for {label}"),
         ResolveError::Secret { source, .. } => match source {
-            SecretError::Unavailable => "The vault is locked or not available".to_owned(),
+            SecretError::Unavailable | SecretError::Locked => BUTTON_BARS_VAULT_LOCKED.to_owned(),
+            SecretError::NoUsername => BUTTON_BARS_NO_USERNAME.to_owned(),
             SecretError::NotFound => "A credential the button uses is not in the vault".to_owned(),
             SecretError::NoPassword => "A credential the button uses has no password".to_owned(),
         },
@@ -2416,6 +2417,32 @@ pub fn button_bars_import_error(error: &transitus_core::button_bar::ImportError)
 
 pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
+}
+
+// Button bar credentials (18-10)
+pub const BUTTON_BARS_VAULT_LOCKED: &str = "The vault is locked or not available";
+pub const BUTTON_BARS_NO_USERNAME: &str = "A credential the button uses has no username";
+pub const BAR_PLACEHOLDER_CREDENTIAL: &str = "Credential";
+pub const BAR_INSERT_PASSWORD: &str = "Insert password";
+pub const BAR_INSERT_USERNAME: &str = "Insert username";
+pub const BAR_PASSWORD_ENTER: &str = "Password + Enter";
+pub const BAR_NO_CREDENTIALS: &str = "The vault has no credentials to pick from";
+pub const BAR_PREVIEW_VAULT_USER: &str = "<vault username>";
+
+pub fn bar_preview_password(credential: &str) -> String {
+    format!("<password of {credential}>")
+}
+
+pub fn bar_preview_username(credential: &str) -> String {
+    format!("<username of {credential}>")
+}
+
+/// The note after an import whose buttons name credentials this vault does not hold.
+pub fn button_bars_imported_missing(count: usize) -> String {
+    match count {
+        1 => "1 credential the imported buttons use is not in this vault; those buttons will report it when pressed".to_owned(),
+        count => format!("{count} credentials the imported buttons use are not in this vault; those buttons will report it when pressed"),
+    }
 }
 
 // 17-44 button bar targets

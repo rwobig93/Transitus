@@ -219,6 +219,7 @@ impl App {
                 paths.data_dir(),
                 app.session_lock.vault(),
             );
+            bars.set_unlock(app.session_lock.unlock_hub());
         }
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
@@ -507,6 +508,8 @@ impl App {
                 if matches!(message, profile_editors::Message::Open(_)) {
                     self.profile_editors
                         .set_scripts(self.automation.script_names());
+                    self.profile_editors
+                        .set_credentials(self.session_lock.credential_names());
                 }
                 let task = self
                     .profile_editors

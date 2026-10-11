@@ -29,7 +29,7 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 | **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference** |
 | **Edit** | Changes the selected entry's name, username or secret. Empty the **Username** field to remove the username. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
-| **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
+| **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
 | **Lock vault** | Closes the manager and locks the vault |
 
 | Kind | What you give |
@@ -37,6 +37,8 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 | Password | The password, typed into a masked field |
 | SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save; a regular file of at most 256 KiB). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
 | Key file reference | The full path of a key file. The path is not secret and is shown when you edit the entry |
+
+A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager and discards what was typed
 
@@ -109,8 +111,9 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 | Password dialog although a credential is chosen | No vault exists, the unlock was skipped, or the vault was created after Transitus started | Type the password, or choose **Vault: locked** in the toolbar and unlock first; see [Unlocking](#unlocking). After creating a vault, restart Transitus |
 | **Create vault** says the folder already holds a vault | `vault.toml` or entry files are in the `vault` folder, for example a vault Transitus could not open | Restore the vault, or move the folder away by hand to start over |
 | `That is not a private key Transitus can read` | The pasted text or file is not an OpenSSH, PuTTY or PEM private key, for example a public key | Copy the private key file's whole text, or give the private key file's path |
-| `The vault is locked or not available` from a button or script | The vault is locked or does not exist | Choose **Vault: locked** in the toolbar and unlock it |
+| `The vault is locked or not available` from a button or script | The vault is locked or does not exist, or you skipped the unlock a button asked for | Choose **Vault: locked** in the toolbar and unlock it, then click again. A button asks to unlock by itself; a script that clicks a button does not |
 | `The credential vault could not be opened, so Transitus runs without it: ...` | `vault.toml` is unreadable or from a newer version | Restore the vault folder from a backup, or use the newer version |
 | A keyring vault shows **Vault: locked** after start | The system keyring did not give the key (locked, not running, or the entry is gone) | Unlock the keyring and choose **Vault: locked**, then **Unlock** |
 | **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the headless slot used by scheduled runs | Not yet fixable in the window |
-| `A credential the button uses is not in the vault` | The `{vault:id}` id is unknown | Check the id |
+| `A credential the button uses is not in the vault` | The `{vault:id}` or `{vault-user:id}` id is unknown | Pick the credential again in the button bar editor |
+| `A credential the button uses has no username` | A `{vault-user:id}` names a credential without a username | Add a **Username** to the credential |

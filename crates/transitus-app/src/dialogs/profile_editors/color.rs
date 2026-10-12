@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use iced::widget::{column, container, row, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Background, Color, Element, Length};
 use transitus_core::model::{ColorProfile, Rgb};
 use transitus_term::gate::DenyAll;
@@ -19,6 +19,7 @@ use super::color_import::{self, ImportError, Scheme};
 use super::shell::ProfileEditor;
 use crate::dialogs::focus::inert;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
 
@@ -316,7 +317,7 @@ impl ProfileEditor for ColorEditor {
         let preview = container(inert(self.preview.view(self.theme()).map(Edit::Preview)))
             .height(PREVIEW_HEIGHT)
             .width(Length::Fill)
-            .style(container::bordered_box);
+            .style(style::card);
 
         let field = |slot: Slot| -> Element<'_, Edit> {
             let color = iced_color(self.draft.get(slot));
@@ -335,7 +336,7 @@ impl ProfileEditor for ColorEditor {
             let mut line = row![
                 swatch,
                 text(strings::color_slot_label(slot)).width(110),
-                text_input(strings::COLOR_PLACEHOLDER_HEX, &self.texts[slot.index()])
+                style::text_field(strings::COLOR_PLACEHOLDER_HEX, &self.texts[slot.index()])
                     .on_input(move |typed| Edit::Hex(slot, typed))
                     .width(100),
             ]
@@ -367,7 +368,7 @@ impl ProfileEditor for ColorEditor {
         let mut import = column![
             text(strings::COLOR_IMPORT_TITLE),
             row![
-                text_input(strings::COLOR_IMPORT_PLACEHOLDER, &self.import_path)
+                style::text_field(strings::COLOR_IMPORT_PLACEHOLDER, &self.import_path)
                     .on_input(Edit::ImportPath)
                     .on_submit(Edit::Import),
                 key_button(text(strings::COLOR_IMPORT_BUTTON)).on_press(Edit::Import),

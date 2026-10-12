@@ -9,7 +9,7 @@
 
 use std::net::IpAddr;
 
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 use transitus_core::model::{PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings};
 
@@ -19,6 +19,7 @@ use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 
@@ -492,7 +493,7 @@ fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'
         list = list.push(forward_view(index, draft, &problems));
     }
     let add = key_button(text(strings::EDITOR_FORWARD_ADD))
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(form.can_add().then(|| message(ForwardingEdit::Add)));
     let mut footer = column![add].spacing(4);
     if !form.can_add() {
@@ -536,12 +537,12 @@ fn forward_view<'a>(
         choice_list(kinds, Some(&kind), move |value| edit(RowEdit::Kind(value))),
         text(listen).size(12),
         row![
-            text_input(
+            style::text_field(
                 strings::EDITOR_FORWARD_ADDRESS_PLACEHOLDER,
                 &draft.bind_addr
             )
             .on_input(move |value| edit(RowEdit::BindAddr(value))),
-            text_input(
+            style::text_field(
                 strings::EDITOR_FORWARD_LISTEN_PORT_PLACEHOLDER,
                 &draft.bind_port
             )
@@ -554,9 +555,9 @@ fn forward_view<'a>(
     if kind.has_target() {
         block = block.push(text(target).size(12)).push(
             row![
-                text_input(strings::EDITOR_FORWARD_HOST_PLACEHOLDER, &draft.target_host)
+                style::text_field(strings::EDITOR_FORWARD_HOST_PLACEHOLDER, &draft.target_host)
                     .on_input(move |value| edit(RowEdit::TargetHost(value))),
-                text_input(
+                style::text_field(
                     strings::EDITOR_FORWARD_TARGET_PORT_PLACEHOLDER,
                     &draft.target_port
                 )
@@ -590,13 +591,13 @@ fn forward_view<'a>(
     }
     block = block.push(
         key_button(text(strings::EDITOR_FORWARD_REMOVE))
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(message(ForwardingEdit::Remove(index))),
     );
     container(block)
         .padding(8)
         .width(Length::Fill)
-        .style(container::bordered_box)
+        .style(style::card)
         .into()
 }
 
@@ -632,7 +633,7 @@ fn x11_view<'a>(
                 strings::EDITOR_LABEL_X11_SCREEN,
                 screen.clone(),
                 move || {
-                    text_input(strings::EDITOR_X11_SCREEN_PLACEHOLDER, &screen)
+                    style::text_field(strings::EDITOR_X11_SCREEN_PLACEHOLDER, &screen)
                         .on_input(|value| message(ForwardingEdit::X11Screen(value)))
                         .into()
                 },
@@ -642,7 +643,7 @@ fn x11_view<'a>(
                 strings::EDITOR_LABEL_X11_DISPLAY,
                 display.clone(),
                 move || {
-                    text_input(strings::EDITOR_X11_DISPLAY_PLACEHOLDER, &display)
+                    style::text_field(strings::EDITOR_X11_DISPLAY_PLACEHOLDER, &display)
                         .on_input(|value| message(ForwardingEdit::X11Display(value)))
                         .into()
                 },
@@ -775,7 +776,7 @@ mod tests {
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: vec!["lab".to_owned()],
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,
@@ -1017,7 +1018,7 @@ mod tests {
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,

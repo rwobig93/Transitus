@@ -8,7 +8,7 @@ use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProtocolConfig,
     ProxyRef, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
-    SshSessionConfig, TerminalSettings, TransferMode,
+    SshSessionConfig, TabTitle, TabTitleMode, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, KdfParams, KeyringKek, KeyringStore, Vault, VaultEntry};
 use uuid::Uuid;
@@ -25,6 +25,8 @@ const FAST: KdfParams = KdfParams {
 const SENTINEL: &str = "SECRET-SENTINEL-9f1c";
 /// The label of the sample's session credential; its other credentials have none.
 const SESSION_LABEL: &str = "prod bastion key";
+/// The username of the sample's session credential; its other credentials have none.
+const SESSION_USERNAME: &str = "deploy";
 const PASSPHRASE: &str = "correct horse battery staple";
 
 // Header field offsets, see `format`.
@@ -145,11 +147,11 @@ fn folder(name: &str, parent: Option<FolderId>) -> Folder {
     }
 }
 
-fn ssh_session(name: &str, folder: FolderId) -> Session {
+fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder,
+        folder: folder.into(),
         tags: vec!["core".into()],
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
@@ -215,7 +217,9 @@ impl Sample {
         };
         let labelled = VaultEntry::new(EntryKind::Password(Secret::new(SENTINEL.to_owned())))
             .with_label(SESSION_LABEL)
-            .expect("label");
+            .expect("label")
+            .with_username(SESSION_USERNAME)
+            .expect("username");
         install.vault.put_entry(&labelled).expect("put entry");
         let session_credential = labelled.id;
         let proxy_credential = put(
@@ -260,6 +264,10 @@ impl Sample {
         ssh.credential = Some(session_credential);
         ssh.algorithm_profile = Some(ssh_profile.id);
         ssh.proxy = Some(ProxyRef::Session(jump.id));
+        web.terminal.tab_title = TabTitle {
+            mode: TabTitleMode::Template,
+            template: "{user}@{host}:{port}".into(),
+        };
         let stray = ssh_session("stray", unrelated.id);
         let color = ColorProfile {
             id: ColorProfileId::random(),
@@ -353,6 +361,9 @@ fn round_trip_into_an_empty_store_recreates_the_selection_and_its_dependencies()
     assert_eq!(target.load(&sample.root), Some(sample.root.clone()));
     assert_eq!(target.load(&sample.child), Some(sample.child.clone()));
     assert_eq!(target.load(&sample.web), Some(sample.web.clone()));
+    let tab_title = target.load(&sample.web).expect("web").terminal.tab_title;
+    assert_eq!(tab_title.mode, TabTitleMode::Template);
+    assert_eq!(tab_title.template, "{user}@{host}:{port}");
     // Pulled in as dependencies: the jump host, its folder and the session's SSH profile.
     assert_eq!(target.load(&sample.jump), Some(sample.jump.clone()));
     assert_eq!(target.load(&sample.other), Some(sample.other.clone()));
@@ -380,6 +391,30 @@ fn round_trip_into_an_empty_store_recreates_the_selection_and_its_dependencies()
 }
 
 #[test]
+fn a_top_level_session_round_trips_without_a_folder() {
+    let source = Install::new();
+    let other = folder("Bastions", None);
+    let jump = ssh_session("jump", other.id);
+    let mut top = ssh_session("top", None);
+    ssh_config(&mut top).proxy = Some(ProxyRef::Session(jump.id));
+    source.save(&other);
+    source.save(&jump);
+    source.save(&top);
+    let file = source.export(&Selection {
+        sessions: vec![top.id],
+        ..Selection::default()
+    });
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(target.load(&top), Some(top.clone()));
+    assert_eq!(target.load(&jump), Some(jump));
+    assert_eq!(target.load(&other), Some(other));
+    assert_eq!(target.count::<Folder>(), 1);
+}
+
+#[test]
 fn the_default_export_contains_no_credentials() {
     let mut source = Install::new();
     let sample = Sample::seed(&mut source);
@@ -400,6 +435,30 @@ fn the_default_export_contains_no_credentials() {
     assert_eq!(parsed.entities.sessions.len(), 3);
     // Sessions keep their vault references; only the secrets stay home.
     assert!(parsed.entities.sessions.contains(&sample.web));
+}
+
+#[test]
+fn a_bar_that_names_only_a_username_still_exports_its_credential() {
+    let mut source = Install::new();
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+        .with_username("svc")
+        .expect("username");
+    source.vault.put_entry(&entry).expect("put entry");
+    let bar = bar("Ops", &format!("{{vault-user:{}}}\\r", entry.id.0));
+    source.save(&bar);
+    let selection = Selection {
+        button_bars: vec![bar.id],
+        include_credentials: true,
+        ..Selection::default()
+    };
+
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&selection)
+        .expect("bundle");
+
+    let ids: Vec<_> = bundle.credentials.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, vec![entry.id]);
 }
 
 #[test]
@@ -447,6 +506,21 @@ fn credentials_round_trip_only_on_explicit_request() {
     );
     assert_eq!(labels[&sample.proxy_credential], None);
     assert_eq!(labels[&sample.bar_credential], None);
+    assert_eq!(
+        target
+            .vault
+            .username(sample.session_credential)
+            .expect("username")
+            .as_deref(),
+        Some(SESSION_USERNAME)
+    );
+    assert_eq!(
+        target
+            .vault
+            .username(sample.bar_credential)
+            .expect("username"),
+        None
+    );
     match target
         .vault
         .get_entry(sample.proxy_credential)
@@ -800,6 +874,7 @@ fn credentials_can_be_overwritten_but_not_renamed() {
             id: sample.session_credential,
             kind: EntryKind::Password(Secret::new("old".into())),
             label: None,
+            username: None,
         })
         .expect("put");
     let credential = ItemRef {
@@ -906,6 +981,7 @@ fn a_credential_with_other_content_is_a_conflict() {
                 id,
                 kind,
                 label: None,
+                username: None,
             })
             .expect("put");
     };
@@ -977,6 +1053,7 @@ fn a_key_file_reference_is_identical_only_for_the_same_path() {
         id: sample.session_credential,
         kind: EntryKind::KeyFileRef(path.into()),
         label: None,
+        username: None,
     };
     source.vault.put_entry(&entry("/keys/a")).expect("put");
     let file = source.export(&Selection {
@@ -1232,6 +1309,147 @@ fn malformed_label_sections_fail_closed() {
     let mut empty = payload_without_labels(&[]);
     empty.push(0);
     assert!(ImportBundle::from_payload(&empty).is_err());
+}
+
+/// A presence byte and, when present, the u32-prefixed text: one credential's slot in a
+/// label or username section.
+fn text_slot(text: Option<&[u8]>) -> Vec<u8> {
+    match text {
+        None => vec![0],
+        Some(text) => {
+            let mut slot = vec![1];
+            slot.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            slot.extend_from_slice(text);
+            slot
+        }
+    }
+}
+
+fn credential(secret: &str, label: Option<&str>, username: Option<&str>) -> VaultEntry {
+    let mut entry = VaultEntry::new(EntryKind::Password(Secret::new(secret.into())));
+    if let Some(label) = label {
+        entry = entry.with_label(label).expect("label");
+    }
+    if let Some(username) = username {
+        entry = entry.with_username(username).expect("username");
+    }
+    entry
+}
+
+fn usernames(bundle: &ImportBundle) -> Vec<Option<String>> {
+    bundle
+        .credentials
+        .iter()
+        .map(|entry| {
+            entry
+                .username
+                .as_ref()
+                .map(|username| username.expose_secret().clone())
+        })
+        .collect()
+}
+
+/// Without usernames the payload is exactly the label-era layout: credentials, then the
+/// label section only when some credential has a label.
+#[test]
+fn a_payload_without_usernames_keeps_the_label_era_bytes() {
+    let entries = [
+        credential("a", Some("named"), None),
+        credential("b", None, None),
+    ];
+    let mut expected = payload_without_labels(&[(entries[0].id.0, "a"), (entries[1].id.0, "b")]);
+    expected.extend(text_slot(Some(b"named")));
+    expected.extend(text_slot(None));
+    let bundle = ImportBundle {
+        credentials: entries.into(),
+        ..ImportBundle::default()
+    };
+
+    assert_eq!(bundle.to_payload().expect("encode").as_slice(), expected);
+    assert_eq!(
+        usernames(&ImportBundle::from_payload(&expected).expect("decode")),
+        [None, None]
+    );
+}
+
+#[test]
+fn usernames_round_trip_through_the_payload() {
+    for credentials in [
+        vec![
+            credential("a", Some("both"), Some("alice")),
+            credential("b", None, Some("bob@corp")),
+            credential("c", Some("label only"), None),
+            credential("d", None, None),
+        ],
+        vec![credential("e", None, Some(&"é".repeat(256)))],
+    ] {
+        let bundle = ImportBundle {
+            credentials,
+            ..ImportBundle::default()
+        };
+        let decoded =
+            ImportBundle::from_payload(&bundle.to_payload().expect("encode")).expect("decode");
+
+        assert_eq!(usernames(&decoded), usernames(&bundle));
+        let labels = |bundle: &ImportBundle| {
+            bundle
+                .credentials
+                .iter()
+                .map(|entry| (entry.id, entry.label.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&decoded), labels(&bundle));
+    }
+}
+
+/// Usernames without labels: the label section is all zero presence bytes, then the
+/// username section follows.
+#[test]
+fn a_username_section_after_an_empty_label_section_reads_back() {
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let mut payload = payload_without_labels(&[(ids[0], "a"), (ids[1], "b")]);
+    payload.extend([text_slot(None), text_slot(None)].concat());
+    payload.extend([text_slot(None), text_slot(Some(b"  alice  "))].concat());
+
+    let bundle = ImportBundle::from_payload(&payload).expect("decode");
+
+    assert!(bundle.credentials.iter().all(|entry| entry.label.is_none()));
+    assert_eq!(usernames(&bundle), [None, Some("alice".to_owned())]);
+}
+
+#[test]
+fn malformed_username_sections_fail_closed() {
+    let id = Uuid::new_v4();
+    let with_section = |section: &[u8]| {
+        let mut payload = payload_without_labels(&[(id, "pw")]);
+        payload.extend(text_slot(None));
+        payload.extend_from_slice(section);
+        payload
+    };
+    let mut trailing = text_slot(Some(b"ok"));
+    trailing.push(0);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("missing username", vec![1]),
+        ("unknown flag", vec![2]),
+        ("username past the end", vec![1, 0, 0, 0, 5, b'a']),
+        ("empty username", text_slot(Some(b""))),
+        ("control character", text_slot(Some(b"a\nb"))),
+        ("not UTF-8", text_slot(Some(&[0xff, 0xfe]))),
+        ("too long", text_slot(Some("x".repeat(257).as_bytes()))),
+        ("no username in the section", text_slot(None)),
+        ("bytes after the section", trailing),
+    ];
+    for (name, section) in cases {
+        assert!(
+            matches!(
+                ImportBundle::from_payload(&with_section(&section)),
+                Err(ImportError::Malformed(_))
+            ),
+            "{name}"
+        );
+    }
+    let ok = ImportBundle::from_payload(&with_section(&text_slot(Some(b"ok")))).expect("valid");
+    assert_eq!(usernames(&ok), [Some("ok".to_owned())]);
 }
 
 #[test]

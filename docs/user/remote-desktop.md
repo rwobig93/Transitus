@@ -18,7 +18,7 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 
 - Take it: click into the desktop, or move to its tile with Alt+Shift+Arrow keys and press Ctrl+Shift+K
 - Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released
-- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
+- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Q, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
 - The remote side still sees the Ctrl and Shift key presses of a shortcut, but not the letter
 - AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
 - The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
@@ -35,14 +35,28 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | --- | --- | --- |
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
-| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection. 0 turns auto-reconnect off |
+| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown. 0 turns auto-reconnect off |
 | Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
 | Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
-The desktop resolution follows the size of the tab or window. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The connect dialog's user name starts with the username of the session's vault credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+
+### When the connection fails
+
+Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
+
+- **Retry** opens the connect dialog with your user name filled in and uses the vault password
+- **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
+
+While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Tab moves between the buttons and Enter or Space presses the focused one
+
+Transitus never retries a refused sign-in on its own, so a wrong password cannot lock your account through repeated attempts:
+
+- The server refused the user name or password, the account's access, or the license: the tab says **Sign-in failed**, and every retry asks for the password again until a connection succeeds
+- The server closed the connection before it showed a desktop: some servers do this after a wrong password, so the tab asks you to check the user name and password and does not reconnect
 
 ### Server certificates
 
@@ -85,7 +99,7 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
-| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way |
+| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
 | Open view only | Off | No keyboard, pointer or clipboard is sent |
 | Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |
@@ -111,6 +125,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
+| RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |

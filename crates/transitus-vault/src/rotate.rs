@@ -13,8 +13,8 @@
 //!    gains a `rotation` block (new DEK id, one wrap per slot) next to the current wraps.
 //!    From here [`Vault::unlock`] unwraps both DEKs; reads try both, writes use the new one.
 //! 3. Re-encrypt: one entry at a time under the vault lock, decrypt with the old DEK and
-//!    save under the new one; the entry's label is sealed again with it in the same file
-//!    write, so a record never has its secret and label under different DEKs. An entry the
+//!    save under the new one; the entry's label and username are sealed again with it in
+//!    the same file write, so a record never has its blobs under different DEKs. An entry the
 //!    new DEK already opens is skipped, so resuming repeats no work.
 //! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and every temp
 //!    file a crashed entry write left in `entries/`. Step 3 has just backed up each old-DEK

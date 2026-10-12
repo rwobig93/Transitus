@@ -8,7 +8,7 @@
 #
 # Usage: scripts/linux-check.sh <package> [<package>...]
 #        scripts/linux-check.sh --workspace     (everything except xtask's tests)
-#   TRANSITUS_LINUX_IMAGE          image (default rust:1.98.1-bookworm, the CI toolchain)
+#   TRANSITUS_LINUX_IMAGE          image (default public.ecr.aws/docker/library/rust:1.98.1-bookworm, the CI toolchain)
 #   TRANSITUS_LINUX_TEST_ARGS      extra arguments after `cargo test`,
 #                                  e.g. "--test smartcard -- --nocapture"
 #   TRANSITUS_LINUX_SKIP_CLIPPY    set to skip the clippy step
@@ -24,7 +24,7 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-image="${TRANSITUS_LINUX_IMAGE:-rust:1.98.1-bookworm}"
+image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
 volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
 test_args="${TRANSITUS_LINUX_TEST_ARGS:-}"
 source_dir="$(pwd -W 2>/dev/null || pwd)"

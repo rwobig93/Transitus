@@ -118,7 +118,7 @@ fn sessions_land_in_the_folders_they_are_nested_in() {
             .entities
             .folders
             .iter()
-            .find(|f| f.id == folder)
+            .find(|f| Some(f.id) == folder)
             .expect("folder");
         folder.name.clone()
     };

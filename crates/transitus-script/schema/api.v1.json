@@ -335,7 +335,16 @@
       "additionalProperties": false,
       "properties": {
         "folder": {
-          "$ref": "#/$defs/FolderId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The folder to save the session in; top level when absent."
         },
         "name": {
           "type": "string"
@@ -353,7 +362,6 @@
       },
       "required": [
         "name",
-        "folder",
         "protocol"
       ],
       "type": "object"
@@ -1059,15 +1067,23 @@
       "additionalProperties": false,
       "properties": {
         "folder": {
-          "$ref": "#/$defs/FolderId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The folder to move the session to; top level when absent."
         },
         "id": {
           "$ref": "#/$defs/SessionId"
         }
       },
       "required": [
-        "id",
-        "folder"
+        "id"
       ],
       "type": "object"
     },
@@ -1909,7 +1925,16 @@
       "description": "A saved session.",
       "properties": {
         "folder": {
-          "$ref": "#/$defs/FolderId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The folder holding the session; null at the top level."
         },
         "id": {
           "$ref": "#/$defs/SessionId"
@@ -1931,7 +1956,6 @@
       "required": [
         "id",
         "name",
-        "folder",
         "tags",
         "protocol"
       ],
@@ -2729,7 +2753,7 @@
       }
     },
     {
-      "description": "Saves a new session in an existing folder.",
+      "description": "Saves a new session in an existing folder or at the top level.",
       "name": "sessions.create",
       "params": {
         "$ref": "#/$defs/CreateSessionRequest"
@@ -2749,7 +2773,7 @@
       }
     },
     {
-      "description": "Moves a session to another folder.",
+      "description": "Moves a session to another folder or to the top level.",
       "name": "sessions.move",
       "params": {
         "$ref": "#/$defs/MoveSessionRequest"

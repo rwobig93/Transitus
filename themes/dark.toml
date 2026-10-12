@@ -4,9 +4,9 @@ id = "dark"
 name = "Dark"
 
 [palette]
-background = "#1b1d23"
-text = "#d7dae0"
+background = "#0a0a0b"
+text = "#e4e4e7"
 primary = "#4f8cff"
-success = "#4caf78"
+success = "#3fb97a"
 warning = "#e0a030"
-danger = "#e05561"
+danger = "#f0616d"

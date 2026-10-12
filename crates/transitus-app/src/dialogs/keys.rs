@@ -481,6 +481,24 @@ pub(crate) mod harness {
         }
     }
 
+    /// Finds the laid-out bounds of the container with id `wanted`.
+    struct BoundsOf {
+        wanted: Id,
+        found: Option<Rectangle>,
+    }
+
+    impl Operation for BoundsOf {
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&self.wanted) {
+                self.found = Some(bounds);
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
     fn renderer() -> iced::Renderer {
         // Asking for the software backend finishes without waiting on anything (the GPU one
         // declines at once), so one poll is enough and this also works inside a tokio test.
@@ -520,6 +538,20 @@ pub(crate) mod harness {
             location: Location::Standard,
             modifiers: Modifiers::empty(),
         })
+    }
+
+    /// The height `view` takes at the top of a 900x700 window, with all the width and its own
+    /// height as its content wants.
+    pub fn natural_height<M>(view: Element<'_, M, Theme, iced::Renderer>) -> f32 {
+        let view = iced::widget::column![
+            iced::widget::container(view).id("natural-height"),
+            iced::widget::space::vertical()
+        ]
+        .into();
+        Ui::new(view)
+            .bounds_of("natural-height")
+            .expect("laid out")
+            .height
     }
 
     impl<'a, M> Ui<'a, M> {
@@ -587,6 +619,19 @@ pub(crate) mod harness {
                 messages.extend(self.send(&[event], None));
             }
             messages
+        }
+
+        /// Where the container with `id` was laid out (the view is built at 900x700).
+        pub fn bounds_of(&mut self, id: &'static str) -> Option<Rectangle> {
+            let mut probe = BoundsOf {
+                wanted: Id::new(id),
+                found: None,
+            };
+            self.ui
+                .as_mut()
+                .expect("built")
+                .operate(&self.renderer, &mut probe);
+            probe.found
         }
 
         /// The ids of the focusable widgets in traversal order, and which has focus.

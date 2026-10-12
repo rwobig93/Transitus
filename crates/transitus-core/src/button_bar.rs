@@ -15,6 +15,7 @@
 //! | `{host}` `{port}` `{user}` `{session}` `{date}` `{time}` | built-in variables |
 //! | `{prompt:Label}` `{prompt:Label\|default}` | asked once per send |
 //! | `{vault:<credential id>}` | the credential's password, never logged |
+//! | `{vault-user:<credential id>}` | the credential's username, never logged |
 //!
 //! Anything else in braces, an unknown escape, or a lone brace is an error at save time, so a
 //! typo cannot silently send literal text to a device.
@@ -25,7 +26,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ButtonBar, ButtonBarId, SessionId};
+use crate::model::{ButtonBar, ButtonBarId, CredentialRef, SessionId};
 use crate::storage::Versioned;
 use crate::variables::{PromptSpec, Variable, VariableError};
 
@@ -337,6 +338,19 @@ impl EscapedString {
             }
         }
         prompts
+    }
+
+    /// The vault credentials the string reads (password or username), once each, in order.
+    pub fn credentials(&self) -> Vec<CredentialRef> {
+        let mut credentials: Vec<CredentialRef> = Vec::new();
+        for segment in &self.segments {
+            if let Segment::Variable(Variable::Vault(id) | Variable::VaultUser(id)) = segment
+                && !credentials.contains(id)
+            {
+                credentials.push(*id);
+            }
+        }
+        credentials
     }
 }
 
@@ -675,6 +689,27 @@ mod tests {
                 ("A".to_owned(), "1".to_owned()),
                 ("B".to_owned(), String::new())
             ]
+        );
+    }
+
+    #[test]
+    fn credentials_lists_each_vault_credential_once_for_both_token_kinds() {
+        let (first, second) = (CredentialRef::random(), CredentialRef::random());
+        let text = EscapedString::parse(&format!(
+            "{{vault-user:{0}}}{{vault:{1}}}{{vault:{0}}}{{vault-user:{1}}}{{host}}",
+            first.0, second.0
+        ))
+        .expect("parses");
+        assert_eq!(text.credentials(), vec![first, second]);
+
+        let only_user =
+            EscapedString::parse(&format!("{{vault-user:{}}}", first.0)).expect("parses");
+        assert_eq!(only_user.credentials(), vec![first]);
+        assert!(
+            EscapedString::parse("plain {host}")
+                .expect("parses")
+                .credentials()
+                .is_empty()
         );
     }
 

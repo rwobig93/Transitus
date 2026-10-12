@@ -36,7 +36,9 @@ impl Folder {
 pub struct Session {
     pub id: SessionId,
     pub name: String,
-    pub folder: FolderId,
+    /// The folder holding the session; `None` puts it at the top level of the session tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderId>,
     pub tags: Vec<String>,
     pub protocol: ProtocolConfig,
     pub schema_version: u32,
@@ -521,14 +523,14 @@ mod tests {
     use super::*;
     use crate::model::{
         ColorProfileId, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec,
-        SessionLogging, SmartCardKeyChoice, X11Mode, X11Settings,
+        SessionLogging, SmartCardKeyChoice, TabTitle, TabTitleMode, X11Mode, X11Settings,
     };
 
     fn sample_session() -> Session {
         Session {
             id: SessionId::random(),
             name: "core-sw-1".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: vec!["core".into(), "datacenter-a".into()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),
@@ -553,6 +555,10 @@ mod tests {
                 highlight_profile: Some(HighlightProfileId::random()),
                 keepalive_profile: Some(KeepaliveProfileId::random()),
                 logging: SessionLogging::On,
+                tab_title: TabTitle {
+                    mode: TabTitleMode::Template,
+                    template: "{user}@{host}:{port}".into(),
+                },
             },
             order: Some(3),
             ..sample_session()
@@ -578,6 +584,10 @@ mod tests {
         assert!(
             !toml.contains("order"),
             "an unset order stays out of the file"
+        );
+        assert!(
+            !toml.contains("tab_title"),
+            "an unchosen tab title stays out of the file: {toml}"
         );
     }
 
@@ -687,6 +697,11 @@ mod tests {
 
         let toml = toml::to_string(&original).expect("serialize");
         assert!(toml.contains("logging = \"on\""), "{toml}");
+        assert!(toml.contains("mode = \"template\""), "{toml}");
+        assert!(
+            toml.contains("template = \"{user}@{host}:{port}\""),
+            "{toml}"
+        );
         assert!(toml.contains("order = 3"), "{toml}");
         assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
 
@@ -808,6 +823,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_without_a_folder_loads_at_the_top_level_and_stays_without_the_key() {
+        let text = r#"
+            id = "6f1f0c4e-2b6a-4a57-9a0e-8d8f0f6f1a11"
+            name = "top"
+            tags = []
+            schema_version = 1
+            [protocol]
+            protocol = "Telnet"
+            host = "switch.example"
+            port = 23
+            terminal_type = "xterm"
+        "#;
+        let session: Session = toml::from_str(text).expect("a top-level session loads");
+        assert_eq!(session.folder, None);
+
+        let resaved = toml::to_string(&session).expect("serialize");
+        assert!(!resaved.contains("folder"), "{resaved}");
+        assert_eq!(session, toml::from_str::<Session>(&resaved).expect("toml"));
+    }
+
+    #[test]
     fn an_rdp_session_saved_before_7_2_loads_with_nla_and_default_reconnects() {
         let text = r#"
             id = "6f1f0c4e-2b6a-4a57-9a0e-8d8f0f6f1a11"
@@ -822,6 +858,12 @@ mod tests {
             [protocol.display]
         "#;
         let session: Session = toml::from_str(text).expect("an older RDP session loads");
+        assert_eq!(
+            session.folder,
+            Some(FolderId(
+                uuid::Uuid::parse_str("0b8c1c52-5a0e-4a8e-9e55-4d0ad4c0e0a1").expect("id")
+            ))
+        );
         let ProtocolConfig::Rdp(config) = session.protocol else {
             panic!("rdp session");
         };

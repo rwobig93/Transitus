@@ -135,6 +135,19 @@ impl<'a, M: 'a> Probe<'a, M> {
         messages
     }
 
+    /// Like [`send`](Self::send) with the pointer at `at`.
+    pub fn send_at(&mut self, events: &[iced::Event], at: iced::Point) -> Vec<M> {
+        let mut messages = Vec::new();
+        self.ui.update(
+            events,
+            iced::mouse::Cursor::Available(at),
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
     /// Tabs to each focusable widget in turn (`focus_next`, as the Tab key does) and taps `key`
     /// on it (a press then a release); returns the messages each tap produced, in focus order.
     /// Panics when `focus_next` does not land on the next widget in order, so a control the
@@ -186,9 +199,9 @@ pub fn named(id: impl Into<Id>) -> String {
     format!("{:?}", id.into())
 }
 
-/// Registers `panel` in `slot`, moves keyboard focus to it (F6) and then back to the workspace,
-/// running the tasks the framework returns against the panel's real view. Returns the widget
-/// that had focus after each step.
+/// Registers `panel` in `slot` (a bottom panel opened as the drawer, so F6 reaches it), moves
+/// keyboard focus to it (F6) and then back to the workspace, running the tasks the framework
+/// returns against the panel's real view. Returns the widget that had focus after each step.
 pub fn focus_round_trip<M, H>(panel: H, slot: Slot) -> (Option<String>, Option<String>)
 where
     M: Send + 'static,
@@ -197,6 +210,7 @@ where
     let id = panel.id();
     let mut panels = Panels::<M>::default();
     panels.register(panel, slot).expect("register");
+    let _ = panels.open_drawer(&id);
     let gained = panels.update(Message::FocusNext);
     let lost = panels.focus_workspace();
     let mut probe = Probe::new(panels.host::<H>(&id).expect("the panel").view());

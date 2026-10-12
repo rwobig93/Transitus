@@ -7,7 +7,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 ## Quickstart: two sessions side by side
 
 1. Connect to a session. It opens in a tab in the only tile
-2. Press Ctrl+Shift+E to split the tile side by side, or use the **|** button in the tile's header
+2. Press Ctrl+Shift+E to split the tile side by side, or drag a tab onto the edge of the tile
 3. Connect to a second session. It opens in the focused tile
 4. Drag the divider between the tiles to resize them
 5. Press Ctrl+Shift+X to maximize the focused tile, and again to restore the layout
@@ -16,7 +16,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 | Task | How |
 | --- | --- |
-| New tab | **+** in the tile's tab bar, or Ctrl+Shift+T. It is an empty terminal named `Terminal N` that is not connected to anything |
+| New tab | **+** in the tile's tab bar, Ctrl+Shift+T, or **New connection** in an empty tile. The tile shows the [connect bar](sessions.md#connect-bar): type a saved session's name or `[user@]host[:port]` and press Enter, and the new tab opens in that tile. Escape, or clicking another tile, closes the bar and shows the tile's tab again. In a window of its own, Ctrl+Shift+Q opens the bar in the focused tile too |
 | Switch tab | Click it, or Ctrl+Tab and Ctrl+Shift+Tab for the next and previous tab of the focused tile |
 | Close tab | **x** on the tab, or Ctrl+Shift+W. Closing a tab ends its connection and frees its scrollback |
 | Reorder | Drag a tab onto another tab's slot |
@@ -26,19 +26,37 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 A tab is named after its session. Press Escape to cancel a drag
 
-When the program in a terminal sets its own window title, the tab shows it after the session name in a lighter style, for example `router - user@host:~`. The text is cut to fit the tab; hover over the tab to read all of it. These titles are never saved with the layout
+## Tab menu
+
+Right-click any tab, not only the active one, to open its menu: **Disconnect**, **Reconnect**, **Properties** and **Close**. Items that do not apply are greyed out and say so: **Disconnect** is available while the tab is connecting or connected and **Reconnect** once it has ended, **Properties** only for a tab opened from a saved session (a quick connection is not a saved session), and **Close** always
+
+- **Properties** opens the [session properties window](sessions.md#create-and-edit-a-session), or brings it to the front when it is already open
+- **Reconnect** reads the saved session again, so edits made in its properties window apply on the next connect. A quick connection keeps the settings it was opened with. When the saved session was deleted, a notice says so and the tab reconnects with the settings it had
+- The menu works from the keyboard too: press F6 to leave the terminal, Tab to the tab, then the Menu key or Shift+F10. Up and Down move, Enter chooses and Escape closes it. In the terminal itself Shift+F10 still goes to the program
+
+What a tab shows is chosen per session and for the whole app, and is applied when the tab connects or reconnects. The choices are the session name; the name followed by the title the program in the terminal set, in a lighter style (for example `router - user@host:~`, the default); that title alone, which is the session name until the program sets one; or a template filled from the session's properties. Remote desktop tabs have no program title, so they show the name or a template. See [Tab text](sessions.md#tab-text) and [Settings](settings.md). The text is cut to fit the tab; hover over the tab to read all of it. The saved layout, the send panel, button bars, scripts and window titles keep using the session name, and program titles are never saved
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
+
+Each session tab shows the state of its session as a colored stripe on its left edge and a mark before its title, so the state reads without color too. Hover over the mark to read the state. When several apply, the first one in this table wins
+
+| State | Stripe | Mark |
+| --- | --- | --- |
+| Waiting for your answer to a prompt or question for this tab (password, host key, certificate) | Yellow | `?` |
+| Disconnected, closed or failed | Red | `✗` |
+| New output while the tab was in the background. It goes away when you switch to the tab | Blue | `*` |
+| Connected | Green | `✓` |
+| Connecting, reconnecting, or not a session | Grey | None |
 
 ## Tiles
 
 | Task | How |
 | --- | --- |
-| Split side by side | **\|** button, or Ctrl+Shift+E |
-| Split one above the other | **-** button, or Ctrl+Shift+O |
+| Split side by side | Ctrl+Shift+E, or drag a tab onto the left or right edge of a tile |
+| Split one above the other | Ctrl+Shift+O, or drag a tab onto the top or bottom edge of a tile |
 | Resize | Drag the divider. Neither side can shrink below 5 percent |
-| Maximize or restore | **[]** and **][** buttons, or Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
-| Name a tile | **Aa** button, or Ctrl+Shift+L, then type a name. Without one, the tile shows its active tab's title |
+| Maximize or restore | Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
+| Name a tile | Press Ctrl+Shift+L, then type a name. Click a name already set to change it. A tile without a name shows only its tabs |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
 | Close a tile | **X** button. This closes the tile and all its tabs |

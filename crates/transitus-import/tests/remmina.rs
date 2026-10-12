@@ -104,10 +104,10 @@ fn groups_become_nested_folders_under_one_root() {
     assert_eq!(edge.parent, Some(lab.id));
     assert_eq!(bundle.entities.folders.len(), 5);
 
-    assert_eq!(session(&bundle, "win-jump").folder, ops.id);
-    assert_eq!(session(&bundle, "console").folder, datacenter.id);
-    assert_eq!(session(&bundle, "bastion").folder, edge.id);
-    assert_eq!(session(&bundle, "gateway-v6").folder, root.id);
+    assert_eq!(session(&bundle, "win-jump").folder, Some(ops.id));
+    assert_eq!(session(&bundle, "console").folder, Some(datacenter.id));
+    assert_eq!(session(&bundle, "bastion").folder, Some(edge.id));
+    assert_eq!(session(&bundle, "gateway-v6").folder, Some(root.id));
     bundle.validate().expect("a consistent bundle");
 }
 

@@ -27,7 +27,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use iced::widget::{self, button, column, row, scrollable, text, text_input};
+use iced::widget::tooltip::Position;
+use iced::widget::{self, column, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
     BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
@@ -40,11 +41,13 @@ use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::strings;
+use crate::style;
 use crate::vnc::input::Refusal;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::with_reason;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
@@ -790,7 +793,7 @@ impl CommandPanel {
         let raw_problem = self.raw_problem();
         let input = row![
             key_hook(
-                text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
+                style::text_field(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
                     .id(INPUT_ID)
                     .on_input(|text| Message::InputChanged(Typed(text)))
                     .on_submit(Message::Send)
@@ -806,9 +809,15 @@ impl CommandPanel {
                 .label(strings::COMMAND_NO_RECORD_NEXT)
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::NoRecordToggled),
-            small_button(
-                strings::COMMAND_SEND,
-                (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
+            with_reason(
+                small_button(
+                    strings::COMMAND_SEND,
+                    (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
+                ),
+                targets
+                    .is_empty()
+                    .then_some(strings::SEND_DISABLED_NO_TARGETS),
+                Position::Top,
             ),
         ]
         .spacing(GAP)
@@ -857,7 +866,7 @@ impl CommandPanel {
             panel = panel.push(self.manage_row());
         }
         panel = panel.push(self.tab_rows(&targets));
-        scrollable(panel.padding(GAP)).width(Length::Fill).into()
+        style::scroll(panel.padding(GAP)).width(Length::Fill).into()
     }
 
     /// Chips that add a key token to the end of the input; the text input has no caret API, so
@@ -874,7 +883,7 @@ impl CommandPanel {
     /// Saving the current target as a group.
     fn group_row(&self) -> Element<'_, Message> {
         row![
-            text_input(strings::COMMAND_GROUP_NAME_PLACEHOLDER, &self.group_name)
+            style::text_field(strings::COMMAND_GROUP_NAME_PLACEHOLDER, &self.group_name)
                 .on_input(Message::GroupNameChanged)
                 .on_submit(Message::SaveGroup)
                 .size(SMALL_TEXT_SIZE)
@@ -891,7 +900,7 @@ impl CommandPanel {
     fn manage_row(&self) -> Element<'_, Message> {
         row![
             text(strings::COMMAND_MANAGE_GROUP).size(SMALL_TEXT_SIZE),
-            text_input(
+            style::text_field(
                 strings::COMMAND_GROUP_RENAME_PLACEHOLDER,
                 &self.group_rename
             )
@@ -979,7 +988,7 @@ impl CommandPanel {
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
     key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
         .into()
 }
@@ -998,7 +1007,7 @@ impl PanelHost<crate::app::Message> for CommandPanel {
     }
 
     fn slots(&self) -> &[Slot] {
-        &[Slot::Bottom, Slot::Left, Slot::Right]
+        &[Slot::Bottom, Slot::Left]
     }
 
     fn view(&self) -> Element<'_, crate::app::Message> {
@@ -1061,6 +1070,7 @@ mod tests {
             let spec = ConnectSpec::quick(
                 &QuickConnect {
                     protocol: QuickProtocol::Telnet,
+                    username: None,
                     host: format!("host{n}"),
                     port: 23,
                 },

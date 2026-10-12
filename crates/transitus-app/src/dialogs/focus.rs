@@ -9,7 +9,7 @@
 //! | Owner of the keyboard | Tab |
 //! |---|---|
 //! | A modal dialog (session editor, profile editors, session or RDP prompts) | moves focus, in every window |
-//! | The settings screen, a focused panel | moves focus, in the main window only |
+//! | A focused panel or connect bar | moves focus, in the main window only |
 //! | The workspace (terminal or remote display) | never ours: the host gets Tab |
 //!
 //! An event a widget already captured (a focused terminal sends Tab to the host and captures
@@ -58,8 +58,6 @@ impl FocusMove {
 pub enum KeyboardOwner {
     /// A modal dialog is open.
     Modal,
-    /// The settings screen is showing.
-    Screen,
     /// A dockable panel has focus.
     Panel,
     /// The workspace: a terminal or remote display receives the keys.
@@ -108,7 +106,7 @@ impl FocusKeys {
     pub fn scope(owner: KeyboardOwner) -> Option<FocusScope> {
         match owner {
             KeyboardOwner::Modal => Some(FocusScope::AnyWindow),
-            KeyboardOwner::Screen | KeyboardOwner::Panel => Some(FocusScope::MainWindow),
+            KeyboardOwner::Panel => Some(FocusScope::MainWindow),
             KeyboardOwner::Workspace => None,
         }
     }
@@ -439,10 +437,6 @@ mod tests {
             FocusKeys::scope(KeyboardOwner::Modal),
             Some(FocusScope::AnyWindow),
             "prompts show in every window"
-        );
-        assert_eq!(
-            FocusKeys::scope(KeyboardOwner::Screen),
-            Some(FocusScope::MainWindow)
         );
         assert_eq!(
             FocusKeys::scope(KeyboardOwner::Panel),

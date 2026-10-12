@@ -2,11 +2,11 @@
 
 Audience: end users who save connections and open them as terminal tabs
 
-A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders in the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the top level of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
 
 ## Quickstart: connect over SSH
 
-1. In the Sessions panel on the left, choose **New folder**, then **New session** (a session always lives in a folder)
+1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the top level
 2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
 3. Choose **Save**
 4. Double-click the session in the tree. A tab opens and asks for your user name
@@ -14,16 +14,46 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or
 
 The tab shows the session's status bar with the connection state. The session is connected when it reads **Connected**
 
-For a one-off connection without saving anything, use the quick connect bar at the bottom of the Sessions panel: pick SSH, Telnet, RDP or VNC, type `host` or `host:port` and choose **Connect**. `[2001:db8::1]:2222` and a bare IPv6 address are accepted; `user@host` and URLs are refused
+For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
+
+## Connect bar
+
+The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP or VNC), one input and **Connect**. Press Ctrl+Shift+Q to jump to it from anywhere, also from a terminal
+
+- Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
+- Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel
+- With no match highlighted, Enter or **Connect** connects to what you typed, without saving anything: `host`, `host:port`, `user@host` or `user@host:port`. `[2001:db8::1]:2222` and a bare IPv6 address work too. Press Up from the first match to leave the list when a saved session matches but you want the typed host
+- What is not a valid entry, for example a URL or a space in the user or host, is refused with a reason that starts with `[!]`
+- Escape empties the bar and gives the keyboard back to the terminal
+- Drag the thin handle on the bar's right edge to make it wider or narrower (320 to 2000 pixels, 900 by default). With the keyboard in the bar, Ctrl+Alt+Shift+Right widens it and Ctrl+Alt+Shift+Left narrows it by one step. On a narrow window the bar shrinks to the room left beside the **Profiles** and **Vault** buttons. The width is remembered in `panel-layout.toml`
+
+The user before `@` is used like this:
+
+| Protocol | `user@` |
+| --- | --- |
+| SSH | Logs in as that user, without asking for a user name |
+| RDP | Fills the user field of the sign-in dialog |
+| VNC | Is the user name for the security types that take one, and for jump hosts |
+| Telnet | Only names the tab; the device asks for its login in the terminal |
+
+A password or passphrase is still asked for whenever one is needed. A name you type into a prompt is remembered per host and user until you close Transitus, so two users of one host never share it
+
+A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tabs)
 
 ## Create and edit a session
 
-Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Edit...** in a session's menu. The dialog has a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Properties...** in a session's menu. The session's properties open in a window of their own, with a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+
+- The rest of Transitus keeps working while the window is open, and you can have several open at once
+- Each saved session has one properties window: choosing **Properties...** again brings it to the front. Every **New session** opens a new window
+- **Save** and **Cancel** close the window. Closing it with unsaved changes, with **Cancel**, Esc or the window's close button, first asks whether to discard them
+- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with until you choose **Reconnect**, and the window says so while the session has open tabs
+- If the session is deleted while its window is open, the window closes and a notice says why
 
 | Field | Applies to | Notes |
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
-| Folder | all | The folder must exist |
+| Folder | all | **Top level** or a folder that exists |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
@@ -35,6 +65,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
 | Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
+| Show in tab | all | What the session's tab shows: **Use the app setting** (the entry names the current app choice), **Session name**, **Session name and host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
@@ -43,9 +74,9 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 ## Open, reconnect and close
 
-- Double-click a session, choose **Connect** in its menu, or select several sessions and choose **Connect selected (N)**
+- Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
-- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab
+- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 
@@ -55,7 +86,15 @@ When you close and reopen Transitus, a saved tab layout is offered for restore: 
 
 ### User name
 
-Saved sessions do not store a user name yet. Transitus asks for it when you connect and remembers it until you close Transitus. The same name is used for jump hosts on the way
+Saved sessions do not store a user name yet. When an SSH session's vault credential has a username (see [Vault](vault.md#manage-credentials)), Transitus signs in with it and does not ask. Otherwise it asks when you connect and remembers the name until you close Transitus. The same name is used for jump hosts on the way. A Telnet session's jump hosts always use the remembered or typed name, not the Telnet credential
+
+Transitus uses the first of these:
+
+1. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
+2. The name you typed for this session earlier in this run
+3. The user name prompt
+
+If the credential is in a locked vault, Transitus first asks you to unlock it. If you skip, it goes on with 2 or 3. Connections started by a script never ask to unlock. A name you type is never saved to the credential or the session; change the credential in the credential manager instead
 
 ### Authentication
 
@@ -88,7 +127,7 @@ Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) 
 | Changed host key | The connection is refused. To trust the new key, verify it out of band and type its SHA256 fingerprint into the dialog. A host that now offers a key of a different type than before is treated as changed |
 | Revoked key (`@revoked`) | Refused, no override |
 
-An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md)). Administrator policy can also refuse unknown host keys without a prompt, refuse servers that lack strict key exchange, and forbid legacy host key algorithms (DSA, short RSA keys, SHA-1 `ssh-rsa`). These are read when Transitus starts, so restart it after a change ([settings](../admin/policy-reference.md)). You can set the same three choices yourself under **SSH host keys** in [Settings](settings.md#settings-screen); a value the administrator sets is shown there as locked and wins
+An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md)). Administrator policy can also refuse unknown host keys without a prompt, refuse servers that lack strict key exchange, and forbid legacy host key algorithms (DSA, short RSA keys, SHA-1 `ssh-rsa`). These are read when Transitus starts, so restart it after a change ([settings](../admin/policy-reference.md)). You can set the same three choices yourself under **SSH host keys** in [Settings](settings.md#settings-window); a value the administrator sets is shown there as locked and wins
 
 The host key dialog works from the keyboard. **Reject** has focus when it opens, Enter presses whichever button has focus, and Escape rejects from anywhere. Enter does nothing while no button has focus. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key **Close** has focus when it opens, Escape closes the dialog, and Tab moves to **Override** (Shift+Tab to the fingerprint field, where Enter does nothing). Replacing the stored key takes typing the new fingerprint, Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
 
@@ -134,9 +173,12 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Scroll history by page | Shift+PageUp and Shift+PageDown |
 | Select cells, a block, a word, a line | Drag, Alt+drag, double click, triple click |
 | Open a link | Ctrl+click, then confirm |
+| Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-window). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+
+The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** asks for confirmation the same way the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
@@ -159,6 +201,39 @@ Clipboard write is allowed by default so remote editors can copy to your clipboa
 ### Session logging
 
 Transcript logging is off by default and has no switch in the window yet. To turn it on set `session_logging_default = true` in `settings.toml` (see [Settings](settings.md)). Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. An administrator can force logging off
+
+### Tab text
+
+Each session chooses what its tab shows, under **Tab text** on the General tab. The app-wide choice that **Use the app setting** follows is under **Session tab text** in [Settings](settings.md); it starts as **Session name and host title**
+
+| Choice | The tab shows |
+| --- | --- |
+| Session name | The session's saved name |
+| Session name and host title | The name, then the title the remote host set, in a quieter style (the name alone until the host sets one) |
+| Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
+| Template | Your own text, filled from the session's properties |
+
+RDP and VNC sessions have no host title, so they offer the app setting, **Session name** and **Template** only
+
+A template is up to 200 characters. These placeholders are replaced with the session's values
+
+| Placeholder | Value |
+| --- | --- |
+| `{session}` | The saved session name |
+| `{host}` | The host or device as saved in the session (an IP address if you typed one; the device for a serial session) |
+| `{port}` | The port, empty for a serial session |
+| `{user}` | The user name the connection uses, empty when none is known |
+| `{protocol}` | `ssh`, `telnet`, `serial`, `rdp` or `vnc` |
+| `{folder}` | The name of the folder that holds the session, empty at the top level |
+| `{title}` | The title the remote host set |
+
+- Write `{{` and `}}` for a literal brace
+- A value that is not known is shown empty, and a template that ends up empty shows the session name
+- Examples: `{user}@{host}:{port}` shows `admin@10.0.0.1:22`, and `{session} ({title})` shows the name followed by the host title in brackets
+- Control characters and text direction marks are removed from every value, and the tab shows at most 100 characters
+- A tab title never contains a secret and never asks a question, so `{vault:..}`, `{prompt:..}`, `{key:..}`, `{date}`, `{time}` and any other name are refused. **Save** is refused while the template is empty or invalid, and the row names the placeholder or position that is wrong
+- The choice is applied when a tab connects or reconnects. Changing it does not relabel tabs that are already open. The window title, the send panel, button bar `{session}` and scripts keep using the session name
+- No administrator policy governs the tab text
 
 ## Troubleshooting
 

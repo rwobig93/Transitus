@@ -35,6 +35,9 @@ pub enum ErrorKind {
     Io,
     Protocol,
     Keepalive,
+    /// The server refused the credentials or the account's access; never retried
+    /// automatically, so a wrong password cannot lock the account.
+    Auth,
 }
 
 /// Error produced by a [`Transport`] operation.

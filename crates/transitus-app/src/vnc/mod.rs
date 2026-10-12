@@ -65,6 +65,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
 use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
@@ -76,7 +77,8 @@ use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit
 use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::session::spec::folder_for_title;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
@@ -91,14 +93,27 @@ const STORE_BACKUPS: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VncKey {
     Saved(SessionId),
-    Quick { host: String, port: u16 },
+    /// A connect bar entry; `username` is the `user@` typed with it.
+    Quick {
+        host: String,
+        port: u16,
+        username: Option<String>,
+    },
 }
 
 impl fmt::Display for VncKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Saved(id) => write!(f, "vnc:saved:{}", id.0),
-            Self::Quick { host, port } => write!(f, "vnc:quick:{host}:{port}"),
+            Self::Quick {
+                host,
+                port,
+                username,
+            } => write!(
+                f,
+                "vnc:quick:{}",
+                key_address(username.as_deref(), host, *port)
+            ),
         }
     }
 }
@@ -113,14 +128,12 @@ impl FromStr for VncKey {
             return Ok(Self::Saved(SessionId(id)));
         }
         let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (host, port) = quick.rsplit_once(':').ok_or(())?;
-        let port: u16 = port.parse().map_err(|_| ())?;
-        (!host.is_empty() && port != 0)
-            .then(|| Self::Quick {
-                host: host.to_owned(),
-                port,
-            })
-            .ok_or(())
+        let (username, host, port) = parse_key_address(quick).ok_or(())?;
+        Ok(Self::Quick {
+            host,
+            port,
+            username,
+        })
     }
 }
 
@@ -200,6 +213,8 @@ pub struct ConnectEnv<'a> {
     /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
     /// offers no update.
     pub forbid_changed_identity_update: bool,
+    /// The app-wide tab title, for sessions that follow it.
+    pub tab_title: &'a TabTitle,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with.
     pub chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
@@ -286,7 +301,11 @@ impl VncSessions {
                 return None;
             }
         };
-        VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)
+        let mut target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
+        if let Ok(target) = &mut target {
+            target.folder = folder_for_title(dir, &session, env.tab_title);
+        }
+        Some(target)
     }
 
     /// Opens a quick-connect request in a new tab when it is VNC; `None` otherwise.
@@ -330,9 +349,11 @@ impl VncSessions {
             }
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
+        let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
         let (vnc, display) = self.new_tab(target, env);
         let content = Content::RemoteDisplay(Box::new(display));
         let (placement, window_task) = windows.open_session(title, Some(key), content);
+        windows.set_tab_title_rule(placement.tab, rule);
         Self::start_tab(placement.tab, vnc, windows);
         Opened {
             task: self.listen(),
@@ -348,19 +369,71 @@ impl VncSessions {
         target: VncTarget,
         env: &ConnectEnv<'_>,
     ) -> (VncTab, remote_display::RemoteDisplay) {
-        let chains = target
-            .chain
-            .as_ref()
-            .and_then(|_| (env.chains)(&target.hop_username()));
-        let recipe = Recipe {
+        let recipe = self.recipe(target, env);
+        VncTab::new(Arc::new(recipe), self.hub.clone())
+    }
+
+    /// How to connect `target`, with the chain it needs opened through `env`.
+    fn recipe(&mut self, target: VncTarget, env: &ConnectEnv<'_>) -> Recipe {
+        let mut recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
             forbid_changed_identity_update: env.forbid_changed_identity_update,
-            chains,
+            chains: None,
             policy: self.policy,
             target,
         };
-        VncTab::new(Arc::new(recipe), self.hub.clone())
+        if recipe.target.chain.is_some() {
+            let username = recipe.target.hop_username(recipe.stored_username());
+            recipe.chains = (env.chains)(&username);
+        }
+        recipe
+    }
+
+    /// Connects VNC tab `tab` again. A tab of a saved session reads the session again first, so
+    /// edits made since the tab opened apply; a quick tab keeps its target, and so does a tab
+    /// whose session was deleted. Returns what to tell the user: that, or why the saved
+    /// session cannot be connected (the tab then stays as it is).
+    pub fn reconnect(
+        &mut self,
+        tab: TabId,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<String> {
+        let saved = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| match tab.session()?.parse() {
+                Ok(VncKey::Saved(id)) => Some(id),
+                _ => None,
+            });
+        let mut notice = None;
+        let mut recipe = None;
+        let mut rule = None;
+        if let Some(id) = saved {
+            match Self::saved_target(id, env) {
+                Some(Ok(target)) => {
+                    rule = Some(target.title_rule(env.vault.as_deref(), env.tab_title));
+                    recipe = Some(Arc::new(self.recipe(target, env)));
+                }
+                Some(Err(error)) => return Some(error),
+                // Without a data directory there is no store to have lost the session from.
+                None if env.data_dir.is_some() => {
+                    notice = Some(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                None => {}
+            }
+        }
+        let (display, vnc) = windows.display_tab_mut::<VncTab>(tab)?;
+        if let Some(recipe) = recipe {
+            vnc.use_recipe(recipe, display);
+        }
+        vnc.reconnect();
+        if let Some(rule) = rule {
+            windows.set_tab_title_rule(tab, rule);
+        }
+        notice
     }
 
     /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it.
@@ -403,9 +476,14 @@ impl VncSessions {
         for (tab, title, key) in keys {
             let target = match key {
                 VncKey::Saved(id) => Self::saved_target(id, env),
-                VncKey::Quick { host, port } => VncTarget::quick(
+                VncKey::Quick {
+                    host,
+                    port,
+                    username,
+                } => VncTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Vnc,
+                        username,
                         host,
                         port,
                     },
@@ -423,9 +501,11 @@ impl VncSessions {
                     continue;
                 }
             };
+            let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
             let (vnc, display) = self.new_tab(target, env);
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {
+                windows.set_tab_title_rule(tab, rule);
                 Self::start_tab(tab, vnc, windows);
                 restored = true;
             }
@@ -606,11 +686,19 @@ impl VncSessions {
                 let current = vnc.is_current(generation);
                 let layout_changed = matches!(event, SessionEvent::DesktopLayout(_));
                 let follow = layout_changed || event == SessionEvent::Redraw;
+                let changed = current && matches!(event, SessionEvent::Redraw | SessionEvent::Bell);
                 let cursor = match &event {
                     SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
                     _ => None,
                 };
                 let task = vnc.on_session_event(display, generation, event);
+                if changed
+                    && let Some(workspace) = windows
+                        .find_tab(tab)
+                        .and_then(|window| windows.workspace_mut(window))
+                {
+                    workspace.mark_changed(tab);
+                }
                 // The monitor windows show the same pointer shape (7-6).
                 if let (Some(image), Some(group)) = (
                     cursor.and_then(tab::cursor_image),

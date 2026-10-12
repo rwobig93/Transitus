@@ -13,8 +13,8 @@
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
 //! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
-//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F |
-//! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Right/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
+//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F/Q |
+//! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
 //! A chord added to one of those predicates is reserved with no further edit. A new family
 //! (a new shortcut subscription with its own matcher) adds a variant and an arm to [`Reserved`];
@@ -94,7 +94,7 @@ mod tests {
     fn the_known_chords_are_reserved() {
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfk"
+        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfqk"
             .chars()
             .map(|c| (Key::Character(c.to_string().as_str().into()), ctrl_shift))
             .collect();
@@ -113,7 +113,7 @@ mod tests {
             chords.push((Key::Named(named), Modifiers::ALT | Modifiers::SHIFT));
             chords.push((Key::Named(named), ctrl_alt_shift));
         }
-        for named in [Named::ArrowLeft, Named::ArrowRight, Named::ArrowDown] {
+        for named in [Named::ArrowLeft, Named::ArrowDown] {
             chords.push((Key::Named(named), Modifiers::CTRL | Modifiers::ALT));
         }
         for (key, modifiers) in chords {

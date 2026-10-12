@@ -46,9 +46,11 @@ use crate::panels::{PanelId, Panels};
 use crate::strings;
 use crate::workspace::{self, Content, TabId};
 
+mod credential_username;
 mod forward_policy;
 mod keepalive;
 mod ssh_options;
+mod tab_title;
 
 const SERIAL_PORT: &str = "COM-TEST";
 
@@ -107,6 +109,7 @@ fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
     ConnectSpec::quick(
         &QuickConnect {
             protocol,
+            username: None,
             host: "127.0.0.1".into(),
             port,
         },
@@ -127,7 +130,7 @@ fn serial_spec() -> ConnectSpec {
     let session = Session {
         id: SessionId::random(),
         name: "console".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol: ProtocolConfig::Serial(SerialSessionConfig {
             port: SERIAL_PORT.into(),
@@ -380,7 +383,7 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -614,6 +617,41 @@ impl Connector for Recording {
             None,
         ))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_prompt_marks_the_tab_still_connecting_to_that_host_until_it_is_answered() {
+    use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let asked = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2222).with_username("alice"),
+    );
+    let other_port = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2223).with_username("alice"),
+    );
+    assert_eq!(state(&h, asked), ConnectionState::Connecting);
+    assert!(h.sessions.tabs_waiting().is_empty());
+
+    let (hub, mut rx) = PromptHub::new();
+    let request = TrustedX11Request {
+        host: "127.0.0.1".into(),
+        port: 2222,
+        warning: "trusted",
+    };
+    let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&request).await });
+    let event = bounded(rx.recv()).await.expect("the question");
+    h.hub(event);
+
+    let waiting = h.sessions.tabs_waiting();
+    assert!(waiting.contains(&asked));
+    assert!(!waiting.contains(&other_port), "another port of the host");
+
+    h.prompt(super::prompt::Message::TrustedX11(false));
+    assert!(!bounded(asking).await.expect("answered"));
+    assert!(h.sessions.tabs_waiting().is_empty(), "answered");
 }
 
 /// Saves a Telnet session with a proxy of its own (as a hand-edited, imported or scripted file
@@ -881,6 +919,96 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     wait_until(|| transport.written().ends_with(b"again")).await;
 }
 
+fn telnet_config(host: &str, port: u16) -> ProtocolConfig {
+    ProtocolConfig::Telnet(TelnetSessionConfig {
+        host: host.into(),
+        port,
+        terminal_type: "vt100".into(),
+        credential: None,
+        proxy: None,
+    })
+}
+
+/// A harness with a saved Telnet session connected in a tab, and the store it lives in.
+async fn saved_telnet_tab(h: &mut Harness) -> (Session, TypedStore<Session>, TabId) {
+    let session = saved("switch", telnet_config("old.lan", 23));
+    let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
+    store.save(&session).expect("save");
+    h.sessions.set_data_dir(h.dir.path());
+    let before: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_saved(session.id, &h.effective, &h.locked, &mut h.windows);
+    let tab = h
+        .sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened");
+    states_until(h, tab, is_connected).await;
+    (session, store, tab)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_reads_the_saved_session_again_so_edits_apply() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let (mut session, store, tab) = saved_telnet_tab(&mut h).await;
+    assert_eq!(
+        h.sessions.spec(tab).and_then(ConnectSpec::host_port),
+        Some(("old.lan", 23))
+    );
+    session.protocol = telnet_config("new.lan", 2323);
+    store.save(&session).expect("edit");
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert_eq!(
+        h.sessions.spec(tab).and_then(ConnectSpec::host_port),
+        Some(("new.lan", 2323)),
+        "the next connect uses the edit"
+    );
+    let status = h.sessions.status(tab).expect("status");
+    assert_eq!(status.endpoint(), "new.lan:2323", "the status bar follows");
+    states_until(&mut h, tab, is_connected).await;
+    assert!(
+        !h.sessions.has_prompt(),
+        "no notice for a session that exists"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_keeps_the_spec_of_a_quick_tab() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    h.sessions.set_data_dir(h.dir.path());
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+    let before = h.sessions.spec(tab).cloned();
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert_eq!(h.sessions.spec(tab).cloned(), before);
+    assert!(!h.sessions.has_prompt());
+    states_until(&mut h, tab, is_connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_of_a_deleted_session_keeps_the_spec_and_says_so() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let (session, store, tab) = saved_telnet_tab(&mut h).await;
+    store.delete(session.id).expect("delete");
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert_eq!(
+        h.sessions.spec(tab).and_then(ConnectSpec::host_port),
+        Some(("old.lan", 23))
+    );
+    assert!(h.sessions.has_prompt(), "a notice tells why");
+    states_until(&mut h, tab, is_connected).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_output_is_logged_when_the_settings_enable_it() {
     let transport = RecordingTransport::new();
@@ -993,6 +1121,7 @@ async fn a_restored_layout_reconnects_its_session_tabs_in_place() {
     let mut h = Harness::new(Recording(transport.clone()));
     let key = super::spec::SessionKey::Quick(QuickConnect {
         protocol: QuickProtocol::Telnet,
+        username: None,
         host: "switch".into(),
         port: 23,
     });

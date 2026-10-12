@@ -19,10 +19,7 @@
 
 use iced::font::Weight;
 use iced::widget::text::Span;
-use iced::widget::{
-    Column, button, column, container, rich_text, row, scrollable, span, text, text_editor,
-    text_input,
-};
+use iced::widget::{Column, column, container, rich_text, row, span, text, text_editor};
 use iced::{Background, Color, Element, Font, Length};
 use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
@@ -30,6 +27,7 @@ use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 use super::color_import;
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::style;
 use crate::theme::MONO_FONT;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -465,18 +463,18 @@ impl HighlightEditor {
             key_check(draft.rule.enabled)
                 .label(strings::HIGHLIGHT_ENABLED)
                 .on_toggle(move |on| Edit::Enabled(index, on)),
-            text_input(strings::HIGHLIGHT_PLACEHOLDER_PATTERN, &draft.rule.regex)
+            style::text_field(strings::HIGHLIGHT_PLACEHOLDER_PATTERN, &draft.rule.regex)
                 .on_input(move |pattern| Edit::Pattern(index, pattern))
                 .font(MONO_FONT),
             key_button(text(strings::HIGHLIGHT_MOVE_UP))
                 .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::HIGHLIGHT_MOVE_DOWN))
                 .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
-                .style(button::secondary),
+                .style(style::button_secondary),
             key_button(text(strings::HIGHLIGHT_REMOVE))
                 .on_press(Edit::RemoveRule(index))
-                .style(button::danger),
+                .style(style::button_danger),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
@@ -484,7 +482,7 @@ impl HighlightEditor {
         let color_field = |ground: Ground, label: &'static str, value: &'a str| {
             row![
                 text(label),
-                text_input(strings::HIGHLIGHT_PLACEHOLDER_COLOR, value)
+                style::text_field(strings::HIGHLIGHT_PLACEHOLDER_COLOR, value)
                     .on_input(move |typed| Edit::Color(index, ground, typed))
                     .width(96),
             ]
@@ -538,7 +536,7 @@ impl HighlightEditor {
         container(cell)
             .padding(8)
             .width(Length::Fill)
-            .style(container::bordered_box)
+            .style(style::card)
             .into()
     }
 
@@ -565,11 +563,11 @@ impl HighlightEditor {
             ))
             .size(12)
             .style(crate::theme::secondary_text),
-            container(scrollable(lines).width(Length::Fill))
+            container(style::scroll(lines).width(Length::Fill))
                 .padding(8)
                 .max_height(SAMPLE_HEIGHT)
                 .width(Length::Fill)
-                .style(container::bordered_box),
+                .style(style::card),
         ]
         .spacing(6)
         .into()

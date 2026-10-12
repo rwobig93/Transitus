@@ -194,7 +194,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
@@ -209,6 +209,7 @@ mod tests {
             highlight_profile: Some(HighlightProfileId::random()),
             keepalive_profile: Some(KeepaliveProfileId::random()),
             logging: SessionLogging::On,
+            ..TerminalSettings::default()
         }
     }
 

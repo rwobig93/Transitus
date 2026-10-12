@@ -2,7 +2,7 @@
 
 Audience: end users who send the same commands to a session with one click
 
-A button bar is a named row of buttons in the **Button bars** panel at the bottom of the window. A button either sends a string to the active session, or runs a script from your script library
+A button bar is a named row of buttons in the **Button bars** panel, which opens from its tab at the bottom of the window. A button either sends a string to the active session, or runs a script from your script library
 
 ## Status
 
@@ -40,7 +40,7 @@ The panel follows the window you are working in. The target is the active tab of
 
 ### Buttons on a VNC tab
 
-A VNC tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}` and `{vault:...}` work as for terminals; a vault password is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and the notice says why
+A VNC tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}`, `{vault:...}` and `{vault-user:...}` work as for terminals; a vault password or username is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and the notice says why
 
 ### Send to a group
 
@@ -87,9 +87,20 @@ Select a bar in the **Button bar** tab and use the **Buttons** list below its na
 - for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a script chosen from your script library
 - **Up**, **Down** and **Remove**, which move the button one place or delete it
 
+A **Send text** row also has a credential line below it, so you never type a credential id
+
+| Control | Effect |
+| --- | --- |
+| **Credential** | Picks one of the credentials in your [vault](vault.md), shown by label and username, or by a short id while the vault is locked. The pick only drives the buttons next to it; it is not saved and does not make the bar changed |
+| **Insert password** | Adds `{vault:<credential id>}` to the end of the text |
+| **Insert username** | Adds `{vault-user:<credential id>}` to the end of the text |
+| **Password + Enter** | Replaces the text with `{vault:<credential id>}\r`, a button that types the password and presses Enter. An empty label becomes the credential's name |
+
+The three buttons stay disabled until a credential is picked. Text is added at the end, not at the cursor, and the cursor moves to the end of the text. When the vault has no credentials the row says so. The list is read when the dialog opens
+
 **Add button** appends a row. Nothing is stored until you choose **Save**, and Escape asks before dropping changes
 
-The text is checked while you type. A mistake is shown under the row in words, for example ``The text is not valid: unknown escape `\q` ``, and the bar cannot be saved until it is fixed. A `{vault:...}` token is checked for its form only, because the vault may be locked. Under a valid text a line `Sends: ...` shows the result with variables and keys by their names, for example `Sends: ping <ask Address>\r`. It never resolves a variable or reads the vault
+The text is checked while you type. A mistake is shown under the row in words, for example ``The text is not valid: unknown escape `\q` ``, and the bar cannot be saved until it is fixed. A `{vault:...}` or `{vault-user:...}` token is checked for its form only, because the vault may be locked. Under a valid text a line `Sends: ...` shows the result with variables and keys by their names, for example `Sends: ping <ask Address>\r`. A credential from the list is named, as `<password of prod-sw1>` or `<username of prod-sw1>`; any other id shows `<vault password>` or `<vault username>`. It never resolves a variable or reads the vault
 
 A script must be in the scripts folder when you open the dialog, the same rule an import applies. A script that is not there (for example one you deleted after assigning it) is reported as `The script ... is not in the script library`, and the bar cannot be saved until you pick another script or switch the button to **Send text**. Add scripts in the Scripts panel, then reopen the dialog
 
@@ -107,6 +118,7 @@ The keyboard reaches every control with Tab, in reading order. After **Up** or *
 | `{date}` `{time}` | The current UTC date `YYYY-MM-DD` and time `HH:MM:SS` |
 | `{prompt:Label}` `{prompt:Label\|default}` | Asks once per click. Answers are inserted as plain text |
 | `{vault:<credential id>}` | The password of a [vault](vault.md) credential, never logged |
+| `{vault-user:<credential id>}` | The username of a vault credential, never logged. A build before this token rejects a bar that uses it as `unknown variable` |
 
 Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported or saved, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
 
@@ -114,7 +126,11 @@ A script button names a library script by its path below the scripts folder, for
 
 ## Passwords and secrets
 
-`{vault:<credential id>}` is replaced inside the write to the session. Transitus keeps no resolved text, and logs only a version with `***` in place of the secret. Values typed into a prompt are redacted in logs the same way, because they may be passwords. Exports hold the credential id, never a password. Resolving a vault reference needs an unlocked vault, which the app cannot open yet (see [Vault](vault.md)), so for now the panel reports `The vault is locked or not available`
+`{vault:<credential id>}` and `{vault-user:<credential id>}` are replaced inside the write to the session. Transitus keeps no resolved text, and logs only a version with `***` in place of the secret. Values typed into a prompt are redacted in logs the same way, because they may be passwords. Exports hold the credential id, never a password or username
+
+Resolving a vault reference needs an unlocked vault. When you click a button while the vault is locked, the panel asks you to unlock it (the same dialog as for connections) and then sends the same string. Nothing of the string that needs the vault is sent before you unlock. If you skip the dialog nothing more is sent and the panel reports `The vault is locked or not available`; after a skip, further requests are refused for a minute. If the vault locks again before the text is written the panel reports that notice instead of asking a second time. A group send to several sessions asks once. A script that clicks a button through the automation API never opens the dialog: it fails with the same notice
+
+A credential without a password (an SSH key) or without a username reports `A credential the button uses has no password` or `... has no username`. After **Import**, the notice also says how many credentials the imported buttons use that this vault does not hold, for example `Imported 1 button bar; 2 credentials the imported buttons use are not in this vault; those buttons will report it when pressed`. No such note appears when there is no vault to compare with
 
 ## Troubleshooting
 

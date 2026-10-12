@@ -4,7 +4,7 @@ Idempotently provisions a Windows shell-executor GitLab Runner host for Transitu
 
 .DESCRIPTION
 Installs (or repairs) the Rust toolchain pinned by rust-toolchain.toml, the Visual Studio
-Build Tools C++ workload, the .NET SDK, WiX v5, git-cliff and cargo-about, then reports what landed on
+Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension, git-cliff and cargo-about, then reports what landed on
 PATH. Every step checks current state before acting, so re-running this script on an
 already provisioned host is a no-op except for version drift (in which case the drifted
 tool is brought back to the pinned version).
@@ -35,7 +35,9 @@ asset); re-verify against the release page if you bump CargoAboutVersion.
 .PARAMETER WixVersion
 WiX .NET tool version to install into <ToolsRoot>\wix (a dotnet tool path on the machine PATH, so the
 runner service running as SYSTEM can resolve `wix`). Pinned to the v5 branch (not v6+, which carries an Open
-Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md).
+Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md). The same version of
+WixToolset.UI.wixext (the installer wizard) and WixToolset.Util.wixext (its console-free registry write) go to the machine-wide WiX extension cache under
+%CommonProgramFiles%\WixToolset\extensions; xtask's msi.rs pins the same version.
 
 .PARAMETER ToolsRoot
 Directory this script installs its own downloaded tools (git-cliff, cargo-about, the WiX dotnet tool
@@ -117,6 +119,7 @@ try {
 		VsBuildTools = $setup.EnsureVsBuildTools()
 		DotNetSdk    = $setup.EnsureDotNetSdk()
 		Wix          = $setup.EnsureWix()
+		WixExtension = $setup.EnsureWixExtension()
 		GitCliff     = $setup.EnsureGitCliff()
 		CargoAbout   = $setup.EnsureCargoAbout()
 		CleanupTask  = $setup.EnsureCleanupTask()
@@ -384,6 +387,9 @@ class WindowsRunnerSetup {
 	[string]$BuildsRoot
 	[bool]$DryRun
 
+	# The wizard (WixUI) and its console-free registry write (util quiet exec); keep in step with EXTENSIONS in xtask's msi.rs.
+	static [string[]]$WixExtensionIds = @("WixToolset.UI.wixext", "WixToolset.Util.wixext")
+
 	static [string]$CleanupTaskName = "Transitus CI target cleanup"
 	static [string]$CleanupScriptName = "cleanup-stale-targets.ps1"
 	static [int]$CleanupMaxAgeDays = 2
@@ -563,6 +569,65 @@ class WindowsRunnerSetup {
 			}
 
 			return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $this.DryRun)
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
+	}
+
+	[bool] EnsureWixExtension() {
+		$ok = $true
+		foreach ($extensionId in [WindowsRunnerSetup]::WixExtensionIds) {
+			if (-not $this.EnsureWixExtensionPackage($extensionId)) {
+				$ok = $false
+			}
+		}
+		return $ok
+	}
+
+	# The installer needs the WiX extensions (`wix build -ext <id>/<WixVersion>`).
+	# `wix extension add -g` only fills the running user's profile, which the SYSTEM runner service
+	# cannot see, so the extension goes to the machine-wide cache WiX searches for every account:
+	# %CommonProgramFiles%\WixToolset\extensions\<id>\<version>. It is fetched into a scratch project
+	# cache with `wix extension add` (no -g) and copied there.
+	[bool] EnsureWixExtensionPackage([string]$extensionId) {
+		try {
+			$target = Join-Path $env:CommonProgramFiles "WixToolset\extensions\$extensionId\$($this.WixVersion)"
+			$assembly = Join-Path $target "wixext5\$extensionId.dll"
+			if (Test-Path $assembly) {
+				[Logger]::Logger.LogPause("$extensionId $($this.WixVersion) already in $target")
+				return $true
+			}
+
+			[Logger]::Logger.LogLoading("Running: wix extension add $extensionId/$($this.WixVersion), copied to $target")
+			if ($this.DryRun) {
+				[Logger]::Logger.LogDisplay("[WhatIf] Would run: wix extension add $extensionId/$($this.WixVersion) and copy it to $target", "DarkGray")
+				return $true
+			}
+
+			$scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("transitus-wixext-" + [guid]::NewGuid().ToString("N"))
+			New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+			try {
+				Push-Location $scratch
+				try {
+					wix extension add "$extensionId/$($this.WixVersion)"
+					if ($LASTEXITCODE -ne 0) {
+						throw "wix extension add $extensionId/$($this.WixVersion) failed with exit code $LASTEXITCODE"
+					}
+				} finally {
+					Pop-Location
+				}
+				Remove-Item -Recurse -Force -Path $target -ErrorAction SilentlyContinue
+				New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+				Copy-Item -Path (Join-Path $scratch ".wix\extensions\$extensionId\$($this.WixVersion)") -Destination $target -Recurse -Force
+			} finally {
+				Remove-Item -Recurse -Force -Path $scratch -ErrorAction SilentlyContinue
+			}
+
+			if (-not (Test-Path $assembly)) {
+				throw "$assembly is missing after the copy"
+			}
+			return $true
 		} catch {
 			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
 			return $false
@@ -765,6 +830,14 @@ class WindowsRunnerSetup {
 				[Logger]::Logger.LogDisplay("  $tool -> $($resolved.Source)", "Green")
 			} else {
 				[Logger]::Logger.LogDisplay("  $tool -> not found on PATH (open a new shell if just installed)", "Red")
+			}
+		}
+		foreach ($extensionId in [WindowsRunnerSetup]::WixExtensionIds) {
+			$extension = Join-Path $env:CommonProgramFiles "WixToolset\extensions\$extensionId\$($this.WixVersion)\wixext5\$extensionId.dll"
+			if (Test-Path $extension) {
+				[Logger]::Logger.LogDisplay("  $extensionId -> $extension", "Green")
+			} else {
+				[Logger]::Logger.LogDisplay("  $extensionId -> not found at $extension", "Red")
 			}
 		}
 	}

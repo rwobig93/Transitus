@@ -6,7 +6,7 @@
 //! vault credential id does, and the secret is fetched at connect time.
 
 use iced::Element;
-use iced::widget::{column, text_input};
+use iced::widget::column;
 use transitus_core::model::{CredentialRef, ProxyRef, ProxyRefError, SocksVersion};
 
 use super::Message;
@@ -15,6 +15,7 @@ use super::form::{Edit, ErrorKind, FieldId, FormError};
 use super::general::{credential_options, host_error};
 use super::store::EditorContext;
 use crate::strings;
+use crate::style;
 
 /// Where an HTTP proxy listens unless told otherwise.
 const DEFAULT_HTTP_PORT: u16 = 8080;
@@ -224,7 +225,7 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_PROXY_HOST,
             draft.host.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_HOST, &host)
+                style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &host)
                     .on_input(move |v| proxy_edit(ProxyEdit::Host(v)))
                     .into()
             },
@@ -234,7 +235,7 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_PROXY_PORT,
             draft.port.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_PORT, &port)
+                style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &port)
                     .on_input(move |v| proxy_edit(ProxyEdit::Port(v)))
                     .into()
             },
@@ -266,7 +267,7 @@ pub fn view<'a>(
         strings::EDITOR_LABEL_PROXY_USER,
         draft.username.clone(),
         move || {
-            text_input(strings::EDITOR_PLACEHOLDER_PROXY_USER, &user)
+            style::text_field(strings::EDITOR_PLACEHOLDER_PROXY_USER, &user)
                 .on_input(move |v| proxy_edit(ProxyEdit::User(v)))
                 .into()
         },

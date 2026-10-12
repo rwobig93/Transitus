@@ -301,6 +301,45 @@ async fn a_session_needs_an_existing_folder_and_a_name() {
 }
 
 #[tokio::test]
+async fn a_session_without_a_folder_is_created_and_moved_at_the_top_level() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let gui_store = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("create at the top level");
+    assert_eq!(created["folder"], Value::Null);
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    assert_eq!(gui_store.load(id).expect("load").into_value().folder, None);
+
+    let moved = f
+        .call("sessions.move", json!({ "id": id, "folder": folder["id"] }))
+        .await
+        .expect("move into the folder");
+    assert_eq!(moved["folder"], folder["id"]);
+    let not_empty = f
+        .call("folders.delete", json!({ "id": folder["id"] }))
+        .await
+        .expect_err("the folder holds the session");
+    assert_eq!(not_empty.kind, ErrorKind::InvalidRequest);
+
+    let back = f
+        .call("sessions.move", json!({ "id": id }))
+        .await
+        .expect("move to the top level");
+    assert_eq!(back["folder"], Value::Null);
+    assert_eq!(gui_store.load(id).expect("load").into_value().folder, None);
+    f.call("folders.delete", json!({ "id": folder["id"] }))
+        .await
+        .expect("the folder is empty again");
+}
+
+#[tokio::test]
 async fn an_update_cannot_change_a_field_the_admin_policy_locks() {
     let locked = LockedFields {
         proxy: true,

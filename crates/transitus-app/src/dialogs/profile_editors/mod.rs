@@ -19,7 +19,8 @@
 //! [`ProfileEditors::overlay`]; the dialog's messages come back through
 //! `Message::ProfileEditors`. Saving needs no message elsewhere: the stores are the hand-off.
 //! Just before it sends `Message::Open`, the app gives the dialog the names of the script
-//! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against.
+//! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against,
+//! and the vault's credential names ([`ProfileEditors::set_credentials`]) it offers in a picker.
 //!
 //! # Keyboard
 //!
@@ -57,12 +58,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Task};
 
 use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
 use super::{FocusRestore, ModalKeys};
+use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 
@@ -123,10 +126,17 @@ macro_rules! profile_types {
         }
 
         impl Open {
-            fn new(ty: ProfileType, data_dir: &Path, scripts: &Arc<[String]>) -> io::Result<Self> {
+            fn new(
+                ty: ProfileType,
+                data_dir: &Path,
+                scripts: &Arc<[String]>,
+                credentials: &Arc<[CredentialName]>,
+            ) -> io::Result<Self> {
                 match ty {
                     $(ProfileType::$variant => {
-                        Ok(Self::$variant(Box::new(Pane::open(data_dir, Arc::clone(scripts))?)))
+                        let mut pane = Pane::open(data_dir, Arc::clone(scripts))?;
+                        pane.shell.set_credentials(Arc::clone(credentials));
+                        Ok(Self::$variant(Box::new(pane)))
                     })+
                 }
             }
@@ -217,6 +227,8 @@ pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
     /// The names of the library scripts a button can run, as of the last [`Self::set_scripts`].
     scripts: Arc<[String]>,
+    /// The vault's credentials a button can name, as of the last [`Self::set_credentials`].
+    credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
@@ -234,11 +246,17 @@ impl ProfileEditors {
         self.scripts = names.into();
     }
 
+    /// Sets the vault credentials (names only) a button bar may pick, for the types opened from
+    /// now on; the app calls it just before it opens the dialog.
+    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+        self.credentials = credentials.into();
+    }
+
     fn open_type(&self, ty: ProfileType) -> State {
         let Some(dir) = self.data_dir.as_deref() else {
             return State::Failed(strings::PROFILES_STORE_UNAVAILABLE.to_owned());
         };
-        match Open::new(ty, dir, &self.scripts) {
+        match Open::new(ty, dir, &self.scripts, &self.credentials) {
             Ok(open) => State::Ready(open),
             Err(reason) => State::Failed(strings::profile_store_unavailable(&reason.to_string())),
         }
@@ -432,9 +450,9 @@ impl Dialog {
                     ))
                     .on_press(Message::Switch(*ty))
                     .style(if selected {
-                        button::primary
+                        style::button_primary
                     } else {
-                        button::secondary
+                        style::button_secondary
                     });
                     underlined(if selected { tab.id(TAB_ID) } else { tab }, selected)
                 }))
@@ -456,14 +474,14 @@ impl Dialog {
                     key_button(text(strings::EDITOR_CLOSE))
                         .id(CLOSE_ID)
                         .on_press(Message::Close)
-                        .style(button::secondary),
+                        .style(style::button_secondary),
                 ],
             ]
             .spacing(12),
         )
         .padding(PADDING)
         .width(DIALOG_WIDTH)
-        .style(container::rounded_box)
+        .style(style::card)
         .into();
         self.keys().wrap(dialog)
     }
@@ -473,6 +491,7 @@ impl Dialog {
 pub fn toolbar<'a>() -> Element<'a, Message> {
     container(
         key_button(text(strings::PROFILES_TOOLBAR))
+            .style(style::button_secondary)
             .id(TOOLBAR_ID)
             .on_press(Message::Open(ProfileType::Color)),
     )

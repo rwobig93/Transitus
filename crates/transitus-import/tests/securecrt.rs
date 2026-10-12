@@ -68,10 +68,13 @@ fn the_folder_tree_is_kept_under_one_root_folder() {
     assert_eq!(lab.parent, Some(root.id));
     assert_eq!(bundle.entities.folders.len(), 4);
 
-    assert_eq!(session(&bundle, "core-sw-1").folder, core.id);
-    assert_eq!(session(&bundle, "router-telnet").folder, datacenter.id);
-    assert_eq!(session(&bundle, "console-a").folder, lab.id);
-    assert_eq!(session(&bundle, "top-level").folder, root.id);
+    assert_eq!(session(&bundle, "core-sw-1").folder, Some(core.id));
+    assert_eq!(
+        session(&bundle, "router-telnet").folder,
+        Some(datacenter.id)
+    );
+    assert_eq!(session(&bundle, "console-a").folder, Some(lab.id));
+    assert_eq!(session(&bundle, "top-level").folder, Some(root.id));
     bundle.validate().expect("a consistent bundle");
 }
 
@@ -229,7 +232,7 @@ fn a_single_file_parses_into_the_root_folder_named_after_its_host() {
     assert_eq!(bundle.entities.folders.len(), 1);
     let session = &bundle.entities.sessions[0];
     assert_eq!(session.name, "bastion.example.test");
-    assert_eq!(session.folder, bundle.entities.folders[0].id);
+    assert_eq!(session.folder, Some(bundle.entities.folders[0].id));
     let ProtocolConfig::Ssh(ssh) = &session.protocol else {
         panic!("an SSH session");
     };

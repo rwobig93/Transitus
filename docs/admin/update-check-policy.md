@@ -102,7 +102,14 @@ These are not the exit codes of `transitus-cli`. In the text line the word in br
 {"status":"available","current_version":"0.90.0","latest_version":"0.91.0","install_kind":"portable","error_class":null}
 ```
 
-`status` is `up_to_date`, `available`, `disabled` or `failed`. Standard output never carries URLs or error text. The reason for a failure goes to standard error. On Windows `transitus.exe` writes to the calling console or pipe, like `--run-script`
+`status` is `up_to_date`, `available`, `disabled` or `failed`. Standard output never carries URLs or error text. The reason for a failure goes to standard error. On Windows `transitus.exe` is a GUI program that writes to the console it was started from, or to the file or pipe the output is redirected to, like `--run-script`. cmd.exe and PowerShell do not wait for a GUI program, so a script that needs the exit code waits explicitly:
+
+```powershell
+$check = Start-Process transitus -ArgumentList '--check-for-updates','--json' -Wait -PassThru -NoNewWindow
+$check.ExitCode
+```
+
+In cmd.exe use `start /wait transitus --check-for-updates` and read `%ERRORLEVEL%`. A program that starts `transitus.exe` itself and waits for the process, with its output redirected, gets the output and the exit code directly
 
 ## Roll back a portable or AppImage update
 

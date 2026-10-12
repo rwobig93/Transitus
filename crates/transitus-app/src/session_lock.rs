@@ -77,8 +77,8 @@ use uuid::Uuid;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
-use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::{strings, style};
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -156,12 +156,14 @@ pub enum Message {
 }
 
 /// A vault entry as pickers and the credential manager show it: its id and, while the vault is
-/// unlocked, its label. The label is made safe to draw (control characters and characters that
-/// reorder text are dropped) and `Debug` never prints it, so labels stay out of logs.
+/// unlocked, its label and username. Both are made safe to draw (control characters and
+/// characters that reorder text are dropped) and `Debug` never prints them, so they stay out
+/// of logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CredentialName {
     pub id: CredentialRef,
     label: Option<String>,
+    username: Option<String>,
 }
 
 impl fmt::Debug for CredentialName {
@@ -174,28 +176,34 @@ impl fmt::Debug for CredentialName {
 
 impl CredentialName {
     pub fn new(id: CredentialRef, label: Option<String>) -> Self {
-        let label = label
-            .map(|label| Self::drawable(&label))
-            .filter(|label| !label.is_empty());
-        Self { id, label }
+        Self {
+            id,
+            label: Self::cleaned(label),
+            username: None,
+        }
     }
 
-    /// Every entry of `vault`, sorted for display: with its label while the vault is unlocked
-    /// (decrypting the labels only, never a secret), the id alone while it is locked.
+    pub fn with_username(mut self, username: Option<String>) -> Self {
+        self.username = Self::cleaned(username);
+        self
+    }
+
+    /// Every entry of `vault`, sorted for display: with its label and username while the vault
+    /// is unlocked (decrypting those only, never a secret), the id alone while it is locked.
     pub fn list(vault: &Vault) -> transitus_vault::Result<Vec<Self>> {
-        let listed = if vault.is_unlocked() {
-            vault.list_labels()?
+        let mut names: Vec<Self> = if vault.is_unlocked() {
+            vault
+                .list_summaries()?
+                .into_iter()
+                .map(|summary| Self::new(summary.id, summary.label).with_username(summary.username))
+                .collect()
         } else {
             vault
                 .list_entries()?
                 .into_iter()
-                .map(|id| (id, None))
+                .map(|id| Self::new(id, None))
                 .collect()
         };
-        let mut names: Vec<Self> = listed
-            .into_iter()
-            .map(|(id, label)| Self::new(id, label))
-            .collect();
         names.sort_by_cached_key(|name| name.display().to_lowercase());
         Ok(names)
     }
@@ -204,11 +212,22 @@ impl CredentialName {
         self.label.as_deref()
     }
 
-    /// The label, or the short id when there is none (or the vault is locked).
+    /// The label, or the short id when there is none (or the vault is locked), followed by
+    /// the username when there is one.
     pub fn display(&self) -> String {
-        self.label
+        let name = self
+            .label
             .clone()
-            .unwrap_or_else(|| strings::credential_label(self.id))
+            .unwrap_or_else(|| strings::credential_label(self.id));
+        match &self.username {
+            Some(username) => strings::credential_with_username(&name, username),
+            None => name,
+        }
+    }
+
+    fn cleaned(text: Option<String>) -> Option<String> {
+        text.map(|text| Self::drawable(&text))
+            .filter(|text| !text.is_empty())
     }
 
     fn drawable(label: &str) -> String {
@@ -914,7 +933,9 @@ impl SessionLock {
             ],
         };
         let buttons = buttons.iter().enumerate().map(|(index, (label, message))| {
-            let button = key_button(text(*label)).on_press(*message);
+            let button = key_button(text(*label))
+                .style(style::button_secondary)
+                .on_press(*message);
             let button = if index == 0 {
                 button.id(TOOLBAR_ID)
             } else {

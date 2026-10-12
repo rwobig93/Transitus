@@ -64,19 +64,21 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{self, button, container, row, space, text};
+use iced::widget::{self, container, row, space, text};
 use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
-use transitus_core::settings::WindowMode;
+use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_term::security_gate::SharedEscapePolicy;
 
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::style;
+use crate::title_bar::{self, Command, Grip, TitleBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
-use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, Workspace};
+use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, TitleRule, Workspace};
 
 /// The Cancel button of the mode-switch question: the safe answer, so it is the button that
 /// takes keyboard focus when the question appears (see [`focus_question`]).
@@ -105,6 +107,8 @@ pub enum Message {
     CancelModeSwitch,
     /// A display message from a monitor window (7-3, `monitor_windows`).
     Monitor(monitor_windows::Message),
+    /// The title bar the app draws on that window (`title_bar`).
+    TitleBar(window::Id, title_bar::Message),
 }
 
 impl Message {
@@ -160,12 +164,24 @@ pub struct WindowModes {
     /// A modal dialog is open ([`WindowModes::set_modal`]); workspaces created meanwhile start
     /// without the keyboard too.
     modal: bool,
+    /// A press on a title bar that becomes a drag when the pointer moves.
+    grip: Grip,
 }
 
 impl WindowModes {
     /// Starts in `mode`, returning the task that opens the main window.
     pub fn new(mode: WindowMode, escape_policy: SharedEscapePolicy) -> (Self, Task<Message>) {
-        let mut registry = WindowRegistry::default();
+        Self::with_title_bar(mode, TitleBarStyle::default(), escape_policy)
+    }
+
+    /// Starts in `mode` with title bar `title_bar`, returning the task that opens the main
+    /// window.
+    pub fn with_title_bar(
+        mode: WindowMode,
+        title_bar: TitleBarStyle,
+        escape_policy: SharedEscapePolicy,
+    ) -> (Self, Task<Message>) {
+        let mut registry = WindowRegistry::with_title_bar(title_bar);
         let (main, open) = registry.open(
             WindowRole::Main,
             &WindowRequest::sized(MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
@@ -187,6 +203,7 @@ impl WindowModes {
             shutting_down: false,
             monitors: MonitorWindows::default(),
             modal: false,
+            grip: Grip::default(),
         };
         (modes, open.discard())
     }
@@ -261,6 +278,15 @@ impl WindowModes {
     pub fn terminal_mut(&mut self, tab: TabId) -> Option<&mut Terminal> {
         let window = self.find_tab(tab)?;
         self.workspace_mut(window)?.terminal_mut(tab)
+    }
+
+    /// Sets the title rule of tab `tab`, in whichever window it is; nothing for a missing tab.
+    pub fn set_tab_title_rule(&mut self, tab: TabId, rule: TitleRule) {
+        if let Some(window) = self.find_tab(tab)
+            && let Some(workspace) = self.workspace_mut(window)
+        {
+            workspace.set_tab_title_rule(tab, rule);
+        }
     }
 
     /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
@@ -419,6 +445,44 @@ impl WindowModes {
             .map_or_else(|| space().into(), |view| view.map(Message::Monitor))
     }
 
+    // ---- Windows whose state the app keeps (session properties) ----
+
+    /// Opens a window of `role` whose content and state live outside the modes (the app draws
+    /// it); the caller drops its state when it closes the window with [`Self::close_window`].
+    pub fn open_aux_window(
+        &mut self,
+        role: WindowRole,
+        request: &WindowRequest,
+    ) -> (window::Id, Task<Message>) {
+        let (id, open) = self.registry.open(role, request);
+        (id, open.discard())
+    }
+
+    /// Asks the OS to close window `id`; nothing for an unknown or closing window.
+    pub fn close_window(&mut self, id: window::Id) -> Task<Message> {
+        self.registry.close(id)
+    }
+
+    /// Asks the OS to focus window `id`.
+    pub fn focus_window(&self, id: window::Id) -> Task<Message> {
+        self.registry.focus(id)
+    }
+
+    // ---- Title bars (see `title_bar`) ----
+
+    /// The title bar the app draws on window `id`; `None` while the OS draws it, or for a
+    /// window that has none.
+    pub fn title_bar(&self, id: window::Id) -> Option<TitleBar> {
+        self.registry
+            .draws_title_bar(id)
+            .then(|| TitleBar::new(self.registry.is_maximized(id), self.grip.is_armed(id)))
+    }
+
+    /// Switches who draws the title bars, for the open windows and the next ones.
+    pub fn set_title_bar(&mut self, style: TitleBarStyle) -> Task<Message> {
+        self.registry.set_title_bar(style)
+    }
+
     // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
@@ -549,6 +613,11 @@ impl WindowModes {
                 }
                 task
             }
+            Message::TitleBar(id, message) => match self.grip.update(id, message) {
+                Some(Command::Close) => self.registry.close(id),
+                Some(command) => command.task(id),
+                None => Task::none(),
+            },
         }
     }
 
@@ -617,6 +686,10 @@ impl WindowModes {
                 Task::none()
             }
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
+            // The app dropped the window's state when it asked for the close.
+            WindowRole::SessionProperties => Task::none(),
+            // The app keeps no state for it beyond the window itself.
+            WindowRole::Settings => Task::none(),
         }
     }
 
@@ -664,7 +737,7 @@ impl WindowModes {
             text(strings::window_mode_switch_confirm(tabs)),
             space::horizontal(),
             key_button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
-                .style(button::danger)
+                .style(style::button_danger)
                 .on_press(Message::ConfirmModeSwitch),
             key_button(text(strings::WINDOW_MODE_SWITCH_CANCEL))
                 .id(MODE_SWITCH_CANCEL_ID)
@@ -676,7 +749,7 @@ impl WindowModes {
             container(content)
                 .padding([4, 8])
                 .width(Length::Fill)
-                .style(container::rounded_box)
+                .style(style::card)
                 .into(),
         )
     }
@@ -701,6 +774,9 @@ impl WindowModes {
                 });
                 strings::remote_monitor_window_title(title.as_deref(), tab.map_or(0, |d| d.1))
             }
+            // The app titles it from the edited session (`SessionEditors::title`).
+            Some(WindowRole::SessionProperties) => strings::secondary_window_title(None),
+            Some(WindowRole::Settings) => strings::settings_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }
@@ -708,16 +784,13 @@ impl WindowModes {
     // ---- Subscription ----
 
     /// Window lifecycle events, plus each workspace's own subscription scoped to its window.
-    /// The main workspace listens only while `main_workspace_shown` (not over the settings).
-    pub fn subscription(&self, main_workspace_shown: bool) -> Subscription<Message> {
+    pub fn subscription(&self) -> Subscription<Message> {
         let mut parts = vec![WindowRegistry::subscription().map(Message::Window)];
         for (id, workspace) in self.workspaces() {
-            if id != self.main || main_workspace_shown {
-                parts.push(
-                    windows::scoped(workspace.subscription(), id)
-                        .map(|(id, message)| Message::Workspace(id, message)),
-                );
-            }
+            parts.push(
+                windows::scoped(workspace.subscription(), id)
+                    .map(|(id, message)| Message::Workspace(id, message)),
+            );
         }
         Subscription::batch(parts)
     }
@@ -874,6 +947,50 @@ mod tests {
 
     fn tab_titles(workspace: &Workspace) -> Vec<&str> {
         workspace.tabs().map(Tab::title).collect()
+    }
+
+    // ---- Title bars ----
+
+    #[test]
+    fn the_app_draws_the_title_bars_of_custom_windows_and_follows_a_switch() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let other = h.open_session("router", "s1").window;
+        let (aux, _) = h.modes.open_aux_window(
+            WindowRole::SessionProperties,
+            &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
+        );
+        for id in [main, other, aux] {
+            assert!(h.modes.title_bar(id).is_some(), "{id:?}");
+        }
+
+        let switched = h.modes.set_title_bar(TitleBarStyle::Native);
+        assert_eq!(switched.units(), 3, "each window's decorations flip");
+        for id in [main, other, aux] {
+            assert!(h.modes.title_bar(id).is_none(), "{id:?}");
+        }
+
+        let (native, _) =
+            WindowModes::with_title_bar(WindowMode::Central, TitleBarStyle::Native, policy());
+        assert!(native.title_bar(native.main_window()).is_none());
+    }
+
+    #[test]
+    fn the_title_bar_closes_its_window_and_arms_a_drag_per_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let other = h.open_session("router", "s1").window;
+
+        h.send(Message::TitleBar(other, title_bar::Message::Pressed));
+        assert!(h.modes.grip.is_armed(other) && !h.modes.grip.is_armed(main));
+
+        h.send(Message::TitleBar(other, title_bar::Message::Close));
+        assert_eq!(
+            h.modes.registry().info(other).map(|info| info.lifecycle),
+            Some(windows::Lifecycle::Closing)
+        );
+        h.window_event(other, window::Event::Closed);
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
     }
 
     // ---- Mode switching ----
@@ -1085,6 +1202,46 @@ mod tests {
         assert_eq!(
             h.modes.title(new),
             strings::secondary_window_title(Some("switch"))
+        );
+    }
+
+    #[test]
+    fn a_title_rule_follows_its_tab_to_another_window() {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("router", "s1");
+        let moved = h.open_session("switch", "s2").tab;
+        let host = TabTitle {
+            mode: TabTitleMode::Host,
+            template: String::new(),
+        };
+        let context = TitleContext {
+            session: "switch".to_owned(),
+            ..TitleContext::default()
+        };
+        h.modes
+            .set_tab_title_rule(moved, TitleRule::new(&host, &TabTitle::default(), context));
+        let ghost = TabId::test(u64::MAX);
+        h.modes.set_tab_title_rule(
+            ghost,
+            TitleRule::new(&host, &TabTitle::default(), TitleContext::default()),
+        );
+
+        h.drag_out(main, moved);
+        let new = h.modes.find_tab(moved).expect("the tab is in a new window");
+        assert_ne!(new, main);
+        let workspace = h.modes.workspace_mut(new).expect("workspace");
+        workspace.set_tab_host_title(moved, Some("admin@switch:~".to_owned()));
+
+        let tab = workspace.tabs().find(|tab| tab.id() == moved).expect("tab");
+        assert_eq!(tab.label_parts().main, "admin@switch:~");
+        assert_eq!(tab.title(), "switch");
+        assert_eq!(
+            h.modes.title(new),
+            strings::secondary_window_title(Some("switch")),
+            "the window title keeps the session name"
         );
     }
 
@@ -1508,7 +1665,50 @@ mod tests {
         drop(h.modes.workspace_window_view(window::Id::unique(), theme));
         assert_eq!(h.modes.title(main), strings::APP_NAME);
         assert_eq!(h.modes.title(window::Id::unique()), strings::APP_NAME);
-        drop(h.modes.subscription(true));
-        drop(h.modes.subscription(false));
+        drop(h.modes.subscription());
+    }
+
+    #[test]
+    fn a_properties_window_opens_and_closes_without_touching_the_workspaces_or_the_app() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("a", "s1");
+        let request = WindowRequest::sized(Size::new(720.0, 640.0), Size::new(560.0, 420.0))
+            .asking_before_close();
+
+        let (id, _open) = h
+            .modes
+            .open_aux_window(WindowRole::SessionProperties, &request);
+        h.opened(id);
+        assert_eq!(h.modes.role(id), Some(WindowRole::SessionProperties));
+        assert!(h.modes.workspace(id).is_none(), "no workspace of its own");
+        assert_eq!(h.modes.title(id), strings::APP_NAME);
+        assert_eq!(h.modes.focus_window(id).units(), 1);
+
+        assert_eq!(h.modes.close_window(id).units(), 1);
+        assert_eq!(h.modes.close_window(id).units(), 0, "asked once");
+        h.window_event(id, window::Event::Closed);
+
+        assert!(h.modes.role(id).is_none());
+        assert!(!h.modes.is_shutting_down());
+        assert_eq!(h.closed_sessions(), Vec::<Option<String>>::new());
+        assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
+    }
+
+    #[test]
+    fn a_settings_window_has_its_own_title_and_closes_without_ending_the_app() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("a", "s1");
+        let request = WindowRequest::sized(Size::new(720.0, 640.0), Size::new(560.0, 420.0));
+
+        let (id, _open) = h.modes.open_aux_window(WindowRole::Settings, &request);
+        h.opened(id);
+        assert_eq!(h.modes.title(id), strings::settings_window_title());
+        assert!(h.modes.title_bar(id).is_some(), "the app draws its bar");
+
+        h.window_event(id, window::Event::Closed);
+
+        assert!(h.modes.role(id).is_none());
+        assert!(!h.modes.is_shutting_down());
+        assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
     }
 }

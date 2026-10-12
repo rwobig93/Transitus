@@ -13,6 +13,7 @@
 
 use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
 use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
+use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
@@ -20,6 +21,7 @@ use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKi
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
+use super::tab_title::TabTitleEdit;
 use super::terminal::TerminalEdit;
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
@@ -45,6 +47,8 @@ pub enum FieldId {
     TerminalHighlight,
     TerminalKeepalive,
     SessionLogging,
+    TabTitle,
+    TabTitleTemplate,
     // SSH tab
     SshAuthMethod,
     SshProfile,
@@ -110,6 +114,8 @@ impl FieldId {
                 | Self::TerminalHighlight
                 | Self::TerminalKeepalive
                 | Self::SessionLogging
+                | Self::TabTitle
+                | Self::TabTitleTemplate
         )
     }
 
@@ -180,7 +186,6 @@ impl FieldPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     Name(NameError),
-    FolderRequired,
     FolderMissing,
     HostEmpty,
     HostInvalid,
@@ -205,6 +210,8 @@ pub enum ErrorKind {
     X11ScreenInvalid,
     /// The custom algorithm list of this kind has entries the client cannot use.
     Algorithms(AlgorithmKind),
+    /// The tab text template does not parse.
+    TabTitleTemplate(TemplateProblem),
 }
 
 /// A validation problem and the field it belongs to.
@@ -225,7 +232,8 @@ impl FormError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Name(String),
-    Folder(FolderId),
+    /// The folder to save the session in; `None` is the top level.
+    Folder(Option<FolderId>),
     /// The session's protocol (new sessions only).
     Kind(ProtocolKind),
     Host(String),
@@ -239,6 +247,8 @@ pub enum Edit {
     Proxy(ProxyEdit),
     /// A terminal choice of the General tab (SSH, Telnet and serial).
     Terminal(TerminalEdit),
+    /// The tab text choice of the General tab (every protocol).
+    TabTitle(TabTitleEdit),
     /// A field of the protocol tab.
     Protocol(ProtocolEdit),
 }
@@ -255,6 +265,7 @@ impl Edit {
             Self::Jump(_) | Self::JumpKind(_) => FieldId::Jump,
             Self::Proxy(edit) => edit.field(),
             Self::Terminal(edit) => edit.field(),
+            Self::TabTitle(edit) => edit.field(),
             Self::Protocol(edit) => edit.field(),
         }
     }
@@ -362,7 +373,7 @@ impl SessionForm {
         }
         match edit {
             Edit::Name(value) => self.general.name = value,
-            Edit::Folder(folder) => self.general.folder = Some(folder),
+            Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => self.general.set_protocol(kind),
             Edit::Host(value) => self.general.host = value,
             Edit::Port(value) => self.general.port = value,
@@ -371,6 +382,7 @@ impl SessionForm {
             Edit::JumpKind(kind) => self.general.set_jump_kind(kind),
             Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
+            Edit::TabTitle(edit) => self.general.tab_title.edit(edit),
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
         Ok(())
@@ -394,13 +406,13 @@ impl SessionForm {
         self.protocols.apply(&mut session.protocol, &self.policy);
     }
 
-    /// The session a new form creates. Validate first: a form without a folder falls back to a
-    /// folder id that does not exist, which the tree shows at the top level.
+    /// The session a new form creates; validate first. A form without a folder makes a top-level
+    /// session.
     pub fn new_session_record(&self) -> Session {
         let mut session = Session {
             id: self.id,
             name: String::new(),
-            folder: self.general.folder.unwrap_or_else(FolderId::random),
+            folder: self.general.folder,
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
@@ -570,7 +582,7 @@ mod tests {
         let session = form.new_session_record();
 
         assert_eq!(session.id, form.id());
-        assert_eq!(session.folder, folder);
+        assert_eq!(session.folder, Some(folder));
         assert_eq!(session.name, "core");
         let ProtocolConfig::Ssh(config) = &session.protocol else {
             panic!("ssh config");

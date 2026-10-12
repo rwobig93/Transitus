@@ -40,8 +40,8 @@ To keep your settings out of the way while developing, put an empty file named `
 ### Windows
 
 - Rust through [rustup](https://rustup.rs/), with the MSVC target (the default)
-- Visual Studio Build Tools with the C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), for the C and C++ dependencies
-- Packaging only: the .NET SDK and WiX v5 (`dotnet tool install --global wix`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
+- Visual Studio Build Tools with the C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), for the C and C++ dependencies. The workload's recommended Windows SDK provides `rc.exe`, which `crates/transitus-app/build.rs` needs to embed the application icon in `transitus.exe` (the GNU toolchain needs `windres` and `ar` instead)
+- Packaging only: the .NET SDK, WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and its UI and util extensions for the installer wizard (`wix extension add -g WixToolset.UI.wixext/5.0.2` and `wix extension add -g WixToolset.Util.wixext/5.0.2`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
 
 ### Linux
 
@@ -93,6 +93,7 @@ Run them as `cargo xtask <command>`
 | `commit-lint` | Lints a commit message, a ref range or a merge request title |
 | `release-notes`, `release-manifest` | Release steps, see [Release process](release-process.md). `release-manifest --notes-file` embeds the release notes |
 | `third-party-notices` | Writes the third-party license file |
+| `icons` | Regenerates `packaging/icons/transitus.ico` (16 to 256 px) from `packaging/appimage/transitus.png`. The `.ico` is committed, so builds never need this; `--check` fails when the committed file is out of date, and `cargo xtask test` checks the same |
 
 Always start xtask through the alias or the wrappers: they build it into `target/xtask`. Running it from `target/debug` fails on Windows, because the nested `cargo nextest run` rebuilds xtask while it is running
 
@@ -151,7 +152,7 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 
 | Kind | Output | Builds on |
 | --- | --- | --- |
-| `msi` | Windows installer, per-user by default, per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""` | Windows, WiX v5 |
+| `msi` | Windows installer with a wizard, per-user by default, per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""`; checked with `wix msi validate` | Windows, WiX v5 and `WixToolset.UI.wixext` and `WixToolset.Util.wixext` |
 | `zip` | Windows portable archive | Windows |
 | `deb` | Debian or Ubuntu package | Linux, `cargo-deb` |
 | `appimage` | AppImage | Linux, `linuxdeploy` and `appimagetool` |

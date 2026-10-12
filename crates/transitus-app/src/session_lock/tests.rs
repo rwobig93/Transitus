@@ -479,7 +479,7 @@ fn saved(protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: "saved".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -1023,6 +1023,50 @@ fn pickers_show_labels_while_unlocked_and_short_ids_while_locked() {
     let names = lock.credential_names();
     assert_eq!(names[0].display(), strings::credential_label(names[0].id));
     assert_eq!(names[0].label(), None);
+}
+
+#[test]
+fn a_credential_name_shows_its_username_after_the_name_and_never_in_debug() {
+    let id = CredentialRef::random();
+    let named = CredentialName::new(id, Some("prod".to_owned()))
+        .with_username(Some("USERNAME-SENTINEL\u{202e}\n".to_owned()));
+    assert_eq!(named.display(), "prod (USERNAME-SENTINEL)");
+    assert!(!format!("{named:?}").contains("SENTINEL"));
+
+    let unnamed = CredentialName::new(id, None).with_username(Some("alice".to_owned()));
+    assert_eq!(
+        unnamed.display(),
+        format!("{} (alice)", strings::credential_label(id))
+    );
+    let blank =
+        CredentialName::new(id, Some("prod".to_owned())).with_username(Some(" \t".to_owned()));
+    assert_eq!(blank.display(), "prod");
+}
+
+#[test]
+fn pickers_list_usernames_while_unlocked_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    create_through_the_dialog(&mut lock, PASSWORD);
+    let _ = lock.open_manager();
+    for message in [
+        vault_manager::Message::New,
+        vault_manager::Message::Name("prod bastion".to_owned()),
+        vault_manager::Message::Username("deploy".to_owned()),
+        vault_manager::Message::Password("hunter2".to_owned()),
+        vault_manager::Message::Save,
+    ] {
+        let _ = lock.manager_update(message);
+    }
+
+    assert_eq!(
+        lock.credential_names()[0].display(),
+        "prod bastion (deploy)"
+    );
+
+    lock.lock();
+    let names = lock.credential_names();
+    assert_eq!(names[0].display(), strings::credential_label(names[0].id));
 }
 
 #[test]

@@ -1,0 +1,1122 @@
+//! The connect bar: a protocol picker and one input that both searches the saved sessions and
+//! takes an ad hoc `[user@]host[:port]`.
+//!
+//! The same [`ConnectBar`] is drawn in the toolbar of the main window ([`Placement::Toolbar`],
+//! its match list floating under the bar) and inside a tile when the user opens a new tab
+//! ([`Placement::Tile`], the list in the tile). The bar owns what was typed, the highlighted
+//! match and the parse error; its host owns where the matches come from and what an
+//! [`Outcome`] does.
+//!
+//! # Matches
+//!
+//! Typing leaves a query for the host ([`ConnectBar::take_query`]); the host answers with
+//! [`ConnectBar::set_matches`] (the session tree ranks its own copy of the store, see
+//! `session_tree::SessionTree::connect_matches`). At most [`MAX_ROWS`] are shown and the first
+//! is highlighted, so typing a session's name and pressing Enter opens it.
+//!
+//! # Keys (while the input has focus)
+//!
+//! | Keys | Action |
+//! |------|--------|
+//! | Down / Up | Move the highlight; Up from the first match leaves the list, so Enter connects ad hoc |
+//! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted |
+//! | Escape | [`Outcome::Closed`]: the host blurs the toolbar bar or closes the tile prompt |
+//!
+//! Tab and Shift+Tab move between the picker, the input, Connect and the match rows wherever
+//! the host gives Tab to focus traversal. A highlighted row is marked by the selection marker and
+//! bold text, not by color alone, and an error starts with a mark.
+//!
+//! # Width
+//!
+//! In the toolbar the bar is left-aligned and as wide as [`ConnectBar::width`] allows (the room
+//! left in the row caps it). A handle on its right edge resizes it: dragging it
+//! ([`Message::ResizeStarted`], [`Message::ResizeMoved`], [`Message::ResizeEnded`]) or a keyboard
+//! step ([`Message::ResizeBy`]). The host saves the width when [`Outcome::Resized`] says it
+//! changed.
+//!
+//! # Focus
+//!
+//! The bar reports when focus enters or leaves its controls ([`Message::Focused`]), so the host
+//! can keep the terminals off the keyboard while the bar has it. A press outside the bar and its
+//! floating list closes the list ([`Message::Dismiss`]).
+//!
+//! # Security
+//!
+//! What is typed is untrusted: it only becomes a connect through the strict parser in
+//! `session_tree::quick_connect`, and it is never logged.
+
+use std::slice;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, overlay};
+use iced::widget::tooltip::Position;
+use iced::widget::{self, Column, column, container, mouse_area, row, space, text};
+use iced::{
+    Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme,
+    Vector, alignment, event, font, mouse, window,
+};
+use transitus_core::model::SessionId;
+
+use super::annotated::annotate;
+use super::key_button::{is_pointer_press, key_button};
+use super::key_hook::{ArrowKey, has_focus, key_hook};
+use super::key_select::key_select;
+use super::named_button::{ControlName, with_reason};
+use super::selection_cue;
+use crate::dialogs::session_editor::SessionInfo;
+use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
+use crate::panels::state::{
+    CONNECT_WIDTH_DEFAULT, CONNECT_WIDTH_MAX, CONNECT_WIDTH_MIN, PanelLayout,
+};
+use crate::style::{self, SPACE_SM, SPACE_XS, TEXT_BASE, TEXT_SM};
+use crate::windows::FromWindow;
+use crate::{strings, theme};
+
+/// The most matches the list shows.
+pub const MAX_ROWS: usize = 20;
+/// Width of the strip on the toolbar bar's right edge that is dragged to resize it.
+const HANDLE_WIDTH: f32 = 6.0;
+/// Height of that strip.
+const HANDLE_HEIGHT: f32 = 28.0;
+/// The widest the bar gets in a tile.
+const TILE_MAX_WIDTH: f32 = 520.0;
+
+/// Where a bar is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// In the toolbar strip: the matches and the error float under the bar.
+    Toolbar,
+    /// Inside a tile: a heading, the bar, then the error and the matches below it.
+    Tile,
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Protocol(QuickProtocol),
+    Input(String),
+    Arrow(ArrowKey),
+    Escape,
+    /// Enter in the input or the Connect button.
+    Submit,
+    /// A match row was clicked or pressed.
+    Pick(SessionId),
+    /// Focus entered (`true`) or left the bar's controls.
+    Focused(bool),
+    /// A press outside the bar and its list.
+    Dismiss,
+    /// The resize handle was pressed; the pointer's moves now size the bar.
+    ResizeStarted,
+    /// The pointer moved to window x coordinate `x` while the handle is held.
+    ResizeMoved(f32),
+    /// The handle was released, wherever the pointer is.
+    ResizeEnded,
+    /// The keyboard grows (positive) or shrinks the bar by this many logical pixels.
+    ResizeBy(f32),
+}
+
+/// What the host must do after [`ConnectBar::update`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    None,
+    /// Connect the saved session the way the session tree does.
+    OpenSession(SessionId),
+    /// Connect ad hoc, the way the session tree's quick connect did.
+    Connect(QuickConnect),
+    /// Escape: blur the bar (toolbar) or close the prompt (tile).
+    Closed,
+    /// The width changed for good (end of a drag, a keyboard step): save [`ConnectBar::width`].
+    Resized,
+}
+
+/// A resize drag. The pointer's first move sets `origin`, so the press needs no position.
+struct Drag {
+    origin: Option<f32>,
+    start_width: f32,
+}
+
+/// The bar's state. See the module docs.
+pub struct ConnectBar {
+    input_id: widget::Id,
+    protocol: QuickProtocol,
+    input: String,
+    matches: Vec<SessionInfo>,
+    highlight: Option<usize>,
+    error: Option<QuickConnectError>,
+    /// The search the host has not answered yet.
+    query: Option<String>,
+    /// Whether the toolbar's floating list shows (closed by Escape, a press outside, a pick).
+    list_open: bool,
+    focused: bool,
+    /// The width the toolbar bar asks for; the room left in the toolbar row caps it.
+    width: f32,
+    drag: Option<Drag>,
+}
+
+impl ConnectBar {
+    /// An empty bar whose input has the widget id `input_id`.
+    pub fn new(input_id: &'static str) -> Self {
+        Self {
+            input_id: widget::Id::new(input_id),
+            protocol: QuickProtocol::default(),
+            input: String::new(),
+            matches: Vec::new(),
+            highlight: None,
+            error: None,
+            query: None,
+            list_open: false,
+            focused: false,
+            width: CONNECT_WIDTH_DEFAULT,
+            drag: None,
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Outcome {
+        match message {
+            Message::Protocol(protocol) => {
+                self.protocol = protocol;
+                self.error = None;
+            }
+            Message::Input(input) => {
+                self.input = input;
+                self.error = None;
+                let needle = self.input.trim();
+                if needle.is_empty() {
+                    self.set_matches(Vec::new());
+                    self.query = None;
+                } else {
+                    self.query = Some(needle.to_owned());
+                    self.list_open = true;
+                }
+            }
+            Message::Arrow(ArrowKey::Down) => {
+                let last = self.matches.len().checked_sub(1);
+                self.highlight = match (self.highlight, last) {
+                    (_, None) => None,
+                    (None, Some(_)) => Some(0),
+                    (Some(index), Some(last)) => Some((index + 1).min(last)),
+                };
+                self.list_open = true;
+            }
+            Message::Arrow(ArrowKey::Up) => {
+                self.highlight = self.highlight.and_then(|index| index.checked_sub(1));
+            }
+            Message::Escape => {
+                self.clear();
+                return Outcome::Closed;
+            }
+            Message::Submit => return self.submit(),
+            Message::Pick(id) => {
+                self.clear();
+                return Outcome::OpenSession(id);
+            }
+            Message::Focused(focused) => self.focused = focused,
+            Message::Dismiss => self.list_open = false,
+            Message::ResizeStarted => {
+                self.drag = Some(Drag {
+                    origin: None,
+                    start_width: self.width,
+                });
+            }
+            Message::ResizeMoved(x) => {
+                if let Some(drag) = self.drag.as_mut().filter(|_| x.is_finite()) {
+                    let origin = *drag.origin.get_or_insert(x);
+                    self.width = Self::bounded(drag.start_width + x - origin);
+                }
+            }
+            Message::ResizeEnded => {
+                if self.drag.take().is_some() {
+                    return Outcome::Resized;
+                }
+            }
+            Message::ResizeBy(delta) => {
+                let width = Self::bounded(self.width + delta);
+                if self.drag.is_none() && delta.is_finite() && width != self.width {
+                    self.width = width;
+                    return Outcome::Resized;
+                }
+            }
+        }
+        Outcome::None
+    }
+
+    /// `width` within the bounds. Not `PanelLayout::clamp_connect_width`: a drag past the edge
+    /// means "as small as allowed", not "unset".
+    fn bounded(width: f32) -> f32 {
+        width.clamp(CONNECT_WIDTH_MIN, CONNECT_WIDTH_MAX)
+    }
+
+    /// The width the toolbar bar asks for.
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Sets the width the toolbar bar asks for, for example from the saved layout.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = PanelLayout::clamp_connect_width(width);
+    }
+
+    /// Tracks the pointer while the handle is held. Each message names the window it came from
+    /// (see [`FromWindow`]); the release ends the drag wherever it lands.
+    pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
+        if self.drag.is_some() {
+            event::listen_with(drag_event)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Enter: the highlighted match, else what was typed as an ad hoc host.
+    fn submit(&mut self) -> Outcome {
+        if let Some(info) = self.highlight.and_then(|index| self.matches.get(index)) {
+            let id = info.id;
+            self.clear();
+            return Outcome::OpenSession(id);
+        }
+        match session_tree::parse_quick_connect(self.protocol, &self.input) {
+            Ok(request) => {
+                self.clear();
+                Outcome::Connect(request)
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.list_open = true;
+                Outcome::None
+            }
+        }
+    }
+
+    /// Empties the input, the matches and the error; the protocol stays. The host moves focus
+    /// away from the bar after each use (Escape, a pick, a connect).
+    pub fn clear(&mut self) {
+        self.focused = false;
+        self.input.clear();
+        self.error = None;
+        self.query = None;
+        self.list_open = false;
+        self.set_matches(Vec::new());
+    }
+
+    /// The search typed since the last call, trimmed; the host answers it with
+    /// [`set_matches`](Self::set_matches).
+    pub fn take_query(&mut self) -> Option<String> {
+        self.query.take()
+    }
+
+    /// The saved sessions that match the search, best first; more than [`MAX_ROWS`] are cut.
+    /// The first is highlighted.
+    pub fn set_matches(&mut self, mut matches: Vec<SessionInfo>) {
+        matches.truncate(MAX_ROWS);
+        self.highlight = (!matches.is_empty()).then_some(0);
+        self.matches = matches;
+    }
+
+    /// Whether focus is on one of the bar's controls (as last reported by the view).
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Moves keyboard focus to the input.
+    pub fn focus<M: Send + 'static>(&mut self) -> Task<M> {
+        self.focused = true;
+        widget::operation::focus(self.input_id.clone())
+    }
+
+    pub fn view(&self, placement: Placement) -> Element<'_, Message> {
+        let input = key_hook(
+            style::text_field(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
+                .id(self.input_id.clone())
+                .on_input(Message::Input)
+                .on_submit(Message::Submit)
+                .size(TEXT_BASE)
+                .padding([SPACE_XS, SPACE_SM])
+                .width(Length::Fill),
+            Message::Arrow,
+        )
+        .on_escape(|| Message::Escape);
+        let controls = row![
+            key_select(QuickProtocol::ALL, Some(self.protocol), Message::Protocol)
+                .text_size(TEXT_BASE),
+            input,
+            key_button(text(strings::CONNECT_BAR_GO).size(TEXT_BASE))
+                .style(style::button_secondary)
+                .on_press(Message::Submit),
+        ]
+        .spacing(SPACE_XS)
+        .align_y(Alignment::Center);
+        let details = self.details();
+        match placement {
+            Placement::Toolbar => {
+                let has_details = self.error.is_some() || !self.matches.is_empty();
+                let popup = (self.list_open && has_details).then(|| {
+                    container(details)
+                        .padding(SPACE_XS)
+                        .width(Length::Fill)
+                        .style(style::card)
+                        .into()
+                });
+                let frame = BarFrame {
+                    content: named(controls.width(Length::Fill), strings::CONNECT_BAR_NAME),
+                    popup,
+                };
+                let bar = row![Element::new(frame), resize_handle()].align_y(Alignment::Center);
+                container(container(bar).max_width(self.width).width(Length::Fill))
+                    .width(Length::Fill)
+                    .into()
+            }
+            Placement::Tile => {
+                let body = column![
+                    text(strings::CONNECT_BAR_TILE_HEADING).size(TEXT_BASE),
+                    named(controls, strings::CONNECT_BAR_NAME),
+                    details,
+                ]
+                .spacing(SPACE_SM);
+                container(Element::new(BarFrame {
+                    content: body.into(),
+                    popup: None,
+                }))
+                .max_width(TILE_MAX_WIDTH)
+                .into()
+            }
+        }
+    }
+
+    /// The error line and the match rows.
+    fn details(&self) -> Column<'_, Message> {
+        let mut details = column![].spacing(SPACE_XS);
+        if let Some(error) = self.error {
+            details = details.push(
+                text(strings::connect_bar_error(error))
+                    .size(TEXT_SM)
+                    .style(text::danger),
+            );
+        }
+        if self.matches.is_empty() {
+            return details;
+        }
+        let rows = self.matches.iter().enumerate().map(|(index, info)| {
+            let chosen = self.highlight == Some(index);
+            let font = if chosen {
+                Font {
+                    weight: font::Weight::Bold,
+                    ..Font::default()
+                }
+            } else {
+                Font::default()
+            };
+            let label = row![
+                selection_cue::marked(
+                    text(info.name.as_str()).size(TEXT_BASE).font(font),
+                    chosen,
+                    TEXT_BASE
+                ),
+                space::horizontal(),
+                text(info.host.as_str())
+                    .size(TEXT_SM)
+                    .style(theme::secondary_text),
+            ]
+            .spacing(SPACE_SM)
+            .align_y(Alignment::Center);
+            key_button(label)
+                .width(Length::Fill)
+                .padding([2.0, SPACE_XS])
+                .style(style::button_ghost)
+                .on_press(Message::Pick(info.id))
+                .into()
+        });
+        details.push(named(
+            Column::with_children(rows),
+            strings::CONNECT_BAR_LIST_NAME,
+        ))
+    }
+}
+
+#[cfg(test)]
+impl ConnectBar {
+    pub fn matches(&self) -> &[SessionInfo] {
+        &self.matches
+    }
+
+    pub fn highlight(&self) -> Option<usize> {
+        self.highlight
+    }
+
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    pub fn error(&self) -> Option<QuickConnectError> {
+        self.error
+    }
+}
+
+/// The strip on the toolbar bar's right edge that is dragged to resize it.
+fn resize_handle<'a>() -> Element<'a, Message> {
+    let grip = container(
+        container(space::vertical())
+            .width(style::BORDER)
+            .height(Length::Fill)
+            .style(grip_line),
+    )
+    .align_x(alignment::Horizontal::Center)
+    .width(HANDLE_WIDTH)
+    .height(HANDLE_HEIGHT);
+    let handle = mouse_area(grip)
+        .on_press(Message::ResizeStarted)
+        .interaction(mouse::Interaction::ResizingHorizontally);
+    with_reason(
+        named(handle, strings::CONNECT_BAR_RESIZE_NAME),
+        Some(strings::CONNECT_BAR_RESIZE_NAME),
+        Position::Bottom,
+    )
+}
+
+fn grip_line(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(theme::Derived::border(theme).into()),
+        ..container::Style::default()
+    }
+}
+
+/// The pointer's moves and the left button's release, for [`ConnectBar::subscription`].
+fn drag_event(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some((Some(window), Message::ResizeMoved(position.x)))
+        }
+        // Wherever the release lands, it ends the drag.
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some((None, Message::ResizeEnded))
+        }
+        _ => None,
+    }
+}
+
+/// `content` reporting `name` as its accessible name.
+fn named<'a>(content: impl Into<Element<'a, Message>>, name: &str) -> Element<'a, Message> {
+    annotate(
+        content,
+        ControlName {
+            glyph: String::new(),
+            name: name.to_owned(),
+            labelled: false,
+        },
+    )
+}
+
+/// Lays out and draws `content`, floats `popup` under it, reports focus moving in or out of
+/// `content` as [`Message::Focused`] and a press outside both as [`Message::Dismiss`].
+struct BarFrame<'a> {
+    content: Element<'a, Message>,
+    popup: Option<Element<'a, Message>>,
+}
+
+/// Whether the frame's content had focus after the last event.
+#[derive(Default)]
+struct FrameState {
+    focused: bool,
+}
+
+impl<'a> BarFrame<'a> {
+    fn elements(&self) -> Vec<&Element<'a, Message>> {
+        slice::from_ref(&self.content)
+            .iter()
+            .chain(self.popup.as_ref())
+            .collect()
+    }
+}
+
+impl Widget<Message, Theme, iced::Renderer> for BarFrame<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<FrameState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(FrameState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.elements().into_iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.elements());
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let focused = has_focus(&mut self.content, &mut tree.children[0], layout, renderer);
+        let state = tree.state.downcast_mut::<FrameState>();
+        if state.focused != focused {
+            state.focused = focused;
+            shell.publish(Message::Focused(focused));
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        let (content_tree, popup_tree) = match tree.children.as_mut_slice() {
+            [content, popup] => (content, Some(popup)),
+            [content] => (content, None),
+            _ => return None,
+        };
+        let content = self.content.as_widget_mut().overlay(
+            content_tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        );
+        let popup = self.popup.as_mut().zip(popup_tree).map(|(popup, tree)| {
+            overlay::Element::new(Box::new(Popup {
+                popup,
+                tree,
+                anchor: layout.bounds() + translation,
+            }))
+        });
+        if content.is_none() && popup.is_none() {
+            return None;
+        }
+        Some(overlay::Group::with_children(content.into_iter().chain(popup).collect()).overlay())
+    }
+}
+
+/// The floating list, as wide as the bar and directly under it.
+struct Popup<'a, 'b> {
+    popup: &'b mut Element<'a, Message>,
+    tree: &'b mut Tree,
+    /// The bar, in window coordinates.
+    anchor: Rectangle,
+}
+
+impl overlay::Overlay<Message, Theme, iced::Renderer> for Popup<'_, '_> {
+    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        let top = self.anchor.y + self.anchor.height;
+        let limits = layout::Limits::new(
+            Size::ZERO,
+            Size::new(self.anchor.width, (bounds.height - top).max(0.0)),
+        );
+        self.popup
+            .as_widget_mut()
+            .layout(self.tree, renderer, &limits)
+            .move_to(Point::new(self.anchor.x, top))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.popup.as_widget().draw(
+            self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &layout.bounds(),
+        );
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.popup
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        // The press goes on to whatever it landed on; it only closes the list.
+        if is_pointer_press(event)
+            && !cursor.is_over(layout.bounds())
+            && !cursor.is_over(self.anchor)
+        {
+            shell.publish(Message::Dismiss);
+        }
+        self.popup.as_widget_mut().update(
+            self.tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            &layout.bounds(),
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.popup.as_widget().mouse_interaction(
+            self.tree,
+            layout,
+            cursor,
+            &layout.bounds(),
+            renderer,
+        )
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &iced::Renderer,
+    ) -> Option<overlay::Element<'c, Message, Theme, iced::Renderer>> {
+        self.popup.as_widget_mut().overlay(
+            self.tree,
+            layout,
+            renderer,
+            &layout.bounds(),
+            Vector::ZERO,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::Named;
+
+    use super::*;
+    use crate::panels::focus_probe::{Probe, named as id_name};
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::key_button::test_support::key_event;
+    use crate::widgets::selection_cue::Cue;
+
+    const INPUT: &str = "test-connect-input";
+
+    fn info(name: &str, host: &str) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            host: host.to_owned(),
+            jump: None,
+        }
+    }
+
+    /// A bar with `typed` entered and the host's answer to the search.
+    fn typed(typed: &str, matches: Vec<SessionInfo>) -> ConnectBar {
+        let mut bar = ConnectBar::new(INPUT);
+        assert_eq!(bar.update(Message::Input(typed.to_owned())), Outcome::None);
+        assert_eq!(bar.take_query().as_deref(), Some(typed.trim()));
+        bar.set_matches(matches);
+        bar
+    }
+
+    fn without_focus_reports(messages: Vec<Message>) -> Vec<Message> {
+        messages
+            .into_iter()
+            .filter(|message| !matches!(message, Message::Focused(_)))
+            .collect()
+    }
+
+    #[test]
+    fn typing_asks_for_matches_once_and_clearing_the_input_drops_them() {
+        let mut bar = typed(" web ", vec![info("web", "web.example")]);
+        assert_eq!(bar.take_query(), None, "answered");
+        assert_eq!(bar.highlight(), Some(0), "the best match is highlighted");
+
+        let _ = bar.update(Message::Input("  ".into()));
+        assert_eq!(bar.take_query(), None, "nothing to search for");
+        assert!(bar.matches().is_empty());
+        assert_eq!(bar.highlight(), None);
+    }
+
+    #[test]
+    fn down_then_enter_opens_the_second_match() {
+        let (first, second) = (info("web", "a"), info("web-2", "b"));
+        let mut bar = typed("web", vec![first, second.clone()]);
+
+        let _ = bar.update(Message::Arrow(ArrowKey::Down));
+        let _ = bar.update(Message::Arrow(ArrowKey::Down));
+        assert_eq!(
+            bar.highlight(),
+            Some(1),
+            "the highlight stops at the last match"
+        );
+
+        assert_eq!(bar.update(Message::Submit), Outcome::OpenSession(second.id));
+        assert_eq!(bar.input(), "", "the bar empties after a connect");
+        assert!(bar.matches().is_empty());
+    }
+
+    #[test]
+    fn enter_with_no_match_connects_ad_hoc_with_the_user_and_the_protocol() {
+        let mut bar = typed("alice@db.example:2222", Vec::new());
+
+        assert_eq!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: "db.example".into(),
+                port: 2222,
+            })
+        );
+    }
+
+    #[test]
+    fn up_from_the_first_match_leaves_the_list_so_enter_connects_ad_hoc() {
+        let mut bar = typed("db.example", vec![info("db", "db.example")]);
+        let _ = bar.update(Message::Protocol(QuickProtocol::Telnet));
+        let _ = bar.update(Message::Arrow(ArrowKey::Up));
+        assert_eq!(bar.highlight(), None);
+
+        assert!(matches!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect {
+                protocol: QuickProtocol::Telnet,
+                port: 23,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_refused_entry_shows_its_reason_until_the_next_edit() {
+        let mut bar = typed("two words", Vec::new());
+
+        assert_eq!(bar.update(Message::Submit), Outcome::None);
+        assert_eq!(bar.error(), Some(QuickConnectError::InvalidHost));
+        assert_eq!(bar.input(), "two words", "the entry stays to be corrected");
+
+        let _ = bar.update(Message::Input("two".into()));
+        assert_eq!(bar.error(), None);
+    }
+
+    #[test]
+    fn escape_closes_and_empties_the_bar() {
+        let mut bar = typed("web", vec![info("web", "a")]);
+        assert_eq!(bar.update(Message::Escape), Outcome::Closed);
+        assert_eq!(bar.input(), "");
+        assert!(bar.matches().is_empty());
+    }
+
+    #[test]
+    fn at_most_max_rows_matches_are_kept() {
+        let many = (0..MAX_ROWS + 5)
+            .map(|n| info(&format!("s{n}"), "h"))
+            .collect();
+        let bar = typed("s", many);
+        assert_eq!(bar.matches().len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn the_input_reports_up_down_and_escape_and_the_frame_reports_focus() {
+        let mut bar = typed("web", vec![info("web", "a"), info("web-2", "b")]);
+        let focus = bar.focus::<()>();
+        assert!(bar.is_focused());
+        let mut probe = Probe::new(bar.view(Placement::Tile));
+        assert_eq!(probe.apply(focus), 1);
+        assert_eq!(probe.focused(), Some(id_name(INPUT)));
+
+        let down = probe.send(&[key_event(true, Named::ArrowDown, false)]);
+        assert!(
+            matches!(
+                down.as_slice(),
+                [Message::Arrow(ArrowKey::Down), Message::Focused(true)]
+            ),
+            "{down:?}"
+        );
+        let up = probe.send(&[key_event(true, Named::ArrowUp, false)]);
+        assert!(matches!(up.as_slice(), [Message::Arrow(ArrowKey::Up)]));
+        let escape = probe.send(&[key_event(true, Named::Escape, false)]);
+        assert!(matches!(escape.as_slice(), [Message::Escape]), "{escape:?}");
+        assert_eq!(
+            probe.focused(),
+            Some(id_name(INPUT)),
+            "the host decides what Escape does"
+        );
+    }
+
+    #[test]
+    fn tab_reaches_every_control_and_each_match_in_a_tile() {
+        let (first, second) = (info("web", "a"), info("web-2", "b"));
+        let bar = typed("web", vec![first.clone(), second.clone()]);
+        let mut probe = Probe::new(bar.view(Placement::Tile));
+
+        let pressed: Vec<Vec<Message>> = probe
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(without_focus_reports)
+            .collect();
+
+        assert_eq!(pressed.len(), 5, "picker, input, Connect and two matches");
+        assert!(matches!(pressed[1].as_slice(), [Message::Submit]));
+        assert!(matches!(pressed[2].as_slice(), [Message::Submit]));
+        assert!(matches!(pressed[3].as_slice(), [Message::Pick(id)] if *id == first.id));
+        assert!(matches!(pressed[4].as_slice(), [Message::Pick(id)] if *id == second.id));
+    }
+
+    #[test]
+    fn the_highlighted_match_is_marked_and_the_list_is_named() {
+        let mut bar = typed("web", vec![info("web", "a"), info("web-2", "b")]);
+        let _ = bar.update(Message::Arrow(ArrowKey::Down));
+
+        let cues = collect::<Cue, Message>(bar.view(Placement::Tile));
+        assert_eq!(
+            cues.iter().map(|cue| cue.selected).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let names: Vec<String> = collect::<ControlName, Message>(bar.view(Placement::Tile))
+            .into_iter()
+            .map(|name| name.name)
+            .collect();
+        assert!(names.contains(&strings::CONNECT_BAR_NAME.to_owned()));
+        assert!(names.contains(&strings::CONNECT_BAR_LIST_NAME.to_owned()));
+    }
+
+    fn pressed_at(bar: &ConnectBar, x: f32) -> Vec<Message> {
+        let press = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        Probe::new(bar.view(Placement::Toolbar)).send_at(&[press], Point::new(x, 14.0))
+    }
+
+    fn started(messages: &[Message]) -> bool {
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ResizeStarted))
+    }
+
+    #[test]
+    fn the_toolbar_bar_is_as_wide_as_its_width_and_the_handle_sits_on_its_right_edge() {
+        let mut bar = ConnectBar::new(INPUT);
+        assert_eq!(bar.width(), CONNECT_WIDTH_DEFAULT);
+        bar.set_width(500.0);
+
+        assert!(
+            started(&pressed_at(&bar, 497.0)),
+            "the handle is the last 6 px"
+        );
+        assert!(
+            !started(&pressed_at(&bar, 480.0)),
+            "the input is not the handle"
+        );
+        assert!(!started(&pressed_at(&bar, 520.0)), "nothing beyond the bar");
+
+        bar.set_width(700.0);
+        assert!(
+            !started(&pressed_at(&bar, 497.0)),
+            "the handle moved with the width"
+        );
+        assert!(started(&pressed_at(&bar, 697.0)));
+    }
+
+    #[test]
+    fn the_handle_has_a_name() {
+        let bar = ConnectBar::new(INPUT);
+        let names: Vec<String> = collect::<ControlName, Message>(bar.view(Placement::Toolbar))
+            .into_iter()
+            .map(|name| name.name)
+            .collect();
+        assert!(names.contains(&strings::CONNECT_BAR_RESIZE_NAME.to_owned()));
+    }
+
+    #[test]
+    fn dragging_the_handle_moves_the_width_and_the_release_reports_it() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(600.0);
+
+        assert_eq!(bar.update(Message::ResizeMoved(10.0)), Outcome::None);
+        assert_eq!(bar.width(), 600.0, "a move without a press does nothing");
+
+        assert_eq!(bar.update(Message::ResizeStarted), Outcome::None);
+        assert_eq!(bar.update(Message::ResizeMoved(600.0)), Outcome::None);
+        assert_eq!(bar.width(), 600.0, "the first move only sets the origin");
+        let _ = bar.update(Message::ResizeMoved(650.0));
+        assert_eq!(bar.width(), 650.0);
+        let _ = bar.update(Message::ResizeMoved(f32::NAN));
+        assert_eq!(bar.width(), 650.0, "a bogus coordinate is ignored");
+        let _ = bar.update(Message::ResizeMoved(-5000.0));
+        assert_eq!(bar.width(), CONNECT_WIDTH_MIN, "as small as allowed");
+        let _ = bar.update(Message::ResizeMoved(9000.0));
+        assert_eq!(bar.width(), CONNECT_WIDTH_MAX, "as large as allowed");
+        let _ = bar.update(Message::ResizeMoved(550.0));
+
+        assert_eq!(bar.update(Message::ResizeEnded), Outcome::Resized);
+        assert_eq!(bar.width(), 550.0);
+        assert_eq!(bar.update(Message::ResizeEnded), Outcome::None, "once");
+        let _ = bar.update(Message::ResizeMoved(800.0));
+        assert_eq!(bar.width(), 550.0, "moves after the release do nothing");
+    }
+
+    #[test]
+    fn the_subscription_listens_only_while_the_handle_is_held() {
+        let mut bar = ConnectBar::new(INPUT);
+        assert_eq!(bar.subscription().units(), 0);
+        let _ = bar.update(Message::ResizeStarted);
+        assert_eq!(bar.subscription().units(), 1);
+        let _ = bar.update(Message::ResizeEnded);
+        assert_eq!(bar.subscription().units(), 0);
+    }
+
+    #[test]
+    fn a_keyboard_step_sizes_the_bar_within_the_bounds() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(500.0);
+
+        assert_eq!(bar.update(Message::ResizeBy(24.0)), Outcome::Resized);
+        assert_eq!(bar.width(), 524.0);
+        assert_eq!(bar.update(Message::ResizeBy(-48.0)), Outcome::Resized);
+        assert_eq!(bar.width(), 476.0);
+
+        bar.set_width(CONNECT_WIDTH_MIN);
+        assert_eq!(
+            bar.update(Message::ResizeBy(-24.0)),
+            Outcome::None,
+            "nothing changed, nothing to save"
+        );
+        assert_eq!(bar.width(), CONNECT_WIDTH_MIN);
+
+        let _ = bar.update(Message::ResizeStarted);
+        assert_eq!(
+            bar.update(Message::ResizeBy(24.0)),
+            Outcome::None,
+            "not mid-drag"
+        );
+    }
+
+    #[test]
+    fn the_toolbar_list_floats_under_the_bar_and_a_press_elsewhere_closes_it() {
+        let first = info("web", "a");
+        let mut bar = typed("web", vec![first.clone()]);
+        let outside = {
+            let mut probe = Probe::new(bar.view(Placement::Toolbar));
+            assert_eq!(
+                probe.focusable_count(),
+                4,
+                "picker, input, Connect and the match"
+            );
+            probe.send_at(
+                &[iced::Event::Mouse(mouse::Event::ButtonPressed(
+                    mouse::Button::Left,
+                ))],
+                Point::new(450.0, 650.0),
+            )
+        };
+        assert!(outside.iter().any(|m| matches!(m, Message::Dismiss)));
+        let _ = bar.update(Message::Dismiss);
+        let closed = Probe::new(bar.view(Placement::Toolbar)).focusable_count();
+        assert_eq!(closed, 3, "the list is gone");
+
+        let _ = bar.update(Message::Arrow(ArrowKey::Down));
+        let mut reopened = Probe::new(bar.view(Placement::Toolbar));
+        let picked = without_focus_reports(reopened.activate_each(Named::Enter).remove(3));
+        assert!(matches!(picked.as_slice(), [Message::Pick(id)] if *id == first.id));
+    }
+}

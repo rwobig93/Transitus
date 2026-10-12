@@ -2,7 +2,7 @@
 
 Audience: end users who run the same command on several terminal sessions at once
 
-The **Send to sessions** panel, docked at the bottom, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
+The **Send to sessions** panel, one of the tabs along the bottom of the window, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
 
 ## VNC tabs
 
@@ -19,7 +19,7 @@ A VNC tab is listed with a `VNC` mark before its title. A send types into the re
 ## Quickstart: run a command on three switches
 
 1. Connect to the three sessions
-2. Open the **Send to sessions** panel (the **B** tab at the bottom edge, or Ctrl+Alt+Down to show the bottom area)
+2. Open the **Send to sessions** panel (click the **B Send to sessions** tab at the bottom of the window: the panel opens as the bottom drawer, and clicking the tab again closes it)
 3. In the target list pick **All tabs in window**. Each tab row shows `»` when the next send reaches it
 4. Type `show version` and press Enter, or choose **Send**
 5. The notice reads `Sent to 3 sessions`. Each session receives the text and a line ending, as if you had typed it and pressed Enter
@@ -47,7 +47,7 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 | Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
 | Raw keys | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
-The line ending choice is remembered between runs. **Line ending of sent lines** under **Panels and sending** in [Settings](settings.md#settings-screen) sets the same choice
+The line ending choice is remembered between runs. **Line ending of sent lines** under **Panels and sending** in [Settings](settings.md#settings-window) sets the same choice
 
 ### Keys in raw mode
 
@@ -83,7 +83,7 @@ A group whose sessions are all closed still appears in the list and can be chang
 
 ## Confirmation for large sends
 
-A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Ask before sending to more than** under **Panels and sending** in [Settings](settings.md#settings-screen), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
+A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Ask before sending to more than** under **Panels and sending** in [Settings](settings.md#settings-window), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
 
 ## History
 

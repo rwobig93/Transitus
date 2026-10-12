@@ -17,6 +17,7 @@ mod ssh_config_profile;
 mod ssh_options;
 mod terminal_settings;
 
+pub use crate::tab_title::{TabTitle, TabTitleMode};
 pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
 pub use color_profile::{ColorProfile, ColorProfileId, Rgb};

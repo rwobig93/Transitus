@@ -9,6 +9,7 @@
 //! | selected row | `Derived::selected_row` | [`selection_bar`]: a [`SELECTION_BAR_WIDTH`] px solid bar in the row's text color at the row's left edge |
 //! | accepted drop | `Derived::drop_fill` (`success.weak`, darkened where body text needs it) | the text [`strings::TREE_DROP_ACCEPT`] after the row's label |
 //! | refused drop | `Derived::drop_fill` (`danger.weak`) | the text [`strings::TREE_DROP_REFUSE`] after the row's label |
+//! | accepted insertion above or below a row | none | [`insertion_line`]: a [`INSERTION_LINE_HEIGHT`] px line in the text color along that edge, and the text [`strings::TREE_DROP_ABOVE`] or [`strings::TREE_DROP_BELOW`] after the label |
 //! | SFTP drop pane | `Derived::drop_fill` | [`strings::SFTP_DROP_HERE`] in the pane's status line |
 //!
 //! The selection bar is a solid block inside the row, so it cannot be confused with the *current
@@ -57,6 +58,57 @@ pub fn drop_label(hint: Option<bool>) -> Option<&'static str> {
         Some(false) => Some(strings::TREE_DROP_REFUSE),
         None => None,
     }
+}
+
+/// Which edge of a row a drag would insert at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropEdge {
+    Above,
+    Below,
+}
+
+/// The words that go with a drop hint at a row's `edge`: an accepted drop says where it
+/// inserts, a refused one says so, `None` shows nothing.
+pub fn edge_drop_label(edge: DropEdge, hint: Option<bool>) -> Option<&'static str> {
+    match (hint, edge) {
+        (Some(true), DropEdge::Above) => Some(strings::TREE_DROP_ABOVE),
+        (Some(true), DropEdge::Below) => Some(strings::TREE_DROP_BELOW),
+        (Some(false), _) => Some(strings::TREE_DROP_REFUSE),
+        (None, _) => None,
+    }
+}
+
+/// Height of the insertion line, in logical pixels.
+pub const INSERTION_LINE_HEIGHT: f32 = 2.0;
+
+/// The color of the insertion line: the page's text color, so it contrasts with the row.
+pub fn insertion_line_color(theme: &Theme) -> Color {
+    theme.extended_palette().background.base.text
+}
+
+/// A layer as large as the row it covers, drawing an [`INSERTION_LINE_HEIGHT`] px line along
+/// `edge` and nothing when `edge` is `None`. The layer is always there, so a row keeps its
+/// widget tree while a drag moves over it.
+pub fn insertion_line<'a, Message: 'a>(edge: Option<DropEdge>) -> Element<'a, Message> {
+    let line: Element<'a, Message> = match edge {
+        Some(_) => container(space::horizontal())
+            .width(Length::Fill)
+            .height(INSERTION_LINE_HEIGHT)
+            .style(|theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(insertion_line_color(theme))),
+                ..container::Style::default()
+            })
+            .into(),
+        None => space::horizontal().into(),
+    };
+    container(line)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(match edge {
+            Some(DropEdge::Below) => iced::alignment::Vertical::Bottom,
+            _ => iced::alignment::Vertical::Top,
+        })
+        .into()
 }
 
 /// The words shown in an SFTP pane while it is the target of a drag, none otherwise.
@@ -126,6 +178,56 @@ pub(crate) mod paint {
         [r, g, b]
     }
 
+    fn software_renderer() -> iced::Renderer {
+        // Asking for the software backend finishes without waiting on anything.
+        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+            crate::theme::MONO_FONT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let renderer = match creating.poll(&mut context) {
+            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
+            std::task::Poll::Pending => panic!("the software renderer waited on something"),
+        };
+        {
+            let mut fonts = iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the font system");
+            for font in crate::theme::FONT_FILES {
+                fonts.load_font(font.into());
+            }
+        }
+        renderer
+    }
+
+    /// The messages `view` publishes when the pointer moves to `at` (in the view's own
+    /// coordinates) inside a window of `size`.
+    pub fn pointer_moved<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        size: Size<u32>,
+        at: iced::Point,
+    ) -> Vec<M> {
+        let mut renderer = software_renderer();
+        let mut ui = UserInterface::build(
+            view,
+            Size::new(size.width as f32, size.height as f32),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: at,
+            })],
+            mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
     /// [`render_scaled`] at one pixel per logical pixel.
     pub fn render<'a, M: 'a>(
         view: Element<'a, M, Theme, iced::Renderer>,
@@ -138,7 +240,7 @@ pub(crate) mod paint {
 
     /// Draws `view` at `size` logical pixels, `scale` pixels each, on the software renderer,
     /// over `background`, in the bundled font and the theme's text color, as the running app
-    /// does. A scale above 1 gives thin glyph strokes whole pixels at full color, so a pixel
+    /// does, overlays included. A scale above 1 gives thin glyph strokes whole pixels at full color, so a pixel
     /// can reach the text color.
     pub fn render_scaled<'a, M: 'a>(
         view: Element<'a, M, Theme, iced::Renderer>,
@@ -147,30 +249,20 @@ pub(crate) mod paint {
         scale: f32,
         background: Color,
     ) -> Image {
-        // Asking for the software backend finishes without waiting on anything.
-        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
-            crate::theme::MONO_FONT,
-            Pixels(16.0),
-            Some("tiny-skia"),
-        ));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        let mut renderer = match creating.poll(&mut context) {
-            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
-            std::task::Poll::Pending => panic!("the software renderer waited on something"),
-        };
-        {
-            let mut fonts = iced::advanced::graphics::text::font_system()
-                .write()
-                .expect("the font system");
-            for font in crate::theme::FONT_FILES {
-                fonts.load_font(font.into());
-            }
-        }
+        let mut renderer = software_renderer();
         let mut ui = UserInterface::build(
             view,
             Size::new(size.width as f32, size.height as f32),
             Cache::default(),
             &mut renderer,
+        );
+        // The runtime lays overlays out in an update and draws only those, so run one first.
+        ui.update(
+            &[],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
         );
         ui.draw(
             &mut renderer,
@@ -206,6 +298,66 @@ mod tests {
         assert_ne!(accepted, refused);
         assert!(!accepted.trim().is_empty() && !refused.trim().is_empty());
         assert_eq!(drop_label(None), None, "no drag over the row, no words");
+    }
+
+    #[test]
+    fn an_insertion_says_which_edge_and_a_refusal_says_no() {
+        let above = edge_drop_label(DropEdge::Above, Some(true)).expect("words");
+        let below = edge_drop_label(DropEdge::Below, Some(true)).expect("words");
+        let refused = edge_drop_label(DropEdge::Above, Some(false)).expect("words");
+        assert_ne!(above, below);
+        assert_ne!(above, refused);
+        assert_eq!(
+            refused,
+            edge_drop_label(DropEdge::Below, Some(false)).unwrap()
+        );
+        assert_eq!(edge_drop_label(DropEdge::Above, None), None);
+    }
+
+    #[test]
+    fn the_insertion_line_is_painted_along_its_edge_only() {
+        let catalog = ThemeCatalog::builtin();
+        for app_theme in catalog.themes() {
+            let theme = app_theme.iced();
+            let background = theme.palette().background;
+            let draw = |edge| {
+                let view: Element<'_, (), Theme, iced::Renderer> = container(insertion_line(edge))
+                    .width(40.0)
+                    .height(24.0)
+                    .into();
+                render(view, &theme, Size::new(40, 24), background)
+            };
+            let line = rgb8(insertion_line_color(&theme));
+            let last = 23;
+            let above = draw(Some(DropEdge::Above));
+            let below = draw(Some(DropEdge::Below));
+            let none = draw(None);
+            for x in [0, 20, 39] {
+                assert_eq!(above.rgb(x, 0), line, "{}: above, top", app_theme.id);
+                assert_eq!(above.rgb(x, 1), line, "{}: above, 2 px", app_theme.id);
+                assert_ne!(above.rgb(x, 12), line, "{}: above, middle", app_theme.id);
+                assert_ne!(above.rgb(x, last), line, "{}: above, bottom", app_theme.id);
+                assert_eq!(below.rgb(x, last), line, "{}: below, bottom", app_theme.id);
+                assert_eq!(
+                    below.rgb(x, last - 1),
+                    line,
+                    "{}: below, 2 px",
+                    app_theme.id
+                );
+                assert_ne!(below.rgb(x, 0), line, "{}: below, top", app_theme.id);
+                assert_ne!(none.rgb(x, 0), line, "{}: no line", app_theme.id);
+                assert_ne!(none.rgb(x, last), line, "{}: no line", app_theme.id);
+            }
+            assert!(
+                line_contrast(&theme) >= 3.0,
+                "{}: the line against the page",
+                app_theme.id
+            );
+        }
+    }
+
+    fn line_contrast(theme: &Theme) -> f32 {
+        insertion_line_color(theme).relative_contrast(theme.palette().background)
     }
 
     #[test]

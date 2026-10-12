@@ -4,10 +4,14 @@
 use std::io;
 
 use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_session::SessionError;
 use transitus_proto::transport::ErrorKind;
 
 use crate::tls::UntrustedCertificate;
+
+/// How IronRDP starts the description of every licensing `ServerSetErrorInfo` code.
+const LICENSING_PREFIX: &str = "[Protocol independent licensing error] ";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RdpError {
@@ -57,14 +61,30 @@ impl RdpError {
             Self::Connect { .. } => ErrorKind::Connect,
             Self::Io(_) => ErrorKind::Io,
             Self::Protocol(_) => ErrorKind::Protocol,
+            Self::Authentication(_) => ErrorKind::Auth,
             Self::Untrusted(_)
             | Self::CertificateRejected
             | Self::CertificatePromptTimedOut
             | Self::Tls(_)
             | Self::Negotiation(_)
-            | Self::Authentication(_)
             | Self::Pins(_) => ErrorKind::Connect,
         }
+    }
+
+    /// The server's reason for ending a session as an [`RdpError::Authentication`] when it
+    /// refuses the account instead of ending a session: a denied connection, missing
+    /// privileges, fresh credentials required, or a licensing refusal. IronRDP passes on only
+    /// the `ServerSetErrorInfo` description, not its code.
+    pub fn denial_from_reason(reason: &str) -> Option<Self> {
+        let refused = [
+            ProtocolIndependentCode::ServerDeniedConnection,
+            ProtocolIndependentCode::ServerInsufficientPrivileges,
+            ProtocolIndependentCode::ServerFreshCredentialsRequired,
+        ]
+        .into_iter()
+        .any(|code| ErrorInfo::ProtocolIndependentCode(code).description() == reason);
+        (refused || reason.starts_with(LICENSING_PREFIX))
+            .then(|| Self::Authentication(reason.to_owned()))
     }
 
     pub(crate) fn from_connector(error: &ConnectorError) -> Self {
@@ -78,6 +98,22 @@ impl RdpError {
             _ if text.contains("server selected") => Self::Negotiation(text),
             _ => Self::Protocol(text),
         }
+    }
+
+    /// [`Self::from_connector`] for the part of the connection after the TLS upgrade. A server
+    /// that refuses the account of an NLA connection closes the socket without a CredSSP error
+    /// (FreeRDP), which only shows as a closed connection. IronRDP gives no connector state at
+    /// that point, so on an NLA connection a connection closed by the peer counts as the
+    /// sign-in being refused.
+    pub(crate) fn from_finalize(error: &ConnectorError, nla: bool) -> Self {
+        let classified = Self::from_connector(error);
+        if nla && matches!(classified, Self::Io(_)) && closed_by_peer(error) {
+            return Self::Authentication(format!(
+                "the server closed the connection during sign-in, check the account: {}",
+                describe(error)
+            ));
+        }
+        classified
     }
 
     pub(crate) fn from_session(error: &SessionError) -> Self {
@@ -121,6 +157,25 @@ fn has_io_source(error: &dyn std::error::Error) -> bool {
     while let Some(cause) = source {
         if cause.is::<io::Error>() {
             return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
+/// Whether the peer ended the connection (an end of stream or a reset) rather than the network
+/// failing some other way.
+fn closed_by_peer(error: &dyn std::error::Error) -> bool {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<io::Error>() {
+            return matches!(
+                io.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            );
         }
         source = cause.source();
     }
@@ -174,5 +229,92 @@ mod tests {
             panic!("an I/O cause is a lost connection");
         };
         assert!(!text.contains(".rs"), "no source locations: {text}");
+    }
+
+    #[test]
+    fn a_connection_closed_after_the_tls_upgrade_of_an_nla_session_is_a_refused_sign_in() {
+        let closed = |kind| {
+            ConnectorError::new("read frame by hint", ConnectorErrorKind::Custom)
+                .with_source(io::Error::new(kind, "not enough bytes"))
+        };
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            let error = RdpError::from_finalize(&closed(kind), true);
+            assert!(
+                matches!(&error, RdpError::Authentication(text) if text.contains("check the account")),
+                "{kind:?}: {error}"
+            );
+            assert_eq!(error.kind(), ErrorKind::Auth);
+        }
+        assert!(matches!(
+            RdpError::from_finalize(&closed(io::ErrorKind::UnexpectedEof), false),
+            RdpError::Io(_)
+        ));
+        assert!(matches!(
+            RdpError::from_finalize(&closed(io::ErrorKind::TimedOut), true),
+            RdpError::Io(_)
+        ));
+        let protocol = ConnectorError::new("caps", ConnectorErrorKind::Custom);
+        assert!(matches!(
+            RdpError::from_finalize(&protocol, true),
+            RdpError::Protocol(_)
+        ));
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_its_own_kind_and_never_retried() {
+        let refused = RdpError::Authentication("denied".into());
+        assert_eq!(refused.kind(), ErrorKind::Auth);
+        assert!(!refused.is_transient());
+        assert_eq!(RdpError::CertificateRejected.kind(), ErrorKind::Connect);
+        assert_eq!(RdpError::Negotiation("x".into()).kind(), ErrorKind::Connect);
+    }
+
+    #[test]
+    fn server_denials_are_told_from_other_session_ends_by_their_real_descriptions() {
+        use ironrdp_pdu::rdp::server_error_info::ProtocolIndependentLicensingCode as Licensing;
+
+        let reason = |info: ErrorInfo| info.description();
+        for denial in [
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::ServerDeniedConnection,
+            )),
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::ServerInsufficientPrivileges,
+            )),
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::ServerFreshCredentialsRequired,
+            )),
+            reason(ErrorInfo::ProtocolIndependentLicensingCode(
+                Licensing::NoLicense,
+            )),
+            reason(ErrorInfo::ProtocolIndependentLicensingCode(
+                Licensing::NoRemoteConnections,
+            )),
+        ] {
+            let error = RdpError::denial_from_reason(&denial);
+            assert!(
+                matches!(&error, Some(RdpError::Authentication(text)) if *text == denial),
+                "{denial}"
+            );
+        }
+        for ended in [
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::LogoffByUser,
+            )),
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::DisconnectedByOtherconnection,
+            )),
+            reason(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::IdleTimeout,
+            )),
+            "server initiated disconnect".to_owned(),
+            "logged off".to_owned(),
+        ] {
+            assert!(RdpError::denial_from_reason(&ended).is_none(), "{ended}");
+        }
     }
 }

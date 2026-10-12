@@ -77,7 +77,7 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
             .entities
             .sessions
             .iter()
-            .all(|s| s.folder == bundle.entities.folders[0].id)
+            .all(|s| s.folder == Some(bundle.entities.folders[0].id))
     );
 
     let web = session(bundle, "web server");

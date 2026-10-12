@@ -5,6 +5,7 @@ description = "Transitus terminal, serial, SSH, Telnet and RDP client (GUI)"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+build = "build.rs"
 
 [lints]
 workspace = true
@@ -50,6 +51,9 @@ assets = [
     ["target/release/transitus", "usr/bin/transitus", "755"],
     ["target/release/transitus-cli", "usr/bin/transitus-cli", "755"],
     ["../../target/package/stage/deb/THIRD-PARTY-NOTICES", "usr/share/doc/transitus/THIRD-PARTY-NOTICES", "644"],
+    # The launcher entry and icon are the AppImage's own files (one source of truth).
+    ["../../packaging/appimage/transitus.desktop", "usr/share/applications/transitus.desktop", "644"],
+    ["../../packaging/appimage/transitus.png", "usr/share/icons/hicolor/256x256/apps/transitus.png", "644"],
     # Mode 755 (not the usual 644 for data files) is a deliberate,
     # documented simplification: cargo-deb applies one mode per asset glob,
     # and python-runtime/bin/python3.12 etc. must stay executable. A strict
@@ -73,7 +77,10 @@ cosmic-text = "0.15.0"
 fontdb = "0.23.0"
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
-iced = { version = "0.14.0", features = ["advanced", "tokio"] }
+# `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
+iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
+# PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
+png = "0.18.1"
 # 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -112,20 +119,30 @@ zeroize = "1.9.0"
 
 # 7-3: local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
 # through the `windows-sys` transitus-ssh already uses; `Win32_UI_Accessibility` is the
-# high-contrast query (`os_contrast`).
+# high-contrast query (`os_contrast`). `Win32_UI_Shell` (the comctl32 window subclass calls) and
+# `Win32_UI_Controls` (`WM_MOUSELEAVE`) serve Snap Layouts on the custom title bar (`snap_layouts`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 # 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
+
+# Embeds the exe icon on Windows targets (build.rs); MIT, maintained fork of winres.
+[build-dependencies]
+winresource = "0.1.31"
 
 [dev-dependencies]
 # Test-time host key generation for the in-process SSH server (no key material committed).

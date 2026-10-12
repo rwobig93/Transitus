@@ -16,18 +16,20 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{
-    Row, button, column, container, mouse_area, responsive, row, space, stack, text,
-};
+use iced::widget::{Row, column, container, mouse_area, responsive, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
 use super::content::{Tab, TabId};
-use super::tab_scroll::CONTROLS_WIDTH;
+use super::tab_menu::TabMenu;
+use super::tab_scroll::{CONTROLS_SPACING, CONTROLS_WIDTH};
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
-use crate::strings;
+use crate::theme::Derived;
+use crate::widgets::connect_bar::{ConnectBar, Placement};
+use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
+use crate::{strings, style};
 
 pub use pane_grid::Pane;
 
@@ -336,6 +338,10 @@ pub struct GridContext<'a> {
     pub drag: Option<&'a TabDrag>,
     /// The tile whose label is being edited, and the text so far.
     pub renaming: Option<(Pane, &'a str)>,
+    /// The tile showing the connect prompt instead of its active tab, and the prompt.
+    pub prompt: Option<(Pane, &'a ConnectBar)>,
+    /// The menu of the tabs.
+    pub menu: Option<&'a TabMenu>,
 }
 
 const SPACING: f32 = 4.0;
@@ -350,11 +356,10 @@ const RESIZE_LEEWAY: f32 = 6.0;
 /// while a tab is dragged a drop layer over every body.
 pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Message> {
     let focus = tiling.focus();
-    PaneGrid::new(&tiling.grid, |pane, tile, maximized| {
+    PaneGrid::new(&tiling.grid, |pane, tile, _| {
         let focused = pane == focus;
         let hover = ctx.drag.and_then(TabDrag::hover);
         let bar = BarContext {
-            focused,
             dragging: ctx.drag.is_some(),
             hover_slot: match hover {
                 Some(DropTarget::Tab { tile, index }) if tile == pane => Some(index),
@@ -364,9 +369,10 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
                 .renaming
                 .filter(|(renaming, _)| *renaming == pane)
                 .map(|(_, buffer)| buffer),
+            menu: ctx.menu,
         };
         let title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
-            .controls(controls(pane, maximized, tiling.len() > 1))
+            .controls(controls(pane))
             .padding(2)
             .style(move |theme: &Theme| title_bar_style(theme, focused));
 
@@ -394,9 +400,10 @@ fn body<'a>(
     ctx: &GridContext<'a>,
     hover: Option<DropZone>,
 ) -> Element<'a, Message> {
-    let content = match tile.active_tab() {
-        Some(tab) => tab.view(ctx.theme),
-        None => empty_tile(pane),
+    let content = match (ctx.prompt, tile.active_tab()) {
+        (Some((prompting, bar)), _) if prompting == pane => prompt_tile(bar),
+        (_, Some(tab)) => tab.view(ctx.theme),
+        (_, None) => empty_tile(pane),
     };
     let layer = if ctx.drag.is_some() {
         drop_layer(pane, hover)
@@ -406,11 +413,22 @@ fn body<'a>(
     stack![content, layer].into()
 }
 
+/// The connect prompt filling a tile, near its top so the match list has room below it.
+fn prompt_tile(bar: &ConnectBar) -> Element<'_, Message> {
+    container(bar.view(Placement::Tile).map(Message::ConnectBar))
+        .padding(style::SPACE_MD)
+        .center_x(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 fn empty_tile<'a>(pane: Pane) -> Element<'a, Message> {
     container(
         column![
             text(strings::WORKSPACE_EMPTY_TILE).style(crate::theme::secondary_text),
-            button(text(strings::WORKSPACE_NEW_TERMINAL)).on_press(Message::NewTab(pane)),
+            key_button(text(strings::CONNECT_BAR_OPEN))
+                .style(style::button_secondary)
+                .on_press(Message::NewTab(pane)),
         ]
         .spacing(8)
         .align_x(Alignment::Center),
@@ -470,56 +488,30 @@ fn zone_highlight<'a>(zone: DropZone, size: Size) -> Element<'a, Message> {
     .into()
 }
 
-/// The tile controls, right aligned in the [`CONTROLS_WIDTH`] the tab bar leaves free.
-fn controls<'a>(pane: Pane, maximized: bool, multiple: bool) -> Element<'a, Message> {
-    container(controls_row(pane, maximized, multiple))
+/// The tile controls, right aligned in the [`CONTROLS_WIDTH`] the tab bar leaves free. Split,
+/// maximize and rename are reached by their chords, the label and a tab dropped on a tile edge.
+fn controls<'a>(pane: Pane) -> Element<'a, Message> {
+    container(controls_row(pane))
         .width(CONTROLS_WIDTH)
         .align_x(Horizontal::Right)
         .into()
 }
 
-fn controls_row<'a>(pane: Pane, maximized: bool, multiple: bool) -> Row<'a, Message> {
-    let (max_glyph, max_hint) = if maximized {
-        (strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT)
-    } else {
-        (strings::TILE_MAXIMIZE_GLYPH, strings::TILE_MAXIMIZE_HINT)
-    };
-    let mut row = row![
+fn controls_row<'a>(pane: Pane) -> Row<'a, Message> {
+    row![
         icon_button(
             strings::TAB_NEW_GLYPH,
             strings::TAB_NEW_HINT,
             Some(Message::NewTab(pane))
         ),
         icon_button(
-            strings::TILE_SPLIT_RIGHT_GLYPH,
-            strings::TILE_SPLIT_RIGHT_HINT,
-            Some(Message::Split(pane, Axis::Vertical)),
-        ),
-        icon_button(
-            strings::TILE_SPLIT_DOWN_GLYPH,
-            strings::TILE_SPLIT_DOWN_HINT,
-            Some(Message::Split(pane, Axis::Horizontal)),
-        ),
-        icon_button(
-            strings::TILE_RENAME_GLYPH,
-            strings::TILE_RENAME_HINT,
-            Some(Message::BeginRename(pane)),
+            strings::TILE_CLOSE_GLYPH,
+            strings::TILE_CLOSE_HINT,
+            Some(Message::CloseTile(pane)),
         ),
     ]
-    .spacing(2)
-    .align_y(Alignment::Center);
-    if multiple {
-        row = row.push(icon_button(
-            max_glyph,
-            max_hint,
-            Some(Message::ToggleMaximize(pane)),
-        ));
-    }
-    row.push(icon_button(
-        strings::TILE_CLOSE_GLYPH,
-        strings::TILE_CLOSE_HINT,
-        Some(Message::CloseTile(pane)),
-    ))
+    .spacing(CONTROLS_SPACING)
+    .align_y(Alignment::Center)
 }
 
 fn icon_button<'a>(
@@ -530,36 +522,37 @@ fn icon_button<'a>(
     named_icon_button(glyph, hint, on_press)
         .size(13.0)
         .padding([2.0, 6.0])
-        .style(button::text)
+        .style(style::button_ghost)
         .into()
 }
 
 fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
-    let palette = theme.extended_palette();
-    let pair = if focused {
-        palette.background.strong
+    let fill = if focused {
+        Derived::raised_fill(theme)
     } else {
-        palette.background.weak
+        Derived::panel_fill(theme)
     };
     container::Style {
-        text_color: Some(pair.text),
-        background: Some(pair.color.into()),
+        text_color: Some(theme.palette().text),
+        background: Some(fill.into()),
         ..container::Style::default()
     }
 }
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
-    let palette = theme.extended_palette();
     let (color, width) = if focused {
-        (palette.primary.strong.color, FOCUSED_BORDER_WIDTH)
+        (
+            theme.extended_palette().primary.strong.color,
+            FOCUSED_BORDER_WIDTH,
+        )
     } else {
-        (palette.background.strong.color, BORDER_WIDTH)
+        (Derived::border(theme), BORDER_WIDTH)
     };
     container::Style {
         border: Border {
             color,
             width,
-            radius: 2.0.into(),
+            radius: style::RADIUS_SM.into(),
         },
         ..container::Style::default()
     }
@@ -1024,10 +1017,20 @@ mod tests {
                 theme: TerminalTheme::default(),
                 drag,
                 renaming,
+                prompt: None,
+                menu: None,
             }
         }
 
         drop(view(&tiling, &ctx(None, None)));
+        let bar = ConnectBar::new("tile-prompt");
+        drop(view(
+            &tiling,
+            &GridContext {
+                prompt: Some((first, &bar)),
+                ..ctx(None, None)
+            },
+        ));
         drop(view(&tiling, &ctx(None, Some((first, "label")))));
         let mut drag = TabDrag::new(id_of(&tiling, first, 0));
         drag.moved(iced::Point::new(0.0, 0.0));
@@ -1039,12 +1042,12 @@ mod tests {
     }
 
     /// The `(glyph, name)` of every control of a tile's title bar, in order.
-    fn control_names(maximized: bool, multiple: bool) -> Vec<(String, String)> {
+    fn control_names() -> Vec<(String, String)> {
         use crate::widgets::annotated::probe::collect;
         use crate::widgets::named_button::ControlName;
 
         let pane = Tiling::new().focus();
-        collect::<ControlName, Message>(controls(pane, maximized, multiple))
+        collect::<ControlName, Message>(controls(pane))
             .into_iter()
             .map(|control| (control.glyph, control.name))
             .collect()
@@ -1056,34 +1059,15 @@ mod tests {
 
     #[test]
     fn every_tile_control_carries_a_name_that_is_not_its_glyph() {
-        let all = [
-            pair(strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
-            pair(
-                strings::TILE_SPLIT_RIGHT_GLYPH,
-                strings::TILE_SPLIT_RIGHT_HINT,
-            ),
-            pair(
-                strings::TILE_SPLIT_DOWN_GLYPH,
-                strings::TILE_SPLIT_DOWN_HINT,
-            ),
-            pair(strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT),
-        ];
-        let close = pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT);
-
-        let single = control_names(false, false);
-        assert_eq!(single, [all.to_vec(), vec![close.clone()]].concat());
-
-        let maximize = pair(strings::TILE_MAXIMIZE_GLYPH, strings::TILE_MAXIMIZE_HINT);
-        let restore = pair(strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT);
         assert_eq!(
-            control_names(false, true),
-            [all.to_vec(), vec![maximize, close.clone()]].concat()
+            control_names(),
+            [
+                pair(strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
+                pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
+            ],
+            "the tile controls are the new tab button and close tile only"
         );
-        assert_eq!(
-            control_names(true, true),
-            [all.to_vec(), vec![restore, close]].concat()
-        );
-        for (glyph, name) in control_names(false, true) {
+        for (glyph, name) in control_names() {
             assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
         }
     }
@@ -1129,14 +1113,14 @@ mod tests {
     #[test]
     fn the_tile_controls_fit_the_space_the_tab_bar_leaves_for_them() {
         let pane = Tiling::new().focus();
-        let mut probe = Probe::new(controls_row(pane, false, true).into());
+        let mut probe = Probe::new(controls_row(pane).into());
         let mut edges = Edges::default();
 
         probe.operate(&mut edges);
 
         let first = edges.focusable.first().expect("controls").0;
         let last = edges.focusable.last().expect("controls").1;
-        assert_eq!(edges.focusable.len(), 6);
+        assert_eq!(edges.focusable.len(), 2);
         assert!(
             last - first <= CONTROLS_WIDTH,
             "{} of {CONTROLS_WIDTH} px",
@@ -1154,6 +1138,8 @@ mod tests {
             theme: TerminalTheme::default(),
             drag: None,
             renaming: None,
+            prompt: None,
+            menu: None,
         };
         let mut probe = Probe::new(view(&tiling, &ctx));
         let mut edges = Edges::default();
@@ -1200,30 +1186,65 @@ mod tests {
         }
     }
 
-    /// The focused tile's title bar is led by the marker and the others are not.
     #[test]
-    fn only_the_focused_tile_title_bar_carries_the_marker() {
+    fn an_idle_tile_border_shows_against_the_page_and_the_focused_one_is_thicker() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let page = theme.palette().background;
+            let idle = content_style(&theme, false).border;
+            let focused = content_style(&theme, true).border;
+
+            assert_eq!(idle.width, BORDER_WIDTH, "{}", app_theme.id);
+            assert_eq!(idle.radius, style::RADIUS_SM.into(), "{}", app_theme.id);
+            assert!(
+                idle.color.relative_contrast(page) >= crate::theme::floor::BORDER,
+                "{}: idle border contrast",
+                app_theme.id
+            );
+            assert!(focused.width > idle.width, "{}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_focused_title_bar_is_raised_above_the_others() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            assert_ne!(
+                title_bar_style(&theme, true).background,
+                title_bar_style(&theme, false).background,
+                "{}",
+                app_theme.id
+            );
+        }
+    }
+
+    /// Focus is shown by the tile border alone: no title bar carries a `>` marker, and each
+    /// tile keeps only the underline of its active tab.
+    #[test]
+    fn no_title_bar_carries_a_marker_whichever_tile_has_focus() {
         use crate::widgets::selection_cue::{Shape, probe::cues};
 
-        let mut tiling = Tiling::new();
+        let tracker = LiveTracker::default();
+        let mut tiling = tiling_with(&tracker, &["a", "b"]);
         let first = tiling.focus();
         let second = tiling.split(first, Axis::Vertical).expect("split");
+        tiling
+            .tile_mut(second)
+            .expect("tile")
+            .push(tab(&tracker, "c"));
         let ctx = GridContext {
             theme: TerminalTheme::default(),
             drag: None,
             renaming: None,
+            prompt: None,
+            menu: None,
         };
 
-        assert_eq!(tiling.focus(), second);
-        assert_eq!(
-            cues(view(&tiling, &ctx)),
-            [(Shape::Marker, false), (Shape::Marker, true)]
-        );
-
-        tiling.set_focus(first);
-        assert_eq!(
-            cues(view(&tiling, &ctx)),
-            [(Shape::Marker, true), (Shape::Marker, false)]
-        );
+        for focus in [second, first] {
+            tiling.set_focus(focus);
+            let shapes = cues(view(&tiling, &ctx));
+            assert_eq!(shapes.len(), 3, "one bar per tab and nothing else");
+            assert!(shapes.iter().all(|(shape, _)| *shape == Shape::Bar));
+        }
     }
 }

@@ -14,7 +14,7 @@
 #
 # Usage: prune-project-volumes.sh [--project-id N] [--max-age-days N] [--apply]
 #   default is a dry run that only prints candidates; --apply removes them
-#   HELPER_IMAGE   image used to inspect volumes (default busybox:stable; pulled once if missing)
+#   HELPER_IMAGE   image used to inspect volumes (default public.ecr.aws/docker/library/busybox:stable; pulled once if missing)
 # Output goes to stdout (cron mails it or redirect it). Run as root or a docker group member.
 set -eu
 
@@ -24,7 +24,7 @@ export PATH
 project_id=108
 max_age_days=7
 apply=0
-helper_image=${HELPER_IMAGE:-busybox:stable}
+helper_image=${HELPER_IMAGE:-public.ecr.aws/docker/library/busybox:stable}
 
 die() { echo "error: $*" >&2; exit 2; }
 

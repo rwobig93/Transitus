@@ -338,11 +338,148 @@ fn rename_changes_the_label_and_keeps_the_secret() {
     assert_eq!(password_of(&entry(&vault, id)), "kept-pw");
 }
 
+fn username_of(entry: &VaultEntry) -> Option<&str> {
+    entry
+        .username
+        .as_ref()
+        .map(|username| username.expose_secret().as_str())
+}
+
+fn entry_backups(dir: &TempDir) -> usize {
+    std::fs::read_dir(dir.path().join("entries").join(".backups")).map_or(0, |files| files.count())
+}
+
+/// Adds a password entry named "prod" with `username` and opens it for editing.
+fn add_and_edit_with_username(manager: &mut VaultManager, vault: &Mutex<Vault>, username: &str) {
+    send_all(
+        manager,
+        vault,
+        vec![
+            Message::New,
+            Message::Name("prod".to_owned()),
+            Message::Username(username.to_owned()),
+            Message::Password("first-pw".to_owned()),
+            Message::Save,
+        ],
+    );
+    select_and(manager, vault, Message::Edit);
+}
+
+#[test]
+fn a_username_is_saved_with_a_new_entry_and_listed_after_its_name() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_and_edit_with_username(&mut manager, &vault, "  alice  ");
+
+    assert_eq!(names(&manager), ["prod (alice)"]);
+    assert_eq!(
+        username_of(&entry(&vault, only_id(&manager))),
+        Some("alice")
+    );
+    let form = form(&manager);
+    assert_eq!(form.username, "alice", "prefilled from the entry");
+    assert!(!form.is_dirty());
+}
+
+#[test]
+fn an_edit_of_the_password_alone_keeps_the_username() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_and_edit_with_username(&mut manager, &vault, "alice");
+    let id = only_id(&manager);
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Password("second-pw".to_owned()), Message::Save],
+    );
+
+    let stored = entry(&vault, id);
+    assert_eq!(password_of(&stored), "second-pw");
+    assert_eq!(username_of(&stored), Some("alice"));
+}
+
+#[test]
+fn an_edit_that_empties_the_username_removes_it() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_and_edit_with_username(&mut manager, &vault, "alice");
+    let id = only_id(&manager);
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Username("   ".to_owned()), Message::Save],
+    );
+
+    assert_eq!(names(&manager), ["prod"]);
+    let stored = entry(&vault, id);
+    assert_eq!(username_of(&stored), None);
+    assert_eq!(password_of(&stored), "first-pw");
+}
+
+#[test]
+fn an_edit_of_name_and_username_is_one_write_that_keeps_the_secret() {
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_and_edit_with_username(&mut manager, &vault, "alice");
+    let id = only_id(&manager);
+    let before = entry_backups(&dir);
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::Name("prod db".to_owned()),
+            Message::Username("bob".to_owned()),
+            Message::Save,
+        ],
+    );
+
+    assert_eq!(names(&manager), ["prod db (bob)"]);
+    assert_eq!(entry_backups(&dir), before + 1, "one entry write");
+    let stored = entry(&vault, id);
+    assert_eq!(stored.label.as_deref(), Some("prod db"));
+    assert_eq!(username_of(&stored), Some("bob"));
+    assert_eq!(password_of(&stored), "first-pw");
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send(&mut manager, &vault, Message::Save);
+    assert_eq!(
+        entry_backups(&dir),
+        before + 1,
+        "nothing changed, nothing written"
+    );
+}
+
+#[test]
+fn an_invalid_username_keeps_the_form_and_says_why() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_and_edit_with_username(&mut manager, &vault, "alice");
+    let id = only_id(&manager);
+
+    for bad in ["two\nlines".to_owned(), "x".repeat(257)] {
+        send_all(
+            &mut manager,
+            &vault,
+            vec![Message::Username(bad.clone()), Message::Save],
+        );
+
+        assert_eq!(
+            open(&manager).error.as_deref(),
+            Some(strings::VAULT_ENTRY_USERNAME_PROBLEM)
+        );
+        assert_eq!(form(&manager).username, bad, "kept to correct");
+        assert_eq!(username_of(&entry(&vault, id)), Some("alice"));
+    }
+}
+
 fn session(credential: Option<CredentialRef>, proxy: Option<ProxyRef>) -> Session {
     Session {
         id: SessionId::random(),
         name: "s".to_owned(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "h".to_owned(),
@@ -412,14 +549,17 @@ enum Place {
     Session,
     DefaultProxy,
     ButtonBar,
+    /// A bar that names only the credential's username.
+    ButtonBarUsername,
     Script,
 }
 
 impl Place {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Session,
         Self::DefaultProxy,
         Self::ButtonBar,
+        Self::ButtonBarUsername,
         Self::Script,
     ];
 
@@ -444,14 +584,20 @@ impl Place {
                     .save(&settings)
                     .expect("save");
             }
-            Self::ButtonBar => {
+            Self::ButtonBar | Self::ButtonBarUsername => {
+                let token = if matches!(self, Self::ButtonBar) {
+                    "vault"
+                } else {
+                    "vault-user"
+                };
                 let bar = ButtonBar {
                     id: ButtonBarId::random(),
                     name: "bar".to_owned(),
                     buttons: vec![Button {
                         label: "login".to_owned(),
                         action: ButtonAction::SendString(
-                            EscapedString::parse(&format!("{{vault:{}}}\\r", id.0)).expect("text"),
+                            EscapedString::parse(&format!("{{{token}:{}}}\\r", id.0))
+                                .expect("text"),
                         ),
                     }],
                     schema_version: ButtonBar::SCHEMA_VERSION,
@@ -481,7 +627,10 @@ impl Place {
         let expected = Uses {
             sessions: Some(usize::from(matches!(self, Self::Session))),
             default_proxy: Some(matches!(self, Self::DefaultProxy)),
-            button_bars: Some(usize::from(matches!(self, Self::ButtonBar))),
+            button_bars: Some(usize::from(matches!(
+                self,
+                Self::ButtonBar | Self::ButtonBarUsername
+            ))),
             scripts: Some(usize::from(matches!(self, Self::Script))),
         };
         *uses == expected
@@ -548,7 +697,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
         let dir = tempfile::tempdir().expect("dir");
         let sources = Sources::new(dir.path(), dir.path());
         match place {
-            Place::Session | Place::ButtonBar | Place::DefaultProxy => {
+            Place::Session | Place::ButtonBar | Place::ButtonBarUsername | Place::DefaultProxy => {
                 place.write(dir.path(), id);
                 corrupt(dir.path());
             }
@@ -697,8 +846,20 @@ fn nothing_typed_or_named_reaches_debug_output() {
     let mut manager = opened(&vault);
     add_password(&mut manager, &vault, "LABEL-SENTINEL", "SECRET-SENTINEL");
     select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::Username("USERNAME-SENTINEL".to_owned()),
+            Message::Save,
+        ],
+    );
+    assert_eq!(names(&manager), ["LABEL-SENTINEL (USERNAME-SENTINEL)"]);
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).username, "USERNAME-SENTINEL");
     let messages = [
         Message::Name("LABEL-SENTINEL".to_owned()),
+        Message::Username("USERNAME-SENTINEL".to_owned()),
         Message::Password("SECRET-SENTINEL".to_owned()),
         Message::Passphrase("SECRET-SENTINEL".to_owned()),
         Message::KeyPasted(Some("SECRET-SENTINEL".to_owned())),
@@ -767,19 +928,28 @@ mod keyboard {
     }
 
     #[test]
-    fn a_form_tabs_name_kind_secret_show_back_save_and_enter_saves() {
+    fn a_form_tabs_name_username_kind_secret_show_back_save_and_enter_saves() {
         let (_dir, vault) = vault();
         let mut manager = opened(&vault);
         send(&mut manager, &vault, Message::New);
         let mut ui = Ui::new(manager.view().expect("dialog"));
 
         let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
-        let expected: Vec<Option<String>> =
-            [NAME_ID, KIND_ID, PASSWORD_ID, SHOW_ID, BACK_ID, SAVE_ID]
-                .into_iter()
-                .map(|id| Some(Ui::<Message>::named(id)))
-                .collect();
+        let expected: Vec<Option<String>> = [
+            NAME_ID,
+            USERNAME_ID,
+            KIND_ID,
+            PASSWORD_ID,
+            SHOW_ID,
+            BACK_ID,
+            SAVE_ID,
+        ]
+        .into_iter()
+        .map(|id| Some(Ui::<Message>::named(id)))
+        .collect();
         assert_eq!(order, expected);
+        ui.focus(USERNAME_ID);
+        assert_eq!(pressed(&mut ui, Named::Enter), ["Save"]);
         ui.focus(NAME_ID);
         assert_eq!(pressed(&mut ui, Named::Enter), ["Save"]);
         assert_eq!(escape(&mut ui), ["Back"]);

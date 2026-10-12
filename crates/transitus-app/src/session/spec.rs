@@ -3,26 +3,49 @@
 //!
 //! # Model gaps
 //!
-//! The 2-1 model has no SSH username and no auth order. The username is asked for once per
-//! session key and kept in memory ([`ConnectSpec::with_username`]); the auth order uses safe
-//! defaults (see `transports`).
+//! The 2-1 model has no SSH, Telnet or RDP username and no auth order; the auth order uses
+//! safe defaults (see `transports`).
+//!
+//! # Username precedence
+//!
+//! The username a connect uses is the first of:
+//!
+//! 1. the session's own saved username, where the protocol model has one (VNC only), or the
+//!    `user@` typed into the connect bar for a quick connect (SSH, RDP and VNC; quick keys
+//!    carry it, so step 3 never crosses users of one host);
+//! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
+//!    connect so an edit of the credential applies to the next one;
+//! 3. a name typed earlier this run for the same session key (in memory, never saved);
+//! 4. the username prompt (SSH, SSH jump hosts of Telnet) or an empty account field (RDP).
+//!    VNC jump hosts use the local user's name instead, the VNC destination none.
+//!
+//! RDP always shows its account dialog, prefilled in this order. A typed or prompted name is
+//! never written to the credential or the session. An SSH connect whose credential sits behind
+//! the locked vault asks once to unlock it before it falls back to 3 and 4.
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
-    CredentialRef, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session, SessionId,
-    SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions, TelnetSessionConfig,
-    TerminalSettings, TransferMode,
+    CredentialRef, Folder, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session,
+    SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
+use transitus_core::storage::TypedStore;
+use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
 };
+use transitus_vault::{Vault, VaultError};
 
 use super::status_bar::Protocol;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::rdp_session::RdpKey;
+use crate::vnc::VncKey;
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +97,9 @@ pub struct ConnectSpec {
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
     pub unattended: bool,
+    /// The name of the folder holding the saved session, read only when its tab title shows
+    /// it ([`folder_for_title`]).
+    pub folder: Option<String>,
 }
 
 /// Why a session cannot be connected.
@@ -134,11 +160,14 @@ impl ConnectSpec {
             target,
             terminal: session.terminal.clone(),
             unattended: false,
+            folder: None,
         })
     }
 
     /// A quick connect: no saved session, so no credential, jump host or algorithm profile;
-    /// the app-wide proxy still applies.
+    /// the app-wide proxy still applies. An SSH user typed with the host logs in without the
+    /// username prompt; a Telnet device asks for its login in the terminal, so the user only
+    /// names the tab.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
         let chain = quick_chain(&request.host, request.port, proxy)
             .map_err(|err| SpecError::Chain(err.to_string()))?;
@@ -146,7 +175,7 @@ impl ConnectSpec {
             QuickProtocol::Ssh => Target::Ssh(SshTarget {
                 host: request.host.clone(),
                 port: request.port,
-                username: None,
+                username: request.username.clone(),
                 auth_method: SshAuthMethod::PublicKey,
                 credential: None,
                 algorithm_profile: None,
@@ -172,11 +201,36 @@ impl ConnectSpec {
         };
         Ok(Self {
             key: SessionKey::Quick(request.clone()),
-            title: endpoint(&request.host, request.port),
+            title: request.title(),
             target,
             terminal: TerminalSettings::default(),
             unattended: false,
+            folder: None,
         })
+    }
+
+    /// The properties a tab title can show. A Telnet login happens in the terminal, so only an
+    /// SSH target has a user.
+    pub fn title_context(&self) -> TitleContext {
+        let (protocol, host, port) = match &self.target {
+            Target::Ssh(ssh) => ("ssh", Some(ssh.host.clone()), Some(ssh.port)),
+            Target::Telnet { config, .. } => {
+                ("telnet", Some(config.host.clone()), Some(config.port))
+            }
+            Target::Serial(serial) => ("serial", Some(serial.port.clone()), None),
+        };
+        TitleContext {
+            session: self.title.clone(),
+            host,
+            port,
+            user: match &self.target {
+                Target::Ssh(ssh) => ssh.username.clone(),
+                Target::Telnet { .. } | Target::Serial(_) => None,
+            },
+            protocol,
+            folder: self.folder.clone(),
+            title: None,
+        }
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -207,6 +261,15 @@ impl ConnectSpec {
         }
     }
 
+    /// The credential whose username the connect uses: an SSH target's. A Telnet session's
+    /// credential is the device's login, not the jump hosts', so it is not used for them.
+    pub fn credential(&self) -> Option<CredentialRef> {
+        match &self.target {
+            Target::Ssh(ssh) => ssh.credential,
+            Target::Telnet { .. } | Target::Serial(_) => None,
+        }
+    }
+
     /// Sets the forwarding policy an SSH target connects under.
     pub fn with_forward_policy(mut self, policy: ForwardPolicy) -> Self {
         if let Target::Ssh(ssh) = &mut self.target {
@@ -219,7 +282,13 @@ impl ConnectSpec {
     /// session, an import or a hand-edited file cannot use it, and records what it removed.
     pub fn with_forwarding_gate(mut self, gate: &SshForwardingGate) -> Self {
         if let Target::Ssh(ssh) = &mut self.target {
-            ssh.denied = gate.restrict(&mut ssh.options);
+            // A spec gated before (it waited for a username or an unlock) keeps what was taken
+            // out then.
+            for feature in gate.restrict(&mut ssh.options) {
+                if !ssh.denied.contains(&feature) {
+                    ssh.denied.push(feature);
+                }
+            }
         }
         self
     }
@@ -422,6 +491,64 @@ pub(crate) mod test_proxy {
     }
 }
 
+/// A credential's username as the vault holds it, read at connect time (see the module docs
+/// for where it ranks).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialUsername {
+    Found(String),
+    /// The vault is locked: unlocking it may reveal one.
+    Locked,
+    /// No vault, no credential, no username, or an entry that is missing or unreadable.
+    Absent,
+}
+
+impl CredentialUsername {
+    pub fn read(vault: Option<&Mutex<Vault>>, credential: Option<CredentialRef>) -> Self {
+        let (Some(vault), Some(credential)) = (vault, credential) else {
+            return Self::Absent;
+        };
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        match vault.username(credential) {
+            Ok(Some(name)) if !name.trim().is_empty() => Self::Found(name),
+            Ok(_) | Err(VaultError::EntryNotFound(_)) => Self::Absent,
+            Err(VaultError::Locked) => Self::Locked,
+            Err(err) => {
+                tracing::warn!(error = %err, "the credential's username could not be read from the vault");
+                Self::Absent
+            }
+        }
+    }
+
+    /// The username, or `None` when there is none or the vault is locked.
+    pub fn found(self) -> Option<String> {
+        match self {
+            Self::Found(name) => Some(name),
+            Self::Locked | Self::Absent => None,
+        }
+    }
+}
+
+/// The name of the folder holding `session`, when the tab title it resolves against `app` shows
+/// it; the folder file is not read otherwise. `None` when the folder cannot be read or the session
+/// sits at the top level.
+pub fn folder_for_title(dir: &Path, session: &Session, app: &TabTitle) -> Option<String> {
+    if !session
+        .terminal
+        .tab_title
+        .resolve(app)
+        .uses(Placeholder::Folder)
+    {
+        return None;
+    }
+    let folder = session.folder?;
+    let store = TypedStore::<Folder>::open(dir, FOLDER_BACKUPS).ok()?;
+    let loaded = store.load(folder).ok()?;
+    Some(loaded.into_value().name)
+}
+
+/// Backups the folder store keeps; the read here never writes.
+const FOLDER_BACKUPS: usize = 5;
+
 /// The local user's name, which SSH jump hosts log in with when a session names none.
 pub fn local_username() -> String {
     std::env::var("USERNAME")
@@ -484,7 +611,8 @@ impl fmt::Display for SessionKey {
                     QuickProtocol::Rdp => "rdp",
                     QuickProtocol::Vnc => "vnc",
                 };
-                write!(f, "{QUICK_PREFIX}{protocol}:{}:{}", quick.host, quick.port)
+                let address = key_address(quick.username.as_deref(), &quick.host, quick.port);
+                write!(f, "{QUICK_PREFIX}{protocol}:{address}")
             }
         }
     }
@@ -501,7 +629,6 @@ impl FromStr for SessionKey {
                 .map_err(|_| ());
         };
         let (protocol, rest) = rest.split_once(':').ok_or(())?;
-        let (host, port) = rest.rsplit_once(':').ok_or(())?;
         let protocol = match protocol {
             "ssh" => QuickProtocol::Ssh,
             "telnet" => QuickProtocol::Telnet,
@@ -509,15 +636,25 @@ impl FromStr for SessionKey {
             "vnc" => QuickProtocol::Vnc,
             _ => return Err(()),
         };
-        let port = port.parse::<u16>().map_err(|_| ())?;
-        if host.is_empty() || port == 0 {
-            return Err(());
-        }
+        let (username, host, port) = parse_key_address(rest).ok_or(())?;
         Ok(Self::Quick(QuickConnect {
             protocol,
-            host: host.to_owned(),
+            username,
+            host,
             port,
         }))
+    }
+}
+
+/// The saved session a tab's key names, whichever protocol opened the tab: terminal, RDP and
+/// VNC tabs each have their own key format. `None` for a quick connection or a key none of
+/// them reads.
+pub fn saved_session_id(key: &str) -> Option<SessionId> {
+    match (key.parse(), key.parse(), key.parse()) {
+        (Ok(SessionKey::Saved(id)), _, _)
+        | (_, Ok(RdpKey::Saved(id)), _)
+        | (_, _, Ok(VncKey::Saved(id))) => Some(id),
+        _ => None,
     }
 }
 
@@ -537,7 +674,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: name.into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{name}.lan"),
@@ -557,6 +694,75 @@ mod tests {
 
     fn store(sessions: &[&Session]) -> HashMap<SessionId, Session> {
         sessions.iter().map(|s| (s.id, (*s).clone())).collect()
+    }
+
+    #[test]
+    fn a_top_level_session_has_no_folder_for_its_tab_title() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut session = ssh_session("sw", None);
+        let folder = Folder {
+            id: session.folder.expect("in a folder"),
+            name: "Lab".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+            order: None,
+        };
+        TypedStore::<Folder>::open(dir.path(), FOLDER_BACKUPS)
+            .expect("folder store")
+            .save(&folder)
+            .expect("save");
+        let app = TabTitle {
+            mode: transitus_core::tab_title::TabTitleMode::Template,
+            template: "{folder}".into(),
+        };
+        assert_eq!(
+            folder_for_title(dir.path(), &session, &app).as_deref(),
+            Some("Lab")
+        );
+
+        session.folder = None;
+
+        assert_eq!(folder_for_title(dir.path(), &session, &app), None);
+    }
+
+    #[test]
+    fn a_tab_key_of_any_protocol_names_its_saved_session_and_a_quick_key_none() {
+        let id = SessionId::random();
+        let saved = [
+            SessionKey::Saved(id).to_string(),
+            RdpKey::Saved(id).to_string(),
+            VncKey::Saved(id).to_string(),
+        ];
+        for key in saved {
+            assert_eq!(saved_session_id(&key), Some(id), "{key}");
+        }
+
+        let quick = [
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: None,
+                host: "host".into(),
+                port: 22,
+            })
+            .to_string(),
+            RdpKey::Quick {
+                host: "host".into(),
+                port: 3389,
+                username: None,
+            }
+            .to_string(),
+            VncKey::Quick {
+                host: "host".into(),
+                port: 5900,
+                username: Some("me".into()),
+            }
+            .to_string(),
+            String::new(),
+            "not a key".to_owned(),
+        ];
+        for key in quick {
+            assert_eq!(saved_session_id(&key), None, "{key:?}");
+        }
     }
 
     #[test]
@@ -632,6 +838,7 @@ mod tests {
         let quick = ConnectSpec::quick(
             &QuickConnect {
                 protocol: QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },
@@ -686,6 +893,12 @@ mod tests {
                 ForwardingFeature::PortForwarding,
                 ForwardingFeature::AgentForwarding
             ]
+        );
+        let again = closed.clone().with_forwarding_gate(&gate);
+        assert_eq!(
+            ssh_target(&again).denied,
+            target.denied,
+            "a spec gated again (after a username prompt) keeps its notices"
         );
     }
 
@@ -799,12 +1012,38 @@ mod tests {
 
         let quick = QuickConnect {
             protocol: QuickProtocol::Telnet,
+            username: None,
             host: "2001:db8::1".into(),
             port: 23,
         };
         let spec = ConnectSpec::quick(&quick, &ProxyMode::System).unwrap();
         assert_eq!(spec.endpoint(), "[2001:db8::1]:23");
         assert!(!spec.needs_username());
+
+        let ssh = QuickConnect {
+            protocol: QuickProtocol::Ssh,
+            username: Some("alice".into()),
+            host: "db.example".into(),
+            port: 2222,
+        };
+        let spec = ConnectSpec::quick(&ssh, &ProxyMode::System).unwrap();
+        assert!(!spec.needs_username(), "the typed user logs in, no prompt");
+        assert_eq!(spec.username(), Some("alice"));
+        assert_eq!(spec.title, "alice@db.example:2222");
+        let without = ConnectSpec::quick(
+            &QuickConnect {
+                username: None,
+                ..ssh.clone()
+            },
+            &ProxyMode::System,
+        )
+        .unwrap();
+        assert!(without.needs_username());
+        assert_ne!(
+            spec.key.to_string(),
+            without.key.to_string(),
+            "names remembered by key stay apart per user"
+        );
 
         let rdp = QuickConnect {
             protocol: QuickProtocol::Rdp,
@@ -820,6 +1059,7 @@ mod tests {
     fn the_app_proxy_applies_to_quick_connects() {
         let quick = QuickConnect {
             protocol: QuickProtocol::Ssh,
+            username: None,
             host: "h".into(),
             port: 22,
         };
@@ -845,17 +1085,45 @@ mod tests {
             SessionKey::Saved(id),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Ssh,
+                username: None,
                 host: "fe80::1".into(),
                 port: 2222,
             }),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Telnet,
+                username: None,
                 host: "router".into(),
                 port: 23,
+            }),
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: "fe80::1".into(),
+                port: 22,
             }),
         ] {
             assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
         }
+        assert_eq!(
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: "db".into(),
+                port: 22,
+            })
+            .to_string(),
+            "quick:ssh:alice@db:22"
+        );
+        assert_eq!(
+            "quick:ssh:db:22".parse::<SessionKey>(),
+            Ok(SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: None,
+                host: "db".into(),
+                port: 22,
+            })),
+            "a key saved before users were accepted"
+        );
         for bad in [
             "",
             "s1",
@@ -863,6 +1131,8 @@ mod tests {
             "quick:ftp:h:1",
             "quick:ssh::22",
             "quick:ssh:h:0",
+            "quick:ssh:@h:22",
+            "quick:ssh:a b@h:22",
         ] {
             assert!(bad.parse::<SessionKey>().is_err(), "{bad}");
         }
@@ -889,6 +1159,7 @@ mod tests {
         fn quick(protocol: QuickProtocol, host: &str, port: u16) -> QuickConnect {
             QuickConnect {
                 protocol,
+                username: None,
                 host: host.into(),
                 port,
             }

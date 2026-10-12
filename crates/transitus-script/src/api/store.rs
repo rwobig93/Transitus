@@ -61,7 +61,7 @@ impl ApiStore {
     pub fn sessions(&self, folder: Option<FolderId>) -> Result<Vec<Session>, ApiError> {
         let mut sessions: Vec<Session> = load_all(&self.sessions)?
             .into_iter()
-            .filter(|s| folder.is_none_or(|f| s.folder == f))
+            .filter(|s| folder.is_none_or(|f| s.folder == Some(f)))
             .map(Session::from)
             .collect();
         sessions.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
@@ -84,7 +84,7 @@ impl ApiStore {
             order: None,
         };
         self.policy.check(None, &session)?;
-        self.load_folder(session.folder)?;
+        self.check_folder(session.folder)?;
         self.sessions.save(&session)?;
         self.announce(Event::SessionCreated {
             session: session.id,
@@ -101,16 +101,20 @@ impl ApiStore {
         next.name = valid_name(next.name)?;
         self.policy.check(Some(&previous), &next)?;
         if next.folder != previous.folder {
-            self.load_folder(next.folder)?;
+            self.check_folder(next.folder)?;
         }
         self.sessions.save(&next)?;
         self.announce(Event::SessionUpdated { session: next.id });
         Ok(next.into())
     }
 
-    pub fn move_session(&self, id: SessionId, folder: FolderId) -> Result<Session, ApiError> {
+    pub fn move_session(
+        &self,
+        id: SessionId,
+        folder: Option<FolderId>,
+    ) -> Result<Session, ApiError> {
         let mut session = self.load_session(id)?;
-        self.load_folder(folder)?;
+        self.check_folder(folder)?;
         session.folder = folder;
         self.sessions.save(&session)?;
         self.announce(Event::SessionUpdated { session: id });
@@ -196,7 +200,9 @@ impl ApiStore {
         let has_folders = load_all(&self.folders)?
             .iter()
             .any(|f| f.parent == Some(id));
-        let has_sessions = load_all(&self.sessions)?.iter().any(|s| s.folder == id);
+        let has_sessions = load_all(&self.sessions)?
+            .iter()
+            .any(|s| s.folder == Some(id));
         if has_folders || has_sessions {
             return Err(ApiError::invalid("the folder is not empty"));
         }
@@ -263,6 +269,11 @@ impl ApiStore {
             .load(id)
             .map_err(|err| missing(err, "folder", id.0))?
             .into_value())
+    }
+
+    /// A session may only name a folder that exists; `None` is the top level.
+    fn check_folder(&self, folder: Option<FolderId>) -> Result<(), ApiError> {
+        folder.map_or(Ok(()), |id| self.load_folder(id).map(drop))
     }
 }
 

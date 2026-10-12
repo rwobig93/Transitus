@@ -16,8 +16,9 @@
 //!   (a gap and an outline around the button) is the cue, not only the color
 //! - a left click focuses the button; a click anywhere else, or the window losing focus,
 //!   disarms and (for clicks) unfocuses it
-//! - a strike line through a disabled button (12-53): iced only dims it, an alpha that is a
-//!   color-only cue, so [`disabled_strike`] adds a 1 px line across its middle in its own layer
+//! - a dashed outline around a disabled button (12-53): the muted fill and text alone are a
+//!   color-only cue, so [`disabled_outline`] draws short dashes along its edge in its own layer
+//!   (an enabled button keeps a solid border), and the pointer over it is `NotAllowed`
 //!
 //! # Use
 //!
@@ -26,7 +27,7 @@
 //! ```ignore
 //! key_button(text("Accept"))
 //!     .padding([2.0, 6.0])
-//!     .style(button::primary)
+//!     .style(style::button_primary)
 //!     .id("accept-host-key")
 //!     .on_press_maybe(allowed.then_some(Message::Accept))
 //! ```
@@ -51,6 +52,9 @@ use iced::{
     Background, Border, Color, Element, Event, Length, Padding, Rectangle,
     Renderer as IcedRenderer, Size, Theme, Vector, border, keyboard, mouse, touch, window,
 };
+
+use crate::style::RADIUS_SM;
+use crate::theme::Derived;
 
 /// Width of the focus outline in logical pixels.
 pub const FOCUS_RING_WIDTH: f32 = 2.0;
@@ -116,45 +120,84 @@ pub fn draw_focus_ring<Renderer: iced::advanced::Renderer>(
     });
 }
 
-/// Thickness of the line struck through a disabled button, in logical pixels.
-pub const DISABLED_STRIKE_WIDTH: f32 = 1.0;
-/// How far the strike stops short of the button's left and right edges.
-pub const DISABLED_STRIKE_INSET: f32 = 4.0;
+/// Length of one dash of a disabled control's outline, in logical pixels.
+pub const DISABLED_DASH: f32 = 4.0;
+/// Gap between two dashes.
+pub const DISABLED_GAP: f32 = 3.0;
+/// Thickness of the dashes.
+pub const DISABLED_DASH_WIDTH: f32 = 1.0;
 
-/// The line struck through the middle of a disabled button: the button's dimmed look alone is
-/// a color-only cue (the dimming is an alpha, and the disabled text is below 4.5:1), so a
-/// disabled button also reads as unavailable on a monochrome display.
-pub fn disabled_strike(bounds: Rectangle) -> Quad {
-    let inset = DISABLED_STRIKE_INSET.min(bounds.width / 4.0);
-    Quad {
+/// The dashes of a disabled control's outline, along the edge of `bounds`: a solid border is
+/// an enabled control's, so a disabled one differs by pattern and not only by its muted colors.
+/// The corners are left bare so the dashes stay on the straight part of a rounded border.
+pub fn disabled_outline(bounds: Rectangle) -> Vec<Quad> {
+    let inset = RADIUS_SM.min(bounds.width / 4.0).min(bounds.height / 4.0);
+    let dash = |x, y, width, height| Quad {
         bounds: Rectangle {
-            x: bounds.x + inset,
-            y: bounds.y + (bounds.height - DISABLED_STRIKE_WIDTH) / 2.0,
-            width: bounds.width - 2.0 * inset,
-            height: DISABLED_STRIKE_WIDTH,
+            x,
+            y,
+            width,
+            height,
         },
         ..Quad::default()
+    };
+    let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
+    let mut quads = Vec::new();
+    for (x, length) in dashes(bounds.x + inset, right - inset) {
+        quads.push(dash(x, bounds.y, length, DISABLED_DASH_WIDTH));
+        quads.push(dash(
+            x,
+            bottom - DISABLED_DASH_WIDTH,
+            length,
+            DISABLED_DASH_WIDTH,
+        ));
     }
+    for (y, length) in dashes(bounds.y + inset, bottom - inset) {
+        quads.push(dash(bounds.x, y, DISABLED_DASH_WIDTH, length));
+        quads.push(dash(
+            right - DISABLED_DASH_WIDTH,
+            y,
+            DISABLED_DASH_WIDTH,
+            length,
+        ));
+    }
+    quads
 }
 
-/// The color of the strike: the page's text color.
-pub fn disabled_strike_color(theme: &Theme) -> Color {
-    theme.extended_palette().background.base.text
+/// The `(start, length)` of each dash that fits between `from` and `to`.
+fn dashes(from: f32, to: f32) -> Vec<(f32, f32)> {
+    let mut dashes = Vec::new();
+    let mut start = from;
+    while start < to {
+        dashes.push((start, DISABLED_DASH.min(to - start)));
+        start += DISABLED_DASH + DISABLED_GAP;
+    }
+    dashes
 }
 
-/// Draws [`disabled_strike`] in its own layer, over the button's text.
-pub fn draw_disabled_strike<Renderer: iced::advanced::Renderer>(
+/// Draws [`disabled_outline`] in the disabled text color, in its own layer so a neighbour or a
+/// parent's padding cannot hide it.
+pub fn draw_disabled_outline<Renderer: iced::advanced::Renderer>(
     renderer: &mut Renderer,
     bounds: Rectangle,
     viewport: &Rectangle,
     theme: &Theme,
 ) {
+    let color = Derived::disabled_text(theme);
     renderer.with_layer(*viewport, |renderer| {
-        renderer.fill_quad(
-            disabled_strike(bounds),
-            Background::Color(disabled_strike_color(theme)),
-        );
+        for dash in disabled_outline(bounds) {
+            renderer.fill_quad(dash, Background::Color(color));
+        }
     });
+}
+
+/// The `NotAllowed` pointer while a `disabled` control is under `cursor`.
+pub fn not_allowed(
+    disabled: bool,
+    bounds: Rectangle,
+    cursor: mouse::Cursor,
+) -> Option<mouse::Interaction> {
+    (disabled && cursor.is_over(bounds)).then_some(mouse::Interaction::NotAllowed)
 }
 
 /// What a key event did to a [`KeyState`].
@@ -336,8 +379,8 @@ where
         self
     }
 
-    /// Any iced button style function: `button::primary`, `secondary`, `danger`, `text`, or a
-    /// closure.
+    /// Any iced button style function, such as `style::button_primary`, `button_secondary`,
+    /// `button_danger` or `button_ghost`, or a closure.
     #[must_use]
     pub fn style(mut self, style: impl Fn(&Theme, Status) -> Style + 'a) -> Self {
         self.button = self.button.style(style);
@@ -524,7 +567,7 @@ where
         );
 
         if self.on_press.is_none() {
-            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
         } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
@@ -538,13 +581,15 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.inner.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        not_allowed(self.on_press.is_none(), layout.bounds(), cursor).unwrap_or_else(|| {
+            self.inner.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        })
     }
 
     fn overlay<'b>(
@@ -577,7 +622,7 @@ pub(crate) mod test_support {
     use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::key::Named;
     use iced::{Background, Element, Event, Point, Rectangle, Size, Theme, keyboard, mouse};
-    use iced_runtime::user_interface::{Cache, UserInterface};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
 
     pub type Ui<Message> = UserInterface<'static, Message, Theme, Recorder>;
 
@@ -885,6 +930,77 @@ pub(crate) mod test_support {
         (renderer.quads, renderer.layers)
     }
 
+    /// The pointer `view` asks for with the cursor at `at`.
+    pub fn interaction_at<Message>(
+        view: Element<'static, Message, Theme, Recorder>,
+        at: Point,
+    ) -> mouse::Interaction {
+        let mut renderer = Recorder::default();
+        let mut ui = UserInterface::build(
+            view,
+            Size::new(300.0, 300.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let (state, _) = ui.update(
+            &[],
+            mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        match state {
+            State::Updated {
+                mouse_interaction, ..
+            } => mouse_interaction,
+            State::Outdated => mouse::Interaction::None,
+        }
+    }
+
+    /// Asserts that `disabled` is `enabled` plus only the dashes of a disabled outline, drawn in
+    /// one extra layer, and returns those dashes. An enabled control draws neither.
+    pub fn assert_outline_added(
+        enabled: &(Vec<Quad>, usize),
+        disabled: &(Vec<Quad>, usize),
+        label: &str,
+    ) -> Vec<Quad> {
+        assert_eq!(
+            enabled.1, 0,
+            "{label}: an enabled control has no extra layer"
+        );
+        assert_eq!(disabled.1, 1, "{label}: the outline has its own layer");
+        let (prefix, dashes) = disabled.0.split_at(enabled.0.len());
+        assert_eq!(
+            prefix, enabled.0,
+            "{label}: the control itself is unchanged"
+        );
+        assert!(dashes.len() > 2, "{label}: dashes are drawn");
+        for dash in dashes {
+            assert_eq!(dash.border.width, 0.0, "{label}: a dash, not a ring");
+            assert_eq!(
+                dash.bounds.width.min(dash.bounds.height),
+                super::DISABLED_DASH_WIDTH,
+                "{label}"
+            );
+        }
+        let union = |quads: &[Quad]| {
+            quads
+                .iter()
+                .map(|quad| quad.bounds)
+                .reduce(|a, b| a.union(&b))
+                .expect("quads")
+        };
+        let (body, outline) = (union(&enabled.0), union(dashes));
+        assert!(
+            outline.x <= body.x
+                && outline.y <= body.y
+                && outline.x + outline.width >= body.x + body.width
+                && outline.y + outline.height >= body.y + body.height,
+            "{label}: the outline surrounds the control"
+        );
+        dashes.to_vec()
+    }
+
     /// A press then release of `key`: a complete tap.
     pub fn tap(key: Named) -> [Event; 2] {
         [key_event(true, key, false), key_event(false, key, false)]
@@ -918,7 +1034,7 @@ mod tests {
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Point;
-    use iced::widget::{Space, button, column, text_input};
+    use iced::widget::{Space, column, text_input};
     use iced_runtime::user_interface::UserInterface;
 
     use ActivationKey::{Enter, Space as SpaceKey};
@@ -1325,57 +1441,83 @@ mod tests {
                 .height(Length::Fixed(20.0)),
         )
         .on_press(Msg::First)
-        .style(button::primary)
+        .style(crate::style::button_primary)
         .into();
         test_support::draw_quads(view, focus, theme)
     }
 
+    fn single(enabled: bool) -> Element<'static, Msg, Theme, Recorder> {
+        key_button(
+            Space::new()
+                .width(Length::Fixed(100.0))
+                .height(Length::Fixed(20.0)),
+        )
+        .on_press_maybe(enabled.then_some(Msg::First))
+        .style(crate::style::button_primary)
+        .into()
+    }
+
     #[test]
-    fn a_disabled_button_is_struck_through_and_an_enabled_one_is_not() {
-        let catalog = ThemeCatalog::builtin();
-        for app_theme in catalog.themes() {
+    fn a_disabled_button_has_a_dashed_outline_and_an_enabled_one_has_none() {
+        for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let view = |enabled: bool| -> Element<'static, Msg, Theme, Recorder> {
-                key_button(
-                    Space::new()
-                        .width(Length::Fixed(100.0))
-                        .height(Length::Fixed(20.0)),
-                )
-                .on_press_maybe(enabled.then_some(Msg::First))
-                .style(button::primary)
-                .into()
-            };
+            let enabled = test_support::draw_quads(single(true), false, &theme);
+            let disabled = test_support::draw_quads(single(false), false, &theme);
 
-            let (quads, layers) = test_support::draw_quads(view(true), false, &theme);
-            assert_eq!(quads.len(), 1, "{}: enabled has no strike", app_theme.id);
-            assert_eq!(layers, 0);
-
-            let (quads, layers) = test_support::draw_quads(view(false), false, &theme);
-            assert_eq!(quads.len(), 2, "{}: disabled adds the strike", app_theme.id);
+            let dashes = test_support::assert_outline_added(&enabled, &disabled, &app_theme.id);
             assert_eq!(
-                layers, 1,
-                "the strike is drawn in its own layer, over the text"
-            );
-            let (button, strike) = (quads[0], quads[1]);
-            assert_eq!(strike, disabled_strike(button.bounds));
-            assert_eq!(strike.bounds.height, DISABLED_STRIKE_WIDTH);
-            // Through the middle, inside the button's width.
-            let middle = button.bounds.y + button.bounds.height / 2.0;
-            assert!(strike.bounds.y <= middle && middle <= strike.bounds.y + strike.bounds.height);
-            assert!(strike.bounds.x > button.bounds.x);
-            assert!(strike.bounds.x + strike.bounds.width < button.bounds.x + button.bounds.width);
-            let ratio = disabled_strike_color(&theme).relative_contrast(theme.palette().background);
-            assert!(ratio >= 4.5, "{}: strike contrast {ratio:.2}", app_theme.id);
-
-            // A focused-looking disabled button never also draws a ring.
-            let (quads, _) = test_support::draw_quads(view(false), true, &theme);
-            assert_eq!(
-                quads.len(),
-                2,
-                "{}: a disabled button has no ring",
+                dashes,
+                disabled_outline(enabled.0[0].bounds),
+                "{}",
                 app_theme.id
             );
+
+            // A disabled button is not focusable, so it never also draws a ring.
+            let focused = test_support::draw_quads(single(false), true, &theme);
+            assert_eq!(focused, disabled, "{}: no ring", app_theme.id);
         }
+    }
+
+    #[test]
+    fn the_outline_is_dashes_with_gaps_inside_the_bounds() {
+        let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 24.0));
+        let dashes = disabled_outline(bounds);
+
+        assert!(dashes.len() > 8);
+        for dash in &dashes {
+            let quad = dash.bounds;
+            assert!(quad.x >= bounds.x && quad.y >= bounds.y);
+            assert!(quad.x + quad.width <= bounds.x + bounds.width);
+            assert!(quad.y + quad.height <= bounds.y + bounds.height);
+        }
+        let top: Vec<_> = dashes
+            .iter()
+            .filter(|d| d.bounds.y == bounds.y && d.bounds.width > 1.0)
+            .collect();
+        assert!(top.len() > 2);
+        for pair in top.windows(2) {
+            let gap = pair[1].bounds.x - (pair[0].bounds.x + pair[0].bounds.width);
+            assert_eq!(gap, DISABLED_GAP, "a gap, not a solid line");
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_not_allowed_over_a_disabled_button_only() {
+        let over = Point::new(10.0, 10.0);
+        let away = Point::new(250.0, 250.0);
+
+        assert_eq!(
+            test_support::interaction_at(single(false), over),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            test_support::interaction_at(single(false), away),
+            mouse::Interaction::NotAllowed
+        );
+        assert_ne!(
+            test_support::interaction_at(single(true), over),
+            mouse::Interaction::NotAllowed
+        );
     }
 
     #[test]

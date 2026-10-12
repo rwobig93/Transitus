@@ -1,11 +1,15 @@
 //! Reusable custom widgets. Each widget lives in its own module, declared with one line here.
 
 pub mod annotated;
+pub mod connect_bar;
+pub mod context_menu;
 pub mod focus_ops;
+pub mod icon;
 pub mod key_button;
 pub mod key_check;
 pub mod key_hook;
 pub mod key_select;
+pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
 pub mod remote_display;

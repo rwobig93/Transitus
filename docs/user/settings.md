@@ -2,14 +2,17 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
 
-## Settings screen
+Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
+
+## Settings window
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |
 | Theme | Dark, Light, High contrast dark, High contrast light, Follow system, Follow system including high contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
 | Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
+| Title bar | Transitus, System | Transitus | Under **Appearance**. Transitus draws the title bar of the main, session, session properties and settings windows in the theme's colors; System gives them back the desktop's bar. Applies at once to open windows. Stored as `title_bar` (`Custom` or `Native`) in `settings.toml`; no administrator policy governs it. See [Title bar](window-modes.md#title-bar) |
 | Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
 | Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
 | Title report | Denied | Fixed | Shown for information |
@@ -20,8 +23,10 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
 | Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
 | Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+| Show in tab | Session name, Session name and host title, Host title, Template | Session name and host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Titles on panel tabs** |
+| Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Show in tab** is **Template**. Type the template and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
 | Lock after inactivity | Never, 5, 15, 30 or 60 minutes | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 240 minutes and shown as it is |
-| Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left and right edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
+| Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Line ending of sent lines | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
 | Ask before sending to more than | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
 | Ask before trusting a new host | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
@@ -30,13 +35,15 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 
 The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
 
+The **Session tab text** settings are read when a tab connects or reconnects, so tabs that are already open keep their text. No administrator policy governs them
+
 The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
 If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
 
 ### Theme
 
-Transitus ships a dark and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
+Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
 
 | System | How high contrast is detected | Not detected |
 | --- | --- | --- |
@@ -51,12 +58,12 @@ id = "solar"
 name = "Solar"
 
 [palette]
-background = "#1b1d23"
-text = "#d7dae0"
+background = "#0a0a0b"
+text = "#e4e4e7"
 primary = "#4f8cff"
-success = "#4caf78"
+success = "#3fb97a"
 warning = "#e0a030"
-danger = "#e05561"
+danger = "#f0616d"
 ```
 
 Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers the built-in themes. The font is the bundled JetBrains Mono

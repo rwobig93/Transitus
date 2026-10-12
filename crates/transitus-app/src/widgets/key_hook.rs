@@ -3,8 +3,10 @@
 //! iced 0.14's `text_input` has no key hook, so a history recall on Up and Down cannot be
 //! observed from it. [`key_hook`] wraps the input and, while something inside it has keyboard
 //! focus, turns a plain Up or Down key press into an [`ArrowKey`] message and captures the event
-//! so the input never sees it. It draws nothing, takes no focus of its own and leaves every
-//! other event, and every press while the input is unfocused, to the wrapped widget.
+//! so the input never sees it. With [`KeyHook::on_escape`] a plain Escape is taken the same way
+//! (an iced input would otherwise drop its focus on it). It draws nothing, takes no focus of its
+//! own and leaves every other event, and every press while the input is unfocused, to the
+//! wrapped widget.
 //!
 //! Alt, Ctrl, Shift and Logo chords are never taken: they belong to shortcuts and selection.
 
@@ -51,6 +53,7 @@ where
     KeyHook {
         inner: content.into(),
         on_key: Rc::new(on_key),
+        on_escape: None,
     }
 }
 
@@ -58,6 +61,34 @@ where
 pub struct KeyHook<'a, Message, Renderer = iced::Renderer> {
     inner: Element<'a, Message, Theme, Renderer>,
     on_key: Rc<dyn Fn(ArrowKey) -> Message + 'a>,
+    on_escape: Option<Rc<dyn Fn() -> Message + 'a>>,
+}
+
+impl<'a, Message, Renderer> KeyHook<'a, Message, Renderer> {
+    /// Also publishes `on_escape` for a plain Escape while the content has focus; the input
+    /// never sees it, so it keeps its focus until the host decides otherwise.
+    #[must_use]
+    pub fn on_escape(mut self, on_escape: impl Fn() -> Message + 'a) -> Self {
+        self.on_escape = Some(Rc::new(on_escape));
+        self
+    }
+}
+
+/// Whether a focusable widget inside `content` has keyboard focus.
+pub(crate) fn has_focus<Message, Renderer>(
+    content: &mut Element<'_, Message, Theme, Renderer>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> bool
+where
+    Renderer: iced::advanced::Renderer,
+{
+    let mut focus = HasFocus::default();
+    content
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut focus);
+    focus.0
 }
 
 impl<'a, Message, Renderer> From<KeyHook<'a, Message, Renderer>>
@@ -141,14 +172,19 @@ where
     ) {
         if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
             && !shell.is_event_captured()
-            && let Some(arrow) = ArrowKey::from_key(key, *modifiers)
         {
-            let mut focus = HasFocus::default();
-            self.inner
-                .as_widget_mut()
-                .operate(&mut tree.children[0], layout, renderer, &mut focus);
-            if focus.0 {
-                shell.publish((self.on_key)(arrow));
+            let message = match ArrowKey::from_key(key, *modifiers) {
+                Some(arrow) => Some((self.on_key)(arrow)),
+                None => self
+                    .on_escape
+                    .as_ref()
+                    .filter(|_| modifiers.is_empty() && *key == keyboard::Key::Named(Named::Escape))
+                    .map(|on_escape| on_escape()),
+            };
+            if let Some(message) = message
+                && has_focus(&mut self.inner, &mut tree.children[0], layout, renderer)
+            {
+                shell.publish(message);
                 shell.capture_event();
                 return;
             }
@@ -306,6 +342,39 @@ mod tests {
             send(&mut other, &[key_event(true, Named::ArrowUp, false)], None).is_empty(),
             "focus on a different input is not focus in the hook"
         );
+    }
+
+    #[test]
+    fn escape_is_taken_only_when_asked_for_and_focused() {
+        let view = |escape: bool| {
+            let hook = key_hook(
+                text_input::<Msg, Theme, Recorder>("", "line")
+                    .id("hooked")
+                    .on_input(Msg::Typed),
+                Msg::Hooked,
+            );
+            let hook = if escape {
+                hook.on_escape(|| Msg::Typed("escape".into()))
+            } else {
+                hook
+            };
+            Element::from(hook)
+        };
+        let escape = [key_event(true, Named::Escape, false)];
+
+        let mut ui = build(view(true));
+        assert!(send(&mut ui, &escape, None).is_empty(), "not focused");
+        run(&mut ui, Box::new(focusable::focus::<()>(Id::new("hooked"))));
+        assert_eq!(send(&mut ui, &escape, None), [Msg::Typed("escape".into())]);
+        let shifted = [key_event_with(true, Named::Escape, false, Modifiers::SHIFT)];
+        assert!(send(&mut ui, &shifted, None).is_empty());
+
+        let mut plain = build(view(false));
+        run(
+            &mut plain,
+            Box::new(focusable::focus::<()>(Id::new("hooked"))),
+        );
+        assert!(send(&mut plain, &escape, None).is_empty());
     }
 
     #[test]

@@ -18,7 +18,7 @@ What works today:
 ## Native export file
 
 - Always encrypted. There is no plaintext export. The file is protected with a passphrase you choose for that file, which is unrelated to a vault master password. It is stretched with Argon2id and the data is sealed with XChaCha20-Poly1305. The file header is authenticated with the data, so a changed header fails to open. The same format and cost settings as the [vault](vault.md) apply
-- Credentials are left out unless you opt in. When you do, every credential that the exported sessions, proxies and button strings refer to is included, still only inside the encrypted file
+- Credentials are left out unless you opt in. When you do, every credential that the exported sessions, proxies and button strings refer to is included, with its name and username, still only inside the encrypted file. Versions of Transitus from before credential usernames existed refuse a file that carries one instead of importing it without the username
 - A selection is closed over what it needs. A folder brings its whole subtree, and every session brings its parent folders, its jump-host sessions and its SSH algorithm profile, so the result imports into an empty store intact. Color, highlight and keepalive profiles and button bars can be selected too. A full backup selects everything, without credentials
 - Files larger than 64 MiB are refused when written or read
 

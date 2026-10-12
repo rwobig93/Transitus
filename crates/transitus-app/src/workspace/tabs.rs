@@ -10,19 +10,27 @@
 
 use iced::widget::pane_grid::{Axis, Pane};
 use iced::widget::text::IntoFragment;
-use iced::widget::{Row, button, container, mouse_area, text, text_input, tooltip};
-use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window};
+use iced::widget::{Row, Space, button, container, mouse_area, text, tooltip};
+use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, window};
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_menu::TabMenu;
 use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
 use crate::strings;
+use crate::style;
+use crate::theme::{Derived, TabStatus, secondary_text};
 use crate::widgets::annotated::annotate;
+use crate::widgets::context_menu::context_menu;
+use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon_button};
-use crate::widgets::selection_cue::{marked, underlined};
+use crate::widgets::selection_cue::underlined;
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
+
+/// Width of the status color stripe on a tab's left edge.
+const STATUS_STRIPE_WIDTH: f32 = 3.0;
 
 /// Widest a tab's title text is drawn, in logical pixels; longer text is clipped.
 const TAB_TITLE_WIDTH: f32 = 160.0;
@@ -187,17 +195,34 @@ impl Tile {
     /// Marks that tab `id` rang the bell, unless it is the tile's active tab, which is in view.
     /// A bell storm sets one flag. False when the tab is not here or is the active one.
     pub fn ring_bell(&mut self, id: TabId) -> bool {
-        let Some(index) = self.position(id).filter(|index| *index != self.active) else {
+        let Some(tab) = self.background_tab_mut(id) else {
             return false;
         };
-        self.tabs[index].set_bell(true);
+        tab.set_bell(true);
+        tab.set_changed(true);
         true
     }
 
-    /// The active tab is in view, so its bell is answered.
+    /// Marks that tab `id` showed new output, unless it is the tile's active tab, which is in
+    /// view. An output storm sets one flag. False when the tab is not here or is the active one.
+    pub fn mark_changed(&mut self, id: TabId) -> bool {
+        let Some(tab) = self.background_tab_mut(id) else {
+            return false;
+        };
+        tab.set_changed(true);
+        true
+    }
+
+    fn background_tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        let index = self.position(id).filter(|index| *index != self.active)?;
+        self.tabs.get_mut(index)
+    }
+
+    /// The active tab is in view, so its bell is answered and its new output seen.
     fn show_active(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.set_bell(false);
+            tab.set_changed(false);
         }
     }
 
@@ -383,14 +408,14 @@ impl TabDrag {
 
 /// What the tab bar needs to know about the workspace state.
 pub struct BarContext<'a> {
-    /// The tile has keyboard focus.
-    pub focused: bool,
     /// A tab drag is active, so tabs report hover.
     pub dragging: bool,
     /// The tab slot currently under a dragged tab in this tile.
     pub hover_slot: Option<usize>,
     /// The label being edited in this tile, if it is being renamed.
     pub renaming: Option<&'a str>,
+    /// The tab menu; tabs have none when this is `None`.
+    pub menu: Option<&'a TabMenu>,
 }
 
 /// The tab bar of the tile `pane`: its label (when set or being edited) and its tabs.
@@ -400,7 +425,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
 
     if let Some(buffer) = ctx.renaming {
         bar = bar.push(
-            text_input(strings::TILE_LABEL_PLACEHOLDER, buffer)
+            style::text_field(strings::TILE_LABEL_PLACEHOLDER, buffer)
                 .id(RENAME_INPUT_ID)
                 .on_input(Message::RenameInput)
                 .on_submit(Message::RenameCommit)
@@ -415,7 +440,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
                 ..iced::Font::DEFAULT
             }))
             .padding([2, 6])
-            .style(button::text)
+            .style(style::button_ghost)
             .on_press(Message::BeginRename(pane)),
         );
     }
@@ -430,24 +455,37 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         )
         .size(12.0)
         .padding([0.0, 4.0])
-        .style(button::text);
+        .style(style::button_ghost);
+        let status = tab.status();
         let mut face = Row::new().spacing(6).align_y(Alignment::Center);
+        // A bell is new output too; its own glyph already says so.
+        let cue = status_cue(status).filter(|_| !(status == TabStatus::Changed && tab.bell()));
+        if let Some((glyph, hint)) = cue {
+            face = face.push(indicator(glyph, hint));
+        }
         if tab.bell() {
             face = face.push(indicator(strings::TAB_BELL_GLYPH, strings::TAB_BELL_HINT));
         }
-        face = face.push(marked(title_label(tab), active, TAB_TEXT_SIZE));
+        face = face.push(title_label(tab));
         if tab.broadcast_member() {
             face = face.push(indicator(
                 strings::TAB_BROADCAST_GLYPH,
                 strings::TAB_BROADCAST_HINT,
             ));
         }
-        let body = container(face.push(close))
+        let stripe = container(Space::new())
+            .width(STATUS_STRIPE_WIDTH)
+            .height(Length::Fill)
+            .style(move |theme: &Theme| stripe_style(theme, status));
+        let row = Row::new()
+            .push(stripe)
+            .push(container(face.push(close)).padding([3, 8]))
+            .height(Length::Shrink);
+        let body = container(row)
             .id(TabScroll::tab_id(tab.id()))
-            .padding([3, 8])
             .style(move |theme: &Theme| tab_style(theme, active, hovered));
 
-        let mut area = mouse_area(underlined(body, active))
+        let mut area = mouse_area(with_menu(tab.id(), underlined(body, active), ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
             .on_middle_press(Message::CloseTab(tab.id()));
         if ctx.dragging {
@@ -461,14 +499,27 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     }
     bar = bar.push(TabScroll::strip(pane, tabs));
 
-    // The focused tile leads its title bar with the marker, so focus does not rest on the
-    // border color alone.
     inset(
-        container(marked(bar, ctx.focused, TAB_TEXT_SIZE))
-            .width(Length::Shrink)
-            .padding([0, 2]),
+        container(bar).width(Length::Shrink).padding([0, 2]),
         CONTROLS_WIDTH,
     )
+}
+
+/// The tab `id` wrapped in its menu: a right press opens it, and the tab is a focus stop whose
+/// Menu key or Shift+F10 opens it too.
+fn with_menu<'a>(
+    id: TabId,
+    tab: impl Into<Element<'a, Message>>,
+    menu: Option<&'a TabMenu>,
+) -> Element<'a, Message> {
+    let tab = menu_key(tab, Message::TabMenuKey(id)).id(TabMenu::key_id(id));
+    let Some(menu) = menu else {
+        return tab.into();
+    };
+    context_menu(tab, menu.entries(id), menu.state_for(id))
+        .on_open(move |at| Message::TabMenu(id, at))
+        .on_close(Message::TabMenuClose)
+        .into()
 }
 
 /// A glyph that marks a tab by shape: named to widget operations and, on hover, by a tip.
@@ -487,58 +538,92 @@ fn indicator<'a>(glyph: &'a str, hint: &'a str) -> Element<'a, Message> {
 fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
     container(text(content).size(12))
         .padding(4)
-        .style(container::bordered_box)
+        .style(style::chip)
         .into()
 }
 
-/// The tab's name, followed in the secondary style by the title its host set. Clipped to the
-/// tab width, with the whole text in a tip when the host set a title.
+/// The tab's text, followed in the secondary style by the title its host set when the tab shows
+/// the session name with it. Clipped to the tab width, with the whole text in a tip when it is
+/// not just the session name.
 fn title_label(tab: &Tab) -> Element<'_, Message> {
     let line = |content: String| {
         text(content)
             .size(TAB_TEXT_SIZE)
             .wrapping(text::Wrapping::None)
     };
-    let mut label = Row::new().push(line(tab.title().to_owned()));
-    let Some(host) = tab.host_title() else {
-        return container(label)
-            .max_width(TAB_TITLE_WIDTH)
-            .clip(true)
-            .into();
-    };
-    label = label.push(line(strings::tab_host_title_suffix(host)).style(text::secondary));
+    let parts = tab.label_parts();
+    let mut label = Row::new().push(line(parts.main.to_owned()));
+    if let Some(host) = parts.host_suffix {
+        label = label.push(line(strings::tab_host_title_suffix(host)).style(secondary_text));
+    }
     let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
-    tooltip(
-        clipped,
-        tip(strings::tab_host_title_tip(tab.title(), host)),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    match label_tip(tab) {
+        Some(full) => tooltip(clipped, tip(full), tooltip::Position::Bottom).into(),
+        None => clipped.into(),
+    }
 }
 
-fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
-    let palette = theme.extended_palette();
-    let pair = crate::theme::Derived::tab_fill(theme, active);
-    let (color, width) = if drop_slot {
-        (palette.primary.strong.color, 2.0)
-    } else {
-        (Color::TRANSPARENT, 0.0)
-    };
+/// The tooltip of a tab's text: the whole of it, with the session name when it shows something
+/// else; none when the text is the session name.
+fn label_tip(tab: &Tab) -> Option<String> {
+    let parts = tab.label_parts();
+    match parts.host_suffix {
+        Some(host) => Some(strings::tab_host_title_tip(parts.main, host)),
+        None if parts.main != tab.title() => Some(strings::tab_label_tip(tab.title(), parts.main)),
+        None => None,
+    }
+}
+
+/// The glyph and name that tell the tab's status without color; a neutral tab has none.
+fn status_cue(status: TabStatus) -> Option<(&'static str, &'static str)> {
+    match status {
+        TabStatus::Waiting => Some((
+            strings::TAB_STATUS_WAITING_GLYPH,
+            strings::TAB_STATUS_WAITING_HINT,
+        )),
+        TabStatus::Closed => Some((
+            strings::TAB_STATUS_CLOSED_GLYPH,
+            strings::TAB_STATUS_CLOSED_HINT,
+        )),
+        TabStatus::Changed => Some((
+            strings::TAB_STATUS_CHANGED_GLYPH,
+            strings::TAB_STATUS_CHANGED_HINT,
+        )),
+        TabStatus::Active => Some((
+            strings::TAB_STATUS_ACTIVE_GLYPH,
+            strings::TAB_STATUS_ACTIVE_HINT,
+        )),
+        TabStatus::Neutral => None,
+    }
+}
+
+/// The status stripe: the status color, rounded with the tab's top left corner.
+fn stripe_style(theme: &Theme, status: TabStatus) -> container::Style {
     container::Style {
-        text_color: Some(pair.text),
-        background: Some(pair.color.into()),
+        background: Some(Derived::tab_status(theme, status).into()),
         border: Border {
-            color,
-            width,
-            radius: 3.0.into(),
+            radius: border::top_left(style::RADIUS_SM),
+            ..Border::default()
         },
         ..container::Style::default()
     }
 }
 
+/// The shared tab look; a drop slot under a dragged tab takes the hover fill and a ring.
+fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
+    let mut tab = style::tab(theme, active, drop_slot);
+    if drop_slot {
+        tab.border.color = theme.extended_palette().primary.strong.color;
+        tab.border.width = 2.0;
+    }
+    tab
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::content::{Content, LiveTracker};
+    use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+    use super::super::content::{Content, LiveTracker, TitleRule};
     use super::*;
 
     #[test]
@@ -561,36 +646,28 @@ mod tests {
     }
 
     /// The selection cues of the tab bar of a three tab tile, in tree order.
-    fn bar_cues(focused: bool, active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
+    fn bar_cues(active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
         let tracker = LiveTracker::default();
         let mut tile = tile_of(&tracker, &["a", "b", "c"]);
         tile.set_active_index(active);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx))
     }
 
     #[test]
-    fn the_active_tab_has_a_marker_and_an_underline_the_others_lack() {
-        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+    fn the_active_tab_has_an_underline_the_others_lack_and_the_bar_has_no_marker() {
+        use crate::widgets::selection_cue::Shape::Bar;
 
-        // The tile marker first, then a bar and a marker per tab.
         assert_eq!(
-            bar_cues(false, 1),
-            [
-                (Marker, false),
-                (Bar, false),
-                (Marker, false),
-                (Bar, true),
-                (Marker, true),
-                (Bar, false),
-                (Marker, false),
-            ]
+            bar_cues(1),
+            [(Bar, false), (Bar, true), (Bar, false)],
+            "one bar per tab and no `>` marker anywhere"
         );
     }
 
@@ -603,10 +680,10 @@ mod tests {
         let tile = tile_of(&tracker, &["a", "b"]);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
@@ -632,10 +709,10 @@ mod tests {
         tile.set_active_index(29);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
@@ -672,14 +749,6 @@ mod tests {
             None,
             "an empty tile has none"
         );
-    }
-
-    #[test]
-    fn the_focused_tile_marks_its_title_bar() {
-        use crate::widgets::selection_cue::Shape::Marker;
-
-        assert_eq!(bar_cues(true, 0)[0], (Marker, true));
-        assert_eq!(bar_cues(false, 0)[0], (Marker, false));
     }
 
     fn bell_flags(tile: &Tile) -> Vec<bool> {
@@ -737,10 +806,10 @@ mod tests {
 
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         collect::<ControlName, Message>(tab_bar(pane, tile, &ctx))
             .into_iter()
@@ -800,10 +869,10 @@ mod tests {
         tile.set_active_index(1);
         let (pane, _) = tile_ids();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let plain = cues(tab_bar(pane, &tile, &ctx));
 
@@ -812,6 +881,229 @@ mod tests {
         tile.tabs_mut()[2].set_host_title(Some("shell"));
 
         assert_eq!(cues(tab_bar(pane, &tile, &ctx)), plain);
+    }
+
+    /// A tab for the session "router" that chose `mode`/`template` and was titled "vim" by its host.
+    fn titled(tracker: &LiveTracker, mode: TabTitleMode, template: &str) -> Tab {
+        let mut tab = tab(tracker, "router");
+        let choice = TabTitle {
+            mode,
+            template: template.to_owned(),
+        };
+        let context = TitleContext {
+            session: "router".to_owned(),
+            host: Some("10.0.0.1".to_owned()),
+            ..TitleContext::default()
+        };
+        tab.set_title_rule(TitleRule::new(&choice, &TabTitle::default(), context));
+        tab.set_host_title(Some("vim"));
+        tab
+    }
+
+    /// Every text a view shows, in tree order.
+    struct Texts(Vec<String>);
+
+    impl iced::advanced::widget::Operation for Texts {
+        fn text(&mut self, _: Option<&iced::advanced::widget::Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn texts_of(tab: &Tab) -> Vec<String> {
+        let mut texts = Texts(Vec::new());
+        crate::panels::focus_probe::Probe::new(title_label(tab)).operate(&mut texts);
+        texts.0
+    }
+
+    #[test]
+    fn the_host_title_is_drawn_after_the_name_only_for_the_name_and_host_choice() {
+        let tracker = LiveTracker::default();
+        let suffix = strings::tab_host_title_suffix("vim");
+        for (mode, template, expected) in [
+            (
+                TabTitleMode::NameAndHost,
+                "",
+                vec!["router".to_owned(), suffix],
+            ),
+            (TabTitleMode::Name, "", vec!["router".to_owned()]),
+            (TabTitleMode::Host, "", vec!["vim".to_owned()]),
+            (
+                TabTitleMode::Template,
+                "{host} {title}",
+                vec!["10.0.0.1 vim".to_owned()],
+            ),
+        ] {
+            let tab = titled(&tracker, mode, template);
+            assert_eq!(texts_of(&tab), expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_tooltip_holds_the_whole_text_and_exists_when_the_tab_shows_more_than_its_name() {
+        let tracker = LiveTracker::default();
+        let tip_of = |mode, template| label_tip(&titled(&tracker, mode, template));
+
+        assert_eq!(tip_of(TabTitleMode::Name, ""), None);
+        assert_eq!(
+            tip_of(TabTitleMode::NameAndHost, ""),
+            Some(strings::tab_host_title_tip("router", "vim"))
+        );
+        assert_eq!(
+            tip_of(TabTitleMode::Host, ""),
+            Some(strings::tab_label_tip("router", "vim"))
+        );
+        assert_eq!(
+            tip_of(TabTitleMode::Template, "{host}"),
+            Some(strings::tab_label_tip("router", "10.0.0.1"))
+        );
+        assert_eq!(label_tip(&tab(&tracker, "router")), None);
+    }
+
+    /// A background tab with `status`, set through what the app reports.
+    fn set_status(tab: &mut Tab, status: TabStatus) {
+        use super::super::content::{ConnState, TabSignal};
+
+        let (connection, prompting, changed) = match status {
+            TabStatus::Waiting => (ConnState::Connecting, true, false),
+            TabStatus::Closed => (ConnState::Down, false, false),
+            TabStatus::Changed => (ConnState::Live, false, true),
+            TabStatus::Active => (ConnState::Live, false, false),
+            TabStatus::Neutral => (ConnState::Connecting, false, false),
+        };
+        tab.set_signal(TabSignal {
+            connection,
+            prompting,
+        });
+        tab.set_changed(changed);
+        assert_eq!(tab.status(), status);
+    }
+
+    const STATUSES: [TabStatus; 5] = [
+        TabStatus::Waiting,
+        TabStatus::Closed,
+        TabStatus::Changed,
+        TabStatus::Active,
+        TabStatus::Neutral,
+    ];
+
+    #[test]
+    fn each_status_but_neutral_shows_its_own_named_glyph() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a"]);
+        let mut glyphs = Vec::new();
+        for status in STATUSES {
+            set_status(&mut tile.tabs_mut()[0], status);
+
+            let names = indicator_names(&tile);
+
+            match status_cue(status) {
+                Some((glyph, hint)) => {
+                    assert_eq!(names, [(glyph.to_owned(), hint.to_owned())], "{status:?}");
+                    glyphs.push(glyph);
+                }
+                None => assert!(names.is_empty(), "a neutral tab has no mark"),
+            }
+        }
+        // Two tabs that differ only in status differ in shape, not only in color.
+        let mut distinct = glyphs.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "{glyphs:?}");
+        assert!(!glyphs.contains(&strings::TAB_CLOSE_GLYPH));
+        assert!(!glyphs.contains(&strings::TAB_BELL_GLYPH));
+        assert!(!glyphs.contains(&strings::TAB_BROADCAST_GLYPH));
+    }
+
+    #[test]
+    fn the_stripe_takes_the_status_color_and_the_tab_text_keeps_its_floor() {
+        use crate::contrast::Floors;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            for status in STATUSES {
+                let stripe = match stripe_style(&theme, status).background {
+                    Some(iced::Background::Color(color)) => color,
+                    other => panic!("the stripe is a color, got {other:?}"),
+                };
+                assert_eq!(stripe, Derived::tab_status(&theme, status));
+                for active in [false, true] {
+                    let tab = tab_style(&theme, active, false);
+                    let Some(iced::Background::Color(fill)) = tab.background else {
+                        panic!("tab fill is a color");
+                    };
+                    let text = tab.text_color.expect("the tab sets its text color");
+                    let id = &app_theme.id;
+                    assert!(
+                        text.relative_contrast(fill) >= floors.text,
+                        "{id}: text on the tab with {status:?}"
+                    );
+                    assert!(
+                        stripe.relative_contrast(fill) >= floors.selection,
+                        "{id}: {status:?} stripe on the tab"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn new_output_marks_only_a_background_tab_and_a_bell_counts_as_new_output() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        let (a, b, c) = (id_of(&tile, 0), id_of(&tile, 1), id_of(&tile, 2));
+        let changed = |tile: &Tile| tile.tabs().iter().map(Tab::changed).collect::<Vec<_>>();
+
+        assert!(!tile.mark_changed(c), "the active tab is in view");
+        assert!(tile.mark_changed(a));
+        assert!(tile.mark_changed(a), "a storm is the same flag");
+        assert!(tile.ring_bell(b));
+        assert!(!tile.mark_changed(TabId::test(u64::MAX)), "no such tab");
+        assert_eq!(changed(&tile), [true, true, false]);
+
+        tile.activate(a);
+        assert_eq!(changed(&tile), [false, true, false]);
+        tile.cycle(1);
+        assert_eq!(changed(&tile), [false, false, false]);
+    }
+
+    #[test]
+    fn a_status_mark_leaves_the_selection_cues_and_close_names_alone() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::selection_cue::probe::cues;
+
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c", "d"]);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+        };
+        let plain = cues(tab_bar(pane, &tile, &ctx));
+
+        for (index, status) in STATUSES.into_iter().take(4).enumerate() {
+            set_status(&mut tile.tabs_mut()[index], status);
+        }
+
+        assert_eq!(cues(tab_bar(pane, &tile, &ctx)), plain);
+        let closes = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx))
+            .into_iter()
+            .filter(|name| name.glyph == strings::TAB_CLOSE_GLYPH)
+            .count();
+        assert_eq!(closes, 4);
     }
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {

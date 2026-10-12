@@ -40,7 +40,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Font, Length};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -57,6 +57,7 @@ use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::workspace::TabId;
 
@@ -305,6 +306,28 @@ impl Pending {
             _ => None,
         }
     }
+
+    /// Who waits for the answer; `None` for notices and a username asked before its tab opens.
+    fn asker(&self) -> Option<Asker<'_>> {
+        let host = |host, port| Some(Asker::Host { host, port });
+        match self {
+            Self::Auth { request, .. } => host(&request.host, None),
+            Self::HostKey { request, .. } => host(&request.host, Some(request.port)),
+            Self::TrustedX11 { request, .. } => host(&request.host, Some(request.port)),
+            Self::Username { tab, .. } => tab.map(Asker::Tab),
+            Self::Changed { .. } | Self::Notice { .. } => None,
+        }
+    }
+}
+
+/// Who a pending prompt waits on, as far as the queue knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker<'a> {
+    /// A prompt asked for this tab.
+    Tab(TabId),
+    /// A connection to `host` (on `port`, when the prompt says) asks; the prompt does not
+    /// know the tab.
+    Host { host: &'a str, port: Option<u16> },
 }
 
 impl Drop for Pending {
@@ -514,6 +537,14 @@ impl PromptQueue {
         }
     }
 
+    /// Who the prompts somebody still waits for are for, in arrival order.
+    pub fn askers(&self) -> impl Iterator<Item = Asker<'_>> {
+        self.items
+            .iter()
+            .filter(|(_, item)| !item.is_stale())
+            .filter_map(|(_, item)| item.asker())
+    }
+
     /// Drops prompts nobody waits for any more.
     pub fn prune(&mut self) {
         self.items.retain(|(_, item)| !item.is_stale());
@@ -674,11 +705,11 @@ impl PromptQueue {
             content =
                 content.push(text(strings::prompt_more_waiting(self.items.len() - 1)).size(12));
         }
-        let dialog: Element<'_, Message> = container(scrollable(content))
+        let dialog: Element<'_, Message> = container(style::scroll(content))
             .padding(16)
             .max_width(DIALOG_WIDTH)
             .max_height(600)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         Some(self.front_keys()?.wrap(dialog))
     }
@@ -748,7 +779,7 @@ fn auth_view<'a>(
         content = content.push(text(strings::prompt_attempt(request.attempt)).style(text::danger));
     }
     for (index, (field, answer)) in request.fields.iter().zip(answers).enumerate() {
-        let mut input = text_input(strings::PROMPT_ANSWER_PLACEHOLDER, answer)
+        let mut input = style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, answer)
             .secure(!field.echo)
             .on_input(move |value| Message::Input(index, value))
             .on_submit(Message::Submit);
@@ -760,7 +791,7 @@ fn auth_view<'a>(
     let touch = matches!(request.kind, PromptKind::Touch { .. });
     let mut buttons = row![space::horizontal()].spacing(8);
     let cancel = key_button(text(strings::PROMPT_CANCEL))
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press(Message::Cancel);
     // With no field to type in (a security key touch) Cancel is what gets focus.
     buttons = buttons.push(if request.fields.is_empty() {
@@ -803,13 +834,13 @@ fn host_key_view(request: &HostKeyPromptRequest) -> Element<'_, Message> {
                 // button. Accepting means moving focus to an accept button and pressing it.
                 key_button(text(strings::HOSTKEY_REJECT))
                     .id(PROMPT_INPUT_ID)
-                    .style(button::primary)
+                    .style(style::button_primary)
                     .on_press(Message::HostKey(HostKeyPromptResponse::Reject)),
                 key_button(text(strings::HOSTKEY_ACCEPT_ONCE))
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::HostKey(HostKeyPromptResponse::AcceptOnce)),
                 key_button(text(strings::HOSTKEY_ACCEPT_STORE))
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::HostKey(HostKeyPromptResponse::AcceptAndStore)),
             ]
             .spacing(8),
@@ -831,10 +862,10 @@ fn trusted_x11_view(request: &TrustedX11Request) -> Element<'_, Message> {
             // other button and pressing it. Nothing is remembered for the next connection.
             key_button(text(strings::TRUSTED_X11_DENY))
                 .id(PROMPT_INPUT_ID)
-                .style(button::primary)
+                .style(style::button_primary)
                 .on_press(Message::TrustedX11(false)),
             key_button(text(strings::TRUSTED_X11_ALLOW))
-                .style(button::danger)
+                .style(style::button_danger)
                 .on_press(Message::TrustedX11(true)),
         ]
         .spacing(8),
@@ -881,7 +912,7 @@ fn changed_view<'a>(
                     space::horizontal(),
                     key_button(text(strings::PROMPT_CLOSE))
                         .id(PROMPT_INPUT_ID)
-                        .style(button::primary)
+                        .style(style::button_primary)
                         .on_press(Message::Dismiss),
                 ]
                 .spacing(8),
@@ -889,7 +920,7 @@ fn changed_view<'a>(
             .into();
     }
     content = content.push(text(strings::HOSTKEY_OVERRIDE_ADVICE).size(13));
-    let mut input = text_input(strings::HOSTKEY_OVERRIDE_PLACEHOLDER, typed)
+    let mut input = style::text_field(strings::HOSTKEY_OVERRIDE_PLACEHOLDER, typed)
         .id(PROMPT_FINGERPRINT_ID)
         .font(Font::MONOSPACE);
     if !busy {
@@ -903,7 +934,7 @@ fn changed_view<'a>(
         Some(Err(refused)) => content = content.push(text(refused.as_str()).style(text::danger)),
         None => {}
     }
-    let override_button = key_button(text(strings::HOSTKEY_OVERRIDE)).style(button::danger);
+    let override_button = key_button(text(strings::HOSTKEY_OVERRIDE)).style(style::button_danger);
     let override_button = if busy || typed.trim().is_empty() {
         override_button
     } else {
@@ -916,7 +947,7 @@ fn changed_view<'a>(
                 // Close has focus on open (not the field), so Enter can only dismiss.
                 key_button(text(strings::PROMPT_CLOSE))
                     .id(PROMPT_INPUT_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Dismiss),
                 override_button,
             ]
@@ -935,14 +966,14 @@ fn username_view<'a>(spec: &'a ConnectSpec, input: &'a str) -> Element<'a, Messa
     column![
         text(strings::prompt_username_title(&spec.title)).size(18),
         text(strings::PROMPT_USERNAME_HINT).size(13),
-        text_input(strings::PROMPT_USERNAME_PLACEHOLDER, input)
+        style::text_field(strings::PROMPT_USERNAME_PLACEHOLDER, input)
             .id(PROMPT_INPUT_ID)
             .on_input(|value| Message::Input(0, value))
             .on_submit(Message::Submit),
         row![
             space::horizontal(),
             key_button(text(strings::PROMPT_CANCEL))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(Message::Cancel),
             submit,
         ]
@@ -1121,6 +1152,7 @@ mod tests {
         let spec = crate::session::spec::ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },
@@ -1143,6 +1175,48 @@ mod tests {
         assert_eq!(spec.username(), Some("bob"));
         assert_eq!(into, tab);
         assert!(queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn each_waiting_prompt_names_its_tab_or_its_host_and_notices_name_none() {
+        let spec = crate::session::spec::ConnectSpec::quick(
+            &crate::panels::session_tree::QuickConnect {
+                protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
+                host: "h".into(),
+                port: 22,
+            },
+            &transitus_core::settings::ProxyMode::System,
+        )
+        .expect("spec");
+        let (hub, mut rx) = PromptHub::new();
+        let mut queue = PromptQueue::default();
+        queue.notice("note".into());
+        queue.ask_username(spec.clone(), String::new(), None);
+        queue.ask_username(spec, String::new(), Some(TabId::test(7)));
+        let request = password_request();
+        let asking = tokio::spawn(async move { hub.prompt(&request).await });
+        queue.on_hub(bounded(rx.recv()).await.expect("event"));
+
+        let askers: Vec<Asker<'_>> = queue.askers().collect();
+        assert_eq!(
+            askers,
+            [
+                Asker::Tab(TabId::test(7)),
+                Asker::Host {
+                    host: "router",
+                    port: None
+                }
+            ]
+        );
+
+        asking.abort();
+        let _ = asking.await;
+        assert_eq!(
+            queue.askers().count(),
+            1,
+            "a prompt nobody waits for is not waited on"
+        );
     }
 
     #[test]
@@ -1613,6 +1687,7 @@ mod tests {
         let spec = crate::session::spec::ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },

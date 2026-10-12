@@ -15,7 +15,7 @@ fn session(name: &str, protocol: ProtocolConfig, terminal: TerminalSettings) -> 
     Session {
         id: SessionId::random(),
         name: name.to_owned(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,

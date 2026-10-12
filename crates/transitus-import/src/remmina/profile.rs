@@ -332,6 +332,7 @@ impl<'a> ProfileMapper<'a> {
             id: CredentialRef(IDS.id("key-file", key)),
             kind: EntryKind::KeyFileRef(PathBuf::from(path)),
             label: None,
+            username: None,
         })
     }
 
@@ -360,6 +361,7 @@ impl<'a> ProfileMapper<'a> {
             id,
             kind: EntryKind::Password(password),
             label: None,
+            username: None,
         });
         Some(id)
     }

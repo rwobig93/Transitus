@@ -23,7 +23,7 @@ Credential delegation (forwardable tickets) is off by default and is enabled onl
 
 ## Automated end-to-end test (MIT KDC)
 
-`scripts/kerberos-e2e.sh` starts an MIT krb5 KDC and an OpenSSH server with GSSAPI in a throwaway `rust:1.98.1-bookworm` container, gets a ticket for a test user and runs `crates/transitus-ssh/tests/kerberos_e2e.rs` (delegation off)
+`scripts/kerberos-e2e.sh` starts an MIT krb5 KDC and an OpenSSH server with GSSAPI in a throwaway `public.ecr.aws/docker/library/rust:1.98.1-bookworm` container, gets a ticket for a test user and runs `crates/transitus-ssh/tests/kerberos_e2e.rs` (delegation off)
 
 ```sh
 scripts/kerberos-e2e.sh

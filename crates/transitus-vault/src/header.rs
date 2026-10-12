@@ -31,6 +31,8 @@ pub(crate) enum Purpose {
     Entry,
     /// The display label next to an entry, sealed apart from its secret.
     EntryLabel,
+    /// The optional username next to an entry, sealed apart from its secret and label.
+    EntryUsername,
     Dek(Slot),
 }
 
@@ -82,6 +84,7 @@ impl Header {
             Purpose::Dek(Slot::Interactive) => 2,
             Purpose::Dek(Slot::Unattended) => 3,
             Purpose::EntryLabel => 4,
+            Purpose::EntryUsername => 5,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -118,6 +121,7 @@ impl Header {
             2 => Purpose::Dek(Slot::Interactive),
             3 => Purpose::Dek(Slot::Unattended),
             4 => Purpose::EntryLabel,
+            5 => Purpose::EntryUsername,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -257,6 +261,33 @@ mod tests {
         assert!(matches!(
             Header::parse(&bytes),
             Err(VaultError::MalformedHeader("trailing bytes"))
+        ));
+    }
+
+    #[test]
+    fn every_purpose_round_trips_with_its_own_tag() {
+        let purposes = [
+            Purpose::Entry,
+            Purpose::Dek(Slot::Interactive),
+            Purpose::Dek(Slot::Unattended),
+            Purpose::EntryLabel,
+            Purpose::EntryUsername,
+        ];
+        let mut tags = Vec::new();
+        for purpose in purposes {
+            let bytes = Header::new(purpose, Uuid::new_v4(), None)
+                .expect("header")
+                .to_bytes();
+            assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
+            tags.push(bytes[7]);
+        }
+        assert_eq!(tags, [1, 2, 3, 4, 5]);
+
+        let mut unknown = sample(None).to_bytes();
+        unknown[7] = 6;
+        assert!(matches!(
+            Header::parse(&unknown),
+            Err(VaultError::MalformedHeader("unknown purpose"))
         ));
     }
 

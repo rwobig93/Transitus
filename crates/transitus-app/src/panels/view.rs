@@ -6,21 +6,22 @@ use iced::widget::{button, column, container, mouse_area, row, space, stack, tex
 use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
+use super::press_observer::press_observer;
 use super::{Message, PanelHost, PanelId, Panels, Slot};
+use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
-use crate::widgets::selection_cue::underlined;
-use crate::{layout, strings};
+use crate::widgets::selection_cue::{marked, underlined};
+use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
 const HANDLE_THICKNESS: f32 = 5.0;
-const PADDING: f32 = 4.0;
-const HEADER_TEXT_SIZE: f32 = 13.0;
-const TAB_TEXT_SIZE: f32 = 12.0;
+const PADDING: f32 = style::SPACE_XS;
+const TAB_TEXT_SIZE: f32 = style::TEXT_SM;
 
 impl<M: Clone + Send + 'static> Panels<M> {
-    /// Fills the left, right and bottom slots (and the overlay) of `slots`. A slot with no
-    /// registered panel is left alone, so it keeps its placeholder and default extent. `wrap`
+    /// Fills the left and bottom slots (and the overlay) of `slots`. A slot with no registered
+    /// panel is left alone, so it is not drawn and keeps its default extent. `wrap`
     /// turns the framework's messages into the app's, for example `Message::Panels`.
     pub fn fill_slots<'a>(&'a self, slots: &mut layout::Slots<'a, M>, wrap: fn(Message) -> M) {
         for slot in Slot::ALL {
@@ -34,10 +35,6 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 Slot::Left => {
                     slots.left = Some(element);
                     slots.extents.left = extent;
-                }
-                Slot::Right => {
-                    slots.right = Some(element);
-                    slots.extents.right = extent;
                 }
                 Slot::Bottom => {
                     slots.bottom = Some(element);
@@ -63,10 +60,10 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let strip = (!plan.tabs.is_empty()).then(|| self.strip(plan, wrap));
         let parts: Vec<Element<'a, M>> = match plan.slot {
             Slot::Left => strip.into_iter().chain(docked).collect(),
-            Slot::Right | Slot::Bottom => docked.into_iter().chain(strip).collect(),
+            Slot::Bottom => docked.into_iter().chain(strip).collect(),
         };
         match plan.slot {
-            Slot::Left | Slot::Right => row(parts).height(Length::Fill).into(),
+            Slot::Left => row(parts).height(Length::Fill).into(),
             Slot::Bottom => column(parts).width(Length::Fill).into(),
         }
     }
@@ -78,24 +75,19 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .iter()
             .filter_map(|id| self.host_ref(id))
             .map(|host| self.frame(host, true, wrap));
-        let handle = resize_handle(plan.slot, wrap);
         match plan.slot {
-            Slot::Left => row![fill(column(frames)), handle]
+            Slot::Left => container(with_handle(column(frames), plan.slot, wrap))
                 .width(plan.size)
                 .height(Length::Fill)
                 .into(),
-            Slot::Right => row![handle, fill(column(frames))]
-                .width(plan.size)
-                .height(Length::Fill)
-                .into(),
-            Slot::Bottom => column![handle, fill(row(frames))]
+            Slot::Bottom => container(with_handle(row(frames), plan.slot, wrap))
                 .width(Length::Fill)
                 .height(plan.size)
                 .into(),
         }
     }
 
-    /// The edge strip with one tab per non-docked panel.
+    /// The edge strip with one tab per non-docked panel; the bottom one has a tab per panel.
     fn strip<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
         let tabs = plan
             .tabs
@@ -103,46 +95,52 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .filter_map(|tab| Some((tab, self.host_ref(&tab.id)?)))
             .map(|(tab, host)| tab_button(plan.slot, tab, host, plan.labelled(), wrap));
         match plan.slot {
-            Slot::Left | Slot::Right => container(column(tabs).spacing(PADDING))
+            Slot::Left => container(column(tabs).spacing(PADDING))
                 .width(plan.strip_thickness())
                 .height(Length::Fill)
                 .padding(2.0)
-                .style(container::bordered_box)
+                .style(style::panel)
                 .into(),
             Slot::Bottom => container(row(tabs).spacing(PADDING))
                 .width(Length::Fill)
                 .height(plan.strip_thickness())
                 .padding(2.0)
-                .style(container::bordered_box)
+                .style(style::panel)
                 .into(),
         }
     }
 
     /// The overlay for the slot's open auto-hide panel: a backdrop that closes it when clicked
-    /// and the panel anchored to the slot's edge of the workspace.
+    /// (and tells when the pointer leaves the panel) and the panel anchored to the slot's edge
+    /// of the workspace, with the divider of the docked area. A press inside the panel focuses
+    /// it, which keeps an overlay the pointer opened.
     fn overlay_view<'a>(
         &'a self,
         plan: &SlotPlan,
         wrap: fn(Message) -> M,
     ) -> Option<Element<'a, M>> {
         let host = self.host_ref(plan.overlay.as_ref()?)?;
-        let panel = container(self.frame(host, false, wrap)).style(container::bordered_box);
+        let panel = container(with_handle(self.frame(host, false, wrap), plan.slot, wrap))
+            .style(style::panel);
+        let panel = match plan.slot {
+            Slot::Left => panel.width(plan.size).height(Length::Fill),
+            Slot::Bottom => panel.width(Length::Fill).height(plan.size),
+        };
+        let panel = press_observer(panel, wrap(Message::PanelPressed(host.id())));
         let anchored = match plan.slot {
-            Slot::Left => container(panel.width(plan.size).height(Length::Fill))
-                .align_x(alignment::Horizontal::Left),
-            Slot::Right => container(panel.width(plan.size).height(Length::Fill))
-                .align_x(alignment::Horizontal::Right),
-            Slot::Bottom => container(panel.width(Length::Fill).height(plan.size))
-                .align_y(alignment::Vertical::Bottom),
+            Slot::Left => container(panel).align_x(alignment::Horizontal::Left),
+            Slot::Bottom => container(panel).align_y(alignment::Vertical::Bottom),
         }
         .width(Length::Fill)
         .height(Length::Fill);
-        let backdrop =
-            mouse_area(fill(space::horizontal())).on_press(wrap(Message::DismissOverlay));
+        let backdrop = mouse_area(fill(space::horizontal()))
+            .on_press(wrap(Message::DismissOverlay))
+            .on_enter(wrap(Message::OverlayLeft));
         Some(stack![backdrop, anchored].into())
     }
 
-    /// A panel's header (title, pin and collapse buttons) above its content.
+    /// A panel's header (title, pin and collapse buttons, or the drawer's close button) above
+    /// its content.
     fn frame<'a>(
         &'a self,
         host: &'a dyn PanelHost<M>,
@@ -151,30 +149,45 @@ impl<M: Clone + Send + 'static> Panels<M> {
     ) -> Element<'a, M> {
         let id = host.id();
         let focused = self.dock.focus() == Some(&id);
-        let (pin_label, close_label) = if docked {
-            (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
+        let actions = if self.dock.slot_of(&id) == Some(Slot::Bottom) {
+            vec![header_button(
+                strings::DRAWER_CLOSE,
+                wrap(Message::CloseDrawer),
+            )]
         } else {
-            (strings::PANEL_PIN, strings::PANEL_HIDE)
+            let close_label = if docked {
+                strings::PANEL_COLLAPSE
+            } else {
+                strings::PANEL_HIDE
+            };
+            let pin = (!host.owns_pin()).then(|| {
+                pin_button(
+                    self.dock.is_pinned(&id),
+                    wrap(Message::TogglePinned(id.clone())),
+                )
+            });
+            pin.into_iter()
+                .chain([header_button(
+                    close_label,
+                    wrap(Message::ToggleCollapsed(id)),
+                )])
+                .collect()
         };
-        let header = panel_header(
-            host.title(),
-            focused,
-            [
-                header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
-                header_button(close_label, wrap(Message::ToggleCollapsed(id))),
-            ],
-        );
+        let header = panel_header(host.title(), focused, actions);
 
         focus_frame(
-            column![
-                header,
-                container(host.view())
-                    .padding(PADDING)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
+            container(
+                column![
+                    header,
+                    container(host.view())
+                        .padding(PADDING)
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .style(style::panel),
             focused,
         )
     }
@@ -195,22 +208,37 @@ pub(super) fn header_title(title: &str, focused: bool) -> String {
     }
 }
 
-/// The header row shared by every panel: the title (marked and colored while `focused`) and the
-/// `actions` buttons on its right.
+/// [`header_title`] as the chip shows it: uppercase, for display only.
+fn chip_text(title: &str, focused: bool) -> String {
+    header_title(title, focused).to_uppercase()
+}
+
+/// The color of a header title: the body text while the panel is focused, otherwise secondary
+/// text. The accent is not used: it falls below the text floor on the chip in the light theme.
+fn header_text_color(theme: &Theme, focused: bool) -> Color {
+    if focused {
+        theme.palette().text
+    } else {
+        Derived::secondary_text(theme)
+    }
+}
+
+/// The header row shared by every panel: the title as an uppercase chip (marked and colored
+/// while `focused`) and the `actions` buttons on its right.
 pub(super) fn panel_header<'a, M: 'a>(
     title: &str,
     focused: bool,
     actions: impl IntoIterator<Item = Element<'a, M>>,
 ) -> Element<'a, M> {
-    let title = text(header_title(title, focused))
-        .size(HEADER_TEXT_SIZE)
-        .width(Length::Fill)
-        .style(if focused {
-            text::primary
-        } else {
-            text::default
+    let title = text(chip_text(title, focused))
+        .size(style::TEXT_CHIP)
+        .style(move |theme: &Theme| text::Style {
+            color: Some(header_text_color(theme, focused)),
         });
-    row![title]
+    let chip = container(title)
+        .padding([1.0, style::SPACE_SM])
+        .style(style::chip);
+    row![chip, space::horizontal()]
         .extend(actions)
         .spacing(PADDING)
         .padding(PADDING)
@@ -242,7 +270,7 @@ fn focus_frame_style(theme: &Theme, focused: bool) -> container::Style {
         border: Border {
             color,
             width: FOCUS_FRAME_WIDTH,
-            radius: 0.0.into(),
+            radius: style::RADIUS_MD.into(),
         },
         ..container::Style::default()
     }
@@ -259,19 +287,37 @@ fn fill<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<'a, M> {
     key_button(text(label).size(TAB_TEXT_SIZE))
         .padding([1.0, PADDING])
-        .style(button::text)
+        .style(style::button_header)
         .on_press(message)
         .into()
 }
 
-/// Whether an edge tab is emphasised: its panel is open as the overlay or collapsed from the
-/// docked area. The bar under the tab says the same as the fill, so it reads without color.
+/// The pin button of a panel header. It shows the panel's state, not the action: a marker and a
+/// word (so it reads without color), with the full sentence as its name and tooltip.
+fn pin_button<'a, M: Clone + 'a>(pinned: bool, message: M) -> Element<'a, M> {
+    let (face, name) = if pinned {
+        (strings::PANEL_PINNED_FACE, strings::PANEL_PINNED_NAME)
+    } else {
+        (strings::PANEL_AUTO_HIDE_FACE, strings::PANEL_AUTO_HIDE_NAME)
+    };
+    named_icon_button(face, name, Some(message))
+        .size(TAB_TEXT_SIZE)
+        .padding([1.0, PADDING])
+        .style(style::button_header)
+        .into()
+}
+
+/// Whether an edge tab is emphasised: its panel is open as the overlay or the drawer, or
+/// collapsed from the docked area. The bar under the tab says the same as the fill, so it reads
+/// without color.
 fn stands_out(tab: &Tab) -> bool {
     tab.open || tab.kind == TabKind::Collapsed
 }
 
 /// An edge tab: the panel's icon, its title as the name of the control (hover tooltip, and a tip
-/// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`.
+/// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`. A
+/// drawer tab is drawn as a tab of a tab strip and the open one is also led by the selection
+/// marker.
 fn tab_button<'a, M: Clone + Send + 'static>(
     slot: Slot,
     tab: &Tab,
@@ -280,17 +326,12 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
     let stands_out = stands_out(tab);
-    let style = if stands_out {
-        button::primary
-    } else {
-        button::secondary
-    };
+    let open = tab.open;
     let position = match slot {
         Slot::Left => tooltip::Position::Right,
-        Slot::Right => tooltip::Position::Left,
         Slot::Bottom => tooltip::Position::Top,
     };
-    let button = named_icon_button(
+    let control = named_icon_button(
         host.icon(),
         host.title(),
         Some(wrap(Message::TabClicked(tab.id.clone()))),
@@ -303,28 +344,96 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     } else {
         Length::Shrink
     })
-    .position(position)
-    .style(style);
-    underlined(button, stands_out)
+    .position(position);
+    if tab.kind == TabKind::Drawer {
+        let control = control.style(move |theme, status| drawer_tab_style(theme, status, open));
+        marked(underlined(control, open), open, TAB_TEXT_SIZE)
+    } else {
+        let control = control.style(if stands_out {
+            style::button_primary
+        } else {
+            style::button_secondary
+        });
+        let button = underlined(control, stands_out);
+        if tab.kind == TabKind::AutoHide {
+            mouse_area(button)
+                .on_enter(wrap(Message::TabHovered(tab.id.clone())))
+                .into()
+        } else {
+            button
+        }
+    }
+}
+
+/// A drawer tab in the shared tab look of [`style::tab`]: the open tab active, a closed one
+/// taking the hover fill under the pointer.
+fn drawer_tab_style(theme: &Theme, status: button::Status, open: bool) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let tab = style::tab(theme, open, hovered);
+    button::Style {
+        background: tab.background,
+        text_color: tab.text_color.unwrap_or(theme.palette().text),
+        border: tab.border,
+        ..button::Style::default()
+    }
+}
+
+/// The 1 px line drawn in the middle of a resize handle.
+fn divider_line(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Derived::border(theme).into()),
+        ..container::Style::default()
+    }
+}
+
+/// `content` filling the space beside the resize handle at the slot's inner edge.
+fn with_handle<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    slot: Slot,
+    wrap: fn(Message) -> M,
+) -> Element<'a, M> {
+    let handle = resize_handle(slot, wrap);
+    match slot {
+        Slot::Left => row![fill(content), handle]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        Slot::Bottom => column![handle, fill(content)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+    }
 }
 
 /// The draggable strip between a docked area and the workspace.
 fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Element<'a, M> {
     let (bar, cursor) = match slot {
-        Slot::Left | Slot::Right => (
-            container(space::vertical())
-                .width(HANDLE_THICKNESS)
-                .height(Length::Fill),
+        Slot::Left => (
+            container(
+                container(space::vertical())
+                    .width(style::BORDER)
+                    .height(Length::Fill)
+                    .style(divider_line),
+            )
+            .align_x(alignment::Horizontal::Center)
+            .width(HANDLE_THICKNESS)
+            .height(Length::Fill),
             mouse::Interaction::ResizingHorizontally,
         ),
         Slot::Bottom => (
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(HANDLE_THICKNESS),
+            container(
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(style::BORDER)
+                    .style(divider_line),
+            )
+            .align_y(alignment::Vertical::Center)
+            .width(Length::Fill)
+            .height(HANDLE_THICKNESS),
             mouse::Interaction::ResizingVertically,
         ),
     };
-    mouse_area(bar.style(container::secondary))
+    mouse_area(bar)
         .on_press(wrap(Message::ResizeStarted(slot)))
         .interaction(cursor)
         .into()
@@ -332,7 +441,10 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
 
 #[cfg(test)]
 mod tests {
+    use iced::Point;
+
     use super::*;
+    use crate::panels::focus_probe::Probe;
     use crate::theme::{ThemeCatalog, floor};
     use crate::widgets::named_button::ControlName;
 
@@ -364,17 +476,17 @@ mod tests {
     }
 
     /// Tab reaches every button of the panel chrome and Enter or Space presses it: the pin and
-    /// collapse buttons of a docked panel's header, and the edge tab of a collapsed one.
+    /// collapse buttons of a docked panel's header, the close button of the open drawer and
+    /// every bottom tab.
     #[test]
     fn the_header_buttons_and_edge_tabs_are_reached_by_tab_and_pressed_by_enter_and_space() {
         use iced::keyboard::key::Named;
 
-        use crate::panels::focus_probe::Probe;
-
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
-        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("log")));
+        panels.register(Blank("cmd"), Slot::Bottom).expect("bottom");
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
         let mut slots = layout::Slots::default();
         panels.fill_slots(&mut slots, |message| message);
 
@@ -392,7 +504,15 @@ mod tests {
 
             let bottom = slots.bottom.take().expect("bottom slot");
             let pressed = debug(Probe::new(bottom).activate_each(key));
-            assert_eq!(pressed, ["[TabClicked(PanelId(\"log\"))]"], "{key:?}");
+            assert_eq!(
+                pressed,
+                [
+                    "[CloseDrawer]",
+                    "[TabClicked(PanelId(\"log\"))]",
+                    "[TabClicked(PanelId(\"cmd\"))]"
+                ],
+                "{key:?}"
+            );
 
             // `fill_slots` made fresh elements for the next key.
             slots = layout::Slots::default();
@@ -400,20 +520,17 @@ mod tests {
         }
     }
 
-    /// Panels `tree` (left), `log` (bottom) and `side` (right), all collapsed to edge tabs.
+    /// Panels `tree` (left, collapsed to an edge tab) and `log` (bottom, a closed drawer tab).
     fn collapsed_panels() -> Panels<Message> {
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
-        panels.register(Blank("side"), Slot::Right).expect("right");
-        for id in ["tree", "log", "side"] {
-            let _ = panels.update(Message::ToggleCollapsed(PanelId::new(id)));
-        }
+        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("tree")));
         panels
     }
 
-    /// The name of every control in each edge strip: `(left, right, bottom)`.
-    fn strip_names(panels: &Panels<Message>) -> [Vec<ControlName>; 3] {
+    /// The name of every control in each edge strip: `(left, bottom)`.
+    fn strip_names(panels: &Panels<Message>) -> [Vec<ControlName>; 2] {
         use crate::widgets::annotated::probe::collect;
 
         let mut slots = layout::Slots::default();
@@ -421,11 +538,7 @@ mod tests {
         let names = |slot: Option<Element<'_, Message>>| {
             collect::<ControlName, Message>(slot.expect("a strip"))
         };
-        [
-            names(slots.left.take()),
-            names(slots.right.take()),
-            names(slots.bottom.take()),
-        ]
+        [names(slots.left.take()), names(slots.bottom.take())]
     }
 
     fn name(name: &str, labelled: bool) -> ControlName {
@@ -440,33 +553,29 @@ mod tests {
     fn every_edge_tab_carries_its_panel_title_as_its_name() {
         let panels = collapsed_panels();
 
-        let [left, right, bottom] = strip_names(&panels);
+        let [left, bottom] = strip_names(&panels);
 
-        // The left and right strips are icon only by default, the bottom one shows both.
+        // The left strip is icon only by default, the bottom one shows both.
         assert_eq!(left, [name("tree", false)]);
-        assert_eq!(right, [name("side", false)]);
         assert_eq!(bottom, [name("log", true)]);
     }
 
     #[test]
-    fn the_edge_label_layout_flag_shows_titles_on_the_side_strips_and_widens_them() {
+    fn the_edge_label_layout_flag_shows_titles_on_the_side_strip_and_widens_it() {
         let mut panels = collapsed_panels();
         let icon_only = panels.dock().plan(Slot::Left).extent();
         assert_eq!(icon_only, super::super::dock::STRIP_THICKNESS);
 
         panels.set_edge_labels(true);
 
-        let [left, right, bottom] = strip_names(&panels);
+        let [left, bottom] = strip_names(&panels);
         assert_eq!(left, [name("tree", true)]);
-        assert_eq!(right, [name("side", true)]);
         assert_eq!(bottom, [name("log", true)]);
-        for slot in [Slot::Left, Slot::Right] {
-            assert_eq!(
-                panels.dock().plan(slot).extent(),
-                super::super::dock::LABELLED_STRIP_WIDTH,
-                "{slot:?} makes room for the titles"
-            );
-        }
+        assert_eq!(
+            panels.dock().plan(Slot::Left).extent(),
+            super::super::dock::LABELLED_STRIP_WIDTH,
+            "the left strip makes room for the titles"
+        );
         assert_eq!(
             panels.dock().plan(Slot::Bottom).extent(),
             super::super::dock::STRIP_THICKNESS,
@@ -496,6 +605,235 @@ mod tests {
     }
 
     #[test]
+    fn only_the_open_drawer_tab_has_the_marker_and_the_bar() {
+        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+        use crate::widgets::selection_cue::probe::cues;
+
+        let host = Blank("log");
+        let cue = |open| {
+            let tab = Tab {
+                id: host.id(),
+                kind: TabKind::Drawer,
+                open,
+            };
+            let mut cues = cues(tab_button(Slot::Bottom, &tab, &host, true, |message| {
+                message
+            }));
+            cues.sort_by_key(|(shape, _)| *shape == Bar);
+            cues
+        };
+
+        assert_eq!(cue(false), [(Marker, false), (Bar, false)]);
+        assert_eq!(cue(true), [(Marker, true), (Bar, true)]);
+    }
+
+    #[test]
+    fn the_bottom_strip_is_drawn_with_the_drawer_closed_and_the_drawer_adds_its_height() {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let fill = |panels: &Panels<Message>| {
+            let mut slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+            (slots.bottom.is_some(), slots.extents.bottom)
+        };
+        let strip = super::super::dock::STRIP_THICKNESS;
+
+        assert_eq!(fill(&panels), (true, strip));
+
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let height = panels.dock().layout().bottom.size;
+        assert_eq!(fill(&panels), (true, strip + height));
+        let _ = panels.update(Message::ResizeDivider(super::super::Heading::Up));
+        assert_eq!(
+            fill(&panels),
+            (true, strip + height + super::super::RESIZE_STEP)
+        );
+    }
+
+    fn pin_name(pinned: bool) -> ControlName {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut names = collect::<ControlName, Message>(pin_button(pinned, Message::CloseDrawer));
+        assert_eq!(names.len(), 1);
+        names.remove(0)
+    }
+
+    #[test]
+    fn the_pin_button_names_and_shows_its_state_in_words_not_only_color() {
+        let (pinned, unpinned) = (pin_name(true), pin_name(false));
+
+        assert_ne!(pinned.name, unpinned.name);
+        assert_ne!(pinned.glyph, unpinned.glyph);
+        assert_eq!(pinned.glyph, strings::PANEL_PINNED_FACE);
+        assert_eq!(unpinned.glyph, strings::PANEL_AUTO_HIDE_FACE);
+        assert!(pinned.glyph.chars().any(char::is_alphabetic), "a word");
+        assert!(pinned.glyph.starts_with('['), "and a marker shape");
+    }
+
+    #[test]
+    fn a_panel_header_shows_the_state_of_its_panel_on_the_pin_button() {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        let pin_faces = |panels: &Panels<Message>| {
+            let mut slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+            let element = slots.overlay.or(slots.left).expect("a panel");
+            collect::<ControlName, Message>(element)
+                .into_iter()
+                .map(|name| name.glyph)
+                .filter(|glyph| glyph.starts_with('['))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(pin_faces(&panels), [strings::PANEL_PINNED_FACE]);
+
+        let _ = panels.update(Message::TogglePinned(PanelId::new("tree")));
+        assert_eq!(pin_faces(&panels), [strings::PANEL_AUTO_HIDE_FACE]);
+    }
+
+    /// A panel that draws its own pin button.
+    struct OwnsPin(&'static str);
+
+    impl PanelHost<Message> for OwnsPin {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "O"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn owns_pin(&self) -> bool {
+            true
+        }
+    }
+
+    /// The pin faces and the number of header buttons of the docked panel in the left slot.
+    fn header_of(host: impl PanelHost<Message> + 'static) -> (Vec<String>, usize) {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(host, Slot::Left).expect("left");
+        let element = slots_of(&panels).left.expect("a docked panel");
+        let faces = collect::<ControlName, Message>(element)
+            .into_iter()
+            .map(|name| name.glyph)
+            .filter(|glyph| glyph.starts_with('['))
+            .collect();
+        let element = slots_of(&panels).left.expect("a docked panel");
+        (faces, Probe::new(element).focusable_count())
+    }
+
+    #[test]
+    fn a_panel_that_owns_its_pin_gets_no_pin_in_the_dock_header_but_keeps_collapse() {
+        let (faces, buttons) = header_of(Blank("plain"));
+        assert_eq!(faces, [strings::PANEL_PINNED_FACE]);
+        assert_eq!(buttons, 2, "pin and collapse");
+
+        let (faces, buttons) = header_of(OwnsPin("own"));
+        assert!(faces.is_empty(), "{faces:?}");
+        assert_eq!(buttons, 1, "collapse only");
+    }
+
+    /// Panel `tree`, unpinned and open as the overlay.
+    fn open_overlay_panels() -> Panels<Message> {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        let _ = panels.update(Message::TogglePinned(PanelId::new("tree")));
+        panels
+    }
+
+    fn slots_of(panels: &Panels<Message>) -> layout::Slots<'_, Message> {
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+        slots
+    }
+
+    fn pointer(x: f32, y: f32) -> (iced::Event, Point) {
+        (
+            iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(x, y),
+            }),
+            Point::new(x, y),
+        )
+    }
+
+    fn press() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    #[test]
+    fn the_pointer_reaching_an_auto_hide_tab_hovers_it_and_a_pinned_tab_is_silent() {
+        let panels = open_overlay_panels();
+        let mut strip = Probe::new(slots_of(&panels).left.take().expect("strip"));
+        let (moved, at) = pointer(13.0, 13.0);
+
+        let messages = debug(vec![strip.send_at(&[moved], at)]);
+
+        assert_eq!(messages, ["[TabHovered(PanelId(\"tree\"))]"]);
+
+        let collapsed = collapsed_panels();
+        let mut pinned = Probe::new(slots_of(&collapsed).left.take().expect("strip"));
+        let (moved, at) = pointer(13.0, 13.0);
+        assert!(pinned.send_at(&[moved], at).is_empty());
+    }
+
+    #[test]
+    fn the_pointer_is_over_the_backdrop_only_outside_the_overlay_panel() {
+        let panels = open_overlay_panels();
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        // Over the panel's own blank area and its divider: still inside the panel.
+        for (x, y) in [(100.0, 300.0), (217.0, 300.0)] {
+            let (moved, at) = pointer(x, y);
+            assert!(
+                overlay.send_at(&[moved], at).is_empty(),
+                "({x}, {y}) is in the panel"
+            );
+        }
+
+        let (moved, at) = pointer(500.0, 300.0);
+        assert_eq!(
+            debug(vec![overlay.send_at(&[moved], at)]),
+            ["[OverlayLeft]"]
+        );
+    }
+
+    #[test]
+    fn a_press_inside_the_overlay_panel_is_reported_and_does_not_dismiss_it() {
+        let panels = open_overlay_panels();
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        let (moved, at) = pointer(100.0, 300.0);
+        let inside = overlay.send_at(&[moved, press()], at);
+        assert_eq!(debug(vec![inside]), ["[PanelPressed(PanelId(\"tree\"))]"]);
+
+        // The divider takes the press for the resize and the panel still hears of it.
+        let (moved, at) = pointer(217.0, 300.0);
+        let handle = overlay.send_at(&[moved, press()], at);
+        assert_eq!(
+            debug(vec![handle]),
+            ["[ResizeStarted(Left), PanelPressed(PanelId(\"tree\"))]"]
+        );
+
+        let (moved, at) = pointer(500.0, 300.0);
+        let outside = overlay.send_at(&[moved, press()], at);
+        assert!(
+            debug(vec![outside]).concat().contains("DismissOverlay"),
+            "a press outside still dismisses"
+        );
+    }
+
+    #[test]
     fn the_focused_header_differs_in_its_text_not_only_its_color() {
         assert_eq!(header_title("Commands", false), "Commands");
         assert_eq!(header_title("Commands", true), "> Commands");
@@ -503,6 +841,37 @@ mod tests {
             header_title("Commands", true),
             header_title("Commands", false)
         );
+    }
+
+    #[test]
+    fn the_chip_header_text_reads_on_the_chip_fill_in_every_built_in_theme() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let chip = style::chip(&theme);
+            let Some(iced::Background::Color(fill)) = chip.background else {
+                panic!("{}: the chip is a flat fill", app_theme.id);
+            };
+            let floor = if app_theme.id.starts_with("high-contrast") {
+                floor::HIGH_TEXT
+            } else {
+                floor::TEXT
+            };
+            for focused in [false, true] {
+                let ratio = header_text_color(&theme, focused).relative_contrast(fill);
+                assert!(
+                    ratio >= floor,
+                    "{} focused={focused}: chip text contrast {ratio:.2}",
+                    app_theme.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_chip_shows_the_uppercase_title_while_header_title_keeps_its_casing() {
+        assert_eq!(chip_text("Send to sessions", true), "> SEND TO SESSIONS");
+        assert_eq!(chip_text("Send to sessions", false), "SEND TO SESSIONS");
+        assert_eq!(header_title("Send to sessions", true), "> Send to sessions");
     }
 
     #[test]

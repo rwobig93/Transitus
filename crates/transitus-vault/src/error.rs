@@ -37,6 +37,8 @@ pub enum VaultError {
     MalformedEntry(&'static str),
     #[error("invalid entry label: {0}")]
     InvalidLabel(&'static str),
+    #[error("invalid entry username: {0}")]
+    InvalidUsername(&'static str),
     #[error("the vault has no {0} key slot")]
     SlotMissing(Slot),
     #[error("the vault already has a {0} key slot")]

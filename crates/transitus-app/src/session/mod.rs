@@ -39,6 +39,7 @@
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
 
 mod backlog;
+pub mod bar_slot;
 mod colors;
 pub mod connect;
 pub mod forward_policy;
@@ -53,16 +54,16 @@ pub mod status_bar;
 pub mod test_support;
 pub mod transports;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use iced::widget::space;
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::TabTitle;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -84,9 +85,9 @@ use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
 use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
-use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
+use self::prompt::{Asker, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
-use self::spec::{ConnectSpec, SessionKey, SpecError};
+use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
@@ -98,7 +99,7 @@ use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
+use crate::workspace::{self, ConnState, Content, LiveGuard, LiveTracker, TabId, TitleRule};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -133,6 +134,13 @@ pub enum Message {
         host: String,
         port: u16,
         result: Result<String, String>,
+    },
+    /// The vault unlock asked for before reading the username of `spec`'s credential was
+    /// answered (unlocked or not: the vault is read again); the connect goes on without asking
+    /// again.
+    CredentialUnlocked {
+        spec: Box<ConnectSpec>,
+        tab: Option<TabId>,
     },
 }
 
@@ -213,6 +221,17 @@ struct LogSettings {
     directory: Option<PathBuf>,
 }
 
+/// How a connect goes on once [`Sessions::resolve_username`] looked for its username.
+#[derive(Debug)]
+enum Resolution {
+    /// Every username the connect needs is known.
+    Ready(ConnectSpec),
+    /// The credential's username is behind the locked vault: ask to unlock it first.
+    AskUnlock(ConnectSpec, UnlockHub),
+    /// Nothing supplies a username: ask the user.
+    Prompt(ConnectSpec),
+}
+
 /// Opens 5-4 chain connectors whose SSH hops log in as the given username.
 pub type ChainSource =
     Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
@@ -229,11 +248,17 @@ pub struct Sessions {
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
-    /// Usernames entered this run, by session key (the model has no username).
+    /// Usernames entered this run, by session key (the model has no username); a credential's
+    /// username beats them.
     usernames: HashMap<String, String>,
+    /// Where credential usernames are read and where a locked vault asks to be unlocked.
+    vault: Option<Arc<Mutex<Vault>>>,
+    unlock: Option<UnlockHub>,
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
     log: LogSettings,
+    /// The app-wide tab title as of the last connect, for sessions that follow it.
+    tab_title_default: TabTitle,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -265,6 +290,8 @@ impl Sessions {
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
+            vault: None,
+            unlock: None,
             tracker: None,
             data_dir: None,
             log: LogSettings {
@@ -272,6 +299,7 @@ impl Sessions {
                 policy: SessionLogPolicy::unrestricted(),
                 directory: None,
             },
+            tab_title_default: TabTitle::app_default(),
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -340,6 +368,8 @@ impl Sessions {
             verifier = verifier.with_read_only(Arc::new(openssh));
         }
         let verifier = Arc::new(verifier);
+        self.vault.clone_from(&vault);
+        self.unlock.clone_from(&unlock);
         let env = ConnectEnv {
             data_dir: Some(data_dir.to_owned()),
             verifier: verifier.clone(),
@@ -385,6 +415,34 @@ impl Sessions {
 
     pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
         self.entries.get(&tab).map(|entry| entry.connection.state())
+    }
+
+    /// The tabs a prompt dialog waits on. A prompt that names only a host (authentication, host
+    /// key, trusted X11) goes to every tab still connecting to that host, directly or through a
+    /// jump host; one asked for a connected tab or a display protocol's tunnel marks no tab.
+    pub fn tabs_waiting(&self) -> HashSet<TabId> {
+        let mut waiting = HashSet::new();
+        for asker in self.prompts.askers() {
+            match asker {
+                Asker::Tab(tab) => {
+                    waiting.insert(tab);
+                }
+                Asker::Host { host, port } => {
+                    waiting.extend(
+                        self.entries
+                            .iter()
+                            .filter(|(_, entry)| {
+                                matches!(
+                                    entry.connection.state(),
+                                    ConnectionState::Connecting | ConnectionState::Reconnecting
+                                ) && reaches(&entry.spec.target, host, port)
+                            })
+                            .map(|(tab, _)| *tab),
+                    );
+                }
+            }
+        }
+        waiting
     }
 
     pub fn is_connected(&self, tab: TabId) -> bool {
@@ -528,7 +586,9 @@ impl Sessions {
             Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
             Err(err) => return Err(SpecError::Chain(err.to_string())),
         };
-        ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)
+        let mut spec = ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)?;
+        spec.folder = spec::folder_for_title(dir, &session, &effective.tab_title);
+        Ok(spec)
     }
 
     fn refuse(&mut self, error: &SpecError) -> Effects {
@@ -536,8 +596,8 @@ impl Sessions {
         Effects::none()
     }
 
-    /// Connects `spec` into `tab` (a restored or disconnected tab) or a new tab, asking for the
-    /// username first when the model has none for it.
+    /// Connects `spec` into `tab` (a restored or disconnected tab) or a new tab, finding the
+    /// username first when the model has none for it ([`Self::resolve_username`]).
     pub fn connect_spec(
         &mut self,
         spec: ConnectSpec,
@@ -546,26 +606,70 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
+        self.connect_resolving(spec, tab, false, effective, locked, windows)
+    }
+
+    /// [`Self::connect_spec`]; `asked_unlock` once the vault unlock for the credential's
+    /// username was asked for this connect.
+    fn connect_resolving(
+        &mut self,
+        spec: ConnectSpec,
+        tab: Option<TabId>,
+        asked_unlock: bool,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
         self.log = self.log_settings(effective, locked);
+        self.tab_title_default.clone_from(&effective.tab_title);
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);
-        let key = spec.key.to_string();
-        let spec = match self.usernames.get(&key) {
-            Some(name) if spec.needs_username() => spec.with_username(name.clone()),
-            _ => spec,
+        let spec = match self.resolve_username(spec, asked_unlock) {
+            Resolution::Ready(spec) => spec,
+            Resolution::AskUnlock(spec, hub) => {
+                return Effects::task(Task::perform(async move { hub.ask().await }, move |_| {
+                    Message::CredentialUnlocked {
+                        spec: Box::new(spec),
+                        tab,
+                    }
+                }));
+            }
+            Resolution::Prompt(spec) => {
+                let outcome = self.prompts.ask_username(spec, default_username(), tab);
+                return self.focus(outcome);
+            }
         };
-        if spec.needs_username() {
-            let suggestion = default_username();
-            let outcome = self.prompts.ask_username(spec, suggestion, tab);
-            return self.focus(outcome);
-        }
-        if let Some(name) = spec.username() {
-            self.usernames.insert(key, name.to_owned());
-        }
         match tab {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
+        }
+    }
+
+    /// Finds the username `spec` connects with, in the order of the `spec` module docs: the
+    /// credential's (asking once to unlock the vault for it, unless `asked_unlock`, the connect
+    /// is unattended or nobody can answer), else one typed this run, else the prompt. Names
+    /// that did not come from the credential are kept for the next connect of the session key.
+    fn resolve_username(&mut self, spec: ConnectSpec, asked_unlock: bool) -> Resolution {
+        let key = spec.key.to_string();
+        if !spec.needs_username() {
+            if let Some(name) = spec.username() {
+                self.usernames.insert(key, name.to_owned());
+            }
+            return Resolution::Ready(spec);
+        }
+        match CredentialUsername::read(self.vault.as_deref(), spec.credential()) {
+            CredentialUsername::Found(name) => return Resolution::Ready(spec.with_username(name)),
+            CredentialUsername::Locked if !asked_unlock && !spec.unattended => {
+                if let Some(hub) = self.unlock.clone() {
+                    return Resolution::AskUnlock(spec, hub);
+                }
+            }
+            CredentialUsername::Locked | CredentialUsername::Absent => {}
+        }
+        match self.usernames.get(&key) {
+            Some(name) => Resolution::Ready(spec.with_username(name.clone())),
+            None => Resolution::Prompt(spec),
         }
     }
 
@@ -653,7 +757,20 @@ impl Sessions {
         };
         // A tab reused for a new spec drops its old session first.
         self.entries.insert(tab, entry);
+        self.apply_title_rule(tab, windows);
         self.start(tab, windows)
+    }
+
+    /// Gives the tab the text its session and the app setting choose, as of this connect.
+    fn apply_title_rule(&self, tab: TabId, windows: &mut WindowModes) {
+        if let Some(entry) = self.entries.get(&tab) {
+            let rule = TitleRule::new(
+                &entry.spec.terminal.tab_title,
+                &self.tab_title_default,
+                entry.spec.title_context(),
+            );
+            windows.set_tab_title_rule(tab, rule);
+        }
     }
 
     fn start_log(&self, spec: &ConnectSpec, status: &mut SessionStatus) -> Option<SessionLogger> {
@@ -808,13 +925,90 @@ impl Sessions {
         messages
     }
 
-    /// Starts a new connection for a disconnected (or live) tab with the same spec.
-    pub fn reconnect(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+    /// Starts a new connection for a disconnected (or live) tab. A tab of a saved session reads
+    /// the session again first, so edits made since the tab opened apply; a quick tab keeps its
+    /// spec, and so does a tab whose session was deleted, with a notice.
+    pub fn reconnect(
+        &mut self,
+        tab: TabId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        self.tab_title_default.clone_from(&effective.tab_title);
+        if self.read_saved_again(tab, effective, locked) {
+            self.restart(tab, windows)
+        } else {
+            Effects::none()
+        }
+    }
+
+    /// Starts a new connection for the tab with the spec it has.
+    fn restart(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        self.apply_title_rule(tab, windows);
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
         entry.connection.reconnect();
         self.start(tab, windows)
+    }
+
+    /// Gives the tab of a saved session the spec the store holds now. False when the session
+    /// cannot be connected any more, after a notice says why; true when the tab connects, with
+    /// the new spec or, for a quick tab or a deleted session, the one it has.
+    fn read_saved_again(
+        &mut self,
+        tab: TabId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> bool {
+        let Some(entry) = self.entries.get(&tab) else {
+            return false;
+        };
+        let SessionKey::Saved(id) = entry.spec.key else {
+            return true;
+        };
+        let (unattended, username) = (
+            entry.spec.unattended,
+            entry.spec.username().map(str::to_owned),
+        );
+        let spec = match self.saved_spec(id, effective, locked) {
+            Ok(spec) => spec,
+            Err(SpecError::NotFound) => {
+                // Without a data directory there is no store to have lost the session from.
+                if self.data_dir.is_some() {
+                    self.prompts
+                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                return true;
+            }
+            Err(error) => {
+                self.prompts.notice(strings::spec_error(&error));
+                return false;
+            }
+        };
+        let mut spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
+        spec.unattended = unattended;
+        // Never asks again: the name this tab connected with stands in for a prompt.
+        let spec = match (self.resolve_username(spec, true), username) {
+            (Resolution::Ready(spec), _) => spec,
+            (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
+                spec.with_username(name)
+            }
+            (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => return true,
+        };
+        if let Some(entry) = self.entries.get_mut(&tab) {
+            if entry.status.endpoint() != spec.endpoint()
+                || entry.status.route() != spec.route().as_deref()
+            {
+                entry.status = SessionStatus::new(spec.protocol(), spec.endpoint());
+                entry.status.set_route(spec.route());
+            }
+            entry.spec = spec;
+        }
+        true
     }
 
     /// Ends the tab's connection and keeps the tab.
@@ -873,7 +1067,9 @@ impl Sessions {
                 Outcome::Override { change, typed } => self.run_override(*change, typed),
                 outcome => self.focus(outcome),
             },
-            Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab, windows),
+            Message::Bar(tab, BarAction::Reconnect) => {
+                self.reconnect(tab, effective, locked, windows)
+            }
             Message::Bar(tab, BarAction::Disconnect) => {
                 self.disconnect(tab);
                 Effects::none()
@@ -881,6 +1077,9 @@ impl Sessions {
             // The panel lives in the app's panel dock; `App::update` handles this before it
             // reaches the registry (see `sftp`).
             Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::CredentialUnlocked { spec, tab } => {
+                self.connect_resolving(*spec, tab, true, effective, locked, windows)
+            }
             Message::OverrideDone { host, port, result } => {
                 let ok = result.is_ok();
                 self.prompts.override_finished(&host, port, result);
@@ -944,7 +1143,7 @@ impl Sessions {
             .map(|(tab, _)| *tab)
             .collect();
         tabs.into_iter().fold(Effects::none(), |effects, tab| {
-            effects.and(self.reconnect(tab, windows))
+            effects.and(self.restart(tab, windows))
         })
     }
 
@@ -1047,10 +1246,14 @@ impl Sessions {
         };
         entry.drain_scheduled = false;
         let mut bell = false;
+        let mut fed = false;
         let mut title = None;
         let finished = match windows.terminal_mut(tab) {
             Some(terminal) => {
-                let finished = entry.backlog.step(|bytes| terminal.feed_step(bytes));
+                let finished = entry.backlog.step(|bytes| {
+                    fed = true;
+                    terminal.feed_step(bytes)
+                });
                 let mut title_changed = false;
                 for event in terminal.drain_events() {
                     match event {
@@ -1066,13 +1269,15 @@ impl Sessions {
             }
             None => entry.backlog.clear(),
         };
-        if (bell || title.is_some())
+        if (fed || bell || title.is_some())
             && let Some(workspace) = windows
                 .find_tab(tab)
                 .and_then(|window| windows.workspace_mut(window))
         {
             if bell {
                 workspace.ring_bell(tab);
+            } else if fed {
+                workspace.mark_changed(tab);
             }
             if title.is_some() {
                 workspace.set_tab_host_title(tab, title);
@@ -1132,6 +1337,11 @@ impl Sessions {
             workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
                 Effects::none()
             }
+            // A tile's connect prompt and a tab's menu go through the app, like the session
+            // tree's requests.
+            workspace::Event::ConnectRequested(_)
+            | workspace::Event::OpenSession(_)
+            | workspace::Event::TabAction { .. } => Effects::none(),
         }
     }
 
@@ -1178,6 +1388,15 @@ impl Sessions {
         sftp_open: impl Fn(TabId) -> bool,
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
+        self.bar_of(tab, sftp_open)
+    }
+
+    /// The status bar of session tab `tab`, if it is one.
+    pub fn bar_of(
+        &self,
+        tab: TabId,
+        sftp_open: impl Fn(TabId) -> bool,
+    ) -> Option<Element<'_, Message>> {
         let entry = self.entries.get(&tab)?;
         let sftp = SftpButton::for_session(
             entry.status.protocol(),
@@ -1217,15 +1436,34 @@ impl Sessions {
             None => base,
         }
     }
-
-    /// An empty element for windows without a session bar (keeps the widget tree stable).
-    pub fn no_bar<'a, M: 'a>() -> Element<'a, M> {
-        space().into()
-    }
 }
 
 fn clamp_u16(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX).max(1)
+}
+
+/// Whether connecting `target` talks SSH to `host` (on `port`, when given): the destination or
+/// a jump host.
+fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
+    let Target::Ssh(ssh) = target else {
+        return false;
+    };
+    let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);
+    is(&ssh.host, ssh.port)
+        || ssh
+            .chain
+            .as_ref()
+            .is_some_and(|chain| chain.hops().iter().any(|hop| is(hop.host(), hop.port())))
+}
+
+impl From<&ConnectionState> for ConnState {
+    fn from(state: &ConnectionState) -> Self {
+        match state {
+            ConnectionState::Connecting | ConnectionState::Reconnecting => Self::Connecting,
+            ConnectionState::Connected => Self::Live,
+            ConnectionState::Disconnected(_) => Self::Down,
+        }
+    }
 }
 
 /// The OS login name, as a suggestion for the username prompt.

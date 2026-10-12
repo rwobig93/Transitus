@@ -1,9 +1,14 @@
 Transitus MSI (WiX v5)
 
 Built by `xtask package msi` (xtask/src/commands/package/msi.rs), which
-invokes `wix build` directly against main.wxs - see the comment block at
-the top of that file for the full rationale, the WiX v5 sources this was
-verified against, and why `cargo wix` is not used here.
+invokes `wix build -ext WixToolset.UI.wixext/5.0.2 -ext WixToolset.Util.wixext/5.0.2` directly against
+main.wxs (the package) and ui.wxs (the wizard), then `wix msi validate -wx`
+(ICE, warnings fail the build) - see the comment block at the top of
+main.wxs for the full rationale, the WiX v5 sources this was verified
+against, and why `cargo wix` is not used here. The extensions come from the
+WiX extension cache: scripts/setup-windows-runner.ps1 installs them for the CI
+runner, and on a workstation `wix extension add -g WixToolset.UI.wixext/5.0.2`
+and `wix extension add -g WixToolset.Util.wixext/5.0.2` add them for your account.
 
 Install scope (D13): a single MSI, per-user by default, per-machine via an
 explicit command-line override:
@@ -11,10 +16,24 @@ explicit command-line override:
     msiexec /i transitus-<version>-windows-x86_64.msi
     msiexec /i transitus-<version>-windows-x86_64.msi ALLUSERS=1 MSIINSTALLPERUSER=""
 
-There is no GUI-driven scope choice: main.wxs authors no WixUI dialog set,
-so `msiexec /i` shows only Windows Installer's default progress UI (no
-wizard, no per-user/per-machine radio button) rather than a full wizard.
-Choosing per-machine is only available via the `ALLUSERS`/`MSIINSTALLPERUSER`
-command-line override above. Adding a WixUI-based wizard (and its
-`WixToolset.UI.wixext` extension dependency) is future work if an
-interactive installer experience is wanted.
+Wizard (full UI only, ui.wxs): Welcome -> install folder -> options ->
+ready -> progress -> finish. The options page has "Start menu shortcut
+(searchable)" (on by default), "Desktop shortcut" and "Start Transitus when
+I sign in" (both off); the finish page has "Launch Transitus" (on by
+default), which starts the app from the unelevated msiexec client. There is
+no license page and no per-user/per-machine choice: scope stays the
+command-line override above. Silent (/qn) and passive (/passive, what the
+in-app updater uses) installs show no dialog and never start the app.
+
+Choices as public properties, "1" on and "0" off:
+
+    SC_STARTMENU          Start menu shortcut, default 1
+    SC_DESKTOP            desktop shortcut, default 0
+    START_AT_SIGNIN       HKMU Run value, default 0
+    LAUNCH_AFTER_INSTALL  pre-ticks "Launch Transitus" in the wizard, default 1
+
+Every choice is remembered under Software\Transitus (HKMU, the launch
+choice in HKCU) and re-applied by every later install or upgrade, including
+/qn and /passive ones. A property on the command line wins over the
+remembered value, which wins over the default. Uninstalling removes the
+shortcuts, the Run value and the remembered values.

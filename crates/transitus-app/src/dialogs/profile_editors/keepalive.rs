@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use iced::widget::{column, row, text, text_input};
+use iced::widget::{column, row, text};
 use iced::{Element, Length};
 use transitus_core::model::{CustomKeepalive, KeepaliveProfile, KeepaliveSequence};
 // The limits are the core validator's, which the automation API applies to the same profiles.
@@ -20,6 +20,7 @@ use transitus_core::profiles::{
 
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 
@@ -333,7 +334,7 @@ impl ProfileEditor for KeepaliveEditor {
     fn view(&self) -> Element<'_, Edit> {
         let draft = &self.draft;
         let seconds = |value: &str, on_input: fn(String) -> Edit| {
-            text_input(strings::KEEPALIVE_PLACEHOLDER_SECONDS, value)
+            style::text_field(strings::KEEPALIVE_PLACEHOLDER_SECONDS, value)
                 .on_input(on_input)
                 .width(100)
         };
@@ -356,7 +357,7 @@ impl ProfileEditor for KeepaliveEditor {
                 ))
                 .push(field(
                     strings::KEEPALIVE_PROBE_COUNT,
-                    text_input(strings::KEEPALIVE_PLACEHOLDER_PROBES, &draft.probe_count)
+                    style::text_field(strings::KEEPALIVE_PLACEHOLDER_PROBES, &draft.probe_count)
                         .on_input(Edit::ProbeCount)
                         .width(100)
                         .into(),
@@ -400,7 +401,7 @@ impl ProfileEditor for KeepaliveEditor {
                 ))
                 .push(field(
                     strings::KEEPALIVE_PAYLOAD,
-                    text_input(
+                    style::text_field(
                         match draft.kind {
                             PayloadKind::Text => strings::KEEPALIVE_PLACEHOLDER_TEXT,
                             PayloadKind::Keys => strings::KEEPALIVE_PLACEHOLDER_KEYS,

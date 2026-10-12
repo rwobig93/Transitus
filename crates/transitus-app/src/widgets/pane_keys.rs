@@ -24,6 +24,7 @@
 //! | F2 | [`PaneCommand::Rename`]: rename the selected entry (the server list only) |
 //! | F7 | [`PaneCommand::NewFolder`]: create a folder (the server list only) |
 //! | Delete | [`PaneCommand::Delete`]: ask to delete the selected entry (the server list only) |
+//! | Menu key, Shift+F10 | [`PaneCommand::Menu`]: open the context menu of the selected entry |
 //!
 //! Only the selection steps repeat while a key is held. Open, Parent, Transfer, Rename,
 //! NewFolder and Delete act once per physical press, so a held key cannot queue the same
@@ -48,6 +49,7 @@ use iced::keyboard::key::Named;
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse, window};
 
 use crate::panels::sftp_panel::Side;
+use crate::widgets::context_menu::ContextMenuState;
 use crate::widgets::key_button::{
     ActivationKey, KeyOutcome, KeyState, draw_focus_ring, is_pointer_press,
 };
@@ -72,6 +74,8 @@ pub enum PaneCommand {
     NewFolder,
     /// Delete the selected entry (after a confirmation).
     Delete,
+    /// Open the context menu of the selected entry.
+    Menu,
 }
 
 impl PaneCommand {
@@ -83,6 +87,9 @@ impl PaneCommand {
         let keyboard::Key::Named(named) = key else {
             return None;
         };
+        if ContextMenuState::is_open_key(key, modifiers) {
+            return Some(Self::Menu);
+        }
         if modifiers.control() {
             return (*named == Named::Enter).then_some(Self::Transfer);
         }
@@ -428,6 +435,40 @@ mod tests {
             assert_eq!(
                 PaneCommand::from_key(&named(key), modifiers),
                 Some(command),
+                "{key:?} {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_menu_key_and_shift_f10_open_the_context_menu_once_per_press() {
+        let none = Modifiers::empty();
+        for (key, modifiers) in [(Named::ContextMenu, none), (Named::F10, Modifiers::SHIFT)] {
+            assert_eq!(
+                PaneCommand::from_key(&named(key), modifiers),
+                Some(PaneCommand::Menu),
+                "{key:?}"
+            );
+            let mut state = focused();
+            assert_eq!(
+                press(&mut state, &named(key), modifiers, false),
+                KeyAction::Command(PaneCommand::Menu)
+            );
+            assert_eq!(
+                press(&mut state, &named(key), modifiers, true),
+                KeyAction::Captured,
+                "a held {key:?} must not reopen it"
+            );
+        }
+        for (key, modifiers) in [
+            (Named::F10, none),
+            (Named::ContextMenu, Modifiers::CTRL),
+            (Named::F10, Modifiers::SHIFT | Modifiers::CTRL),
+            (Named::ContextMenu, Modifiers::ALT),
+        ] {
+            assert_eq!(
+                PaneCommand::from_key(&named(key), modifiers),
+                None,
                 "{key:?} {modifiers:?}"
             );
         }

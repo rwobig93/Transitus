@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
 use transitus_core::profiles::{DefaultChange, NameProblem, Profiles, check_name};
@@ -20,7 +20,9 @@ use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
+use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
@@ -77,6 +79,10 @@ pub trait ProfileEditor: Sized {
     /// Tells the editor which library scripts a profile can run; called after every `open`.
     /// Editors whose profiles run none ignore it.
     fn set_scripts(&mut self, _scripts: Arc<[String]>) {}
+
+    /// Tells the editor which vault credentials it can offer by name; called after every `open`.
+    /// Editors whose profiles use none ignore it.
+    fn set_credentials(&mut self, _credentials: Arc<[CredentialName]>) {}
 
     /// The control to focus after the last edit moved or removed the one that had focus; taken
     /// once.
@@ -214,6 +220,8 @@ pub struct Shell<E: ProfileEditor> {
     notice: Option<Notice>,
     /// The library scripts handed to every editor the shell opens.
     scripts: Arc<[String]>,
+    /// The vault credentials handed to every editor the shell opens.
+    credentials: Arc<[CredentialName]>,
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -226,6 +234,7 @@ impl<E: ProfileEditor> Shell<E> {
             confirm: None,
             notice: None,
             scripts: Arc::default(),
+            credentials: Arc::default(),
         };
         shell.refresh(env);
         shell
@@ -234,6 +243,18 @@ impl<E: ProfileEditor> Shell<E> {
     /// Sets the library scripts the editors opened from now on offer.
     pub fn set_scripts(&mut self, scripts: Arc<[String]>) {
         self.scripts = scripts;
+    }
+
+    /// Sets the vault credentials the editors opened from now on offer.
+    pub fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
+        self.credentials = credentials;
+    }
+
+    fn offers(&self) -> Offers<'_> {
+        Offers {
+            scripts: &self.scripts,
+            credentials: &self.credentials,
+        }
     }
 
     /// The control the open editor wants focused after the last edit, once.
@@ -383,7 +404,7 @@ impl<E: ProfileEditor> Shell<E> {
             Nav::Close => return Outcome::Leave,
             Nav::New => {
                 let blank = E::Profile::blank(E::new_profile_name().to_owned());
-                self.current = Some(Current::new(blank, true, &self.scripts));
+                self.current = Some(Current::new(blank, true, self.offers()));
             }
             Nav::Duplicate => {
                 let copy = self
@@ -395,11 +416,11 @@ impl<E: ProfileEditor> Shell<E> {
                         current.base.duplicate(name)
                     });
                 if let Some(copy) = copy {
-                    self.current = Some(Current::new(copy, true, &self.scripts));
+                    self.current = Some(Current::new(copy, true, self.offers()));
                 }
             }
             Nav::Select(id) => match env.store.load(id) {
-                Ok(profile) => self.current = Some(Current::new(profile, false, &self.scripts)),
+                Ok(profile) => self.current = Some(Current::new(profile, false, self.offers())),
                 Err(err) => {
                     self.notice = Some(Notice::Error(strings::profile_load_error(&err)));
                     self.refresh(env);
@@ -534,10 +555,18 @@ impl<E: ProfileEditor> Shell<E> {
     }
 }
 
+/// What a shell hands every editor it opens, besides the profile.
+#[derive(Clone, Copy)]
+struct Offers<'a> {
+    scripts: &'a Arc<[String]>,
+    credentials: &'a Arc<[CredentialName]>,
+}
+
 impl<E: ProfileEditor> Current<E> {
-    fn new(profile: E::Profile, is_new: bool, scripts: &Arc<[String]>) -> Self {
+    fn new(profile: E::Profile, is_new: bool, offers: Offers<'_>) -> Self {
         let mut editor = E::open(&profile);
-        editor.set_scripts(Arc::clone(scripts));
+        editor.set_scripts(Arc::clone(offers.scripts));
+        editor.set_credentials(Arc::clone(offers.credentials));
         Self {
             name: profile.name().to_owned(),
             editor,
@@ -578,9 +607,9 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
                 .style(if chosen {
-                    button::primary
+                    style::button_primary
                 } else {
-                    button::secondary
+                    style::button_secondary
                 })
                 .on_press(ShellMessage::Select(entry.id))
                 .into()
@@ -594,7 +623,7 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(text(strings::PROFILES_NEW))
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
-            container(scrollable(list)).max_height(BODY_MAX_HEIGHT),
+            container(style::scroll(list)).max_height(BODY_MAX_HEIGHT),
         ]
         .spacing(8)
         .width(LIST_WIDTH)
@@ -611,11 +640,11 @@ impl<E: ProfileEditor> Shell<E> {
         };
         let name = row![
             text(strings::PROFILES_LABEL_NAME).width(80),
-            text_input(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
+            style::text_field(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
                 .on_input(ShellMessage::Name),
         ]
         .spacing(12);
-        let body = scrollable(
+        let body = style::scroll(
             container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
         )
         .width(Length::Fill);
@@ -643,10 +672,10 @@ impl<E: ProfileEditor> Shell<E> {
                 key_button(text(strings::EDITOR_KEEP_EDITING))
                     .id(KEEP_ID)
                     .on_press(ShellMessage::KeepEditing)
-                    .style(button::primary),
+                    .style(style::button_primary),
                 key_button(text(strings::EDITOR_DISCARD))
                     .on_press(ShellMessage::Discard)
-                    .style(button::danger),
+                    .style(style::button_danger),
             ]
             .spacing(8)
             .into(),
@@ -665,14 +694,14 @@ impl<E: ProfileEditor> Shell<E> {
                         .on_press(ShellMessage::Save),
                     key_button(text(default_label))
                         .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
-                        .style(button::secondary),
+                        .style(style::button_secondary),
                 ]
                 .spacing(8);
                 if E::Profile::DUPLICABLE {
                     actions = actions.push(
                         key_button(text(strings::PROFILES_DUPLICATE))
                             .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
-                            .style(button::secondary),
+                            .style(style::button_secondary),
                     );
                 }
                 actions
@@ -680,7 +709,7 @@ impl<E: ProfileEditor> Shell<E> {
                     .push(
                         key_button(text(strings::PROFILES_DELETE))
                             .on_press(ShellMessage::Delete)
-                            .style(button::danger),
+                            .style(style::button_danger),
                     )
                     .into()
             }
@@ -733,10 +762,10 @@ impl<E: ProfileEditor> Shell<E> {
                     key_button(text(strings::EDITOR_KEEP_EDITING))
                         .id(KEEP_ID)
                         .on_press(ShellMessage::KeepEditing)
-                        .style(button::primary),
+                        .style(style::button_primary),
                     key_button(text(confirm_label))
                         .on_press_maybe((!blocked).then_some(ShellMessage::ConfirmDelete))
-                        .style(button::danger),
+                        .style(style::button_danger),
                 ]
                 .spacing(8),
             )
@@ -1078,7 +1107,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: name.to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "h".to_owned(),

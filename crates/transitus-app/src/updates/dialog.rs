@@ -51,7 +51,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, progress_bar, row, scrollable, space, text};
+use iced::widget::{column, container, progress_bar, row, space, text};
 use iced::{Element, Font, Length, Task};
 use transitus_update::install::{MsiInstallResult, MsiScope};
 use transitus_update::{
@@ -64,6 +64,7 @@ use super::view::{self, FailureClass, Indicator, PlainText};
 use super::{Message, Updates};
 use crate::dialogs::{self, FocusRestore, ModalKeys};
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 
 /// "Remind me tomorrow".
@@ -600,17 +601,17 @@ impl Model {
                 container(text(command).size(13).font(Font::MONOSPACE))
                     .padding(8)
                     .width(Length::Fill)
-                    .style(container::bordered_box),
+                    .style(style::card),
             );
         }
         if let Some(notes) = self.notes {
             content = content
                 .push(text(strings::UPDATE_NOTES_HEADING).size(14))
                 .push(
-                    container(scrollable(container(text(notes).size(13)).padding(8)))
+                    container(style::scroll(container(text(notes).size(13)).padding(8)))
                         .height(Length::Fixed(NOTES_HEIGHT))
                         .width(Length::Fill)
-                        .style(container::bordered_box),
+                        .style(style::card),
                 );
         }
         if let Some(feedback) = self.feedback {
@@ -623,7 +624,7 @@ impl Model {
             let widget = if button.primary {
                 widget
             } else {
-                widget.style(button::secondary)
+                widget.style(style::button_secondary)
             };
             Element::from(widget)
         });
@@ -632,7 +633,7 @@ impl Model {
         let dialog: Element<'a, Message> = container(content)
             .padding(16)
             .max_width(DIALOG_WIDTH)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         ModalKeys::new(self.scope)
             .cancel(self.cancel)

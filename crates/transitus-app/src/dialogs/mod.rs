@@ -34,6 +34,7 @@
 //! terminal, a panel, the settings screen) is app state that a modal does not change.
 
 pub mod focus;
+pub mod folder_picker;
 pub mod keys;
 pub mod profile_editors;
 mod secret_field;

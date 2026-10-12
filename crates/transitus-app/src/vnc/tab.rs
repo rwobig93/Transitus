@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
@@ -45,9 +45,10 @@ use super::{Hub, Message, Reply};
 use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
-use crate::workspace::{self, Chrome, ChromeMessage, TabId};
+use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder until
 /// `VncSessions::restore` reconnects it in place.
@@ -410,6 +411,43 @@ impl VncTab {
         }
     }
 
+    /// Starts a new connection, as the bar's Reconnect does. A password typed into the tab's
+    /// field is used for it.
+    pub fn reconnect(&mut self) {
+        if !self.draft.is_empty() {
+            self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
+            self.draft = Zeroizing::new(String::new());
+        }
+        self.connect();
+    }
+
+    /// Whether the connection has ended or never started, so a new one can be made.
+    pub fn can_reconnect(&self) -> bool {
+        matches!(self.state, TabState::Idle | TabState::Closed { .. })
+    }
+
+    /// Whether there is a connection, or an attempt, to end.
+    pub fn can_disconnect(&self) -> bool {
+        matches!(
+            self.state,
+            TabState::Connecting | TabState::Connected | TabState::Reconnecting { .. }
+        )
+    }
+
+    /// Connects the way `recipe` says from the next connect on (a saved session read again).
+    /// The tab's display follows a changed scaling, and view-only follows the saved setting
+    /// only when that changed, so the bar's toggle is not undone by an unrelated edit.
+    pub fn use_recipe(&mut self, recipe: Arc<Recipe>, display: &mut RemoteDisplay) {
+        let (before, after) = (&self.recipe.target.settings, &recipe.target.settings);
+        if before.view_only != after.view_only {
+            self.view_only = after.view_only;
+        }
+        if before.scale != after.scale {
+            display.set_scale_mode(scale_mode(after.scale));
+        }
+        self.recipe = recipe;
+    }
+
     fn handle(&self) -> Option<&SessionHandle> {
         self.live.as_ref().map(|live| &live.handle)
     }
@@ -618,13 +656,7 @@ impl VncTab {
             return Task::none();
         }
         match message.action {
-            Action::Reconnect => {
-                if !self.draft.is_empty() {
-                    self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
-                    self.draft = Zeroizing::new(String::new());
-                }
-                self.connect();
-            }
+            Action::Reconnect => self.reconnect(),
             Action::Disconnect => {
                 if let Some(handle) = self.handle() {
                     handle.close();
@@ -818,6 +850,11 @@ impl VncTab {
         matches!(self.state, TabState::Closed { .. }) && !self.recipe.has_stored_password()
     }
 
+    /// Whether the tab asks the user something: the server identity or the password.
+    pub fn waiting_for_answer(&self) -> bool {
+        self.prompt.is_some() || self.asks_for_password()
+    }
+
     fn summary(&self) -> String {
         let state = match &self.state {
             TabState::Idle | TabState::Connecting => strings::VNC_STATE_CONNECTING.to_owned(),
@@ -860,7 +897,7 @@ impl VncTab {
         } else {
             key_button(text(strings::SESSION_DISCONNECT).size(12))
                 .padding([1, 8])
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Disconnect))
         };
         let mode = if self.view_only {
@@ -870,7 +907,7 @@ impl VncTab {
         };
         let toggle = key_button(text(mode).size(12))
             .padding([1, 8])
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
         let mut summary = row![text(self.summary()).size(13), space::horizontal()]
             .spacing(8)
@@ -879,7 +916,7 @@ impl VncTab {
             summary = summary.push(
                 key_button(text(label).size(12))
                     .padding([1, 8])
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(self.message(Action::Monitors(request))),
             );
         }
@@ -897,7 +934,7 @@ impl VncTab {
         container(lines)
             .padding([2, 8])
             .width(Length::Fill)
-            .style(container::rounded_box)
+            .style(style::card)
             .into()
     }
 
@@ -929,9 +966,9 @@ impl VncTab {
         let mut buttons = row![].spacing(8);
         for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
             let style = if index == 0 {
-                button::primary
+                style::button_primary
             } else {
-                button::danger
+                style::button_danger
             };
             let choice = key_button(text(label))
                 .style(style)
@@ -1001,13 +1038,13 @@ impl VncTab {
         let buttons = row![
             key_button(text(strings::VNC_TRUST_REJECT))
                 .id(REJECT_ID)
-                .style(button::primary)
+                .style(style::button_primary)
                 .on_press(self.message(Action::Trust(TrustDecision::Reject))),
             key_button(text(strings::VNC_TRUST_ONCE))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Trust(TrustDecision::AcceptOnce))),
             key_button(text(strings::VNC_TRUST_STORE))
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
         ]
         .spacing(8);
@@ -1016,7 +1053,7 @@ impl VncTab {
 
     fn password_view(&self) -> Element<'_, TabMessage> {
         let id = self.id();
-        let input = text_input(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
+        let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
             .secure(true)
             .on_input(move |value| TabMessage {
                 id,
@@ -1057,6 +1094,19 @@ impl Chrome for VncTab {
     fn keyboard_gained(&mut self) -> Task<workspace::Message> {
         let task = self.on_keyboard_gained();
         self.chrome_task(task)
+    }
+
+    fn signal(&self) -> Option<TabSignal> {
+        let connection = match self.state {
+            TabState::Idle => ConnState::Unknown,
+            TabState::Connecting | TabState::Reconnecting { .. } => ConnState::Connecting,
+            TabState::Connected => ConnState::Live,
+            TabState::Closed { .. } => ConnState::Down,
+        };
+        Some(TabSignal {
+            connection,
+            prompting: self.waiting_for_answer(),
+        })
     }
 }
 
@@ -1162,6 +1212,7 @@ mod tests {
                 key: VncKey::Quick {
                     host: "kvm.lan".into(),
                     port: 5900,
+                    username: None,
                 },
                 title: "kvm".into(),
                 host: "kvm.lan".into(),
@@ -1169,6 +1220,8 @@ mod tests {
                 settings: VncDisplaySettings::default(),
                 credential: None,
                 chain: None,
+                tab_title: Default::default(),
+                folder: None,
             },
             vault: None,
             pins: Arc::new(MemoryPinStore::new()),
@@ -1642,6 +1695,45 @@ mod tests {
         let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
         assert_eq!(stale.units(), 0);
         assert!(tab_two.prompt.is_none(), "a stale question is dropped");
+    }
+
+    #[test]
+    fn the_tab_signal_follows_the_link_and_waits_while_a_question_is_open() {
+        let (mut tab, _hub) = tab();
+        let signal = |tab: &VncTab| tab.signal().expect("the chrome tracks its session");
+        assert_eq!(signal(&tab), TabSignal::default(), "not started");
+
+        let _ = tab.on_session_event(
+            &mut RemoteDisplay::blank(),
+            0,
+            SessionEvent::Link(LinkState::Connecting),
+        );
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let _ = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        assert_eq!(
+            signal(&tab),
+            TabSignal {
+                connection: ConnState::Connecting,
+                prompting: true,
+            }
+        );
+
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::Reject)));
+        assert!(!signal(&tab).prompting, "answered");
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        assert_eq!(signal(&tab).connection, ConnState::Live);
+
+        let closed = LinkState::Closed { error: None };
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Link(closed));
+        assert_eq!(
+            signal(&tab),
+            TabSignal {
+                connection: ConnState::Down,
+                prompting: true,
+            },
+            "with no stored password the closed tab asks for one"
+        );
     }
 
     /// Tabs to every control of the bar and presses Enter on it; the actions that published.

@@ -66,7 +66,7 @@ const DEFAULT_TERMINAL_TYPE: &str = "xterm";
 
 /// Imports SecureCRT sessions. [`Importer::parse`] reads one session file (the fuzz target);
 /// [`SecureCrtImporter::import_dir`] reads a whole `Sessions` tree. Everything lands under one
-/// root folder because a Transitus session always has a folder.
+/// root folder, so an import stays together in the session tree.
 ///
 /// A file that is not a valid session fails the whole import. A valid session of a protocol
 /// Transitus has no equivalent for (SSH1, RLogin, Raw, TAPI) is skipped and reported as an
@@ -292,7 +292,7 @@ impl Collector {
         entities.sessions.push(Session {
             id: SessionId::random(),
             name,
-            folder,
+            folder: Some(folder),
             tags: Vec::new(),
             protocol: mapped.protocol,
             schema_version: Session::SCHEMA_VERSION,

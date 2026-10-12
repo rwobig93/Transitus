@@ -94,4 +94,17 @@ impl EntryCipher for CountingCipher {
     fn decrypt_label(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
         XChaChaEntryCipher.decrypt_label(dek, record)
     }
+
+    fn encrypt_username(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        username: Option<&str>,
+    ) -> Result<EntryRecord> {
+        XChaChaEntryCipher.encrypt_username(dek, record, username)
+    }
+
+    fn decrypt_username(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
+        XChaChaEntryCipher.decrypt_username(dek, record)
+    }
 }

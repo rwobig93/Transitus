@@ -5,12 +5,15 @@
 //! Connect (session tree, quick connect, restored layout) -> the account dialog (user name,
 //! remembered per session for this run; the password from the session's vault credential, or
 //! typed) -> the tab opens with a [`RemoteDisplay`] -> the session starts once the display
-//! reported its size (or after [`START_FALLBACK`]) so the first desktop already fits -> its
+//! reported its size (or after [`START_FALLBACK`] while the tab is shown; a tab behind another
+//! waits for its first showing) so the first desktop already fits -> its
 //! events come back as [`Message::Event`]: connection state (the shared
 //! `session::connect::SessionConnection` machine), desktop size and negotiated scale, pointer
 //! shapes, frames -> the display's input and resize requests go to the session
 //! ([`RdpSessions::on_workspace_event`]) -> closing the tab drops the session, which ends its
-//! thread and connection.
+//! thread and connection. The tab body ([`tab::RdpTab`]) is the display until the session
+//! starts and again once it drew the desktop, the state in between, and why the session ended,
+//! with Retry and Edit credentials, when it is not connected.
 //!
 //! # Security
 //!
@@ -18,7 +21,8 @@
 //! `<data>/rdp/certificates`); an untrusted one becomes a dialog here and nothing is accepted
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
-//! in `Secret`s and are never logged; manual reconnects ask again. Sessions with a proxy or
+//! in `Secret`s and are never logged; manual reconnects ask again, and after a refused sign-in
+//! they ask for the password even when the vault has one. Sessions with a proxy or
 //! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
 //! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
 //! the tunnel, and a session whose chain cannot be opened never falls back to a direct
@@ -40,6 +44,7 @@
 pub mod channels;
 pub mod monitor_picker;
 pub mod prompt;
+pub mod tab;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -59,6 +64,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
@@ -71,20 +77,24 @@ use transitus_vault::{EntryKind, Vault};
 use self::channels::TabChannels;
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
+use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::dialogs;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::session::ChainSource;
-use crate::session::connect::{ConnectionState, SessionConnection};
-use crate::session::spec::{local_username, quick_chain, session_chain};
+use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
+use crate::session::spec::{
+    CredentialUsername, folder_for_title, local_username, quick_chain, session_chain,
+};
 use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
 use crate::strings;
+use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
+use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -96,14 +106,37 @@ pub const START_FALLBACK: Duration = Duration::from_millis(750);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RdpKey {
     Saved(SessionId),
-    Quick { host: String, port: u16 },
+    /// A connect bar entry; `username` is the `user@` typed with it.
+    Quick {
+        host: String,
+        port: u16,
+        username: Option<String>,
+    },
+}
+
+impl RdpKey {
+    /// The user typed with a quick connect.
+    fn quick_username(&self) -> Option<&str> {
+        match self {
+            Self::Quick { username, .. } => username.as_deref(),
+            Self::Saved(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for RdpKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Saved(id) => write!(f, "rdp:saved:{}", id.0),
-            Self::Quick { host, port } => write!(f, "rdp:quick:{host}:{port}"),
+            Self::Quick {
+                host,
+                port,
+                username,
+            } => write!(
+                f,
+                "rdp:quick:{}",
+                key_address(username.as_deref(), host, *port)
+            ),
         }
     }
 }
@@ -118,14 +151,12 @@ impl FromStr for RdpKey {
             return Ok(Self::Saved(SessionId(id)));
         }
         let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (host, port) = quick.rsplit_once(':').ok_or(())?;
-        let port = port.parse().map_err(|_| ())?;
-        (!host.is_empty())
-            .then(|| Self::Quick {
-                host: host.to_owned(),
-                port,
-            })
-            .ok_or(())
+        let (username, host, port) = parse_key_address(quick).ok_or(())?;
+        Ok(Self::Quick {
+            host,
+            port,
+            username,
+        })
     }
 }
 
@@ -142,6 +173,10 @@ pub struct RdpTarget {
     pub reconnect_attempts: u32,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<Box<ProxyChain>>,
+    /// What the session's tab shows; the app setting for a quick connect.
+    pub tab_title: TabTitle,
+    /// The name of the saved session's folder, read only when the tab title shows it.
+    pub folder: Option<String>,
 }
 
 impl RdpTarget {
@@ -172,10 +207,13 @@ impl RdpTarget {
             scale_percent: rdp.display.scale_percent,
             reconnect_attempts: rdp.reconnect_attempts,
             chain: chain.map(Box::new),
+            tab_title: session.terminal.tab_title.clone(),
+            folder: None,
         }))
     }
 
     /// A quick connect: NLA, no credential, the default reconnects; the app-wide proxy applies.
+    /// A typed `user@` starts the account dialog's user field.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
@@ -184,13 +222,13 @@ impl RdpTarget {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
-        let key = RdpKey::Quick {
-            host: request.host.clone(),
-            port: request.port,
-        };
-        let target = Self {
-            key,
-            title: String::new(),
+        Some(Ok(Self {
+            key: RdpKey::Quick {
+                host: request.host.clone(),
+                port: request.port,
+                username: request.username.clone(),
+            },
+            title: request.title(),
             host: request.host.clone(),
             port: request.port,
             security: RdpSecurity::Nla,
@@ -198,11 +236,22 @@ impl RdpTarget {
             scale_percent: None,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
             chain: chain.map(Box::new),
-        };
-        Some(Ok(Self {
-            title: target.endpoint(),
-            ..target
+            tab_title: TabTitle::default(),
+            folder: None,
         }))
+    }
+
+    /// The properties the tab title can show; `user` is the account the connection signs in with.
+    pub fn title_context(&self, user: &str) -> TitleContext {
+        TitleContext {
+            session: self.title.clone(),
+            host: Some(self.host.clone()),
+            port: Some(self.port),
+            user: Some(user.to_owned()),
+            protocol: "rdp",
+            folder: self.folder.clone(),
+            title: None,
+        }
     }
 
     /// `host:port` for dialogs and the status bar.
@@ -265,6 +314,8 @@ pub enum Message {
     Prompt(prompt::Message),
     /// A button of the status bar.
     Bar(TabId, BarAction),
+    /// A button of the tab body ([`RdpTab`]).
+    Tab(TabId, TabAction),
     /// The server's clipboard text arrived (or its transfer failed or timed out, 7-4).
     ClipboardReceived {
         tab: TabId,
@@ -302,15 +353,19 @@ impl Effects {
     }
 }
 
-/// Sends certificate questions from the session threads to the UI.
-struct AppPrompter(mpsc::UnboundedSender<TrustAsk>);
+/// Sends the certificate questions of one tab's session threads to the UI.
+struct AppPrompter {
+    asks: mpsc::UnboundedSender<TrustAsk>,
+    tab: TabId,
+}
 
 impl TrustPrompter for AppPrompter {
     fn ask(&self, certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
         let (tx, rx) = oneshot::channel();
-        let sent = self.0.send(TrustAsk {
+        let sent = self.asks.send(TrustAsk {
             certificate,
             reply: TrustReply::new(tx),
+            tab: self.tab,
         });
         Box::pin(async move {
             match sent {
@@ -345,6 +400,13 @@ struct Entry {
     keyboard_layout: u32,
     /// Clipboard and shared folder (7-4), set when the session starts.
     channels: TabChannels,
+    /// The session drew the desktop (a frame arrived).
+    first_frame: bool,
+    /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
+    /// asks for the password then.
+    auth_failed: bool,
+    /// What the tab body shows ([`RdpTab`]).
+    chrome: SharedSnapshot,
     _guard: Option<LiveGuard>,
 }
 
@@ -353,11 +415,15 @@ pub struct RdpSessions {
     data_dir: Option<PathBuf>,
     vault: Option<Arc<Mutex<Vault>>>,
     trust: Option<Arc<CertificateTrust>>,
-    prompter: Arc<AppPrompter>,
+    trust_asks: mpsc::UnboundedSender<TrustAsk>,
     asks: Option<mpsc::UnboundedReceiver<TrustAsk>>,
+    /// The buttons of the tab bodies, and their receiver until the prompt task takes it.
+    tab_actions: mpsc::UnboundedSender<(TabId, TabAction)>,
+    tab_action_rx: Option<mpsc::UnboundedReceiver<(TabId, TabAction)>>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
-    /// User names entered this run, by tab key (the model has none).
+    /// User names entered this run, by tab key (the model has none); the account dialog
+    /// prefills the credential's username before them.
     usernames: HashMap<String, String>,
     /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
     /// key.
@@ -367,6 +433,11 @@ pub struct RdpSessions {
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows (7-4), as of the latest connect.
     gate: RdpChannelGate,
+    /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
+    proxy: ProxyMode,
+    locked_proxy: bool,
+    /// The app-wide tab title as of the latest connect, for sessions that follow it.
+    tab_title_default: TabTitle,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
     chains: Option<ChainSource>,
 }
@@ -383,12 +454,15 @@ impl fmt::Debug for RdpSessions {
 impl Default for RdpSessions {
     fn default() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (tab_actions, tab_action_rx) = mpsc::unbounded_channel();
         Self {
             data_dir: None,
             vault: None,
             trust: None,
-            prompter: Arc::new(AppPrompter(tx)),
+            trust_asks: tx,
             asks: Some(rx),
+            tab_actions,
+            tab_action_rx: Some(tab_action_rx),
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
@@ -396,6 +470,9 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
+            proxy: ProxyMode::default(),
+            locked_proxy: false,
+            tab_title_default: TabTitle::app_default(),
             chains: None,
         }
     }
@@ -433,17 +510,28 @@ impl RdpSessions {
         self.tracker = Some(tracker);
     }
 
-    /// The task that delivers certificate questions; start it once at boot.
+    /// The task that delivers certificate questions and the tab bodies' buttons; start it once
+    /// at boot.
     pub fn prompt_task(&mut self) -> Task<Message> {
-        match self.asks.take() {
-            Some(rx) => Task::run(stream(rx), Message::Trust),
-            None => Task::none(),
-        }
+        let asks = self
+            .asks
+            .take()
+            .map(|rx| Task::run(stream(rx), Message::Trust));
+        let tabs = self
+            .tab_action_rx
+            .take()
+            .map(|rx| Task::run(stream(rx), |(tab, action)| Message::Tab(tab, action)));
+        Task::batch(asks.into_iter().chain(tabs))
     }
 
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
+    }
+
+    /// The tabs an account dialog or a certificate question waits on.
+    pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.prompts.tabs_waiting()
     }
 
     /// Whether `tab` is an RDP tab.
@@ -467,9 +555,17 @@ impl RdpSessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> Option<Effects> {
+        self.remember_policy(effective, locked);
         let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
+        Some(self.ask_account(target, None, false))
+    }
+
+    /// Keeps the settings a connect reads, as of this connect.
+    fn remember_policy(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
         self.gate = effective.rdp_channels;
-        Some(self.ask_account(target, None))
+        self.proxy.clone_from(&effective.proxy);
+        self.locked_proxy = locked.proxy;
+        self.tab_title_default.clone_from(&effective.tab_title);
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -480,7 +576,9 @@ impl RdpSessions {
     ) -> Option<Effects> {
         let target = RdpTarget::quick(request, &effective.proxy)?;
         self.gate = effective.rdp_channels;
-        Some(self.ask_account(target, None))
+        self.proxy.clone_from(&effective.proxy);
+        self.tab_title_default.clone_from(&effective.tab_title);
+        Some(self.ask_account(target, None, false))
     }
 
     /// The target of saved session `id` with its jump host sessions resolved from the store;
@@ -493,7 +591,11 @@ impl RdpSessions {
     ) -> Option<Result<RdpTarget, String>> {
         let store = self.store()?;
         let session = Self::read(&store, id)?;
-        RdpTarget::from_session(&session, &store, proxy, locked_proxy)
+        let mut target = RdpTarget::from_session(&session, &store, proxy, locked_proxy)?;
+        if let (Ok(target), Some(dir)) = (&mut target, self.data_dir.as_deref()) {
+            target.folder = folder_for_title(dir, &session, &self.tab_title_default);
+        }
+        Some(target)
     }
 
     fn store(&self) -> Option<TypedStore<Session>> {
@@ -559,8 +661,15 @@ impl RdpSessions {
         }
     }
 
-    /// Opens the account dialog for `target` (into `tab`, a restored or disconnected tab).
-    fn ask_account(&mut self, target: Result<RdpTarget, String>, tab: Option<TabId>) -> Effects {
+    /// Opens the account dialog for `target` (into `tab`, a restored or disconnected tab). With
+    /// `force_password` it asks for the password even when the vault has one; the typed one is
+    /// used for this connect only.
+    fn ask_account(
+        &mut self,
+        target: Result<RdpTarget, String>,
+        tab: Option<TabId>,
+        force_password: bool,
+    ) -> Effects {
         let target = match target {
             Ok(target) => target,
             Err(notice) => {
@@ -577,9 +686,14 @@ impl RdpSessions {
         let card_sign_in = self
             .gate
             .signs_in_with_card(&self.channel_settings(&target.key));
-        let needs_password = !card_sign_in && self.vault_password(target.credential).is_none();
+        let needs_password =
+            !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
         let key = target.key.to_string();
-        let username = self.usernames.get(&key).cloned().unwrap_or_default();
+        let username = CredentialUsername::read(self.vault.as_deref(), target.credential)
+            .found()
+            .or_else(|| self.usernames.get(&key).cloned())
+            .or_else(|| target.key.quick_username().map(str::to_owned))
+            .unwrap_or_default();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         self.prompts.ask_account(
@@ -631,7 +745,7 @@ impl RdpSessions {
                 Some(password) => password,
                 None => {
                     // The vault locked between the dialog and now: ask again.
-                    return self.ask_account(Ok(target), tab);
+                    return self.ask_account(Ok(target), tab, false);
                 }
             }
         };
@@ -650,6 +764,15 @@ impl RdpSessions {
                 placement.tab
             }
         };
+        windows.set_tab_title_rule(
+            tab,
+            TitleRule::new(
+                &target.tab_title,
+                &self.tab_title_default,
+                target.title_context(&username),
+            ),
+        );
+        let chrome = self.chrome(windows, tab);
         // Read once per session; the server keeps the layout it is told until the next connect.
         let keyboard_layout = KeyboardLayoutChoice::detect().klid;
         if let Some(display) = display(windows, tab) {
@@ -664,6 +787,7 @@ impl RdpSessions {
         }
         let entry = Entry {
             generation: previous.as_ref().map_or(0, |entry| entry.generation) + 1,
+            auth_failed: previous.as_ref().is_some_and(|entry| entry.auth_failed),
             request: previous.and_then(|entry| entry.request),
             target,
             connection: SessionConnection::new(),
@@ -676,6 +800,8 @@ impl RdpSessions {
             group: None,
             keyboard_layout,
             channels: TabChannels::default(),
+            first_frame: false,
+            chrome,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
         let generation = entry.generation;
@@ -684,6 +810,7 @@ impl RdpSessions {
         let started = if known_size {
             self.start(tab, windows)
         } else {
+            self.sync_chrome(tab);
             // The timer is created when iced runs the task (on its runtime), not here.
             let wait = async { tokio::time::sleep(START_FALLBACK).await };
             Effects::task(Task::perform(wait, move |()| Message::StartDue {
@@ -700,6 +827,12 @@ impl RdpSessions {
     /// Starts the waiting session of `tab`: into the tab's display, or (7-3) into one
     /// framebuffer per monitor, opening the monitor windows.
     fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        let effects = self.launch(tab, windows);
+        self.sync_chrome(tab);
+        effects
+    }
+
+    fn launch(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
@@ -767,7 +900,10 @@ impl RdpSessions {
         let env = SessionEnv {
             dialer,
             trust,
-            prompter: self.prompter.clone(),
+            prompter: Arc::new(AppPrompter {
+                asks: self.trust_asks.clone(),
+                tab,
+            }),
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,
         };
@@ -857,7 +993,71 @@ impl RdpSessions {
             if let Some(session) = &entry.session {
                 session.disconnect();
             }
+            entry.sync_chrome();
         }
+    }
+
+    /// The snapshot of `tab`'s body, putting an [`RdpTab`] on the tab first when it has none.
+    fn chrome(&self, windows: &mut WindowModes, tab: TabId) -> SharedSnapshot {
+        if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(tab) {
+            return chrome.shared();
+        }
+        let Some(display) = display(windows, tab).map(|display| display.id()) else {
+            return SharedSnapshot::default();
+        };
+        let chrome = RdpTab::new(tab, display, self.tab_actions.clone());
+        let shared = chrome.shared();
+        windows.attach_chrome(tab, Box::new(chrome));
+        shared
+    }
+
+    /// Shows the current state of `tab` in its body.
+    fn sync_chrome(&self, tab: TabId) {
+        if let Some(entry) = self.entries.get(&tab) {
+            entry.sync_chrome();
+        }
+    }
+
+    /// A button of `tab`'s body, when the body offers it now.
+    fn on_tab_action(&mut self, tab: TabId, action: TabAction) -> Effects {
+        let Some(entry) = self.entries.get(&tab) else {
+            return Effects::none();
+        };
+        if !entry.snapshot().actions().contains(&action) {
+            return Effects::none();
+        }
+        match action {
+            TabAction::Cancel => {
+                self.disconnect(tab);
+                Effects::none()
+            }
+            TabAction::Retry | TabAction::EditCredentials => {
+                let force_password = action == TabAction::EditCredentials || entry.auth_failed;
+                let target = entry.target.clone();
+                self.ask_account(Ok(target), Some(tab), force_password)
+            }
+        }
+    }
+
+    /// Asks for the account of tab `tab` again and connects it. A tab of a saved session reads
+    /// the session again, so edits made since the tab opened apply; a quick tab keeps its
+    /// target, and so does a tab whose session was deleted, with a notice.
+    fn reconnect(&mut self, tab: TabId) -> Effects {
+        let Some(entry) = self.entries.get(&tab) else {
+            return Effects::none();
+        };
+        let (target, force_password) = (entry.target.clone(), entry.auth_failed);
+        if let RdpKey::Saved(id) = target.key {
+            match self.saved_target(id, &self.proxy, self.locked_proxy) {
+                Some(saved) => return self.ask_account(saved, Some(tab), force_password),
+                // Without a data directory there is no store to have lost the session from.
+                None if self.data_dir.is_some() => self
+                    .prompts
+                    .notice(strings::TAB_MENU_SESSION_GONE.to_owned()),
+                None => {}
+            }
+        }
+        self.ask_account(Ok(target), Some(tab), force_password)
     }
 
     /// Forgets the tab's session: its thread and connection end now.
@@ -886,13 +1086,16 @@ impl RdpSessions {
                 };
                 entry.connection.pump_ended();
                 entry.session = None;
+                entry.sync_chrome();
                 Effects {
                     task: Task::none(),
                     windows: self.close_monitor_windows(tab, windows),
                 }
             }
             Message::StartDue { tab, generation } => {
-                if self.current(tab, generation).is_some() {
+                // A tab that is not shown reports no size, so it would connect at the default
+                // one; it waits for the size of its first showing (`on_display`).
+                if self.current(tab, generation).is_some() && is_shown(windows, tab) {
                     return self.start(tab, windows);
                 }
                 Effects::none()
@@ -909,7 +1112,7 @@ impl RdpSessions {
                     monitors,
                 } => {
                     self.remember_monitors(&request.target.key, monitors.choice());
-                    self.open(request, username, password, monitors.setup(), windows)
+                    self.open(*request, username, password, monitors.setup(), windows)
                 }
                 Outcome::Focus => Effects::task(focus_input()),
                 Outcome::None => Effects::none(),
@@ -918,14 +1121,9 @@ impl RdpSessions {
                 self.disconnect(tab);
                 Effects::none()
             }
-            Message::Bar(tab, BarAction::Reconnect) => match self.entries.get(&tab) {
-                Some(entry) => {
-                    let target = entry.target.clone();
-                    self.ask_account(Ok(target), Some(tab))
-                }
-                None => Effects::none(),
-            },
+            Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab),
             Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::Tab(tab, action) => self.on_tab_action(tab, action),
             Message::ClipboardReceived {
                 tab,
                 generation,
@@ -976,9 +1174,17 @@ impl RdpSessions {
         match event {
             RdpEvent::State(state) => {
                 entry.connection.on_state(state);
-                if entry.connection.state().is_connected() {
-                    entry.reconnect = None;
+                match entry.connection.state() {
+                    ConnectionState::Connected => {
+                        entry.reconnect = None;
+                        entry.auth_failed = false;
+                    }
+                    ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. }) => {
+                        entry.auth_failed = true;
+                    }
+                    _ => {}
                 }
+                entry.sync_chrome();
                 // 7-3: an ended session takes its monitor windows with it.
                 if entry.connection.state().is_disconnected() {
                     return Effects {
@@ -990,13 +1196,20 @@ impl RdpSessions {
             RdpEvent::Error(reason) => {
                 entry.reason = Some(clean_remote_text(&reason, 300));
                 entry.connection.set_connect_error(Some(reason));
+                entry.sync_chrome();
             }
-            RdpEvent::Connected(_) => entry.reason = None,
+            RdpEvent::Connected(_) => {
+                entry.reason = None;
+                entry.sync_chrome();
+            }
             RdpEvent::Reconnecting {
                 attempt,
                 max_attempts,
                 ..
-            } => entry.reconnect = Some((attempt, max_attempts)),
+            } => {
+                entry.reconnect = Some((attempt, max_attempts));
+                entry.sync_chrome();
+            }
             RdpEvent::Desktop {
                 width,
                 height,
@@ -1013,8 +1226,19 @@ impl RdpSessions {
                     None => display.clear_cursor(),
                 });
             }
-            // The message itself makes iced redraw the display.
-            RdpEvent::Frame => {}
+            // The message itself makes iced redraw the display; the first one shows it.
+            RdpEvent::Frame => {
+                if !entry.first_frame {
+                    entry.first_frame = true;
+                    entry.sync_chrome();
+                }
+                if let Some(workspace) = windows
+                    .find_tab(tab)
+                    .and_then(|window| windows.workspace_mut(window))
+                {
+                    workspace.mark_changed(tab);
+                }
+            }
             RdpEvent::ClipboardOffered => {
                 if let Some(session) = &entry.session {
                     return Effects::task(entry.channels.offered(session, tab, generation));
@@ -1034,6 +1258,7 @@ impl RdpSessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
+        self.tab_title_default.clone_from(&effective.tab_title);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => {
                 self.on_display(tab, window, event, windows)
@@ -1055,11 +1280,14 @@ impl RdpSessions {
                 Effects::task(read.unwrap_or_else(Task::none))
             }
             workspace::Event::LayoutRestored => {
+                self.remember_policy(effective, locked);
                 self.restore(window, &effective.proxy, locked.proxy, windows)
             }
-            workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
-                Effects::none()
-            }
+            workspace::Event::TerminalResized { .. }
+            | workspace::Event::TabDraggedOut { .. }
+            | workspace::Event::ConnectRequested(_)
+            | workspace::Event::OpenSession(_)
+            | workspace::Event::TabAction { .. } => Effects::none(),
         }
     }
 
@@ -1087,12 +1315,14 @@ impl RdpSessions {
                 Effects::task(read.unwrap_or_else(Task::none))
             }
             remote_display::Event::Resize(request) => {
-                entry.request = Some(request);
+                let changed = entry.note_request(request);
                 if entry.monitors.is_some() {
                     // 7-3: the monitor layout is fixed; the tab's size is kept for later.
                     Effects::none()
                 } else if let Some(session) = &entry.session {
-                    session.request_display(request);
+                    if changed {
+                        session.request_display(request);
+                    }
                     Effects::none()
                 } else if entry.waiting.is_some() {
                     self.start(tab, windows)
@@ -1129,9 +1359,14 @@ impl RdpSessions {
         for (tab, key) in keys {
             let target = match key {
                 RdpKey::Saved(id) => self.saved_target(id, proxy, locked_proxy),
-                RdpKey::Quick { host, port } => RdpTarget::quick(
+                RdpKey::Quick {
+                    host,
+                    port,
+                    username,
+                } => RdpTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,
+                        username,
                         host,
                         port,
                     },
@@ -1139,7 +1374,7 @@ impl RdpSessions {
                 ),
             };
             if let Some(target) = target {
-                let next = self.ask_account(target, Some(tab));
+                let next = self.ask_account(target, Some(tab), false);
                 effects = Effects {
                     task: Task::batch([effects.task, next.task]),
                     windows: effects.windows,
@@ -1158,6 +1393,12 @@ impl RdpSessions {
         let entry = self.entries.get(&tab)?;
         let cue = entry.keyboard_cue(workspace.active_tab()?.content().display());
         Some(bar_view(tab, entry, cue))
+    }
+
+    /// The status bar of RDP tab `tab` with its keyboard cue line, the tallest it gets, if it
+    /// is an RDP tab.
+    pub fn tallest_bar_of(&self, tab: TabId) -> Option<Element<'_, Message>> {
+        Some(bar_view(tab, self.entries.get(&tab)?, Some(false)))
     }
 
     /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
@@ -1187,6 +1428,14 @@ fn display(windows: &mut WindowModes, tab: TabId) -> Option<&mut RemoteDisplay> 
     windows.workspace_mut(window)?.display_mut(tab)
 }
 
+/// Whether `tab` is the active tab of a tile, so its display is drawn and reports its size.
+fn is_shown(windows: &WindowModes, tab: TabId) -> bool {
+    windows
+        .find_tab(tab)
+        .and_then(|window| windows.workspace(window))
+        .is_some_and(|workspace| workspace.visible_tabs().any(|shown| shown.id() == tab))
+}
+
 /// Runs `apply` on the tab's display and every display of its monitor windows (7-3).
 fn for_each_display(
     windows: &mut WindowModes,
@@ -1206,6 +1455,26 @@ fn for_each_display(
 }
 
 impl Entry {
+    /// Remembers the size the tab's display asked for; whether it differs from the last one.
+    fn note_request(&mut self, request: DisplayRequest) -> bool {
+        self.request.replace(request) != Some(request)
+    }
+
+    /// What the tab body shows now.
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            state: self.connection.state().clone(),
+            reason: self.reason.clone(),
+            reconnect: self.reconnect,
+            first_frame: self.first_frame,
+            awaiting_start: self.waiting.is_some(),
+        }
+    }
+
+    fn sync_chrome(&self) {
+        *self.chrome.lock().unwrap_or_else(PoisonError::into_inner) = self.snapshot();
+    }
+
     /// Reads the local clipboard for this session to offer.
     fn read_local_clipboard(&self, tab: TabId) -> Task<Message> {
         let generation = self.generation;
@@ -1251,10 +1520,11 @@ impl Entry {
     }
 
     /// The keyboard cue of the status bar (12-49): whether `display` holds the keyboard, shown
-    /// while the session is up and the desktop is the tab body (not on its monitor windows).
+    /// while the session is up and the drawn desktop is the tab body (not on its monitor
+    /// windows).
     fn keyboard_cue(&self, display: Option<&RemoteDisplay>) -> Option<bool> {
         let display = display?;
-        (self.connection.state().is_connected() && self.group.is_none())
+        (self.connection.state().is_connected() && self.first_frame && self.group.is_none())
             .then(|| display.has_keyboard())
     }
 
@@ -1287,7 +1557,7 @@ impl RdpSessions {
 }
 
 /// The summary line, the action button, the keyboard cue (`keyboard`: whether the display holds
-/// the keyboard, when it is shown), the standing warnings and the last reason.
+/// the keyboard, when it is shown) and the standing warnings; the reason is in the tab body.
 fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
     let mut summary = row![text(entry.summary()).size(13), space::horizontal()]
@@ -1307,13 +1577,10 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
     for warning in entry.warnings() {
         lines = lines.push(text(warning).size(13).style(text::danger));
     }
-    if let (ConnectionState::Disconnected(_), Some(reason)) = (state, &entry.reason) {
-        lines = lines.push(text(strings::rdp_server_reason(reason)).size(12));
-    }
     container(lines)
         .padding([2, 8])
         .width(Length::Fill)
-        .style(container::rounded_box)
+        .style(style::card)
         .into()
 }
 

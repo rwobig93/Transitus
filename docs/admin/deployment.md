@@ -18,7 +18,7 @@ None of the Windows binaries is Authenticode-signed, see [smartscreen-and-signin
 
 ## Windows MSI
 
-The MSI is one package that installs per user by default and per machine on request. It shows only Windows Installer's progress window: there is no wizard and no scope choice in the user interface, so scope is chosen on the command line
+The MSI is one package that installs per user by default and per machine on request. Opened by double-click it runs a short wizard: install folder, shortcut and sign-in options, and a "Launch Transitus" box on the last page. The wizard has no scope choice, so scope is chosen on the command line. Silent (`/qn`) and passive (`/passive`) installs show no wizard and never start Transitus
 
 ### Silent install per machine
 
@@ -46,19 +46,33 @@ A fleet normally wants per machine: a per-user install has to be repeated for ev
 
 ### Properties
 
-These are the only properties the package defines or sets (`packaging/wix/main.wxs`). It has no Transitus-specific public property, no feature selection and no property that reads policy
+These are the properties you can set (`packaging/wix/main.wxs`). The package has no feature selection and no property that reads policy
 
 | Property | Value | Effect |
 | --- | --- | --- |
 | `ALLUSERS` | `1` | Per-machine install. The package is authored as per-user-or-machine, so Windows Installer's own default of `2` applies when you omit it |
 | `MSIINSTALLPERUSER` | `""` (empty) | Pair it with `ALLUSERS=1`, as above. The default is `1` (per-user) |
 | `APPLICATIONFOLDER` | a folder | The install folder (`Transitus` under Program Files for the chosen scope). A folder given here is remembered and kept by upgrades, see [Upgrade and downgrade](#upgrade-and-downgrade) |
+| `SC_STARTMENU` | `1` or `0`, default `1` | A Start menu shortcut, which is also what makes Transitus findable in Windows search |
+| `SC_DESKTOP` | `1` or `0`, default `0` | A desktop shortcut |
+| `START_AT_SIGNIN` | `1` or `0`, default `0` | Starts Transitus when a user signs in (a `Transitus` value under `Software\Microsoft\Windows\CurrentVersion\Run`, for every user on a per-machine install) |
+| `LAUNCH_AFTER_INSTALL` | `1` or `0`, default `1` | Only pre-ticks "Launch Transitus" on the wizard's last page. Silent and passive installs never start Transitus |
+
+The four choices are remembered and applied again by every later install and upgrade, including silent ones and the in-app updater's. A property on the command line wins over the remembered value, and the remembered value wins over the default. Use `0` to turn a choice off, for example a per-machine install with a desktop shortcut and no Start menu shortcut
+
+```bat
+msiexec /i transitus-<version>-windows-x86_64.msi /qn /norestart ALLUSERS=1 MSIINSTALLPERUSER="" SC_DESKTOP=1 SC_STARTMENU=0
+```
 
 Standard Windows Installer switches work as usual: `/qn` for silent, `/norestart`, `/l*v <file>` for a verbose log, and `/x <msi>` to uninstall. Exit code `0` is success and `3010` is success with a restart pending, anything else is a failure to look up in the log
 
 ### What the MSI installs
 
-Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It creates no shortcut and does not add the folder to `PATH`, so add a shortcut or a `PATH` entry through your own tooling if you want them. Its only registry value is `InstallFolder` under `Software\Transitus` (`HKCU` for a per-user install, `HKLM` for a per-machine one), which remembers the install folder for upgrades and is removed by the uninstall. It does not create or touch the policy key
+Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It does not add the folder to `PATH`
+
+Depending on the choices above it adds a `Transitus` shortcut to the Start menu and to the desktop (the user's own for a per-user install, the shared ones for a per-machine install) and the `Run` value for the sign-in start
+
+Under `Software\Transitus` (`HKCU` for a per-user install, `HKLM` for a per-machine one) it writes `InstallFolder`, `StartMenuShortcut`, `DesktopShortcut` and `StartAtSignIn`, which remember the folder and the choices for upgrades. In `HKCU\Software\Transitus` it also writes `LaunchAfterInstall` and, for each shortcut it creates, `StartMenuShortcutInstalled` or `DesktopShortcutInstalled`. The uninstall removes the shortcuts, the `Run` value and these values. It does not create or touch the policy key
 
 ### Upgrade and downgrade
 
@@ -66,7 +80,9 @@ Installing a newer MSI replaces the installed version (a major upgrade that remo
 
 A custom install folder survives upgrades, including the ones the in-app updater runs. Install once with `APPLICATIONFOLDER`, for example `msiexec /i transitus-<version>-windows-x86_64.msi /qn /norestart APPLICATIONFOLDER="D:\Tools\Transitus"`, and every later MSI installs into the same folder without the property. The folder is read from the `InstallFolder` registry value of the same scope, and only while that folder still exists. To move to another folder, pass `APPLICATIONFOLDER` again on the next install (the command line always wins and the new folder is remembered), or uninstall and install again
 
-The in-app updater uses the same MSI and keeps the scope it was installed with. A per-user install updates without an approval prompt, and a per-machine install asks for administrator approval and is never updated without a person starting it. If you deploy the MSI centrally, turn the updater off ([update-check-policy.md](update-check-policy.md#keep-updates-off-on-centrally-managed-machines)). It records the Windows Installer result and tells the user once on the next start
+The shortcut and sign-in choices survive upgrades the same way: an upgrade without the properties applies the remembered ones, and an upgrade with them changes and remembers the new choice. A manual upgrade through the wizard starts with the remembered choices ticked, "Launch Transitus" included
+
+The in-app updater uses the same MSI and keeps the scope it was installed with. It runs the MSI without the wizard and starts Transitus again itself once the update is installed, as before. A per-user install updates without an approval prompt, and a per-machine install asks for administrator approval and is never updated without a person starting it. If you deploy the MSI centrally, turn the updater off ([update-check-policy.md](update-check-policy.md#keep-updates-off-on-centrally-managed-machines)). It records the Windows Installer result and tells the user once on the next start
 
 ## Windows portable zip
 
@@ -78,7 +94,7 @@ Extract the zip anywhere writable and run `transitus.exe`. The empty `portable` 
 sudo apt install ./transitus-<version>-linux-x86_64.deb
 ```
 
-`sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/` and the Python runner support under `/usr/lib/transitus/`. It installs no desktop entry and does not create `/etc/transitus/policy.d/`
+`sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/`, the application launcher entry and icon under `/usr/share/applications/` and `/usr/share/icons/hicolor/`, and the Python runner support under `/usr/lib/transitus/`. It does not create `/etc/transitus/policy.d/`
 
 The package declares its shared-library dependencies automatically (cargo-deb `$auto`, plus `libudev1` explicitly) and recommends `libgssapi-krb5-2` and `pcscd`, which `apt install` pulls in unless recommends are disabled. Everything else is a runtime requirement you set up yourself where you use the feature
 

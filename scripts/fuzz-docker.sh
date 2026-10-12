@@ -16,7 +16,7 @@
 #                       which must not live on a bind mount: about 10x slower), default
 #                       transitus-fuzz-target
 #   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
-#   FUZZ_IMAGE          container image, default rust:1.98.1-bookworm
+#   FUZZ_IMAGE          container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
 # so the toolchain and cargo-fuzz install once.
 set -euo pipefail
@@ -34,7 +34,7 @@ shift || true
 
 toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-09-25}"
 cargo_fuzz_version="0.13.2"
-image="${FUZZ_IMAGE:-rust:1.98.1-bookworm}"
+image="${FUZZ_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
 target_volume="${FUZZ_TARGET_VOLUME:-transitus-fuzz-target}"
 
 case "$command" in

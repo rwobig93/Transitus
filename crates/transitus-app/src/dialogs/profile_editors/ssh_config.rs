@@ -17,7 +17,7 @@
 //!
 //! Reordering uses Up and Down buttons, as in the highlight editor.
 
-use iced::widget::{Column, button, column, container, row, text};
+use iced::widget::{Column, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::SshConfigProfile;
 use transitus_core::profiles::ProfileValidator;
@@ -28,6 +28,7 @@ use transitus_ssh::profile::AlgorithmProfile;
 
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
@@ -367,7 +368,7 @@ impl ProfileEditor for SshConfigEditor {
                 )
                 .padding(8)
                 .width(Length::Fill)
-                .style(container::bordered_box),
+                .style(style::card),
             );
         }
         for kind in LISTS {
@@ -415,13 +416,13 @@ impl SshConfigEditor {
                 text(name.as_str()).width(Length::Fill),
                 key_button(text(strings::SSH_MOVE_UP))
                     .on_press_maybe((index > 0).then_some(Edit::MoveUp(kind, index)))
-                    .style(button::secondary),
+                    .style(style::button_secondary),
                 key_button(text(strings::SSH_MOVE_DOWN))
                     .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(kind, index)))
-                    .style(button::secondary),
+                    .style(style::button_secondary),
                 key_button(text(strings::SSH_REMOVE))
                     .on_press(Edit::Remove(kind, index))
-                    .style(button::danger),
+                    .style(style::button_danger),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -436,7 +437,7 @@ impl SshConfigEditor {
                 container(cell)
                     .padding([4, 8])
                     .width(Length::Fill)
-                    .style(container::bordered_box),
+                    .style(style::card),
             );
         }
         let mut section = column![text(strings::ssh_list_title(kind)), entries].spacing(6);

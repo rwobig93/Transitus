@@ -60,12 +60,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, button, container, row, scrollable, text};
+use iced::widget::{Column, button, container, row, text};
 use iced::{Alignment, Element, Length};
 
 use super::Message;
 use super::overlay::display_uri;
 use crate::strings;
+use crate::style;
 
 /// Bracketed paste start marker (DECSET 2004).
 pub const PASTE_START: &[u8] = b"\x1b[200~";
@@ -542,10 +543,10 @@ pub fn prompt_view<'a>(
     let title = |content: String| text(content).size(15);
     let body = |content: String| text(content).size(13);
     let preview_box = |content: String| {
-        container(scrollable(text(content).size(12)).width(Length::Fill))
+        container(style::scroll(text(content).size(12)).width(Length::Fill))
             .max_height(240.0)
             .padding(6)
-            .style(container::bordered_box)
+            .style(style::card)
     };
     let (mut items, accept, decline): (Vec<Element<'a, Message>>, _, _) = match prompt {
         Prompt::Paste(paste) => (
@@ -596,7 +597,7 @@ pub fn prompt_view<'a>(
     }
     buttons = buttons.push(
         button(text(decline).size(13))
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(answer(false)),
     );
     if pending > 0 {
@@ -607,7 +608,7 @@ pub fn prompt_view<'a>(
     let card = container(Column::with_children(items).spacing(10))
         .padding(14)
         .max_width(560.0)
-        .style(container::bordered_box);
+        .style(style::card);
     container(card)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -633,22 +634,18 @@ pub fn paste_banner<'a>(job: &PasteJob, paused: bool, cancel: Message) -> Elemen
     let bar = row![
         text(status).size(12),
         button(text(strings::TERMINAL_PASTE_CANCEL).size(12))
-            .style(button::secondary)
+            .style(style::button_secondary)
             .on_press(cancel),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    container(
-        container(bar)
-            .padding([4, 8])
-            .style(container::bordered_box),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_right(Length::Fill)
-    .align_bottom(Length::Fill)
-    .padding(8)
-    .into()
+    container(container(bar).padding([4, 8]).style(style::card))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill)
+        .padding(8)
+        .into()
 }
 
 #[cfg(test)]

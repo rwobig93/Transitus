@@ -29,8 +29,22 @@
   the WiX v5 compiler source: AssignDefaultFeatureCommand.cs,
   https://github.com/wixtoolset/wix/blob/main/src/wix/WixToolset.Core/AssignDefaultFeatureCommand.cs
   (only runs when the package's sections contain zero FeatureSymbols).
+
+  Wizard: ui.wxs (built together with this file) holds the dialog set, a copy of
+  WixUI_InstallDir with an options page and without the license page; it needs
+  the WixToolset.UI.wixext extension (`wix build -ext WixToolset.UI.wixext/5.0.2`,
+  see msi.rs). The finish page saves the launch choice through WixToolset.Util.wixext's
+  WixQuietExec (`-ext WixToolset.Util.wixext/5.0.2`), which runs reg.exe without a console
+  window; the command line goes in the WixQuietExecCmdLine property and the action is an
+  immediate custom action on the extension's Wix4UtilCA_<arch> binary
+  (https://docs.firegiant.com/wix/tools/wixext/quietexec/). Not WixUI_Advanced: its scope page and APPLICATIONFOLDER logic
+  collide with the remembered install folder below. Sources:
+  https://raw.githubusercontent.com/wixtoolset/wix/main/src/ext/UI/wixlib/WixUI_InstallDir.wxs
+  https://raw.githubusercontent.com/wixtoolset/wix/main/src/ext/UI/wixlib/ExitDialog.wxs
+  https://docs.firegiant.com/wix/tools/wixext/wixui/
+  msi.rs runs `wix msi validate` (ICE) on every build and fails on any error or warning.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
     <Package
         Name="Transitus"
         UpgradeCode="6f6e2f1a-6b0d-4f0e-9a7a-2f2f6e6f9c11"
@@ -107,10 +121,89 @@
         <SetProperty Action="RememberFolderUser" Id="APPLICATIONFOLDER" Value="[REMEMBEREDFOLDERUSER]" After="AppSearch"
             Condition="NOT APPLICATIONFOLDER AND REMEMBEREDFOLDERUSER AND NOT (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
 
+        <Icon Id="TransitusIcon" SourceFile="$(sys.SOURCEFILEDIR)..\icons\transitus.ico" />
+        <Property Id="ARPPRODUCTICON" Value="TransitusIcon" />
+
+        <ui:WixUI Id="TransitusUI" InstallDirectory="APPLICATIONFOLDER" />
+        <!-- A folder picked in the wizard must reach the elevated server of a per-machine install. -->
+        <Property Id="APPLICATIONFOLDER" Secure="yes" />
+
+        <!--
+          Installer choices: "1" on, "0" off (anything but "1" is off). Each one is resolved
+          after AppSearch in both sequences: a value from the command line wins, then the
+          value remembered by the last install for the scope in use (same pattern and scope
+          test as the folder above), then the default. The resolved values are written back
+          by the InstallFolder component (LaunchChoice for the launch choice), so /qn
+          installs and the updater's /passive updates, which show no dialog, re-apply them.
+          A major upgrade reads them in AppSearch before RemoveExistingProducts removes the
+          old values. Secure so a choice made in the wizard reaches an elevated install.
+            SC_STARTMENU          Start menu shortcut (what Windows search indexes), default 1
+            SC_DESKTOP            desktop shortcut, default 0
+            START_AT_SIGNIN       Run value that starts Transitus at sign-in, default 0
+            LAUNCH_AFTER_INSTALL  ticks "Launch Transitus" on the last page, default 1; kept in
+                                  HKCU in both scopes because the last page runs unelevated
+        -->
+        <Property Id="SC_STARTMENU" Secure="yes" />
+        <Property Id="SC_DESKTOP" Secure="yes" />
+        <Property Id="START_AT_SIGNIN" Secure="yes" />
+        <Property Id="LAUNCH_AFTER_INSTALL" Secure="yes" />
+
+        <Property Id="REMEMBERED_SC_STARTMENU_USER">
+            <RegistrySearch Id="RememberedStartMenuUser" Root="HKCU" Key="Software\Transitus" Name="StartMenuShortcut" Type="raw" />
+        </Property>
+        <Property Id="REMEMBERED_SC_STARTMENU_MACHINE">
+            <RegistrySearch Id="RememberedStartMenuMachine" Root="HKLM" Key="Software\Transitus" Name="StartMenuShortcut" Type="raw" />
+        </Property>
+        <SetProperty Action="RememberStartMenuMachine" Id="SC_STARTMENU" Value="[REMEMBERED_SC_STARTMENU_MACHINE]" After="AppSearch"
+            Condition="NOT SC_STARTMENU AND REMEMBERED_SC_STARTMENU_MACHINE AND (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="RememberStartMenuUser" Id="SC_STARTMENU" Value="[REMEMBERED_SC_STARTMENU_USER]" After="AppSearch"
+            Condition="NOT SC_STARTMENU AND REMEMBERED_SC_STARTMENU_USER AND NOT (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="DefaultStartMenu" Id="SC_STARTMENU" Value="1" Before="CostInitialize" Condition="NOT SC_STARTMENU" />
+
+        <Property Id="REMEMBERED_SC_DESKTOP_USER">
+            <RegistrySearch Id="RememberedDesktopUser" Root="HKCU" Key="Software\Transitus" Name="DesktopShortcut" Type="raw" />
+        </Property>
+        <Property Id="REMEMBERED_SC_DESKTOP_MACHINE">
+            <RegistrySearch Id="RememberedDesktopMachine" Root="HKLM" Key="Software\Transitus" Name="DesktopShortcut" Type="raw" />
+        </Property>
+        <SetProperty Action="RememberDesktopMachine" Id="SC_DESKTOP" Value="[REMEMBERED_SC_DESKTOP_MACHINE]" After="AppSearch"
+            Condition="NOT SC_DESKTOP AND REMEMBERED_SC_DESKTOP_MACHINE AND (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="RememberDesktopUser" Id="SC_DESKTOP" Value="[REMEMBERED_SC_DESKTOP_USER]" After="AppSearch"
+            Condition="NOT SC_DESKTOP AND REMEMBERED_SC_DESKTOP_USER AND NOT (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="DefaultDesktop" Id="SC_DESKTOP" Value="0" Before="CostInitialize" Condition="NOT SC_DESKTOP" />
+
+        <Property Id="REMEMBERED_START_AT_SIGNIN_USER">
+            <RegistrySearch Id="RememberedStartAtSignInUser" Root="HKCU" Key="Software\Transitus" Name="StartAtSignIn" Type="raw" />
+        </Property>
+        <Property Id="REMEMBERED_START_AT_SIGNIN_MACHINE">
+            <RegistrySearch Id="RememberedStartAtSignInMachine" Root="HKLM" Key="Software\Transitus" Name="StartAtSignIn" Type="raw" />
+        </Property>
+        <SetProperty Action="RememberStartAtSignInMachine" Id="START_AT_SIGNIN" Value="[REMEMBERED_START_AT_SIGNIN_MACHINE]" After="AppSearch"
+            Condition="NOT START_AT_SIGNIN AND REMEMBERED_START_AT_SIGNIN_MACHINE AND (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="RememberStartAtSignInUser" Id="START_AT_SIGNIN" Value="[REMEMBERED_START_AT_SIGNIN_USER]" After="AppSearch"
+            Condition="NOT START_AT_SIGNIN AND REMEMBERED_START_AT_SIGNIN_USER AND NOT (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="DefaultStartAtSignIn" Id="START_AT_SIGNIN" Value="0" Before="CostInitialize" Condition="NOT START_AT_SIGNIN" />
+
+        <Property Id="REMEMBERED_LAUNCH_AFTER_INSTALL_USER">
+            <RegistrySearch Id="RememberedLaunchUser" Root="HKCU" Key="Software\Transitus" Name="LaunchAfterInstall" Type="raw" />
+        </Property>
+        <SetProperty Action="RememberLaunchUser" Id="LAUNCH_AFTER_INSTALL" Value="[REMEMBERED_LAUNCH_AFTER_INSTALL_USER]" After="AppSearch"
+            Condition="NOT LAUNCH_AFTER_INSTALL AND REMEMBERED_LAUNCH_AFTER_INSTALL_USER" />
+        <SetProperty Action="DefaultLaunch" Id="LAUNCH_AFTER_INSTALL" Value="1" Before="CostInitialize" Condition="NOT LAUNCH_AFTER_INSTALL" />
+
         <StandardDirectory Id="ProgramFiles6432Folder">
             <Directory Id="APPLICATIONFOLDER" Name="Transitus">
                 <Component Id="InstallFolder" Guid="*">
                     <RegistryValue Root="HKMU" Key="Software\Transitus" Name="InstallFolder" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes" />
+                    <RegistryValue Root="HKMU" Key="Software\Transitus" Name="StartMenuShortcut" Type="string" Value="[SC_STARTMENU]" />
+                    <RegistryValue Root="HKMU" Key="Software\Transitus" Name="DesktopShortcut" Type="string" Value="[SC_DESKTOP]" />
+                    <RegistryValue Root="HKMU" Key="Software\Transitus" Name="StartAtSignIn" Type="string" Value="[START_AT_SIGNIN]" />
+                </Component>
+                <Component Id="LaunchChoice" Guid="*">
+                    <RegistryValue Root="HKCU" Key="Software\Transitus" Name="LaunchAfterInstall" Type="string" Value="[LAUNCH_AFTER_INSTALL]" KeyPath="yes" />
+                </Component>
+                <Component Id="StartAtSignIn" Guid="*" Condition="START_AT_SIGNIN = &quot;1&quot;">
+                    <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Transitus" Type="string" Value="&quot;[APPLICATIONFOLDER]transitus.exe&quot;" KeyPath="yes" />
                 </Component>
                 <Component Id="AppExe" Guid="*">
                     <File Id="AppExe" Name="transitus.exe" Source="$(var.StageDir)\transitus.exe" KeyPath="yes" />
@@ -139,6 +232,23 @@
                      runtime where the Python runner looks for it. -->
                 <Files Include="$(var.StageDir)\python-client\**" Subdirectory="python-client" />
             </Directory>
+        </StandardDirectory>
+
+        <!--
+          Non-advertised shortcuts (they show transitus.exe's own icon). Shortcuts live in the
+          user's profile for a per-user install, so ICE38/ICE43 require an HKCU key path.
+        -->
+        <StandardDirectory Id="ProgramMenuFolder">
+            <Component Id="StartMenuShortcut" Guid="*" Condition="SC_STARTMENU = &quot;1&quot;">
+                <Shortcut Id="StartMenuShortcut" Name="Transitus" Description="Terminal, serial, SSH, Telnet and RDP client" Target="[APPLICATIONFOLDER]transitus.exe" WorkingDirectory="APPLICATIONFOLDER" />
+                <RegistryValue Root="HKCU" Key="Software\Transitus" Name="StartMenuShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+        </StandardDirectory>
+        <StandardDirectory Id="DesktopFolder">
+            <Component Id="DesktopShortcut" Guid="*" Condition="SC_DESKTOP = &quot;1&quot;">
+                <Shortcut Id="DesktopShortcut" Name="Transitus" Description="Terminal, serial, SSH, Telnet and RDP client" Target="[APPLICATIONFOLDER]transitus.exe" WorkingDirectory="APPLICATIONFOLDER" />
+                <RegistryValue Root="HKCU" Key="Software\Transitus" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
         </StandardDirectory>
     </Package>
 </Wix>

@@ -1,20 +1,29 @@
-//! The quick-connect bar's input: a protocol and a `host[:port]` entry that starts an ad hoc
+//! The connect bar's ad hoc entry: a protocol and a `[user@]host[:port]` entry that starts a
 //! connection without a saved profile.
 //!
 //! Accepted forms: `host`, `host:port`, `192.0.2.1:2222`, `[2001:db8::1]`, `[2001:db8::1]:2222`
-//! and a bare IPv6 address (`2001:db8::1`, which has no port). Anything else, including URLs
-//! and `user@host`, is refused rather than guessed at. Only the request is built here; making
-//! the connection is the terminal integration's job.
+//! and a bare IPv6 address (`2001:db8::1`, which has no port), each optionally led by `user@`.
+//! The user runs to the last `@`, so `alice@corp.example@host` is the user `alice@corp.example`;
+//! it is not empty and has no whitespace, control characters, `:` or `/`. Anything else,
+//! including URLs, is refused rather than guessed at. Only the request is built here; making the
+//! connection is the session integrations' job.
+//!
+//! The session keys of quick connects (terminal, RDP and VNC tabs) carry the same request as
+//! `[user@]host:port` ([`key_address`], [`parse_key_address`]), so a restored tab reconnects
+//! as the same user and a name remembered for one user is not offered to another.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
+use crate::session::spec::endpoint;
 use crate::strings;
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
+/// The longest user name accepted, in characters (as for a credential's username).
+const MAX_USER_CHARS: usize = 256;
 
-/// A protocol the quick-connect bar offers: the network protocols that need only a host.
+/// A protocol the connect bar offers: the network protocols that need only a host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QuickProtocol {
     #[default]
@@ -48,15 +57,29 @@ impl fmt::Display for QuickProtocol {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickConnect {
     pub protocol: QuickProtocol,
+    /// The user typed before `@`: the SSH login, and the name the RDP and VNC sign-ins start
+    /// with. Telnet devices ask for their login in the terminal.
+    pub username: Option<String>,
     /// The host name or address; an IPv6 address has no brackets.
     pub host: String,
     pub port: u16,
+}
+
+impl QuickConnect {
+    /// The tab title: `user@host:port` or `host:port`.
+    pub fn title(&self) -> String {
+        match &self.username {
+            Some(user) => format!("{user}@{}", endpoint(&self.host, self.port)),
+            None => endpoint(&self.host, self.port),
+        }
+    }
 }
 
 /// Why an entry is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickConnectError {
     Empty,
+    InvalidUser,
     InvalidHost,
     InvalidPort,
 }
@@ -70,8 +93,13 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
     if input.contains("://") {
         return Err(QuickConnectError::InvalidHost);
     }
+    let (username, address) = match input.rsplit_once('@') {
+        Some((user, _)) if !is_valid_user(user) => return Err(QuickConnectError::InvalidUser),
+        Some((user, address)) => (Some(user.to_owned()), address),
+        None => (None, input),
+    };
 
-    let (host, port_text) = if let Some(rest) = input.strip_prefix('[') {
+    let (host, port_text) = if let Some(rest) = address.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or(QuickConnectError::InvalidHost)?;
         host.parse::<Ipv6Addr>()
             .map_err(|_| QuickConnectError::InvalidHost)?;
@@ -87,17 +115,17 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
             ),
         }
     } else {
-        match input.split_once(':') {
+        match address.split_once(':') {
             // Exactly one colon: `host:port`.
             Some((host, port)) if !port.contains(':') => (host, Some(port)),
             // Several colons and no brackets: an IPv6 address, which has no port.
             Some(_) => {
-                input
+                address
                     .parse::<Ipv6Addr>()
                     .map_err(|_| QuickConnectError::InvalidHost)?;
-                (input, None)
+                (address, None)
             }
-            None => (input, None),
+            None => (address, None),
         }
     };
 
@@ -113,6 +141,7 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
     };
     Ok(QuickConnect {
         protocol,
+        username,
         host: host.to_owned(),
         port,
     })
@@ -128,6 +157,39 @@ fn is_plain_host(host: &str) -> bool {
         })
 }
 
+/// A user name as typed before `@`: not empty, not too long, no whitespace, control
+/// characters, `:` or `/`. `DOMAIN\user` and `user@domain` stay possible for RDP sign-ins.
+fn is_valid_user(user: &str) -> bool {
+    !user.is_empty()
+        && user.chars().count() <= MAX_USER_CHARS
+        && !user
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '/'))
+}
+
+/// `[user@]host:port` as the session keys of quick connects write it: the host unbracketed,
+/// since the port always follows the last `:`.
+pub fn key_address(username: Option<&str>, host: &str, port: u16) -> String {
+    match username {
+        Some(user) => format!("{user}@{host}:{port}"),
+        None => format!("{host}:{port}"),
+    }
+}
+
+/// Reads [`key_address`] back as `(username, host, port)`; `None` for a missing or zero port,
+/// an empty host or a user the entry would refuse. A key without a user (all keys written
+/// before users were accepted) reads as `None` for it.
+pub fn parse_key_address(text: &str) -> Option<(Option<String>, String, u16)> {
+    let (rest, port) = text.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    let (username, host) = match rest.rsplit_once('@') {
+        Some((user, host)) if is_valid_user(user) => (Some(user.to_owned()), host),
+        Some(_) => return None,
+        None => (None, rest),
+    };
+    (!host.is_empty()).then(|| (username, host.to_owned(), port))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +197,13 @@ mod tests {
     fn ok(protocol: QuickProtocol, input: &str) -> (String, u16) {
         let request = parse(protocol, input).expect("valid entry");
         assert_eq!(request.protocol, protocol);
+        assert_eq!(request.username, None, "{input}");
         (request.host, request.port)
+    }
+
+    fn with_user(input: &str) -> (Option<String>, String, u16) {
+        let request = parse(QuickProtocol::Ssh, input).expect("valid entry");
+        (request.username, request.host, request.port)
     }
 
     #[test]
@@ -178,6 +246,29 @@ mod tests {
     }
 
     #[test]
+    fn a_user_before_the_last_at_sign_is_kept() {
+        let user = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            with_user("alice@db.example"),
+            (user("alice"), "db.example".into(), 22)
+        );
+        assert_eq!(
+            with_user("alice@db.example:2222"),
+            (user("alice"), "db.example".into(), 2222)
+        );
+        assert_eq!(with_user("root@[::1]:22"), (user("root"), "::1".into(), 22));
+        assert_eq!(
+            with_user("bob@2001:db8::1"),
+            (user("bob"), "2001:db8::1".into(), 22)
+        );
+        assert_eq!(with_user("a@b@c"), (user("a@b"), "c".into(), 22));
+        assert_eq!(
+            with_user(r"CORP\alice@win"),
+            (user(r"CORP\alice"), "win".into(), 22)
+        );
+    }
+
+    #[test]
     fn empty_and_malformed_entries_are_refused_with_a_reason() {
         for (input, error) in [
             ("", QuickConnectError::Empty),
@@ -188,13 +279,23 @@ mod tests {
             ("host:65536", QuickConnectError::InvalidPort),
             ("host:ssh", QuickConnectError::InvalidPort),
             ("two words", QuickConnectError::InvalidHost),
-            ("user@host", QuickConnectError::InvalidHost),
             ("ssh://host", QuickConnectError::InvalidHost),
+            ("ssh://user@host", QuickConnectError::InvalidHost),
             ("[::1", QuickConnectError::InvalidHost),
             ("[::1]x", QuickConnectError::InvalidHost),
             ("[not-v6]:22", QuickConnectError::InvalidHost),
             ("a:b:c", QuickConnectError::InvalidHost),
             ("host\u{7}", QuickConnectError::InvalidHost),
+            ("@host", QuickConnectError::InvalidUser),
+            ("al ice@host", QuickConnectError::InvalidUser),
+            ("al:ice@host", QuickConnectError::InvalidUser),
+            ("al/ice@host", QuickConnectError::InvalidUser),
+            ("al\u{0}ice@host", QuickConnectError::InvalidUser),
+            ("alice@", QuickConnectError::InvalidHost),
+            ("alice@:22", QuickConnectError::InvalidHost),
+            ("alice@host:0", QuickConnectError::InvalidPort),
+            ("alice@[::1", QuickConnectError::InvalidHost),
+            ("alice@two words", QuickConnectError::InvalidHost),
         ] {
             assert_eq!(
                 parse(QuickProtocol::Ssh, input),
@@ -206,5 +307,48 @@ mod tests {
             parse(QuickProtocol::Ssh, &"a".repeat(MAX_HOST_LEN + 1)),
             Err(QuickConnectError::InvalidHost)
         );
+        let long_user = format!("{}@host", "u".repeat(MAX_USER_CHARS + 1));
+        assert_eq!(
+            parse(QuickProtocol::Ssh, &long_user),
+            Err(QuickConnectError::InvalidUser)
+        );
+    }
+
+    #[test]
+    fn the_title_names_the_user_when_there_is_one() {
+        let mut request = parse(QuickProtocol::Ssh, "alice@[::1]:2222").expect("valid");
+        assert_eq!(request.title(), "alice@[::1]:2222");
+        request.username = None;
+        assert_eq!(request.title(), "[::1]:2222");
+    }
+
+    #[test]
+    fn key_addresses_round_trip_and_old_ones_still_read() {
+        for (user, host) in [
+            (None, "router"),
+            (Some("alice"), "db.example"),
+            (Some("a@b"), "fe80::1"),
+        ] {
+            let text = key_address(user, host, 2222);
+            assert_eq!(
+                parse_key_address(&text),
+                Some((user.map(str::to_owned), host.to_owned(), 2222)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_key_address("fe80::1:22"),
+            Some((None, "fe80::1".into(), 22))
+        );
+        for bad in [
+            "host",
+            "host:0",
+            ":22",
+            "@host:22",
+            "a b@host:22",
+            "user@:22",
+        ] {
+            assert_eq!(parse_key_address(bad), None, "{bad}");
+        }
     }
 }

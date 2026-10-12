@@ -5,11 +5,13 @@
 //!
 //! # What it reads
 //!
-//! The list decrypts labels only (`Vault::list_labels`), never a secret; an entry's kind is in
-//! its encrypted secret, so the list shows names and the kind appears when one entry is opened
-//! for editing (that one entry is decrypted, its kind and key file path read and the secret
-//! dropped at once). A stored secret is never shown or put in a field: editing a password or a
-//! key replaces it, and empty secret fields keep what is stored.
+//! The list decrypts labels and usernames only (`Vault::list_summaries`), never a secret, and
+//! shows each entry as its name followed by its username; an entry's kind is in its encrypted
+//! secret, so the kind appears when one entry is opened for editing (that one entry is
+//! decrypted, its kind, username and key file path read and the secret dropped at once). A
+//! stored secret is never shown or put in a field: editing a password or a key replaces it,
+//! and empty secret fields keep what is stored. The optional username is not secret and is
+//! edited as text for every kind; an empty field means no username.
 //!
 //! # Entries
 //!
@@ -20,8 +22,9 @@
 //!   means giving the key again.
 //! - Key file reference: a path, not secret, so it is shown and edited as text.
 //!
-//! Every write is one atomic vault write (`put_entry`, or `set_label` for a name alone); one
-//! that fails leaves the entry as it was and the form as typed. Delete asks first, naming the
+//! Every write is one atomic vault write (`put_entry`, `set_label` for a rename, or
+//! `set_details` when only the name or username of an edited entry changed); one that fails
+//! leaves the entry as it was and the form as typed. Delete asks first, naming the
 //! entry and what still uses it: saved sessions (their credential or their proxy's), the default
 //! proxy, button bars and library scripts (`references.rs`); a place that cannot be read is named
 //! as not checked, never counted as unused. Those keep the reference. Deleting removes the
@@ -39,8 +42,9 @@
 //!
 //! Typed secrets live in [`SecretField`]s and a pasted key in a `Zeroizing` buffer; they are
 //! wiped when the form closes, after a save, when the dialog closes and when the vault locks.
-//! `Message` and the dialog's `Debug` print no secret, label or path, and error texts come from
-//! the vault and key errors, which carry none. "Show" is a toggle that hides again by itself.
+//! `Message` and the dialog's `Debug` print no secret, label, username or path, and error texts
+//! come from the vault and key errors, which carry none. "Show" is a toggle that hides again by
+//! itself.
 
 mod key_file;
 mod references;
@@ -50,12 +54,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
-use transitus_vault::{EntryKind, EntryLabel, Vault, VaultEntry};
+use transitus_vault::{EntryKind, EntryLabel, EntryUsername, Vault, VaultEntry};
 use zeroize::Zeroizing;
 
 use self::key_file::{KeyFile, KeyFileError};
@@ -64,6 +68,7 @@ use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
@@ -76,6 +81,7 @@ pub const DELETE_ID: &str = "vault-manager-delete";
 pub const LOCK_ID: &str = "vault-manager-lock";
 pub const CLOSE_ID: &str = "vault-manager-close";
 pub const NAME_ID: &str = "vault-manager-name";
+pub const USERNAME_ID: &str = "vault-manager-username";
 pub const KIND_ID: &str = "vault-manager-kind";
 pub const PASSWORD_ID: &str = "vault-manager-password";
 pub const PASTE_ID: &str = "vault-manager-paste-key";
@@ -143,6 +149,7 @@ pub enum Message {
     Lock,
     Close,
     Name(String),
+    Username(String),
     Kind(EntryChoice),
     Password(String),
     Passphrase(String),
@@ -177,6 +184,7 @@ impl fmt::Debug for Message {
             Self::Lock => "Lock",
             Self::Close => "Close",
             Self::Name(_) => "Name(<redacted>)",
+            Self::Username(_) => "Username(<redacted>)",
             Self::Password(_) => "Password(<redacted>)",
             Self::Passphrase(_) => "Passphrase(<redacted>)",
             Self::KeyPath(_) => "KeyPath(<redacted>)",
@@ -231,6 +239,10 @@ struct EntryForm {
     name: String,
     /// The name when the form opened.
     original_name: String,
+    /// Empty: no username.
+    username: String,
+    /// The stored username when the form opened, empty when there was none.
+    original_username: String,
     password: SecretField,
     /// A key pasted from the clipboard.
     pasted: Option<Zeroizing<Vec<u8>>>,
@@ -244,13 +256,20 @@ struct EntryForm {
 
 impl EntryForm {
     fn new() -> Self {
-        Self::with(None, EntryChoice::Password, String::new(), String::new())
+        Self::with(
+            None,
+            EntryChoice::Password,
+            String::new(),
+            String::new(),
+            String::new(),
+        )
     }
 
     fn with(
         target: Option<CredentialRef>,
         kind: EntryChoice,
         name: String,
+        username: String,
         file_path: String,
     ) -> Self {
         Self {
@@ -258,6 +277,8 @@ impl EntryForm {
             kind,
             original_name: name.clone(),
             name,
+            original_username: username.clone(),
+            username,
             password: SecretField::default(),
             pasted: None,
             key_path: String::new(),
@@ -268,8 +289,8 @@ impl EntryForm {
         }
     }
 
-    /// The form for entry `name`: its kind (and key file path) read from the entry, whose
-    /// secret is dropped at once.
+    /// The form for entry `name`: its kind, username (and key file path) read from the entry,
+    /// whose secret is dropped at once.
     fn edit(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
         let entry = vault
             .get_entry(name.id)
@@ -280,14 +301,20 @@ impl EntryForm {
             EntryKind::Password(_) | EntryKind::SshKey { .. } => String::new(),
         };
         let kind = EntryChoice::of(&entry.kind);
+        let username = entry
+            .username
+            .as_ref()
+            .map(|username| username.expose_secret().clone())
+            .unwrap_or_default();
         drop(entry);
         let label = name.label().unwrap_or_default().to_owned();
-        Ok(Self::with(Some(name.id), kind, label, file_path))
+        Ok(Self::with(Some(name.id), kind, label, username, file_path))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Name(typed) => self.name = typed,
+            Message::Username(typed) => self.username = typed,
             Message::Kind(kind) if self.target.is_none() && kind != self.kind => {
                 // The other kind's secrets are not needed any more.
                 self.kind = kind;
@@ -321,6 +348,7 @@ impl EntryForm {
 
     fn is_dirty(&self) -> bool {
         self.name != self.original_name
+            || self.username != self.original_username
             || !self.password.is_empty()
             || self.pasted.is_some()
             || !self.key_path.is_empty()
@@ -332,16 +360,32 @@ impl EntryForm {
     fn save(&self, vault: &mut Vault) -> Result<(), String> {
         let label = EntryLabel::parse(&self.name)
             .map_err(|_| strings::VAULT_ENTRY_NAME_PROBLEM.to_owned())?;
+        let username = self.typed_username()?;
+        let details_changed = label != self.original_name
+            || username.as_deref().unwrap_or_default() != self.original_username;
         let result = match (self.target, self.replacement()?) {
             (target, Some(kind)) => vault.put_entry(&VaultEntry {
                 id: target.unwrap_or_else(CredentialRef::random),
                 kind,
                 label: Some(label),
+                username: username.map(Secret::new),
             }),
-            (Some(id), None) if label != self.original_name => vault.set_label(id, Some(&label)),
+            (Some(id), None) if details_changed => {
+                vault.set_details(id, Some(&label), username.as_deref())
+            }
             (_, None) => Ok(()),
         };
         result.map_err(|err| strings::vault_change_failed(&err))
+    }
+
+    /// The username to store: `None` for an empty field.
+    fn typed_username(&self) -> Result<Option<String>, String> {
+        if self.username.trim().is_empty() {
+            return Ok(None);
+        }
+        EntryUsername::parse(&self.username)
+            .map(Some)
+            .map_err(|_| strings::VAULT_ENTRY_USERNAME_PROBLEM.to_owned())
     }
 
     /// The secret to store, or `None` to keep the stored one (an edit with nothing typed).
@@ -754,7 +798,7 @@ impl VaultManager {
         let dialog: Element<'_, Message> = container(content)
             .padding(16)
             .max_width(DIALOG_WIDTH)
-            .style(container::rounded_box)
+            .style(style::card)
             .into();
         Some(keys.wrap(dialog))
     }
@@ -780,15 +824,15 @@ impl VaultManager {
                     .id(row_id(index))
                     .width(Length::Fill)
                     .style(if selected {
-                        button::primary
+                        style::button_primary
                     } else {
-                        button::secondary
+                        style::button_secondary
                     })
                     .on_press(Message::Select(entry.id))
                     .into()
             });
             content = content.push(
-                container(scrollable(column(rows).spacing(2)))
+                container(style::scroll(column(rows).spacing(2)))
                     .max_height(LIST_HEIGHT)
                     .width(Length::Fill),
             );
@@ -797,7 +841,7 @@ impl VaultManager {
         let pick = |label, id, message| {
             key_button(text(label))
                 .id(id)
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press_maybe(chosen.then_some(message))
         };
         content.push(
@@ -811,11 +855,11 @@ impl VaultManager {
                 space::horizontal(),
                 key_button(text(strings::VAULT_LOCK_BUTTON))
                     .id(LOCK_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Lock),
                 key_button(text(strings::VAULT_UNLOCK_CLOSE))
                     .id(CLOSE_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Close),
             ]
             .spacing(8),
@@ -849,9 +893,16 @@ impl VaultManager {
             text(title).size(18),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
-                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
+                style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
                     .id(NAME_ID)
                     .on_input(Message::Name)
+                    .on_submit(Message::Save),
+            ),
+            Self::labelled(
+                strings::VAULT_ENTRY_USERNAME,
+                style::text_field(strings::VAULT_ENTRY_USERNAME_PLACEHOLDER, &form.username)
+                    .id(USERNAME_ID)
+                    .on_input(Message::Username)
                     .on_submit(Message::Save),
             ),
         ]
@@ -885,7 +936,7 @@ impl VaultManager {
                 let mut key = row![
                     key_button(text(strings::VAULT_ENTRY_PASTE_KEY))
                         .id(PASTE_ID)
-                        .style(button::secondary)
+                        .style(style::button_secondary)
                         .on_press(Message::PasteKey)
                 ]
                 .spacing(8)
@@ -896,7 +947,7 @@ impl VaultManager {
                         .push(
                             key_button(text(strings::VAULT_ENTRY_CLEAR_KEY))
                                 .id(CLEAR_KEY_ID)
-                                .style(button::secondary)
+                                .style(style::button_secondary)
                                 .on_press(Message::ClearKey),
                         );
                 }
@@ -904,7 +955,7 @@ impl VaultManager {
                     .push(Self::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
                     .push(Self::labelled(
                         strings::VAULT_ENTRY_KEY_FILE,
-                        text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
+                        style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
                             .id(KEY_PATH_ID)
                             .on_input(Message::KeyPath)
                             .on_submit(Message::Save),
@@ -925,7 +976,7 @@ impl VaultManager {
             EntryChoice::KeyFile => {
                 content = content.push(Self::labelled(
                     strings::VAULT_ENTRY_PATH,
-                    text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
+                    style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
                         .id(FILE_PATH_ID)
                         .on_input(Message::FilePath)
                         .on_submit(Message::Save),
@@ -948,7 +999,7 @@ impl VaultManager {
             text(strings::VAULT_MANAGER_RENAME_TITLE).size(18),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
-                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
+                style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
                     .id(NAME_ID)
                     .on_input(Message::Name)
                     .on_submit(Message::Save),
@@ -967,7 +1018,7 @@ impl VaultManager {
                     space::horizontal(),
                     key_button(text(strings::VAULT_MANAGER_DISCARD))
                         .id(DISCARD_ID)
-                        .style(button::secondary)
+                        .style(style::button_secondary)
                         .on_press(Message::Discard),
                     key_button(text(strings::VAULT_MANAGER_KEEP_EDITING))
                         .id(KEEP_EDITING_ID)
@@ -982,7 +1033,7 @@ impl VaultManager {
             space::horizontal(),
             key_button(text(strings::VAULT_MANAGER_BACK))
                 .id(BACK_ID)
-                .style(button::secondary)
+                .style(style::button_secondary)
                 .on_press(Message::Back),
             key_button(text(strings::VAULT_MANAGER_SAVE))
                 .id(SAVE_ID)
@@ -1003,11 +1054,11 @@ impl VaultManager {
                 space::horizontal(),
                 key_button(text(strings::VAULT_MANAGER_KEEP))
                     .id(KEEP_ID)
-                    .style(button::secondary)
+                    .style(style::button_secondary)
                     .on_press(Message::Back),
                 key_button(text(strings::VAULT_MANAGER_DELETE))
                     .id(CONFIRM_DELETE_ID)
-                    .style(button::danger)
+                    .style(style::button_danger)
                     .on_press(Message::ConfirmDelete),
             ]
             .spacing(8),

@@ -21,12 +21,20 @@ use iced::widget::pane_grid::Pane;
 use iced::widget::{Row, mouse_area, scrollable};
 use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, mouse};
 
+use crate::style;
+
 use super::Message;
 use super::content::TabId;
 
-/// Width the tile controls (new tab, split, rename, maximize, close) occupy at the right of the
-/// title bar; the tab strip stops this far short of the title bar's end.
-pub const CONTROLS_WIDTH: f32 = 160.0;
+/// Room for one tile control button (a short glyph at the control size plus its padding).
+const CONTROL_WIDTH: f32 = 24.0;
+
+/// Gap between the tile control buttons.
+pub const CONTROLS_SPACING: f32 = 2.0;
+
+/// Width the tile controls (new tab, close tile) occupy at the right of the title bar; the tab
+/// strip stops this far short of the title bar's end.
+pub const CONTROLS_WIDTH: f32 = 2.0 * CONTROL_WIDTH + CONTROLS_SPACING;
 
 /// Thickness of the scrollbar, and the gap between it and the tabs.
 const RAIL_WIDTH: f32 = 4.0;
@@ -55,7 +63,7 @@ impl TabScroll {
             .width(RAIL_WIDTH)
             .scroller_width(RAIL_WIDTH)
             .spacing(RAIL_GAP);
-        let strip = scrollable(tabs)
+        let strip = style::scroll(tabs)
             .id(Self::bar_id(pane))
             .direction(scrollable::Direction::Horizontal(rail));
         mouse_area(strip)
@@ -451,10 +459,10 @@ mod tests {
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
         let far = tile.tabs()[29].id();
@@ -489,10 +497,10 @@ mod tests {
         let far = tile.tabs()[29].id();
         let shown = |tile: &Tile| {
             let ctx = BarContext {
-                focused: false,
                 dragging: false,
                 hover_slot: None,
                 renaming: None,
+                menu: None,
             };
             let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
             let before = placement(&mut probe, pane, far);
@@ -518,15 +526,74 @@ mod tests {
     }
 
     #[test]
+    fn long_host_titles_on_forty_tabs_keep_the_strip_scrolling_and_each_tab_one_width() {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+        use super::super::content::TitleRule;
+
+        let tracker = LiveTracker::default();
+        let mut tile = crowded(&tracker, 40);
+        let pane = pane();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+        };
+        let width_of = |tile: &Tile, index: usize| {
+            let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
+            let found = placement(&mut probe, pane, tile.tabs()[index].id());
+            found.slot.end - found.slot.start
+        };
+        let plain = width_of(&tile, 29);
+
+        let host = TabTitle {
+            mode: TabTitleMode::Host,
+            template: String::new(),
+        };
+        for tab in tile.tabs_mut() {
+            let context = TitleContext {
+                session: tab.title().to_owned(),
+                ..TitleContext::default()
+            };
+            tab.set_title_rule(TitleRule::new(&host, &TabTitle::default(), context));
+            tab.set_host_title(Some(&"w".repeat(100)));
+        }
+        let long = width_of(&tile, 29);
+        assert!(
+            long > plain,
+            "the long title widens the tab: {plain} then {long}"
+        );
+        assert!(
+            long < plain + 160.0,
+            "the text is clipped to the title width: {plain} then {long}"
+        );
+        assert!(
+            (width_of(&tile, 0) - long).abs() < 0.5,
+            "every clipped tab has the same width"
+        );
+
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+        let far = tile.tabs()[29].id();
+        probe.apply(TabScroll::reveal(pane, far));
+        let after = placement(&mut probe, pane, far);
+        assert!(after.offset > 0.0, "scrolled: {after:?}");
+        assert!(
+            after.slot.start >= after.offset && after.slot.end <= after.offset + after.viewport,
+            "the whole tab is in view: {after:?}"
+        );
+    }
+
+    #[test]
     fn revealing_a_tab_already_in_view_runs_no_scroll() {
         let tracker = LiveTracker::default();
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 
@@ -539,10 +606,10 @@ mod tests {
         let tile = crowded(&tracker, 40);
         let pane = pane();
         let ctx = BarContext {
-            focused: false,
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 

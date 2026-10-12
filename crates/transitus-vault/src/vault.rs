@@ -9,7 +9,7 @@ use transitus_core::storage::{
 use uuid::Uuid;
 
 use crate::dek::{self, Dek, DekRing, WrappedDek};
-use crate::entry::{EntryCipher, EntryRecord, VaultEntry, XChaChaEntryCipher};
+use crate::entry::{EntryCipher, EntryRecord, EntrySummary, VaultEntry, XChaChaEntryCipher};
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
 use crate::rotate::PendingRotation;
@@ -326,11 +326,7 @@ impl Vault {
     /// [`VaultError::KeyChanged`], not [`VaultError::Decrypt`].
     pub fn get_entry(&self, id: CredentialRef) -> Result<Loaded<VaultEntry>> {
         let keys = self.unlocked()?;
-        let loaded = match self.entries.load(id) {
-            Ok(loaded) => loaded,
-            Err(LoadError::NotFound(_)) => return Err(VaultError::EntryNotFound(id)),
-            Err(err) => return Err(err.into()),
-        };
+        let loaded = self.load_record(id)?;
         if loaded.used_backup() {
             tracing::warn!(vault_id = %self.id, "vault entry was read from a backup and may be stale");
         }
@@ -390,28 +386,100 @@ impl Vault {
     pub fn list_labels(&self) -> Result<Vec<(CredentialRef, Option<String>)>> {
         let keys = self.unlocked()?;
         let deks = keys.read_keys();
-        let mut labels = Vec::new();
+        Ok(self
+            .listed_records()?
+            .into_iter()
+            .map(|(id, record)| {
+                let label = record.and_then(|record| {
+                    self.cipher
+                        .decrypt_label_with_any(&deks, &record)
+                        .unwrap_or(None)
+                });
+                (id, label)
+            })
+            .collect())
+    }
+
+    /// [`Vault::list_labels`] with each entry's username too, decrypting the label and
+    /// username blobs only - no secret is decrypted. A blob that is missing or cannot be
+    /// read yields `None` for that field rather than an error.
+    pub fn list_summaries(&self) -> Result<Vec<EntrySummary>> {
+        let keys = self.unlocked()?;
+        let deks = keys.read_keys();
+        Ok(self
+            .listed_records()?
+            .into_iter()
+            .map(|(id, record)| match record {
+                None => EntrySummary {
+                    id,
+                    label: None,
+                    username: None,
+                },
+                Some(record) => EntrySummary {
+                    id,
+                    label: self
+                        .cipher
+                        .decrypt_label_with_any(&deks, &record)
+                        .unwrap_or(None),
+                    username: self
+                        .cipher
+                        .decrypt_username_with_any(&deks, &record)
+                        .unwrap_or(None),
+                },
+            })
+            .collect())
+    }
+
+    /// Every stored entry's record for a listing; `None` for one that cannot be read or is
+    /// bound to another id. Entries deleted since the directory listing are skipped.
+    fn listed_records(&self) -> Result<Vec<(CredentialRef, Option<EntryRecord>)>> {
+        let mut records = Vec::new();
         for id in self.entries.list()? {
             let record = match self.entries.load(id) {
-                Ok(loaded) => loaded.into_value(),
-                // Deleted since the listing.
+                Ok(loaded) => Some(loaded.into_value()).filter(|record| record.id() == id),
                 Err(LoadError::NotFound(_)) => continue,
                 Err(err) => {
-                    tracing::warn!(vault_id = %self.id, error = %err, "vault entry could not be read for its label");
-                    labels.push((id, None));
-                    continue;
+                    tracing::warn!(vault_id = %self.id, error = %err, "vault entry could not be read for the listing");
+                    None
                 }
             };
-            let label = if record.id() == id {
-                self.cipher
-                    .decrypt_label_with_any(&deks, &record)
-                    .unwrap_or(None)
-            } else {
-                None
-            };
-            labels.push((id, label));
+            records.push((id, record));
         }
-        Ok(labels)
+        Ok(records)
+    }
+
+    /// The entry's username, decrypting the username blob only - never the secret. `None`
+    /// when the entry has no username, or when its username blob cannot be read (logged, the
+    /// same as [`Vault::get_entry`] does). Errors as [`Vault::get_entry`] otherwise.
+    pub fn username(&self, id: CredentialRef) -> Result<Option<String>> {
+        let keys = self.unlocked()?;
+        let loaded = self.load_record(id)?;
+        if loaded.used_backup() {
+            tracing::warn!(vault_id = %self.id, "vault entry was read from a backup and may be stale");
+        }
+        let record = loaded.into_value();
+        if record.id() != id {
+            return Err(VaultError::EntryIdMismatch);
+        }
+        match self
+            .cipher
+            .decrypt_username_with_any(&keys.read_keys(), &record)
+        {
+            Err(VaultError::Decrypt) if self.keys_changed() => Err(VaultError::KeyChanged),
+            Err(err) => {
+                tracing::warn!(vault_id = %self.id, error = %err, "vault entry username could not be read");
+                Ok(None)
+            }
+            Ok(username) => Ok(username),
+        }
+    }
+
+    fn load_record(&self, id: CredentialRef) -> Result<Loaded<EntryRecord>> {
+        match self.entries.load(id) {
+            Ok(loaded) => Ok(loaded),
+            Err(LoadError::NotFound(_)) => Err(VaultError::EntryNotFound(id)),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Replaces (or with `None` removes) an entry's label, re-sealing only the label blob;
@@ -420,6 +488,39 @@ impl Vault {
     /// key rotation is unfinished, since the entry may still be under the old DEK; and with
     /// [`VaultError::KeyChanged`], writing nothing, when another process rotated the DEK.
     pub fn set_label(&mut self, id: CredentialRef, label: Option<&str>) -> Result<()> {
+        self.reseal(id, |cipher, dek, record| {
+            cipher.encrypt_label(dek, record, label)
+        })
+    }
+
+    /// [`Vault::set_label`] for the username blob.
+    pub fn set_username(&mut self, id: CredentialRef, username: Option<&str>) -> Result<()> {
+        self.reseal(id, |cipher, dek, record| {
+            cipher.encrypt_username(dek, record, username)
+        })
+    }
+
+    /// [`Vault::set_label`] and [`Vault::set_username`] in one entry write, so both change
+    /// or neither does.
+    pub fn set_details(
+        &mut self,
+        id: CredentialRef,
+        label: Option<&str>,
+        username: Option<&str>,
+    ) -> Result<()> {
+        self.reseal(id, |cipher, dek, record| {
+            let relabelled = cipher.encrypt_label(dek, record, label)?;
+            cipher.encrypt_username(dek, &relabelled, username)
+        })
+    }
+
+    /// Re-seals metadata blobs of a stored entry under the guards [`Vault::set_label`]
+    /// documents; `change` must leave the secret blob as it is.
+    fn reseal(
+        &mut self,
+        id: CredentialRef,
+        change: impl FnOnce(&dyn EntryCipher, &Dek, &EntryRecord) -> Result<EntryRecord>,
+    ) -> Result<()> {
         let keys = self.unlocked()?;
         let _lock = self.vault_lock()?;
         let file = self.reload()?;
@@ -427,11 +528,7 @@ impl Vault {
         if file.rotation.is_some() {
             return Err(VaultError::RotationPending);
         }
-        let loaded = match self.entries.load(id) {
-            Ok(loaded) => loaded,
-            Err(LoadError::NotFound(_)) => return Err(VaultError::EntryNotFound(id)),
-            Err(err) => return Err(err.into()),
-        };
+        let loaded = self.load_record(id)?;
         if loaded.used_backup() {
             return Err(VaultError::EntryNeedsRepair(id));
         }
@@ -439,8 +536,8 @@ impl Vault {
         if record.id() != id {
             return Err(VaultError::EntryIdMismatch);
         }
-        let relabelled = self.cipher.encrypt_label(keys.current(), &record, label)?;
-        self.entries.save(&relabelled)?;
+        let resealed = change(self.cipher.as_ref(), keys.current(), &record)?;
+        self.entries.save(&resealed)?;
         Ok(())
     }
 

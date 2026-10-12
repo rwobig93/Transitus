@@ -107,7 +107,8 @@ class CreateProfileRequest(TypedDict):
 	"""The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."""
 
 class CreateSessionRequest(TypedDict):
-	folder: FolderId
+	folder: NotRequired[FolderId | None]
+	"""The folder to save the session in; top level when absent."""
 	name: str
 	protocol: ProtocolConfig
 	tags: NotRequired[list[str]]
@@ -279,7 +280,8 @@ class MoveFolderRequest(TypedDict):
 	"""The new parent folder; top level when absent."""
 
 class MoveSessionRequest(TypedDict):
-	folder: FolderId
+	folder: NotRequired[FolderId | None]
+	"""The folder to move the session to; top level when absent."""
 	id: SessionId
 
 class NoParams(TypedDict):
@@ -596,7 +598,8 @@ class SerialSessionConfig(TypedDict):
 class Session(TypedDict):
 	"""A saved session."""
 
-	folder: FolderId
+	folder: NotRequired[FolderId | None]
+	"""The folder holding the session; null at the top level."""
 	id: SessionId
 	name: str
 	protocol: ProtocolConfig
@@ -802,12 +805,12 @@ class TransitusSessions:
 		"""Saved sessions, optionally only those directly in one folder."""
 	def get(self, *, id: SessionId) -> Session:
 		"""One saved session."""
-	def create(self, *, folder: FolderId, name: str, protocol: ProtocolConfig, tags: builtins.list[str] = ...) -> Session:
-		"""Saves a new session in an existing folder."""
+	def create(self, *, folder: FolderId | None = ..., name: str, protocol: ProtocolConfig, tags: builtins.list[str] = ...) -> Session:
+		"""Saves a new session in an existing folder or at the top level."""
 	def update(self, *, session: Session) -> Session:
 		"""Replaces a saved session; fields an admin policy locks must stay unchanged."""
-	def move(self, *, folder: FolderId, id: SessionId) -> Session:
-		"""Moves a session to another folder."""
+	def move(self, *, folder: FolderId | None = ..., id: SessionId) -> Session:
+		"""Moves a session to another folder or to the top level."""
 	def delete(self, *, id: SessionId) -> None:
 		"""Deletes a saved session; its file keeps the usual backups."""
 	def connect(self, *, id: SessionId) -> TabInfo:

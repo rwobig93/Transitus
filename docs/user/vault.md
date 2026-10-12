@@ -22,14 +22,14 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 
 ## Manage credentials
 
-Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name
+Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
 
 | Action | What it does |
 | --- | --- |
-| **New** | Adds an entry. Give it a name and choose its kind: **Password**, **SSH key** or **Key file reference** |
-| **Edit** | Changes the selected entry's name or its secret. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
+| **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP fills it into the connect dialog and VNC uses it when the session has no username of its own (see [User name](sessions.md#user-name)). A name typed at connect is never saved to the entry |
+| **Edit** | Changes the selected entry's name, username or secret. Empty the **Username** field to remove the username. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
-| **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
+| **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
 | **Lock vault** | Closes the manager and locks the vault |
 
 | Kind | What you give |
@@ -37,6 +37,8 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 | Password | The password, typed into a masked field |
 | SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save; a regular file of at most 256 KiB). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
 | Key file reference | The full path of a key file. The path is not secret and is shown when you edit the entry |
+
+A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager and discards what was typed
 
@@ -69,6 +71,7 @@ If the vault cannot be opened, for example because `vault.toml` is damaged or co
 | Master password | Stretched with Argon2id using 64 MiB of memory, 3 passes and 1 lane. An empty password is refused, and there is no default key. The cost settings are stored with the vault and checked against upper bounds before use, so a tampered file cannot force an enormous derivation |
 | Tamper detection | The header (algorithm, purpose, vault id, cost settings, salt, nonce) is authenticated with the ciphertext. Changing any of it makes decryption fail |
 | Entry names | An entry can carry a name such as `prod bastion key` (up to 128 characters, no control characters, spaces at the ends removed). The name is encrypted under the same data key as the secret, in its own block of the entry file, so listing names never decrypts a secret and no name is stored in plain text. A name that cannot be read is shown as no name and does not affect the secret. While the vault is unlocked, the credential manager and the session dialog list entries by name; while it is locked, and for an entry without a name, they show `Credential` plus the start of the id. Characters that would reorder or hide text are left out when a name is shown. The PuTTY and Remmina importers name the entries they create after the session or profile, and a native export carries names |
+| Entry usernames | An entry can also carry a username (up to 256 characters, no control characters, spaces at the ends removed), for any kind of entry. It is encrypted like the name, in a block of its own, so listing entries or reading the username never decrypts a secret and no username is stored in plain text. A username that cannot be read is treated as none and does not affect the secret. While the vault is unlocked, the credential manager and the session dialog show it in brackets after the name. A native export carries usernames. The importers do not set usernames on the entries they create |
 | Decrypt on demand | Unlocking decrypts only the data key. An entry is decrypted when a connection needs it, never all at once |
 | Memory | Keys live in memory locked against swapping on a best-effort basis, and are wiped when the vault locks or the key is dropped. Decrypted secrets are redacted in logs and cannot be serialised |
 | Unattended slot | A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs open the vault without a prompt. It can be revoked on its own without touching your master password |
@@ -90,7 +93,7 @@ The vault locks in three ways:
 | When | How |
 | --- | --- |
 | You choose **Lock vault** in the toolbar or the credential manager | At once |
-| You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Lock after inactivity**: Never, 5, 15, 30 or 60 minutes, 15 by default ([settings](settings.md#settings-screen)). Keyboard, mouse and touch input in any Transitus window counts as use |
+| You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Lock after inactivity**: Never, 5, 15, 30 or 60 minutes, 15 by default ([settings](settings.md#settings-window)). Keyboard, mouse and touch input in any Transitus window counts as use |
 | The machine suspends | The app notices a suspend because its periodic check comes much later than scheduled (more than 15 seconds). Locking the screen without suspending (Win+L on Windows, a logind lock on Linux) is not detected |
 
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
@@ -99,7 +102,7 @@ Locking wipes the data key from memory. Connections that are already open keep r
 
 ## Files
 
-The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated
+The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated. Entry files without a username read as before, and versions from before entry usernames existed refuse an entry file that has a username in the same way
 
 ## Troubleshooting
 
@@ -108,8 +111,9 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 | Password dialog although a credential is chosen | No vault exists, the unlock was skipped, or the vault was created after Transitus started | Type the password, or choose **Vault: locked** in the toolbar and unlock first; see [Unlocking](#unlocking). After creating a vault, restart Transitus |
 | **Create vault** says the folder already holds a vault | `vault.toml` or entry files are in the `vault` folder, for example a vault Transitus could not open | Restore the vault, or move the folder away by hand to start over |
 | `That is not a private key Transitus can read` | The pasted text or file is not an OpenSSH, PuTTY or PEM private key, for example a public key | Copy the private key file's whole text, or give the private key file's path |
-| `The vault is locked or not available` from a button or script | The vault is locked or does not exist | Choose **Vault: locked** in the toolbar and unlock it |
+| `The vault is locked or not available` from a button or script | The vault is locked or does not exist, or you skipped the unlock a button asked for | Choose **Vault: locked** in the toolbar and unlock it, then click again. A button asks to unlock by itself; a script that clicks a button does not |
 | `The credential vault could not be opened, so Transitus runs without it: ...` | `vault.toml` is unreadable or from a newer version | Restore the vault folder from a backup, or use the newer version |
 | A keyring vault shows **Vault: locked** after start | The system keyring did not give the key (locked, not running, or the entry is gone) | Unlock the keyring and choose **Vault: locked**, then **Unlock** |
 | **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the headless slot used by scheduled runs | Not yet fixable in the window |
-| `A credential the button uses is not in the vault` | The `{vault:id}` id is unknown | Check the id |
+| `A credential the button uses is not in the vault` | The `{vault:id}` or `{vault-user:id}` id is unknown | Pick the credential again in the button bar editor |
+| `A credential the button uses has no username` | A `{vault-user:id}` names a credential without a username | Add a **Username** to the credential |

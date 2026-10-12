@@ -26,7 +26,9 @@
 //!
 //! [`Terminal::view`] wraps the shader in `input::InputLayer`, which turns iced events into
 //! messages: keys and mouse encoded per the host's modes (`input`), IME preedit and commit
-//! (`ime`), copy and paste (`clipboard`). Confirmations (multi-line paste, OSC 52 writes the
+//! (`ime`), copy and paste (`clipboard`). A context menu (`menu`) wraps the layer: a right press
+//! opens it unless the host tracks the mouse (then Shift+right press does), and so does the Menu
+//! key. Confirmations (multi-line paste, OSC 52 writes the
 //! policy wants confirmed, OSC 8 links) and the progress of a large paste are drawn over the
 //! terminal and answered through the same messages.
 //!
@@ -53,6 +55,7 @@ mod frame;
 mod glyph_atlas;
 mod ime;
 mod input;
+mod menu;
 mod overlay;
 pub use transitus_term::stored_rules as rules;
 
@@ -79,6 +82,8 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::selection::Selection;
 
 use crate::strings;
+use crate::style;
+use crate::widgets::context_menu::context_menu;
 use cell_pipeline::{PackedOverlay, TerminalPrimitive};
 use clipboard::{
     ClipboardKind, PasteJob, PasteRefusal, PendingWrite, PreparedPaste, Prompt, Prompts,
@@ -90,10 +95,11 @@ pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
 use ime::{ImeEvent, ImeReset, ImeState, ImeTrace, PreeditGlyph, PreeditOverlay, TraceKind};
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
-    MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
-    block_text, encode_key, encode_mouse, is_openable, select_mode, span,
+    MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, SelectMode, Span,
+    SystemOpener, block_text, encode_key, encode_mouse, is_openable, select_mode, span,
 };
 pub use input::{InputConfig, InputSink, LinkOpener, SharedInputConfig};
+use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 
 /// Logical pixels between the widget edge and the grid.
@@ -275,6 +281,19 @@ enum Kind {
     WindowFocus(bool),
     /// The user answered the prompt on screen.
     Prompt(bool),
+    /// A right press the host does not own: open the context menu at this point (relative to
+    /// the widget).
+    MenuOpen(Point),
+    /// The Menu key: open the context menu at the cursor cell.
+    MenuOpenAtCursor,
+    /// The context menu closed.
+    MenuClose,
+    /// Paste was chosen in the menu: the widget reads the clipboard and sends [`Kind::Paste`].
+    MenuPaste,
+    /// Open link was chosen in the menu: ask the gate about the link the menu opened over.
+    MenuOpenLink,
+    SelectAll,
+    ClearScrollback,
 }
 
 /// Payloads of user input are never printed (message debug logs must not leak keystrokes or
@@ -305,6 +324,13 @@ impl std::fmt::Debug for Kind {
             Self::Focus(focused) => f.debug_tuple("Focus").field(focused).finish(),
             Self::WindowFocus(focused) => f.debug_tuple("WindowFocus").field(focused).finish(),
             Self::Prompt(accept) => f.debug_tuple("Prompt").field(accept).finish(),
+            Self::MenuOpen(at) => f.debug_tuple("MenuOpen").field(at).finish(),
+            Self::MenuOpenAtCursor => f.write_str("MenuOpenAtCursor"),
+            Self::MenuClose => f.write_str("MenuClose"),
+            Self::MenuPaste => f.write_str("MenuPaste"),
+            Self::MenuOpenLink => f.write_str("MenuOpenLink"),
+            Self::SelectAll => f.write_str("SelectAll"),
+            Self::ClearScrollback => f.write_str("ClearScrollback"),
         }
     }
 }
@@ -425,6 +451,9 @@ pub struct Terminal {
     prompts: Prompts,
     /// Clipboard writes for the widget to perform (it holds the clipboard).
     clipboard_out: RefCell<Vec<PendingWrite>>,
+    /// The menu asked for a paste: the widget reads the clipboard on its next update.
+    paste_wanted: Cell<bool>,
+    menu: TerminalMenu,
     link_opener: Box<dyn LinkOpener>,
     /// Parser events for the host (everything but clipboard events).
     host_events: Vec<TermEvent>,
@@ -495,6 +524,8 @@ impl Terminal {
             queued_input: Vec::new(),
             prompts: Prompts::default(),
             clipboard_out: RefCell::new(Vec::new()),
+            paste_wanted: Cell::new(false),
+            menu: TerminalMenu::new(),
             link_opener: Box::new(SystemOpener),
             host_events: Vec::new(),
         }
@@ -756,6 +787,36 @@ impl Terminal {
                 self.answer_prompt(accept);
                 None
             }
+            Kind::MenuOpen(at) => {
+                self.open_menu_at(at);
+                None
+            }
+            Kind::MenuOpenAtCursor => {
+                self.open_menu_at_cursor();
+                None
+            }
+            Kind::MenuClose => {
+                self.menu.close();
+                None
+            }
+            Kind::MenuPaste => {
+                self.paste_wanted.set(true);
+                None
+            }
+            Kind::MenuOpenLink => {
+                if let Some((abs, col)) = self.menu.link() {
+                    self.activate_link(abs, col);
+                }
+                None
+            }
+            Kind::SelectAll => {
+                self.select_all();
+                None
+            }
+            Kind::ClearScrollback => {
+                self.clear_scrollback();
+                None
+            }
         }
     }
 
@@ -795,7 +856,7 @@ impl Terminal {
                     .size(12),
                 )
                 .padding([2, 6])
-                .style(container::bordered_box),
+                .style(style::chip),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -824,7 +885,15 @@ impl Terminal {
             .push(prompt)
             .width(Length::Fill)
             .height(Length::Fill);
-        InputLayer::new(self, layers).into()
+        let layer: Element<'_, Message> = InputLayer::new(self, layers).into();
+        let facts = MenuFacts {
+            selection: self.parser.grid().selection().is_some(),
+            scrollback: !self.parser.scrollback().is_empty(),
+        };
+        context_menu(layer, self.menu.entries(self.id, facts), self.menu.state())
+            .on_open(move |at| message(Kind::MenuOpen(at)))
+            .on_close(message(Kind::MenuClose))
+            .into()
     }
 
     fn changed(&mut self) {
@@ -1234,6 +1303,88 @@ impl Terminal {
         if let Some(text) = self.selection_text() {
             self.queue_clipboard(ClipboardKind::Standard, text);
         }
+    }
+
+    /// Selects the whole history and screen, up to the last row with text.
+    fn select_all(&mut self) {
+        let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+        let live = grid.abs_row(sb, 0);
+        let first = if grid.is_alt() { live } else { sb.first_abs() };
+        let has_text = |abs: &u64| {
+            grid.history_row(sb, *abs)
+                .is_some_and(|row| !row.text().trim().is_empty())
+        };
+        let bottom = live + grid.rows() as u64 - 1;
+        let Some(last) = (live..=bottom)
+            .rev()
+            .find(has_text)
+            .or_else(|| live.checked_sub(1).filter(|abs| *abs >= first))
+        else {
+            return;
+        };
+        let at = |abs| HistoryPoint {
+            abs,
+            col: 0,
+            boundary: 0,
+        };
+        let selected = span(grid, sb, SelectMode::Line, at(first), at(last));
+        self.gesture = None;
+        self.set_span(selected);
+    }
+
+    /// Drops the history, keeping the screen. The view follows the output again and the
+    /// selection goes, as its rows may have been history.
+    fn clear_scrollback(&mut self) {
+        self.parser.scrollback_mut().clear();
+        self.highlight
+            .get_mut()
+            .invalidate_layout(self.parser.scrollback());
+        self.scroll_anchor = None;
+        self.hovered = None;
+        self.gesture = None;
+        self.block = None;
+        self.parser.grid_mut().set_selection(None);
+        self.changed();
+    }
+
+    /// The link at visible cell (`row`, `col`) as (absolute row, column).
+    fn link_cell(&self, row: usize, col: usize) -> Option<(u64, usize)> {
+        let abs = self.top_abs() + row as u64;
+        self.parser.hyperlink_at(abs, col).map(|_| (abs, col))
+    }
+
+    /// Opens the context menu at `at` (relative to the widget), unless a confirmation is waiting
+    /// for its answer.
+    fn open_menu_at(&mut self, at: Point) {
+        if !self.prompts.is_empty() {
+            return;
+        }
+        let link = self
+            .geometry()
+            .and_then(|geometry| geometry.pointer_cell(at, false))
+            .and_then(|cell| self.link_cell(cell.row, cell.col));
+        self.menu.open_at(at, link);
+    }
+
+    /// Opens the context menu below the cursor cell.
+    fn open_menu_at_cursor(&mut self) {
+        if !self.prompts.is_empty() {
+            return;
+        }
+        let Some((row, col, width)) = self.preedit_position() else {
+            return;
+        };
+        let Some(geometry) = self.geometry() else {
+            return;
+        };
+        let link = self.link_cell(row, col);
+        self.menu
+            .open_anchored(geometry.cell_rect(row, col, width), link);
+    }
+
+    /// Whether the menu asked for a paste since the last call.
+    fn take_paste_request(&self) -> bool {
+        self.paste_wanted.take()
     }
 
     /// Logical rectangle, relative to the widget, of the cursor cell (or of the preedit while
@@ -3077,6 +3228,215 @@ mod tests {
         drop(terminal.view(TerminalTheme::default()));
         send(&mut terminal, Kind::Prompt(true));
         assert_eq!(opened.0.lock().expect("lock").len(), 1, "never opened");
+    }
+
+    // --- Context menu (18-23) ---
+
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::context_menu::MenuNode;
+
+    /// The open menu's items as its view reports them: label, enabled and the reason.
+    fn menu_items(terminal: &Terminal) -> Vec<(String, bool, Option<String>)> {
+        collect::<MenuNode, Message>(terminal.view(TerminalTheme::default()))
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item {
+                    label,
+                    enabled,
+                    reason,
+                } => Some((label, enabled, reason)),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    fn labels(items: &[(String, bool, Option<String>)]) -> Vec<&str> {
+        items.iter().map(|(label, ..)| label.as_str()).collect()
+    }
+
+    /// The middle of the cell at (`row`, `col`), relative to the widget.
+    fn cell_point(terminal: &Terminal, row: usize, col: usize) -> Point {
+        terminal.ensure_frame();
+        let geometry = terminal.geometry().expect("the frame is built");
+        geometry.cell_rect(row, col, 1).center()
+    }
+
+    #[test]
+    fn the_menu_enables_copy_with_a_selection_and_clear_with_history() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"one two\r\n");
+        send(&mut terminal, Kind::MenuOpen(Point::new(10.0, 10.0)));
+
+        let reason = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            menu_items(&terminal),
+            [
+                (
+                    "Copy".to_owned(),
+                    false,
+                    reason(strings::TERMINAL_MENU_NO_SELECTION)
+                ),
+                ("Paste".to_owned(), true, None),
+                ("Select all".to_owned(), true, None),
+                (
+                    "Clear scrollback".to_owned(),
+                    false,
+                    reason(strings::TERMINAL_MENU_NO_SCROLLBACK)
+                ),
+            ]
+        );
+
+        send(&mut terminal, Kind::MenuClose);
+        assert!(menu_items(&terminal).is_empty(), "closed: no items");
+        terminal.feed(b"three\r\nfour\r\nfive\r\n");
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            1,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            1,
+            1,
+        );
+        send(&mut terminal, Kind::MenuOpen(Point::new(10.0, 10.0)));
+        let items = menu_items(&terminal);
+        assert!(items[0].1, "Copy has a selection to copy: {items:?}");
+        assert!(items[3].1, "Clear scrollback has history to clear");
+    }
+
+    #[test]
+    fn open_link_is_offered_over_a_link_only_and_asks_the_gate() {
+        let (mut terminal, _) = wired(2, 40, Box::new(EscapePolicy::default()));
+        let opened = Opened::default();
+        terminal.set_link_opener(Box::new(opened.clone()));
+        terminal
+            .feed(b"\x1b]8;;https://evil.example/\x1b\\https://good.example\x1b]8;;\x1b\\ plain");
+
+        let beside = cell_point(&terminal, 0, 30);
+        send(&mut terminal, Kind::MenuOpen(beside));
+        assert_eq!(
+            labels(&menu_items(&terminal)),
+            ["Copy", "Paste", "Select all", "Clear scrollback"]
+        );
+        send(&mut terminal, Kind::MenuClose);
+
+        let on_link = cell_point(&terminal, 0, 3);
+        send(&mut terminal, Kind::MenuOpen(on_link));
+        let items = menu_items(&terminal);
+        assert_eq!(labels(&items).last(), Some(&"Open link"));
+        assert!(items.last().is_some_and(|item| item.1));
+
+        send(&mut terminal, Kind::MenuOpenLink);
+        send(&mut terminal, Kind::MenuClose);
+        assert_eq!(
+            terminal.prompt(),
+            Some(&Prompt::OpenLink {
+                uri: "https://evil.example/".to_owned()
+            }),
+            "the gate's confirmation shows the stored uri"
+        );
+        assert!(opened.0.lock().expect("lock").is_empty());
+        assert_eq!(terminal.menu.link(), None, "closing forgets the link");
+    }
+
+    #[test]
+    fn the_menu_opens_at_the_cursor_cell_and_not_over_a_confirmation() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b]8;;https://example.org/\x1b\\ab\x1b]8;;\x1b\\");
+        terminal.ensure_frame();
+        terminal.feed(b"\x1b[1;2H");
+        send(&mut terminal, Kind::MenuOpenAtCursor);
+        assert!(terminal.menu.is_open());
+        assert!(
+            terminal.menu.link().is_some(),
+            "the cursor is on the link's cell"
+        );
+        send(&mut terminal, Kind::MenuClose);
+
+        terminal.push_prompt(Prompt::PasteTooLarge { bytes: 1 });
+        send(&mut terminal, Kind::MenuOpenAtCursor);
+        send(&mut terminal, Kind::MenuOpen(Point::new(10.0, 10.0)));
+        assert!(
+            !terminal.menu.is_open(),
+            "a confirmation waits for its answer"
+        );
+    }
+
+    #[test]
+    fn select_all_covers_history_and_screen_up_to_the_last_text() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        send(&mut terminal, Kind::SelectAll);
+        assert_eq!(terminal.selection_text(), None, "nothing to select");
+
+        terminal.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert!(!terminal.parser.scrollback().is_empty());
+        send(&mut terminal, Kind::SelectAll);
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("one\ntwo\nthree\nfour\nfive")
+        );
+
+        send(&mut terminal, Kind::Copy);
+        let writes = terminal.take_clipboard_writes();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].text, "one\ntwo\nthree\nfour\nfive");
+    }
+
+    #[test]
+    fn clear_scrollback_keeps_the_screen_and_returns_to_the_live_view() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        terminal.scroll_display(-2);
+        assert_ne!(terminal.top_abs(), terminal.live_abs());
+        send(&mut terminal, Kind::SelectAll);
+
+        send(&mut terminal, Kind::ClearScrollback);
+
+        assert!(terminal.parser.scrollback().is_empty());
+        assert_eq!(
+            terminal.top_abs(),
+            terminal.live_abs(),
+            "follows the output"
+        );
+        assert_eq!(terminal.selection_text(), None);
+        let screen: Vec<String> = terminal
+            .parser
+            .grid()
+            .visible_rows()
+            .map(|row| row.text().trim_end().to_owned())
+            .collect();
+        assert_eq!(screen, ["three", "four", "five"]);
+        send(&mut terminal, Kind::SelectAll);
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("three\nfour\nfive"),
+            "history gone, abs rows still consistent"
+        );
+    }
+
+    #[test]
+    fn paste_in_the_menu_asks_the_widget_to_read_the_clipboard_once() {
+        let (mut terminal, sink) = wired(3, 20, Box::new(EscapePolicy::default()));
+        assert!(!terminal.take_paste_request());
+        send(&mut terminal, Kind::MenuPaste);
+        assert!(terminal.take_paste_request());
+        assert!(!terminal.take_paste_request(), "once per choice");
+        assert!(
+            sink.take().is_empty(),
+            "nothing is sent before the text arrives"
+        );
+        assert!(
+            !Message {
+                id: terminal.id,
+                kind: Kind::MenuPaste
+            }
+            .carries_user_input()
+        );
     }
 
     #[test]

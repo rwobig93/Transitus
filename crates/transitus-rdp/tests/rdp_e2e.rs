@@ -19,7 +19,7 @@ use transitus_display::{
     DesktopSurfaces, DisplayRequest, Framebuffer, Monitor, MonitorLayout, SharedFramebuffer,
 };
 use transitus_proto::lifecycle::ReconnectPolicy;
-use transitus_proto::transport::TransportState;
+use transitus_proto::transport::{ErrorKind, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Credentials, Dialer, Fingerprint, MemoryPinStore, MultiMonitor,
     PinStore, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
@@ -558,6 +558,11 @@ async fn rdp_e2e_wrong_nla_credentials_are_refused_without_retrying() {
     assert!(!states.contains(&TransportState::Connected), "{events:?}");
     assert!(
         !states.contains(&TransportState::Reconnecting),
+        "{events:?}"
+    );
+    assert_eq!(
+        states.last(),
+        Some(&TransportState::Failed(ErrorKind::Auth)),
         "{events:?}"
     );
 }

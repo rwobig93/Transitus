@@ -1,12 +1,14 @@
 //! The session tree panel: saved sessions in nested folders, with search, create, rename,
-//! duplicate and delete, drag and drop, multi-select, context menus, a quick-connect bar and a
-//! live refresh when the store changes outside the panel.
+//! duplicate and delete, drag and drop, multi-select, context menus and a live refresh when the
+//! store changes outside the panel.
 //!
 //! # Layout of the code
 //!
 //! - [`model`] is the tree as plain data (sorting, filter, selection, drop and delete rules);
 //! - [`repo`] persists through 2-2's stores and turns store-watcher events into changes;
-//! - [`quick_connect`] parses the quick-connect bar;
+//! - [`quick_connect`] parses the ad hoc entry of the connect bar (`widgets::connect_bar`, in
+//!   the toolbar and in new tabs), which also searches the sessions through
+//!   [`SessionTree::connect_matches`];
 //! - this file holds the panel state, its `update`, and the thin iced view.
 //!
 //! # What the panel does not do
@@ -19,6 +21,7 @@
 //! |--------|-----------|
 //! | [`Action::Edit`], [`Action::NewSession`] | 4-8, the session editor dialog |
 //! | [`Action::Connect`], [`Action::QuickConnect`] | 5-11, terminal session integration |
+//! | [`Action::ChooseFolder`] | the folder picker dialog, which answers with [`Message::MoveTo`] |
 //!
 //! Multi-select connect emits one [`Action::Connect`] per selected session, in display order.
 //! Saving a session through the store needs no message back to the panel: the store watcher
@@ -43,21 +46,34 @@
 //!
 //! - Drag and drop is built from `mouse_area` events: pressing a row starts a drag, the row
 //!   under the pointer is the target, and a release anywhere (also outside the panel) ends it.
-//!   Dropping on a folder moves into it, on a session moves next to it, and while a folder is
-//!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
-//!   drop changes the parent only. The order among siblings is set with the Move up and Move
-//!   down buttons or Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
-//! - There is no popup widget in iced 0.14 that can be placed at the pointer, so the context
-//!   menu (right click) opens as a strip of actions above the list.
+//!   The row under the pointer is split by the pointer's height (see
+//!   [`model::DropTarget::in_row`]): the middle of a folder moves into it, the top or bottom of
+//!   any row places the node above or below it, among that row's siblings, with a line along
+//!   the edge. A "top level" strip appears below the list once the pointer leaves the pressed
+//!   row. The pressed node moves, or every selected row in display order when it is one of
+//!   several, keeping their relative order. Alt+Up and Alt+Down (see
+//!   [`model::TreeModel::move_within_parent`]) still swap with a neighbour.
+//! - The context menu (right click, the Menu key or Shift+F10) is the floating
+//!   [`context_menu`](crate::widgets::context_menu) wrapped around each row: it opens at the
+//!   pointer, or below the current row when a key opens it. Only the row it belongs to is given
+//!   the open state and the items. A right click on empty space (below the rows, or over the
+//!   empty or loading text) opens the panel's own menu, from a second `context_menu` around the
+//!   whole list that only hears the presses no row took. One menu is open at a time. The menu
+//!   owns the keys while it is open, Escape or Tab close it and the list gets focus back;
+//!   [`PanelHost::keeps_open`] holds an auto-hidden panel open under it.
+//! - Copy (Ctrl+C) and Cut (Ctrl+X) fill the tree's clipboard with the selected rows; Paste
+//!   (Ctrl+V, Ctrl+Shift+V for the top level, or the menus) moves a cut and copies a copy, which
+//!   keeps its name unless a sibling has it. "Move to folder..." asks the app for the folder
+//!   picker ([`Action::ChooseFolder`]) and moves on its answer.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
 //!   only the rows in view are built.
 //! - The keyboard (12-46): the row list is one tab stop (see [`keys`] for the key table). The
 //!   *current row* (`SessionTree::focus`) is where the keys act; it is separate from the
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
-//!   offset. Every toolbar, menu, delete and notice button is a `key_button`, so Tab reaches
-//!   them and Enter or Space presses them. Opening the context menu moves focus to its first
-//!   command and the delete prompt to its Cancel button (never to Delete); Escape closes them
-//!   and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
+//!   offset. Every header, delete and notice button is a `key_button`, so Tab reaches
+//!   them and Enter or Space presses them. The context menu keeps focus on the list and
+//!   highlights its first command; the delete prompt moves focus to its Cancel button (never to
+//!   Delete); Escape closes them and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
 //!   the same [`model::TreeModel::resolve_move`] rules as a drop.
 //!
 //! # Security
@@ -78,29 +94,35 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{
-    self, button, column, container, mouse_area, row, scrollable, space, text, text_input,
+    self, button, column, container, mouse_area, row, scrollable, space, stack, text,
 };
 use iced::{
-    Alignment, Element, Font, Length, Subscription, Task, Theme, event, mouse, time, window,
+    Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
 use transitus_core::model::{FolderId, SessionId};
 use transitus_script::api::Event;
 
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{
-    Change, Direction, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel,
+    Change, Direction, DropTarget, DuplicatePlan, MovePlan, NodeId, Row, Selection, Step, TreeModel,
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
-use super::{PanelHost, PanelId, Slot, row_cues};
+use super::row_cues::{self, DropEdge};
+use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::session_editor::SessionInfo;
+use crate::style;
+use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
+use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_select::key_select;
-use crate::widgets::named_button::named_icon_button;
+use crate::widgets::named_button::named_icon;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
-pub use self::model::{MoveError, NameError, host_of, validate_name};
-pub use self::quick_connect::{QuickConnect, QuickConnectError, QuickProtocol};
+pub use self::model::{MoveError, MoveRequest, NameError, host_of, validate_name};
+pub use self::quick_connect::{
+    QuickConnect, QuickConnectError, QuickProtocol, key_address, parse as parse_quick_connect,
+    parse_key_address,
+};
 
 /// The panel's id, also the key of its saved pin/collapse preferences.
 const PANEL_ID: &str = "session-tree";
@@ -109,8 +131,6 @@ const RENAME_ID: widget::Id = widget::Id::new("session-tree-rename");
 const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
 /// The row list as a keyboard stop.
 const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
-/// The first command of the context menu strip, focused when the menu opens from the keyboard.
-const MENU_FIRST_ID: widget::Id = widget::Id::new("session-tree-menu-first");
 /// The Cancel button of the delete prompt, focused when it opens: Enter must not delete.
 const DELETE_CANCEL_ID: widget::Id = widget::Id::new("session-tree-delete-cancel");
 
@@ -131,6 +151,7 @@ const DEFAULT_VIEWPORT_HEIGHT: f32 = 1000.0;
 const MIN_BUILT_HEIGHT: f32 = 2000.0;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
+const HEADER_ICON_SIZE: f32 = 14.0;
 const GAP: f32 = 4.0;
 
 /// What the app must do because of something the user did in the panel.
@@ -143,7 +164,10 @@ pub enum Action {
     /// Create a session in the editor dialog. `folder` is the folder to preselect, if the user's
     /// selection or menu names one.
     NewSession { folder: Option<FolderId> },
-    /// Connect to a host typed into the quick-connect bar, without a saved session.
+    /// Ask where these nodes should move to, in the folder picker; it answers with
+    /// [`Message::MoveTo`].
+    ChooseFolder(MoveRequest),
+    /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
     /// changes by the editor or other processes. The app reports them to the automation API.
@@ -185,12 +209,26 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuCommand {
     Connect,
+    /// Opens the session properties window.
     Edit,
     NewFolder,
     NewSession,
+    Copy,
+    /// Into the folder of the row, or next to a session; at the top level from the panel menu.
+    Paste,
+    MoveToFolder,
+    MoveUp,
+    MoveDown,
+    ExpandSubtree,
+    CollapseSubtree,
     Duplicate,
     Rename,
     Delete,
+    /// The panel menu's commands act on the whole tree and create at the top level.
+    PanelNewFolder,
+    PanelNewSession,
+    PanelExpandAll,
+    PanelCollapseAll,
 }
 
 impl MenuCommand {
@@ -200,19 +238,61 @@ impl MenuCommand {
             NodeId::Session(_) => &[
                 Self::Connect,
                 Self::Edit,
+                Self::Copy,
                 Self::Duplicate,
+                Self::MoveToFolder,
+                Self::MoveUp,
+                Self::MoveDown,
                 Self::Rename,
                 Self::Delete,
             ],
             NodeId::Folder(_) => &[
                 Self::NewSession,
                 Self::NewFolder,
-                Self::Duplicate,
+                Self::Paste,
                 Self::Rename,
+                Self::ExpandSubtree,
+                Self::CollapseSubtree,
+                Self::MoveUp,
+                Self::MoveDown,
+                Self::Duplicate,
                 Self::Delete,
             ],
         }
     }
+
+    /// The commands of the menu on empty space, in menu order.
+    const fn for_panel() -> &'static [MenuCommand] {
+        &[
+            Self::PanelNewFolder,
+            Self::PanelNewSession,
+            Self::Paste,
+            Self::PanelExpandAll,
+            Self::PanelCollapseAll,
+        ]
+    }
+}
+
+/// What an open menu belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuTarget {
+    Row(NodeId),
+    /// The empty space of the panel.
+    Panel,
+}
+
+/// Rows waiting for a paste.
+struct Clip {
+    mode: ClipMode,
+    nodes: Vec<NodeId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipMode {
+    /// A paste moves the rows.
+    Cut,
+    /// A paste makes copies of the rows.
+    Copy,
 }
 
 /// Panel events.
@@ -236,8 +316,9 @@ pub enum Message {
     ToggleFolder(FolderId),
     ExpandAll,
     CollapseAll,
-    /// Swap the current row with its neighbour (the toolbar buttons).
-    MoveSibling(Direction),
+    /// The header's pin button. The dock owns the state, so [`PanelHost::view`] turns this into
+    /// the dock's own message and it never reaches [`SessionTree::update`].
+    TogglePinned,
     ModifiersChanged(Modifiers),
     Scrolled {
         offset_y: f32,
@@ -247,21 +328,24 @@ pub enum Message {
     Key(TreeKey, Span),
     /// Escape: close the menu, the delete prompt or the rename, or drop a pending cut.
     Cancel,
-    /// Right click on a row.
+    /// Open the menu of a row below it (the Menu key).
     OpenMenu(NodeId),
+    /// Right click on a row, at this point relative to the row.
+    OpenMenuAt(NodeId, Point),
+    /// Right click on empty space, at this point relative to the list.
+    OpenPanelMenu(Point),
+    /// The menu closed itself: Escape, Tab, a click outside or an item.
     CloseMenu,
     Menu(MenuCommand),
+    /// The folder picker's answer: move these nodes into the folder (`None`: top level).
+    MoveTo(Vec<NodeId>, Option<FolderId>),
     NewFolder,
     NewSession,
-    ConnectSelected,
     RenameChanged(String),
     RenameSubmit,
     RenameCancel,
     DeleteConfirm,
     DeleteCancel,
-    QuickProtocolChanged(QuickProtocol),
-    QuickInputChanged(String),
-    QuickSubmit,
     DismissNotice,
 }
 
@@ -297,12 +381,6 @@ struct Scroll {
     viewport_height: f32,
 }
 
-struct QuickForm {
-    protocol: QuickProtocol,
-    input: String,
-    error: Option<QuickConnectError>,
-}
-
 /// The panel.
 pub struct SessionTree {
     data_dir: Option<PathBuf>,
@@ -318,18 +396,23 @@ pub struct SessionTree {
     /// The row the keyboard acts on, apart from the selection. Falls back to the first selected
     /// row while unset; see [`SessionTree::current_index`].
     focus: Option<NodeId>,
-    /// A node waiting for a paste (Ctrl+X).
-    cut: Option<NodeId>,
+    /// The rows waiting for a paste (Ctrl+X, Ctrl+C or the menus).
+    clip: Option<Clip>,
     search: String,
     rename: Option<Rename>,
-    menu: Option<NodeId>,
+    menu: Option<MenuTarget>,
+    /// Where a right click opened the menu, relative to its row (or to the list for the panel
+    /// menu); `None` opens it below the row.
+    menu_at: Option<Point>,
     delete: Option<PendingDelete>,
     drag: Drag,
     modifiers: Modifiers,
     scroll: Scroll,
-    quick: QuickForm,
     notice: Option<String>,
     visible: bool,
+    /// The dock's pinned state, kept in step by [`PanelHost::pinned_changed`] for the header's
+    /// pin button.
+    pinned: bool,
 }
 
 impl Default for SessionTree {
@@ -356,10 +439,11 @@ impl SessionTree {
             rows: Vec::new(),
             selection: Selection::default(),
             focus: None,
-            cut: None,
+            clip: None,
             search: String::new(),
             rename: None,
             menu: None,
+            menu_at: None,
             delete: None,
             drag: Drag::default(),
             modifiers: Modifiers::default(),
@@ -367,13 +451,9 @@ impl SessionTree {
                 offset_y: 0.0,
                 viewport_height: DEFAULT_VIEWPORT_HEIGHT,
             },
-            quick: QuickForm {
-                protocol: QuickProtocol::default(),
-                input: String::new(),
-                error: None,
-            },
             notice: None,
             visible: false,
+            pinned: true,
         }
     }
 
@@ -383,6 +463,18 @@ impl SessionTree {
     pub fn session_index(&self) -> Option<Vec<SessionInfo>> {
         (matches!(self.load, LoadState::Ready { .. }) && self.visible)
             .then(|| self.model.session_index())
+    }
+
+    /// The saved sessions matching the connect bar's `text`, best first and at most `limit`
+    /// (see [`model::TreeModel::ranked_sessions`]); none until the store is loaded. A hidden
+    /// panel keeps applying the watcher's changes (see `subscription`), so it searches a
+    /// current copy too.
+    pub fn connect_matches(&self, text: &str, limit: usize) -> Vec<SessionInfo> {
+        if matches!(self.load, LoadState::Ready { .. }) {
+            self.model.ranked_sessions(text, limit)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Opens the session and folder stores under `data_dir`, starts watching them and returns
@@ -450,7 +542,7 @@ impl SessionTree {
         // is heard whatever its status.
         if self.rename.is_some() {
             parts.push(event::listen_with(escape_in_rename));
-        } else if self.menu.is_some() || self.delete.is_some() || self.cut.is_some() {
+        } else if self.menu.is_some() || self.delete.is_some() || self.clip.is_some() {
             parts.push(event::listen_with(escape_event));
         }
         Subscription::batch(parts)
@@ -487,7 +579,12 @@ impl SessionTree {
                 Outcome::none()
             }
             Message::Exited(target) => {
-                if self.drag.hover == Some(target) {
+                // The pointer may already be on another part of the same row.
+                if self
+                    .drag
+                    .hover
+                    .is_some_and(|hover| hover.row() == target.row())
+                {
                     self.drag.hover = None;
                 }
                 Outcome::none()
@@ -502,7 +599,7 @@ impl SessionTree {
                 self.model.collapse_all();
                 Outcome::task(self.refresh_rows())
             }
-            Message::MoveSibling(direction) => Self::refocus_tree(self.move_sibling(direction)),
+            Message::TogglePinned => Outcome::none(),
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
                 Outcome::none()
@@ -528,14 +625,35 @@ impl SessionTree {
             }
             Message::Cancel => self.cancel(),
             Message::OpenMenu(node) => {
-                self.open_menu(node);
+                self.open_menu(node, None);
                 Outcome::none()
             }
+            Message::OpenMenuAt(node, at) => {
+                self.open_menu(node, Some(at));
+                Outcome::none()
+            }
+            Message::OpenPanelMenu(at) => {
+                self.menu = Some(MenuTarget::Panel);
+                self.menu_at = Some(at);
+                self.rename = None;
+                Outcome::none()
+            }
+            // A chosen item took the menu already and put focus where its command needs it.
             Message::CloseMenu => {
-                self.menu = None;
-                Self::refocus_tree(Outcome::none())
+                if self.menu.take().is_some() {
+                    Self::refocus_tree(Outcome::none())
+                } else {
+                    Outcome::none()
+                }
             }
             Message::Menu(command) => self.menu_command(command),
+            Message::MoveTo(nodes, folder) => {
+                let target = folder.map_or(DropTarget::TopLevel, |id| {
+                    DropTarget::Node(NodeId::Folder(id))
+                });
+                let (task, _) = self.move_all(&nodes, target);
+                Outcome::task(task)
+            }
             Message::NewFolder => {
                 let parent = self
                     .model
@@ -548,7 +666,6 @@ impl SessionTree {
                     .target_folder(&self.selection.ordered(&self.rows));
                 Outcome::actions(vec![Action::NewSession { folder }])
             }
-            Message::ConnectSelected => self.connect_selected(),
             Message::RenameChanged(buffer) => {
                 if let Some(rename) = &mut self.rename {
                     rename.buffer = buffer;
@@ -576,17 +693,6 @@ impl SessionTree {
                 self.delete = None;
                 Self::refocus_tree(Outcome::none())
             }
-            Message::QuickProtocolChanged(protocol) => {
-                self.quick.protocol = protocol;
-                self.quick.error = None;
-                Outcome::none()
-            }
-            Message::QuickInputChanged(input) => {
-                self.quick.input = input;
-                self.quick.error = None;
-                Outcome::none()
-            }
-            Message::QuickSubmit => self.submit_quick_connect(),
             Message::DismissNotice => {
                 self.notice = None;
                 Outcome::none()
@@ -652,14 +758,17 @@ impl SessionTree {
         self.rows = self.model.rows();
         self.selection.retain_visible(&self.rows);
         let shown = |node: NodeId| self.rows.iter().any(|row| row.node == node);
-        if self.menu.is_some_and(|node| !shown(node)) {
+        if matches!(self.menu, Some(MenuTarget::Row(node)) if !shown(node)) {
             self.menu = None;
         }
         if self.focus.is_some_and(|node| !shown(node)) {
             self.focus = None;
         }
-        if self.cut.is_some_and(|node| !self.model.contains(node)) {
-            self.cut = None;
+        if let Some(clip) = &mut self.clip {
+            clip.nodes.retain(|node| self.model.contains(*node));
+            if clip.nodes.is_empty() {
+                self.clip = None;
+            }
         }
         if self
             .rename
@@ -731,40 +840,54 @@ impl SessionTree {
             return Outcome::none();
         };
         match self.drag.hover.take() {
-            Some(target) if target != DropTarget::Node(source) => self.drop_node(source, target),
+            Some(target) if target.row() != Some(source) => {
+                let nodes = self.dragged(source);
+                let (task, _) = self.move_all(&nodes, target);
+                Outcome::task(task)
+            }
             _ => Outcome::none(),
         }
     }
 
-    fn drop_node(&mut self, source: NodeId, target: DropTarget) -> Outcome {
-        match self.model.resolve_move(source, target) {
-            Ok(plan) => self.move_node(plan),
-            Err(MoveError::AlreadyThere) => Outcome::none(),
-            Err(error) => {
-                self.notice = Some(strings::move_error(error).to_owned());
-                Outcome::none()
-            }
+    /// What a drag from `source` carries: every selected row when it is one of several (the
+    /// content of a selected folder goes along with it), else only `source`.
+    fn dragged(&self, source: NodeId) -> Vec<NodeId> {
+        if self.selection.contains(source) {
+            self.model.outermost(&self.selection.ordered(&self.rows))
+        } else {
+            vec![source]
         }
     }
 
-    /// Persists a validated move and applies the stored result to the tree.
+    /// Persists a validated move and applies the stored result to the tree. A drop above or
+    /// below a row stores the sibling orders first, so a stale order refuses the whole move.
     fn move_node(&mut self, plan: MovePlan) -> Outcome {
-        let saved = match plan.node {
-            NodeId::Session(id) => {
-                let Some(folder) = plan.to else {
-                    return Outcome::none();
-                };
-                self.run(|repo| repo.update_session(id, |s| s.folder = folder))
-                    .map(Change::Session)
+        let mut changes = Vec::new();
+        if !plan.orders.is_empty() {
+            match self.run(|repo| repo.reorder(&plan.orders)) {
+                Some(saved) => changes.extend(saved),
+                None => return self.reload_after_failed_write(),
             }
-            NodeId::Folder(id) => self
-                .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
-                .map(Change::Folder),
-        };
-        let Some(change) = saved else {
-            return Outcome::none();
-        };
-        self.apply_changes([change]);
+        }
+        if plan.reparent {
+            let saved = match plan.node {
+                NodeId::Session(id) => self
+                    .run(|repo| repo.update_session(id, |s| s.folder = plan.to))
+                    .map(Change::Session),
+                NodeId::Folder(id) => self
+                    .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
+                    .map(Change::Folder),
+            };
+            match saved {
+                Some(change) => changes.push(change),
+                None if changes.is_empty() => return Outcome::none(),
+                None => {
+                    self.apply_changes(changes);
+                    return self.reload_after_failed_write();
+                }
+            }
+        }
+        self.apply_changes(changes);
         // Show the moved node: open the folder it went into.
         if let Some(folder) = plan.to
             && self.model.is_collapsed(folder)
@@ -788,17 +911,21 @@ impl SessionTree {
             return Outcome::none();
         }
         let Some(saved) = self.run(|repo| repo.reorder(&changes)) else {
-            // A failure may have left some files written; show what is really there.
-            return if self.repo.is_some() {
-                Outcome::task(self.load_task())
-            } else {
-                Outcome::none()
-            };
+            return self.reload_after_failed_write();
         };
         self.apply_changes(saved);
         let task = self.refresh_rows();
         self.pick(node);
         Outcome::task(Task::batch([task, self.reveal_current()]))
+    }
+
+    /// A failed write may have left some files written; show what is really there.
+    fn reload_after_failed_write(&mut self) -> Outcome {
+        if self.repo.is_some() {
+            Outcome::task(self.load_task())
+        } else {
+            Outcome::none()
+        }
     }
 
     // ---- keyboard ----
@@ -900,15 +1027,9 @@ impl SessionTree {
                 self.menu = None;
                 Outcome::task(self.request_delete(node))
             }
-            TreeKey::Menu => {
-                self.open_menu(node);
-                Outcome::task(widget::operation::focus(MENU_FIRST_ID))
-            }
-            TreeKey::Cut => {
-                self.focus = Some(node);
-                self.cut = Some(node);
-                Outcome::none()
-            }
+            TreeKey::Menu => self.handle(Message::OpenMenu(node)),
+            TreeKey::Cut => self.fill_clip(ClipMode::Cut, node),
+            TreeKey::Copy => self.fill_clip(ClipMode::Copy, node),
             TreeKey::Paste => self.paste(DropTarget::Node(node)),
             TreeKey::PasteTopLevel => self.paste(DropTarget::TopLevel),
         }
@@ -986,25 +1107,94 @@ impl SessionTree {
         Outcome::task(self.reveal_current())
     }
 
-    /// Moves the cut node to `target`, by the same rules as a drop on it.
+    /// The rows an action on `node` covers: the whole selection when `node` is part of it.
+    fn nodes_for(&self, node: NodeId) -> Vec<NodeId> {
+        if self.selection.contains(node) {
+            self.selection.ordered(&self.rows)
+        } else {
+            vec![node]
+        }
+    }
+
+    /// Puts the rows `node` stands for on the clipboard, to be moved or copied by a paste.
+    fn fill_clip(&mut self, mode: ClipMode, node: NodeId) -> Outcome {
+        self.focus = Some(node);
+        self.clip = Some(Clip {
+            mode,
+            nodes: self.nodes_for(node),
+        });
+        Outcome::none()
+    }
+
+    /// Pastes the clipboard at `target`: a cut moves by the same rules as a drop on it, a copy
+    /// makes copies there and stays for the next paste.
     fn paste(&mut self, target: DropTarget) -> Outcome {
-        let Some(source) = self.cut else {
+        let Some((mode, nodes)) = self
+            .clip
+            .as_ref()
+            .map(|clip| (clip.mode, clip.nodes.clone()))
+        else {
             return Outcome::none();
         };
-        match self.model.resolve_move(source, target) {
-            Ok(plan) => {
-                self.cut = None;
-                self.move_node(plan)
+        match mode {
+            ClipMode::Cut => {
+                let (task, refused) = self.move_all(&nodes, target);
+                if !refused {
+                    self.clip = None;
+                }
+                Outcome::task(task)
             }
-            Err(MoveError::AlreadyThere) => {
-                self.cut = None;
-                Outcome::none()
-            }
-            Err(error) => {
-                self.notice = Some(strings::move_error(error).to_owned());
-                Outcome::none()
+            ClipMode::Copy => self.paste_copies(&nodes, target),
+        }
+    }
+
+    /// Moves each node to `target`; an item that is there already is left alone. Says whether any
+    /// move was refused (the notice tells why).
+    fn move_all(&mut self, nodes: &[NodeId], target: DropTarget) -> (Task<Message>, bool) {
+        let mut tasks = Vec::new();
+        let mut refused = false;
+        // Each node goes next to the same row, so below it they are placed last first to keep
+        // their relative order.
+        let in_order: Vec<NodeId> = if matches!(target, DropTarget::After(_)) {
+            nodes.iter().rev().copied().collect()
+        } else {
+            nodes.to_vec()
+        };
+        for node in &in_order {
+            match self.model.resolve_move(*node, target) {
+                Ok(plan) => tasks.push(self.move_node(plan).task),
+                Err(MoveError::AlreadyThere) => {}
+                Err(error) => {
+                    self.notice = Some(strings::move_error(error).to_owned());
+                    refused = true;
+                }
             }
         }
+        (Task::batch(tasks), refused)
+    }
+
+    /// Saves a copy of each node under the folder `target` names.
+    fn paste_copies(&mut self, nodes: &[NodeId], target: DropTarget) -> Outcome {
+        let parent = match self.model.drop_parent(target) {
+            Ok(parent) => parent,
+            Err(error) => {
+                self.notice = Some(strings::move_error(error).to_owned());
+                return Outcome::none();
+            }
+        };
+        // Show the copies: open the folder they go into.
+        if let Some(folder) = parent
+            && self.model.is_collapsed(folder)
+        {
+            self.model.toggle_collapsed(folder);
+        }
+        let mut tasks = Vec::new();
+        for node in nodes {
+            if let Some(plan) = self.model.copy_plan(*node, parent) {
+                tasks.push(self.save_copy(plan).task);
+            }
+        }
+        Outcome::task(Task::batch(tasks))
     }
 
     /// Escape: closes the innermost thing that is open and gives focus back to the list.
@@ -1013,7 +1203,7 @@ impl SessionTree {
         let acted = self.rename.take().is_some()
             || self.delete.take().is_some()
             || self.menu.take().is_some()
-            || self.cut.take().is_some();
+            || self.clip.take().is_some();
         if acted {
             Self::refocus_tree(Outcome::none())
         } else {
@@ -1087,6 +1277,11 @@ impl SessionTree {
         let Some(plan) = self.model.duplicate_plan(node) else {
             return Outcome::none();
         };
+        self.save_copy(plan)
+    }
+
+    /// Stores the copies of a plan, shows them and makes the copied node the current row.
+    fn save_copy(&mut self, plan: DuplicatePlan) -> Outcome {
         if self.run(|repo| repo.save_new(&plan)).is_none() {
             return Outcome::none();
         }
@@ -1156,18 +1351,39 @@ impl SessionTree {
         }
     }
 
-    // ---- menu, connect, quick connect ----
+    // ---- menu, connect ----
 
     fn menu_command(&mut self, command: MenuCommand) -> Outcome {
-        let Some(node) = self.menu.take() else {
-            return Outcome::none();
-        };
+        match self.menu.take() {
+            Some(MenuTarget::Row(node)) => self.row_command(command, node),
+            Some(MenuTarget::Panel) => self.panel_command(command),
+            None => Outcome::none(),
+        }
+    }
+
+    fn row_command(&mut self, command: MenuCommand, node: NodeId) -> Outcome {
         match (command, node) {
             (MenuCommand::Connect, NodeId::Session(_)) => self.connect_node(node),
             (MenuCommand::Edit, NodeId::Session(id)) => Outcome::actions(vec![Action::Edit(id)]),
             (MenuCommand::NewFolder, NodeId::Folder(id)) => self.create_folder(Some(id)),
             (MenuCommand::NewSession, NodeId::Folder(id)) => {
                 Outcome::actions(vec![Action::NewSession { folder: Some(id) }])
+            }
+            (MenuCommand::Copy, node) => Self::refocus_tree(self.fill_clip(ClipMode::Copy, node)),
+            (MenuCommand::Paste, node) => Self::refocus_tree(self.paste(DropTarget::Node(node))),
+            (MenuCommand::MoveToFolder, node) => {
+                let request = self.model.move_request(self.nodes_for(node));
+                Outcome::actions(vec![Action::ChooseFolder(request)])
+            }
+            (MenuCommand::MoveUp, node) => self.move_sibling_of(node, Direction::Up),
+            (MenuCommand::MoveDown, node) => self.move_sibling_of(node, Direction::Down),
+            (MenuCommand::ExpandSubtree, NodeId::Folder(id)) => {
+                self.model.expand_subtree(id);
+                Self::refocus_tree(Outcome::task(self.refresh_rows()))
+            }
+            (MenuCommand::CollapseSubtree, NodeId::Folder(id)) => {
+                self.model.collapse_subtree(id);
+                Self::refocus_tree(Outcome::task(self.refresh_rows()))
             }
             (MenuCommand::Duplicate, node) => Self::refocus_tree(self.duplicate(node)),
             (MenuCommand::Rename, node) => match self.model.name_of(node).map(str::to_owned) {
@@ -1177,10 +1393,36 @@ impl SessionTree {
             (MenuCommand::Delete, node) => Outcome::task(self.request_delete(node)),
             // A command the node's menu never offers.
             (MenuCommand::Connect | MenuCommand::Edit, NodeId::Folder(_))
-            | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_)) => {
-                Outcome::none()
-            }
+            | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_))
+            | (MenuCommand::ExpandSubtree | MenuCommand::CollapseSubtree, NodeId::Session(_))
+            | (
+                MenuCommand::PanelNewFolder
+                | MenuCommand::PanelNewSession
+                | MenuCommand::PanelExpandAll
+                | MenuCommand::PanelCollapseAll,
+                _,
+            ) => Outcome::none(),
         }
+    }
+
+    fn panel_command(&mut self, command: MenuCommand) -> Outcome {
+        match command {
+            MenuCommand::PanelNewFolder => self.create_folder(None),
+            MenuCommand::PanelNewSession => {
+                Outcome::actions(vec![Action::NewSession { folder: None }])
+            }
+            MenuCommand::Paste => Self::refocus_tree(self.paste(DropTarget::TopLevel)),
+            MenuCommand::PanelExpandAll => Self::refocus_tree(self.handle(Message::ExpandAll)),
+            MenuCommand::PanelCollapseAll => Self::refocus_tree(self.handle(Message::CollapseAll)),
+            // A command the panel's menu never offers.
+            _ => Outcome::none(),
+        }
+    }
+
+    /// Moves `node` among its siblings the way Alt+Up and Alt+Down do.
+    fn move_sibling_of(&mut self, node: NodeId, direction: Direction) -> Outcome {
+        self.focus = Some(node);
+        Self::refocus_tree(self.move_sibling(direction))
     }
 
     /// Connects a session. It acts on the whole selection when the session is part of a
@@ -1209,48 +1451,23 @@ impl SessionTree {
         widget::operation::focus(DELETE_CANCEL_ID)
     }
 
-    fn open_menu(&mut self, node: NodeId) {
+    /// Opens the menu of `node` at `at` in its row, or below the row.
+    fn open_menu(&mut self, node: NodeId, at: Option<Point>) {
         self.focus = Some(node);
         if !self.selection.contains(node) {
             self.selection.select_only(node);
         }
-        self.menu = Some(node);
+        self.menu = Some(MenuTarget::Row(node));
+        self.menu_at = at;
         self.rename = None;
-    }
-
-    fn connect_selected(&mut self) -> Outcome {
-        Outcome::actions(
-            self.selection
-                .sessions(&self.rows)
-                .into_iter()
-                .map(Action::Connect)
-                .collect(),
-        )
-    }
-
-    fn submit_quick_connect(&mut self) -> Outcome {
-        match quick_connect::parse(self.quick.protocol, &self.quick.input) {
-            Ok(request) => {
-                self.quick.input.clear();
-                self.quick.error = None;
-                Outcome::actions(vec![Action::QuickConnect(request)])
-            }
-            Err(error) => {
-                self.quick.error = Some(error);
-                Outcome::none()
-            }
-        }
     }
 
     // ---- view ----
 
     fn content(&self) -> Element<'_, Message> {
-        let mut body = column![self.toolbar(), self.search_bar()].spacing(GAP);
-        if let Some(node) = self.menu {
-            body = body.push(self.context_menu(node));
-        }
-        body = body.push(self.tree_view());
-        if self.drag_folder_active() {
+        let mut body = column![self.header(), self.search_bar()].spacing(GAP);
+        body = body.push(self.with_panel_menu(self.tree_view()));
+        if self.shows_top_level_drop() {
             body = body.push(self.top_level_drop());
         }
         if let Some(pending) = &self.delete {
@@ -1259,52 +1476,48 @@ impl SessionTree {
         if let Some(notice) = &self.notice {
             body = body.push(self.notice_bar(notice));
         }
-        body = body.push(self.quick_connect_bar());
         body.width(Length::Fill).height(Length::Fill).into()
     }
 
-    fn toolbar(&self) -> Element<'_, Message> {
-        let connectable = self.selection.sessions(&self.rows).len();
-        let current = self.current_node();
-        let move_button = |glyph, name, direction| {
-            let enabled = current.is_some_and(|node| self.model.can_move(node, direction));
-            named_icon_button(
-                glyph,
-                name,
-                enabled.then_some(Message::MoveSibling(direction)),
-            )
-            .labelled(true)
-            .size(SMALL_TEXT_SIZE)
-            .padding([2.0, 6.0])
-            .style(button::secondary)
+    /// The icon button row above the search box: pin, new folder, expand all, collapse all, new
+    /// session. The pin shows the action it does, so its icon and name flip with the dock state.
+    fn header(&self) -> Element<'_, Message> {
+        let (pin_icon, pin_name) = if self.pinned {
+            (Icon::PinOff, strings::SESSION_HEADER_UNPIN)
+        } else {
+            (Icon::Pin, strings::SESSION_HEADER_PIN)
+        };
+        let button = |icon, name, message| {
+            named_icon(icon, name, Some(message))
+                .size(HEADER_ICON_SIZE)
+                .padding([3.0, 6.0])
+                .style(style::button_secondary)
         };
         row![
-            small_button(strings::TREE_NEW_FOLDER, Some(Message::NewFolder)),
-            small_button(strings::TREE_NEW_SESSION, Some(Message::NewSession)),
-            move_button(
-                strings::TREE_MOVE_UP_ICON,
-                strings::TREE_MOVE_UP,
-                Direction::Up
+            button(pin_icon, pin_name, Message::TogglePinned),
+            button(
+                Icon::FolderPlus,
+                strings::TREE_NEW_FOLDER,
+                Message::NewFolder
             ),
-            move_button(
-                strings::TREE_MOVE_DOWN_ICON,
-                strings::TREE_MOVE_DOWN,
-                Direction::Down
+            button(
+                Icon::ChevronsDown,
+                strings::TREE_EXPAND_ALL,
+                Message::ExpandAll
             ),
-            small_button(strings::TREE_EXPAND_ALL, Some(Message::ExpandAll)),
-            small_button(strings::TREE_COLLAPSE_ALL, Some(Message::CollapseAll)),
-            small_button(
-                &strings::connect_selected(connectable),
-                (connectable > 0).then_some(Message::ConnectSelected)
+            button(
+                Icon::ChevronsUp,
+                strings::TREE_COLLAPSE_ALL,
+                Message::CollapseAll
             ),
+            button(Icon::Plus, strings::TREE_NEW_SESSION, Message::NewSession),
         ]
         .spacing(GAP)
-        .wrap()
         .into()
     }
 
     fn search_bar(&self) -> Element<'_, Message> {
-        let input = text_input(strings::TREE_SEARCH_PLACEHOLDER, &self.search)
+        let input = style::text_field(strings::TREE_SEARCH_PLACEHOLDER, &self.search)
             .id(SEARCH_ID)
             .on_input(Message::SearchChanged)
             .size(TEXT_SIZE)
@@ -1320,38 +1533,71 @@ impl SessionTree {
         bar.into()
     }
 
-    fn context_menu(&self, node: NodeId) -> Element<'_, Message> {
-        let title = self.model.name_of(node).unwrap_or_default();
-        let commands = MenuCommand::for_node(node)
+    /// Wraps the row of `node` in the context menu. Only the row the menu is open on is given
+    /// the open state and the items, so a long list builds none for rows that cannot show them.
+    fn with_row_menu<'a>(&self, node: NodeId, line: Element<'a, Message>) -> Element<'a, Message> {
+        let mut state = ContextMenuState::new(TREE_ID);
+        let mut entries = Vec::new();
+        if self.menu == Some(MenuTarget::Row(node)) {
+            match self.menu_at {
+                Some(at) => state.open_at(at),
+                None => state.open_on_content(),
+            }
+            entries = self.menu_entries(MenuCommand::for_node(node), Some(node));
+        }
+        context_menu(line, entries, &state)
+            .on_open(move |at| Message::OpenMenuAt(node, at))
+            .on_close(Message::CloseMenu)
+            .into()
+    }
+
+    /// Wraps the list in the menu of its empty space. The rows' own menus take their right
+    /// clicks first, so this one only hears the clicks that land between and below them.
+    fn with_panel_menu<'a>(&self, list: Element<'a, Message>) -> Element<'a, Message> {
+        let mut state = ContextMenuState::new(TREE_ID);
+        let mut entries = Vec::new();
+        if self.menu == Some(MenuTarget::Panel) {
+            if let Some(at) = self.menu_at {
+                state.open_at(at);
+            }
+            entries = self.menu_entries(MenuCommand::for_panel(), None);
+        }
+        context_menu(list, entries, &state)
+            .on_open(Message::OpenPanelMenu)
+            .on_close(Message::CloseMenu)
+            .into()
+    }
+
+    /// The menu items of `commands`. `node` is the row the menu belongs to, none for the panel
+    /// menu.
+    fn menu_entries(
+        &self,
+        commands: &[MenuCommand],
+        node: Option<NodeId>,
+    ) -> Vec<MenuEntry<Message>> {
+        commands
             .iter()
-            .enumerate()
-            .map(|(position, command)| {
-                let label = strings::menu_label(*command);
-                let press = Some(Message::Menu(*command));
-                if position == 0 {
-                    small_button_with_id(label, press, MENU_FIRST_ID)
-                } else {
-                    small_button(label, press)
+            .map(|command| {
+                let mut item =
+                    MenuItem::new(strings::menu_label(*command), Message::Menu(*command));
+                if let Some(keys) = strings::menu_shortcut(*command) {
+                    item = item.shortcut(keys);
                 }
-            });
-        container(
-            column![
-                row![
-                    text(title)
-                        .size(SMALL_TEXT_SIZE)
-                        .width(Length::Fill)
-                        .wrapping(text::Wrapping::None),
-                    small_button(strings::TREE_CLOSE_MENU, Some(Message::CloseMenu)),
-                ]
-                .align_y(Alignment::Center),
-                row(commands).spacing(GAP).wrap(),
-            ]
-            .spacing(GAP),
-        )
-        .padding(GAP)
-        .width(Length::Fill)
-        .style(container::bordered_box)
-        .into()
+                let item = match command {
+                    MenuCommand::Paste if self.clip.is_none() => item
+                        .enabled(false)
+                        .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
+                    MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
+                    MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
+                    _ => item,
+                };
+                item.into()
+            })
+            .collect()
+    }
+
+    fn can_move(&self, node: Option<NodeId>, direction: Direction) -> bool {
+        node.is_some_and(|node| self.model.can_move(node, direction))
     }
 
     fn tree_view(&self) -> Element<'_, Message> {
@@ -1403,7 +1649,7 @@ impl SessionTree {
             self.current_index(),
             Message::Key,
         );
-        scrollable(list)
+        style::scroll(list)
             .id(TREE_SCROLL_ID)
             .on_scroll(|viewport| Message::Scrolled {
                 offset_y: viewport.absolute_offset().y,
@@ -1420,7 +1666,7 @@ impl SessionTree {
         if let Some(rename) = self.rename.as_ref().filter(|r| r.node == node) {
             return row![
                 indent,
-                text_input(strings::TREE_NAME_PLACEHOLDER, &rename.buffer)
+                style::text_field(strings::TREE_NAME_PLACEHOLDER, &rename.buffer)
                     .id(RENAME_ID)
                     .on_input(Message::RenameChanged)
                     .on_submit(Message::RenameSubmit)
@@ -1448,7 +1694,7 @@ impl SessionTree {
             )
             .padding(0.0)
             .width(ARROW_WIDTH)
-            .style(button::text)
+            .style(style::button_ghost)
             .on_press(Message::ToggleFolder(id))
             .into(),
             _ => space::horizontal().width(ARROW_WIDTH).into(),
@@ -1490,17 +1736,34 @@ impl SessionTree {
         };
 
         // A row waiting to be pasted says so in words, not only in the look.
-        let label: Element<'_, Message> = if self.cut == Some(node) {
-            row![label, text(keys::CUT_MARK).size(SMALL_TEXT_SIZE)]
-                .align_y(Alignment::Center)
-                .into()
-        } else {
-            label
+        let label: Element<'_, Message> = match self.clip.as_ref() {
+            Some(clip) if clip.nodes.contains(&node) => {
+                let mark = match clip.mode {
+                    ClipMode::Cut => keys::CUT_MARK,
+                    ClipMode::Copy => keys::COPY_MARK,
+                };
+                row![label, text(mark).size(SMALL_TEXT_SIZE)]
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+            _ => label,
         };
 
-        // An accepted or refused drop says so in words, not only in the fill.
-        let hint = self.drop_hint(DropTarget::Node(node));
-        let label: Element<'_, Message> = match row_cues::drop_label(hint) {
+        // An accepted or refused drop says so in words, not only in the fill. An insertion
+        // above or below the row is a line along that edge, and a refused one fills the row.
+        let into = self.drop_hint(DropTarget::Node(node));
+        let above = self.drop_hint(DropTarget::Before(node));
+        let below = self.drop_hint(DropTarget::After(node));
+        let hint = into.or(above.filter(|ok| !ok)).or(below.filter(|ok| !ok));
+        let edge = match (above, below) {
+            (Some(true), _) => Some(DropEdge::Above),
+            (_, Some(true)) => Some(DropEdge::Below),
+            _ => None,
+        };
+        let words = row_cues::drop_label(into)
+            .or_else(|| row_cues::edge_drop_label(DropEdge::Above, above))
+            .or_else(|| row_cues::edge_drop_label(DropEdge::Below, below));
+        let label: Element<'_, Message> = match words {
             Some(words) => row![label, text(words).size(SMALL_TEXT_SIZE)]
                 .align_y(Alignment::Center)
                 .into(),
@@ -1518,31 +1781,47 @@ impl SessionTree {
         .clip(true)
         .style(move |theme: &Theme| row_style(theme, selected, hint));
 
-        let mut area = mouse_area(line_box)
+        let row_box = stack![line_box, row_cues::insertion_line(edge)]
+            .width(Length::Fill)
+            .height(ROW_HEIGHT);
+        let mut area = mouse_area(row_box)
             .on_press(Message::Pressed(node))
             .on_double_click(Message::Activated(node))
-            .on_right_press(Message::OpenMenu(node))
             .interaction(mouse::Interaction::Pointer);
         if self.drag.pressed.is_some() {
+            // The part of the row under the pointer says whether this is before, into or after.
+            let open = line.expanded && line.has_children;
             area = area
-                .on_enter(Message::Entered(DropTarget::Node(node)))
+                .on_move(move |at| {
+                    Message::Entered(DropTarget::in_row(node, at.y / ROW_HEIGHT, open))
+                })
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
-        area.into()
+        self.with_row_menu(node, area.into())
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
-    /// (`Some(false)`), or is not being considered at all (`None`).
+    /// (`Some(false)`), or is not being considered at all (`None`), which includes a drop that
+    /// would leave the node where it is.
     fn drop_hint(&self, target: DropTarget) -> Option<bool> {
         let source = self.drag.pressed?;
-        if self.drag.hover != Some(target) || target == DropTarget::Node(source) {
+        if self.drag.hover != Some(target) || target.row() == Some(source) {
             return None;
         }
-        Some(self.model.resolve_move(source, target).is_ok())
+        match self.model.resolve_move(source, target) {
+            Ok(_) => Some(true),
+            Err(MoveError::AlreadyThere) => None,
+            Err(_) => Some(false),
+        }
     }
 
-    fn drag_folder_active(&self) -> bool {
-        matches!(self.drag.pressed, Some(NodeId::Folder(_)))
+    /// A drag offers the top level as a drop target: folders and sessions may both live there.
+    /// A press only starts one once the pointer has left the pressed row, so a plain click shows
+    /// no strip.
+    fn shows_top_level_drop(&self) -> bool {
+        self.drag
+            .pressed
+            .is_some_and(|source| self.drag.hover.and_then(DropTarget::row) != Some(source))
     }
 
     fn top_level_drop(&self) -> Element<'_, Message> {
@@ -1609,39 +1888,8 @@ impl SessionTree {
         )
         .padding(GAP)
         .width(Length::Fill)
-        .style(container::bordered_box)
+        .style(style::card)
         .into()
-    }
-
-    fn quick_connect_bar(&self) -> Element<'_, Message> {
-        let mut bar = column![
-            row![
-                key_select(
-                    QuickProtocol::ALL,
-                    Some(self.quick.protocol),
-                    Message::QuickProtocolChanged
-                )
-                .text_size(TEXT_SIZE),
-                text_input(strings::QUICK_CONNECT_PLACEHOLDER, &self.quick.input)
-                    .on_input(Message::QuickInputChanged)
-                    .on_submit(Message::QuickSubmit)
-                    .size(TEXT_SIZE)
-                    .padding(3.0)
-                    .width(Length::Fill),
-                small_button(strings::QUICK_CONNECT_GO, Some(Message::QuickSubmit)),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(GAP);
-        if let Some(error) = self.quick.error {
-            bar = bar.push(
-                text(strings::quick_connect_error(error))
-                    .size(SMALL_TEXT_SIZE)
-                    .style(text::danger),
-            );
-        }
-        bar.into()
     }
 }
 
@@ -1666,7 +1914,7 @@ fn small_key_button<'a>(
 ) -> crate::widgets::key_button::KeyButton<'a, Message> {
     key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
-        .style(button::secondary)
+        .style(style::button_secondary)
         .on_press_maybe(on_press)
 }
 
@@ -1766,11 +2014,24 @@ impl PanelHost<crate::app::Message> for SessionTree {
     }
 
     fn slots(&self) -> &[Slot] {
-        &[Slot::Left, Slot::Right]
+        &[Slot::Left]
     }
 
     fn view(&self) -> Element<'_, crate::app::Message> {
-        self.content().map(crate::app::Message::SessionTree)
+        self.content().map(|message| match message {
+            Message::TogglePinned => {
+                crate::app::Message::Panels(super::Message::TogglePinned(Self::panel_id()))
+            }
+            message => crate::app::Message::SessionTree(message),
+        })
+    }
+
+    fn owns_pin(&self) -> bool {
+        true
+    }
+
+    fn pinned_changed(&mut self, pinned: bool) {
+        self.pinned = pinned;
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
@@ -1786,6 +2047,10 @@ impl PanelHost<crate::app::Message> for SessionTree {
             Task::none()
         }
     }
+
+    fn keeps_open(&self) -> bool {
+        self.menu.is_some() || self.drag.pressed.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -1793,6 +2058,32 @@ impl SessionTree {
     /// The search box's text, for tests outside this module.
     pub(crate) fn search_text(&self) -> &str {
         &self.search
+    }
+
+    /// The folder question for the row at `index`, for the app's tests.
+    pub(crate) fn move_request_for_row(&self, index: usize) -> Option<MoveRequest> {
+        let node = self.rows.get(index)?.node;
+        Some(self.model.move_request(vec![node]))
+    }
+
+    /// The nesting depth of each visible row, for the app's tests.
+    pub(crate) fn row_depths(&self) -> Vec<usize> {
+        self.rows.iter().map(|row| row.depth).collect()
+    }
+
+    /// The row whose menu is open.
+    fn row_menu(&self) -> Option<NodeId> {
+        match self.menu {
+            Some(MenuTarget::Row(node)) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The rows waiting for a paste.
+    fn clip_nodes(&self) -> Vec<NodeId> {
+        self.clip
+            .as_ref()
+            .map_or_else(Vec::new, |clip| clip.nodes.clone())
     }
 
     /// Opens the stores under `data_dir`, watched every 20 ms, and loads them on the spot.
@@ -1878,6 +2169,12 @@ mod tests {
                 }
             }
             actions
+        }
+
+        /// Connects through the menu of `on`, which acts on the whole selection when `on` is in it.
+        fn connect_through_menu(&mut self, on: NodeId) -> Vec<Action> {
+            let _ = self.send(Message::OpenMenu(on));
+            self.send(Message::Menu(MenuCommand::Connect))
         }
 
         /// What another process would see: the stored entities.
@@ -2019,7 +2316,7 @@ mod tests {
         assert_eq!(stored.len(), 2);
         let copy = stored.iter().find(|s| s.id != a.id).expect("the copy");
         assert_eq!(copy.name, "alpha (copy)");
-        assert_eq!(copy.folder, core.id);
+        assert_eq!(copy.folder, Some(core.id));
         assert_eq!(copy.protocol, a.protocol);
         assert_eq!(h.tree.selection.ordered(&h.tree.rows), vec![node_of(copy)]);
     }
@@ -2150,7 +2447,7 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&b)));
 
         let _ = h.send(Message::SearchChanged("alpha".into()));
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&a));
 
         assert_eq!(actions, vec![Action::Connect(a.id)]);
     }
@@ -2176,7 +2473,7 @@ mod tests {
         );
 
         let stored = h.stored().sessions;
-        assert_eq!(stored[0].folder, elsewhere.id);
+        assert_eq!(stored[0].folder, Some(elsewhere.id));
         assert_eq!(stored[0].name, "alpha");
         assert_eq!(h.names(), ["Elsewhere", "  alpha", "Lab", "  Core"]);
         assert!(h.tree.drag.pressed.is_none());
@@ -2197,7 +2494,7 @@ mod tests {
                 .iter()
                 .find(|s| s.id == a.id)
                 .map(|s| s.folder),
-            Some(elsewhere.id)
+            Some(Some(elsewhere.id))
         );
     }
 
@@ -2228,7 +2525,7 @@ mod tests {
         assert_eq!(parent(&h, core.id), Some(Some(other.id)));
         assert_eq!(
             h.stored().sessions[0].folder,
-            core.id,
+            Some(core.id),
             "its content goes along"
         );
     }
@@ -2271,11 +2568,42 @@ mod tests {
         let _ = h.send(Message::Exited(DropTarget::Node(NodeId::Folder(other.id))));
         let _ = h.send(Message::Released);
 
-        assert_ne!(h.stored().sessions[0].folder, other.id);
+        assert_ne!(h.stored().sessions[0].folder, Some(other.id));
         assert!(h.tree.drag.pressed.is_none());
         // A later release with no press does nothing either.
         let _ = h.send(Message::Released);
-        assert_ne!(h.stored().sessions[0].folder, other.id);
+        assert_ne!(h.stored().sessions[0].folder, Some(other.id));
+    }
+
+    #[test]
+    fn dragging_a_session_to_the_top_level_strip_takes_it_out_of_its_folder() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(
+            !h.tree.shows_top_level_drop(),
+            "a plain press on a row is not a drag yet"
+        );
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+        assert!(
+            h.tree.shows_top_level_drop(),
+            "a session drag offers the top level"
+        );
+        let _ = h.send(Message::Entered(DropTarget::TopLevel));
+        assert_eq!(h.tree.drop_hint(DropTarget::TopLevel), Some(true));
+        let _ = h.send(Message::Released);
+
+        assert_eq!(h.stored().sessions[0].folder, None);
+        assert_eq!(h.names(), ["Lab", "  Core", "alpha"]);
+        assert!(h.tree.notice.is_none());
+
+        drag(
+            &mut h,
+            node_of(&a),
+            DropTarget::Node(NodeId::Folder(core.id)),
+        );
+        assert_eq!(h.stored().sessions[0].folder, Some(core.id));
     }
 
     #[test]
@@ -2296,7 +2624,368 @@ mod tests {
 
         let stored = h.stored().sessions;
         assert_eq!(stored[0].tags, vec!["scripted".to_owned()]);
-        assert_eq!(stored[0].folder, other.id);
+        assert_eq!(stored[0].folder, Some(other.id));
+    }
+
+    // ---- drag to reorder ----
+
+    /// Folder `Box` with sessions s0..s3, and a folder `Other` with `o0`.
+    fn reorder_fixture() -> (Harness, Folder, Folder, Vec<Session>, Session) {
+        let boxed = folder("Box", None);
+        let other = folder("Other", None);
+        let sessions: Vec<Session> = (0..4)
+            .map(|i| session(&format!("s{i}"), boxed.id, "10.0.0.1", &[]))
+            .collect();
+        let o0 = session("o0", other.id, "10.0.0.2", &[]);
+        let mut all = sessions.clone();
+        all.push(o0.clone());
+        let h = Harness::new(&[boxed.clone(), other.clone()], &all);
+        (h, boxed, other, sessions, o0)
+    }
+
+    #[test]
+    fn dropping_above_or_below_a_session_reorders_it_among_its_siblings_in_the_store() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[3]), DropTarget::Before(node_of(&s[1])));
+        assert_eq!(
+            h.names()[..5],
+            ["Box", "  s0", "  s3", "  s1", "  s2"],
+            "s3 is above s1"
+        );
+        assert_eq!(
+            [0, 3, 1, 2].map(|i| stored_order(&h, &s[i])),
+            [Some(0), Some(1), Some(2), Some(3)],
+            "the order is stored for the siblings"
+        );
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&s[2])));
+        assert_eq!(h.names()[..5], ["Box", "  s3", "  s1", "  s2", "  s0"]);
+        assert_eq!(stored_order(&h, &s[0]), Some(3));
+        assert!(h.tree.notice.is_none());
+    }
+
+    #[test]
+    fn a_drop_that_leaves_the_order_alone_writes_nothing() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[1]), DropTarget::Before(node_of(&s[2])));
+        drag(&mut h, node_of(&s[1]), DropTarget::After(node_of(&s[0])));
+
+        assert!(h.tree.notice.is_none(), "not a refusal");
+        assert!(
+            h.stored().sessions.iter().all(|s| s.order.is_none()),
+            "nothing was numbered"
+        );
+    }
+
+    #[test]
+    fn dropping_next_to_a_session_in_another_folder_moves_it_there_at_that_place() {
+        let (mut h, _, other, s, o0) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&o0)));
+
+        assert_eq!(stored_session(&h, s[0].id).folder, Some(other.id));
+        assert_eq!(
+            h.names(),
+            ["Box", "  s1", "  s2", "  s3", "Other", "  o0", "  s0"],
+            "below o0 in Other"
+        );
+        assert_eq!(stored_order(&h, &o0), Some(0));
+        assert_eq!(stored_order(&h, &s[0]), Some(1));
+        assert!(h.tree.notice.is_none());
+    }
+
+    #[test]
+    fn folders_are_reordered_the_same_way() {
+        let (mut h, boxed, other, ..) = reorder_fixture();
+        let third = folder("Third", None);
+        h.outside().save_folder(&third).expect("outside save");
+        let snapshot = h.stored();
+        let _ = h.send(Message::Loaded(Arc::new(Ok(snapshot))));
+
+        drag(
+            &mut h,
+            NodeId::Folder(third.id),
+            DropTarget::Before(NodeId::Folder(boxed.id)),
+        );
+
+        let top: Vec<_> = h
+            .names()
+            .into_iter()
+            .filter(|name| !name.starts_with(' '))
+            .collect();
+        assert_eq!(top, ["Third", "Box", "Other"]);
+        let order = |id| {
+            h.stored()
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.order)
+        };
+        assert_eq!(
+            [third.id, boxed.id, other.id].map(order),
+            [Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn a_folder_dropped_above_a_row_of_its_own_subtree_is_refused() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab.clone(), core.clone()], std::slice::from_ref(&a));
+
+        drag(
+            &mut h,
+            NodeId::Folder(lab.id),
+            DropTarget::Before(node_of(&a)),
+        );
+
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::IntoDescendant))
+        );
+        assert_eq!(h.names(), ["Lab", "  Core", "    alpha"]);
+        assert!(h.stored().folders.iter().all(|f| f.order.is_none()));
+    }
+
+    #[test]
+    fn dragging_a_selection_keeps_the_rows_in_their_relative_order() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        let select = |h: &mut Harness, nodes: &[&Session]| {
+            let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+            for node in nodes {
+                let _ = h.send(Message::Pressed(node_of(node)));
+            }
+        };
+
+        // s3 then s1 are picked, but they travel in the list's order: s1, s3.
+        select(&mut h, &[&s[3], &s[1]]);
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&s[0]))));
+        let _ = h.send(Message::Released);
+        assert_eq!(h.names()[1..5], ["  s1", "  s3", "  s0", "  s2"]);
+
+        let (mut h, _, _, s, _) = reorder_fixture();
+        select(&mut h, &[&s[3], &s[1]]);
+        let _ = h.send(Message::Entered(DropTarget::After(node_of(&s[0]))));
+        let _ = h.send(Message::Released);
+        assert_eq!(h.names()[1..5], ["  s0", "  s1", "  s3", "  s2"]);
+    }
+
+    #[test]
+    fn dragging_a_selected_folder_takes_its_selected_content_along() {
+        let (mut h, boxed, other, s, _) = reorder_fixture();
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(NodeId::Folder(boxed.id)));
+        let _ = h.send(Message::Pressed(node_of(&s[0])));
+        let _ = h.send(Message::Entered(DropTarget::After(NodeId::Folder(
+            other.id,
+        ))));
+        let _ = h.send(Message::Released);
+
+        let stored = h.stored();
+        let at = |id| {
+            stored
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.folder)
+        };
+        assert_eq!(at(s[0].id), Some(Some(boxed.id)), "s0 stays in its folder");
+        let order = |id| stored.folders.iter().find(|f| f.id == id).map(|f| f.order);
+        assert_eq!(
+            [other.id, boxed.id].map(order),
+            [Some(Some(0)), Some(Some(1))],
+            "Box went below Other"
+        );
+    }
+
+    #[test]
+    fn a_reorder_against_an_order_changed_from_outside_is_refused_and_writes_nothing() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        let mut scripted = s[1].clone();
+        scripted.order = Some(7);
+        h.outside().save_session(&scripted).expect("script save");
+
+        drag(&mut h, node_of(&s[3]), DropTarget::Before(node_of(&s[0])));
+
+        assert!(h.tree.notice.is_some(), "the refusal is shown");
+        let stored = h.stored();
+        let orders: Vec<_> = stored.sessions.iter().filter_map(|s| s.order).collect();
+        assert_eq!(orders, [7], "only the script's order is stored");
+    }
+
+    #[test]
+    fn the_pointer_height_over_a_row_picks_the_drop_target() {
+        use crate::panels::row_cues::paint::pointer_moved;
+        let (mut h, lab, core, other, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let target_at = |h: &Harness, node: NodeId, y: f32| {
+            let line = h.tree.rows.iter().find(|r| r.node == node).expect("row");
+            let size = iced::Size::new(300, ROW_HEIGHT as u32);
+            let messages = pointer_moved(h.tree.row_view(line), size, Point::new(100.0, y));
+            match messages.last() {
+                Some(Message::Entered(target)) => *target,
+                unexpected => panic!("the row reports the target, got {unexpected:?}"),
+            }
+        };
+        let folder = |f: &Folder| NodeId::Folder(f.id);
+
+        // A session: the top half is before it, the bottom half after it.
+        assert_eq!(
+            target_at(&h, node_of(&a), 3.0),
+            DropTarget::Before(node_of(&a))
+        );
+        assert_eq!(
+            target_at(&h, node_of(&a), 20.0),
+            DropTarget::After(node_of(&a))
+        );
+        // A folder without content: edges before and after, the middle into.
+        assert_eq!(
+            target_at(&h, folder(&other), 2.0),
+            DropTarget::Before(folder(&other))
+        );
+        assert_eq!(
+            target_at(&h, folder(&other), 12.0),
+            DropTarget::Node(folder(&other))
+        );
+        assert_eq!(
+            target_at(&h, folder(&other), 22.0),
+            DropTarget::After(folder(&other))
+        );
+        // An open folder's lower edge is on top of its first child.
+        assert_eq!(
+            target_at(&h, folder(&lab), 2.0),
+            DropTarget::Before(folder(&lab))
+        );
+        assert_eq!(
+            target_at(&h, folder(&core), 22.0),
+            DropTarget::Node(folder(&core))
+        );
+    }
+
+    #[test]
+    fn hovering_over_the_pressed_rows_edge_is_no_drop_and_keeps_the_strip_hidden() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+
+        assert_eq!(h.tree.drop_hint(DropTarget::Before(node_of(&a))), None);
+        assert!(!h.tree.shows_top_level_drop());
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+        assert!(
+            h.tree.drag.hover.is_none(),
+            "leaving any part of the row ends the hover"
+        );
+        assert!(h.tree.shows_top_level_drop());
+    }
+
+    #[test]
+    fn an_insertion_is_marked_by_a_line_along_the_edge_and_in_words() {
+        use crate::contrast::Floors;
+        use crate::panels::row_cues::paint::{GLYPH_SCALE, rgb8};
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let line = rgb8(row_cues::insertion_line_color(&theme));
+            let last = ROW_HEIGHT as u32 - 1;
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+
+            let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+            let plain = paint_row(&h, node_of(&a), &theme);
+            let label_end = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE)
+                .ink(0)
+                .pixels
+                .iter()
+                .map(|pixel| pixel.0)
+                .max()
+                .expect("the label is drawn");
+            for y in [0, last] {
+                assert_ne!(
+                    plain.rgb(150, y),
+                    line,
+                    "{}: no line without a drag",
+                    app_theme.id
+                );
+            }
+
+            // Bravo is dragged over alpha: above alpha is a move, below it is where bravo is.
+            let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+            let above = paint_row(&h, node_of(&a), &theme);
+            for y in [0, 1] {
+                assert_eq!(
+                    above.rgb(150, y),
+                    line,
+                    "{}: line on top, y {y}",
+                    app_theme.id
+                );
+            }
+            assert_ne!(
+                above.rgb(150, last),
+                line,
+                "{}: not at the bottom",
+                app_theme.id
+            );
+            let words = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE).ink(label_end + 1);
+            assert!(
+                words.pixels.len() > 40 && words.contrast >= floors.text,
+                "{}: the words are drawn and readable",
+                app_theme.id
+            );
+
+            let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
+            assert_eq!(h.tree.drop_hint(DropTarget::After(node_of(&a))), None);
+        }
+    }
+
+    #[test]
+    fn an_insertion_above_and_below_say_different_words_and_a_refusal_has_no_line() {
+        use crate::panels::row_cues::paint::{GLYPH_SCALE, rgb8};
+        let (lab, core, a, b) = lab_fixture();
+        let c = session("charlie", core.id, "10.0.0.3", &[]);
+        let mut h = Harness::new(
+            &[lab.clone(), core.clone()],
+            &[a.clone(), b.clone(), c.clone()],
+        );
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        let line = rgb8(row_cues::insertion_line_color(&theme));
+        let last = ROW_HEIGHT as u32 - 1;
+
+        let _ = h.send(Message::Pressed(node_of(&c)));
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&b))));
+        let above = paint_row_scaled(&h, node_of(&b), &theme, GLYPH_SCALE);
+        let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
+        let below = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE);
+        assert_ne!(
+            above.ink(0).pixels,
+            below.ink(0).pixels,
+            "different rows and words"
+        );
+        let below = paint_row(&h, node_of(&a), &theme);
+        assert_eq!(
+            below.rgb(150, last),
+            line,
+            "the line is along the bottom edge"
+        );
+        assert_ne!(below.rgb(150, 0), line);
+
+        // Lab dragged above a row of its own subtree: refused, so words and fill but no line.
+        let _ = h.send(Message::Released);
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+        assert_eq!(
+            h.tree.drop_hint(DropTarget::Before(node_of(&a))),
+            Some(false)
+        );
+        let refused = paint_row(&h, node_of(&a), &theme);
+        for y in [0, 1] {
+            assert_ne!(refused.rgb(150, y), line, "no insertion line for a refusal");
+        }
     }
 
     // ---- live refresh ----
@@ -2562,7 +3251,7 @@ mod tests {
         let (lab, core, a, b) = lab_fixture();
         let mut h = Harness::new(&[lab, core], &[a.clone(), b]);
         let _ = h.send(Message::OpenMenu(node_of(&a)));
-        assert_eq!(h.tree.menu, Some(node_of(&a)));
+        assert_eq!(h.tree.row_menu(), Some(node_of(&a)));
 
         h.outside()
             .delete(&model::DeletePlan {
@@ -2575,10 +3264,10 @@ mod tests {
         assert_eq!(h.tree.selection.len(), 0);
     }
 
-    // ---- connect, edit, new session, quick connect ----
+    // ---- connect, edit, new session, connect bar search ----
 
     #[test]
-    fn connect_selected_emits_one_request_per_selected_session_in_display_order() {
+    fn connecting_emits_one_request_per_selected_session_in_display_order() {
         let (lab, core, a, b) = lab_fixture();
         let c = session("charlie", core.id, "10.0.0.3", &[]);
         let mut h = Harness::new(&[lab.clone(), core], &[a.clone(), b.clone(), c.clone()]);
@@ -2588,7 +3277,7 @@ mod tests {
             let _ = h.send(Message::Pressed(node));
         }
 
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&c));
 
         assert_eq!(actions, vec![Action::Connect(a.id), Action::Connect(c.id)]);
     }
@@ -2602,7 +3291,7 @@ mod tests {
         let _ = h.send(Message::ModifiersChanged(Modifiers::SHIFT));
         let _ = h.send(Message::Pressed(node_of(&c)));
 
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&c));
 
         assert_eq!(
             actions,
@@ -2622,7 +3311,7 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&b)));
 
         assert_eq!(
-            h.send(Message::ConnectSelected),
+            h.connect_through_menu(node_of(&b)),
             vec![Action::Connect(b.id)]
         );
     }
@@ -2692,29 +3381,19 @@ mod tests {
     }
 
     #[test]
-    fn quick_connect_emits_a_request_for_a_valid_entry_only() {
-        let mut tree = SessionTree::new();
-        let _ = tree.update(Message::QuickProtocolChanged(QuickProtocol::Telnet));
-        let _ = tree.update(Message::QuickInputChanged("10.0.0.1:2323".into()));
-
-        let actions = tree.update(Message::QuickSubmit).actions;
-
-        assert_eq!(
-            actions,
-            vec![Action::QuickConnect(QuickConnect {
-                protocol: QuickProtocol::Telnet,
-                host: "10.0.0.1".into(),
-                port: 2323,
-            })]
+    fn the_connect_bar_searches_the_loaded_sessions_also_while_the_panel_is_hidden() {
+        let (lab, core, a, _) = lab_fixture();
+        assert!(
+            SessionTree::new().connect_matches("alpha", 20).is_empty(),
+            "nothing is loaded"
         );
-        assert_eq!(tree.quick.input, "");
+        let mut h = Harness::new(&[lab, core], std::slice::from_ref(&a));
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
 
-        let _ = tree.update(Message::QuickInputChanged("bad host".into()));
-        let actions = tree.update(Message::QuickSubmit).actions;
-        assert!(actions.is_empty());
-        assert_eq!(tree.quick.error, Some(QuickConnectError::InvalidHost));
-        let _ = tree.update(Message::QuickInputChanged("ok".into()));
-        assert_eq!(tree.quick.error, None, "typing clears the error");
+        let found = h.tree.connect_matches(" ALP ", 20);
+
+        assert_eq!(found.iter().map(|info| info.id).collect::<Vec<_>>(), [a.id]);
+        assert!(h.tree.connect_matches("alpha", 0).is_empty(), "the limit");
     }
 
     // ---- view state ----
@@ -2775,7 +3454,6 @@ mod tests {
         let _ = h.send(Message::Released);
 
         h.tree.notice = Some("notice".into());
-        h.tree.quick.error = Some(QuickConnectError::Empty);
         drop(h.tree.content());
 
         for state in [
@@ -2856,9 +3534,20 @@ mod tests {
             MenuCommand::Edit,
             MenuCommand::NewFolder,
             MenuCommand::NewSession,
+            MenuCommand::Copy,
+            MenuCommand::Paste,
+            MenuCommand::MoveToFolder,
+            MenuCommand::MoveUp,
+            MenuCommand::MoveDown,
+            MenuCommand::ExpandSubtree,
+            MenuCommand::CollapseSubtree,
             MenuCommand::Duplicate,
             MenuCommand::Rename,
             MenuCommand::Delete,
+            MenuCommand::PanelNewFolder,
+            MenuCommand::PanelNewSession,
+            MenuCommand::PanelExpandAll,
+            MenuCommand::PanelCollapseAll,
         ];
         let labels: HashSet<&str> = all.iter().map(|c| strings::menu_label(*c)).collect();
         assert_eq!(labels.len(), all.len());
@@ -2893,6 +3582,9 @@ mod tests {
     // ---- keyboard (12-46) ----
 
     use crate::panels::focus_probe::{Probe, named};
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::context_menu::MenuNode;
+    use crate::widgets::named_button::ControlName;
 
     const SPAN: Span = Span {
         offset_y: 0.0,
@@ -3304,24 +3996,286 @@ mod tests {
         );
     }
 
+    // ---- context menu (18-22) ----
+
+    /// What the menu in the panel's view reports: the menu itself, then its items.
+    fn menu_nodes(h: &Harness) -> Vec<MenuNode> {
+        collect::<MenuNode, Message>(h.tree.content())
+    }
+
+    fn menu_labels(h: &Harness) -> Vec<String> {
+        menu_nodes(h)
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { label, .. } => Some(label),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    fn shown(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    /// Whether the task runs a widget operation.
+    fn runs_operation(h: &Harness, task: Task<Message>) -> bool {
+        Probe::new(h.tree.content()).apply(task) > 0
+    }
+
     #[test]
-    fn the_menu_key_opens_the_strip_and_focuses_its_first_command() {
+    fn the_menu_key_opens_the_menu_and_leaves_focus_on_the_list() {
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(menu_nodes(&h).is_empty(), "no menu until asked");
 
         let outcome = key(&mut h, TreeKey::Menu);
 
-        assert_eq!(h.tree.menu, Some(node_of(&a)));
-        assert_eq!(focus_after(&h, outcome.task), Some(named(MENU_FIRST_ID)));
-        // The first command of a session's menu is Connect: the keyboard reaches it.
-        assert_eq!(
-            MenuCommand::for_node(node_of(&a)).first(),
-            Some(&MenuCommand::Connect)
+        assert_eq!(h.tree.row_menu(), Some(node_of(&a)));
+        assert!(
+            !runs_operation(&h, outcome.task),
+            "no widget takes focus from the list"
         );
+        assert_eq!(menu_labels(&h), SESSION_MENU);
+        assert!(matches!(menu_nodes(&h)[0], MenuNode::Menu { .. }));
         assert_eq!(
             h.send(Message::Menu(MenuCommand::Connect)),
             vec![Action::Connect(a.id)]
         );
+    }
+
+    const SESSION_MENU: [&str; 9] = [
+        "Connect",
+        "Properties...",
+        "Copy",
+        "Duplicate",
+        "Move to folder...",
+        "Move up",
+        "Move down",
+        "Rename",
+        "Delete...",
+    ];
+
+    const FOLDER_MENU: [&str; 10] = [
+        "New session here...",
+        "New folder here",
+        "Paste",
+        "Rename",
+        "Expand",
+        "Collapse",
+        "Move up",
+        "Move down",
+        "Duplicate",
+        "Delete...",
+    ];
+
+    const PANEL_MENU: [&str; 5] = [
+        "New folder",
+        "New session...",
+        "Paste",
+        "Expand all",
+        "Collapse all",
+    ];
+
+    /// The menu's items with whether each can be chosen.
+    fn menu_items(h: &Harness) -> Vec<(String, bool)> {
+        menu_nodes(h)
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { label, enabled, .. } => Some((label, enabled)),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    fn enabled(h: &Harness, label: &str) -> bool {
+        menu_items(h)
+            .into_iter()
+            .find(|(item, _)| item == label)
+            .map(|(_, enabled)| enabled)
+            .unwrap_or_else(|| panic!("no menu item {label}"))
+    }
+
+    #[test]
+    fn a_folder_menu_offers_its_own_commands() {
+        let (mut h, lab, ..) = move_fixture();
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+
+        assert_eq!(menu_labels(&h), FOLDER_MENU);
+    }
+
+    #[test]
+    fn only_the_row_the_menu_belongs_to_gets_the_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert_eq!(menu_labels(&h).len(), SESSION_MENU.len());
+
+        let _ = h.send(Message::OpenMenu(node_of(&b)));
+        assert_eq!(
+            menu_labels(&h).len(),
+            SESSION_MENU.len(),
+            "one menu at a time"
+        );
+        assert_eq!(h.tree.row_menu(), Some(node_of(&b)));
+
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        assert_eq!(menu_labels(&h), PANEL_MENU, "the panel menu replaces it");
+        assert_eq!(h.tree.row_menu(), None);
+    }
+
+    #[test]
+    fn a_right_click_on_a_row_opens_its_menu_at_the_pointer() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let mut probe = Probe::new(h.tree.content());
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        let opened = (0..700)
+            .step_by(4)
+            .flat_map(|y| {
+                (0..900)
+                    .step_by(24)
+                    .map(move |x| Point::new(x as f32, y as f32))
+            })
+            .flat_map(|at| probe.send_at(std::slice::from_ref(&right), at))
+            .find(|message| matches!(message, Message::OpenMenuAt(node, _) if *node == node_of(&a)))
+            .expect("a row of the list answers a right press");
+        drop(probe);
+
+        let _ = h.tree.update(opened);
+
+        assert_eq!(h.tree.row_menu(), Some(node_of(&a)));
+        assert!(h.tree.menu_at.is_some(), "opened where the pointer is");
+        assert_eq!(selected(&h), ["alpha"], "the row is selected");
+        assert_eq!(menu_labels(&h), SESSION_MENU);
+    }
+
+    /// The message a right press at each point of the list publishes, first point first.
+    fn right_clicks(h: &Harness) -> Vec<(Point, Message)> {
+        let mut probe = Probe::new(h.tree.content());
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        (0..700)
+            .step_by(4)
+            .flat_map(|y| {
+                (0..900)
+                    .step_by(24)
+                    .map(move |x| Point::new(x as f32, y as f32))
+            })
+            .flat_map(|at| {
+                probe
+                    .send_at(std::slice::from_ref(&right), at)
+                    .into_iter()
+                    .map(move |message| (at, message))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_right_click_on_empty_space_opens_the_panel_menu_and_not_a_row_menu() {
+        let (mut h, ..) = move_fixture();
+        let clicks = right_clicks(&h);
+
+        let panel = clicks
+            .iter()
+            .find(|(_, message)| matches!(message, Message::OpenPanelMenu(_)))
+            .expect("the space below the rows answers a right press");
+        assert_eq!(
+            clicks.iter().filter(|(at, _)| *at == panel.0).count(),
+            1,
+            "a click on empty space opens no row menu as well"
+        );
+        assert!(
+            clicks
+                .iter()
+                .any(|(_, message)| matches!(message, Message::OpenMenuAt(..))),
+            "the rows still answer"
+        );
+
+        let _ = h.tree.update(panel.1.clone());
+
+        assert_eq!(menu_labels(&h), PANEL_MENU);
+        assert!(h.tree.menu_at.is_some(), "opened where the pointer is");
+        assert!(matches!(menu_nodes(&h)[0], MenuNode::Menu { .. }));
+    }
+
+    #[test]
+    fn the_empty_and_loading_text_open_the_panel_menu_too() {
+        let h = Harness::new(&[], &[]);
+        assert!(
+            right_clicks(&h)
+                .iter()
+                .any(|(_, message)| matches!(message, Message::OpenPanelMenu(_))),
+            "an empty store"
+        );
+
+        let mut loading = SessionTree::new();
+        loading.load = LoadState::Loading;
+        let mut probe = Probe::new(loading.content());
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        let opened = [Point::new(20.0, 150.0), Point::new(40.0, 400.0)]
+            .into_iter()
+            .flat_map(|at| probe.send_at(std::slice::from_ref(&right), at))
+            .any(|message| matches!(message, Message::OpenPanelMenu(_)));
+        assert!(opened, "while loading");
+    }
+
+    #[test]
+    fn enter_on_the_highlighted_item_chooses_it_and_escape_closes_the_menu() {
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Menu);
+
+        let chosen = Probe::new(h.tree.content()).send(&[press(Named::Enter, false)]);
+        assert_eq!(
+            shown(&chosen),
+            [
+                format!("{:?}", Message::Menu(MenuCommand::Connect)),
+                format!("{:?}", Message::CloseMenu)
+            ],
+            "the first command is highlighted when a key opens the menu"
+        );
+
+        let closed = Probe::new(h.tree.content()).send(&[press(Named::Escape, false)]);
+        assert_eq!(shown(&closed), [format!("{:?}", Message::CloseMenu)]);
+        let outcome = h.tree.update(Message::CloseMenu);
+        assert!(h.tree.menu.is_none());
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+        assert!(menu_nodes(&h).is_empty());
+    }
+
+    #[test]
+    fn closing_after_an_item_does_not_take_focus_from_what_the_item_opened() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        let chosen = h.tree.update(Message::Menu(MenuCommand::Rename));
+        assert_eq!(focus_after(&h, chosen.task), Some(named(RENAME_ID)));
+        let closed = h.tree.update(Message::CloseMenu);
+
+        assert!(
+            !runs_operation(&h, closed.task),
+            "the menu's own close must not move focus off the rename box"
+        );
+    }
+
+    fn keeps_open(h: &Harness) -> bool {
+        PanelHost::<crate::app::Message>::keeps_open(&h.tree)
+    }
+
+    #[test]
+    fn an_open_menu_or_a_row_drag_keeps_an_auto_hidden_list_open() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        assert!(!keeps_open(&h));
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert!(keeps_open(&h), "a menu is open");
+        let _ = h.send(Message::CloseMenu);
+        assert!(!keeps_open(&h));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(keeps_open(&h), "a drag runs");
+        let _ = h.send(Message::Released);
+        assert!(!keeps_open(&h));
     }
 
     #[test]
@@ -3338,15 +4292,35 @@ mod tests {
 
     #[test]
     fn every_menu_command_is_reachable_from_the_keyboard() {
-        // The strip's buttons are focusable key buttons: Tab reaches each and Enter presses it.
-        // The first is focused by the Menu key; here every command works from its message.
+        // The menu owns the keys: Down walks the commands and Enter chooses the highlighted one.
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
         let (mut h, lab, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
-        let mut probe = Probe::new(h.tree.content());
-        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
-        assert_eq!(probe.focused(), Some(named(MENU_FIRST_ID)));
-        drop(probe);
+        // Down skips what cannot be chosen: alpha is the first of its siblings, so no Move up.
+        let offered: Vec<MenuCommand> = MenuCommand::for_node(node_of(&a))
+            .iter()
+            .zip(menu_items(&h))
+            .filter(|(_, (_, on))| *on)
+            .map(|(command, _)| *command)
+            .collect();
+        assert_eq!(offered.len(), SESSION_MENU.len() - 1);
+        assert!(!offered.contains(&MenuCommand::MoveUp));
+        for (downs, command) in offered.iter().enumerate() {
+            let mut probe = Probe::new(h.tree.content());
+            let mut events = vec![press(Named::ArrowDown, false); downs];
+            events.push(press(Named::Enter, false));
+            assert_eq!(
+                shown(&probe.send(&events)),
+                [
+                    format!("{:?}", Message::Menu(*command)),
+                    format!("{:?}", Message::CloseMenu)
+                ],
+                "{command:?}"
+            );
+        }
 
         // Duplicate refocuses the list, Rename and Delete move to their own controls.
         let outcome = h.tree.update(Message::Menu(MenuCommand::Duplicate));
@@ -3367,7 +4341,7 @@ mod tests {
         let (mut h, _, _, other, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Cut);
-        assert_eq!(h.tree.cut, Some(node_of(&a)));
+        assert_eq!(h.tree.clip_nodes(), [node_of(&a)]);
         assert_eq!(h.stored().sessions.len(), 2, "cutting alone moves nothing");
 
         let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
@@ -3379,8 +4353,8 @@ mod tests {
             .into_iter()
             .find(|s| s.id == a.id)
             .expect("alpha");
-        assert_eq!(moved.folder, other.id);
-        assert_eq!(h.tree.cut, None, "the cut is spent");
+        assert_eq!(moved.folder, Some(other.id));
+        assert!(h.tree.clip.is_none(), "the cut is spent");
         assert_eq!(selected(&h), ["alpha"]);
         assert_eq!(current(&h).as_deref(), Some("alpha"), "and shown");
         assert_eq!(
@@ -3411,7 +4385,7 @@ mod tests {
                 .find(|s| s.id == id)
                 .map(|s| s.folder)
         };
-        assert_eq!(folder_of(a.id), Some(other.id), "next to bravo");
+        assert_eq!(folder_of(a.id), Some(Some(other.id)), "next to bravo");
     }
 
     #[test]
@@ -3440,7 +4414,7 @@ mod tests {
 
     #[test]
     fn a_paste_the_rules_refuse_says_why_and_changes_nothing() {
-        let (mut h, lab, core, _, a, _) = move_fixture();
+        let (mut h, lab, core, ..) = move_fixture();
 
         // A folder into its own subfolder.
         let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
@@ -3451,7 +4425,11 @@ mod tests {
             h.tree.notice.as_deref(),
             Some(strings::move_error(MoveError::IntoDescendant))
         );
-        assert_eq!(h.tree.cut, Some(NodeId::Folder(lab.id)), "the cut waits");
+        assert_eq!(
+            h.tree.clip_nodes(),
+            [NodeId::Folder(lab.id)],
+            "the cut waits"
+        );
         assert_eq!(
             h.stored()
                 .folders
@@ -3460,25 +4438,25 @@ mod tests {
                 .map(|f| f.parent),
             Some(None)
         );
+    }
 
-        // A session cannot live at the top level.
-        h.tree.notice = None;
+    #[test]
+    fn a_cut_session_pastes_to_the_top_level() {
+        let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Cut);
+
         let _ = key(&mut h, TreeKey::PasteTopLevel);
-        assert_eq!(
-            h.tree.notice.as_deref(),
-            Some(strings::move_error(MoveError::SessionNeedsFolder))
-        );
-        let stored = h.stored();
-        assert_eq!(
-            stored
-                .sessions
-                .iter()
-                .find(|s| s.id == a.id)
-                .map(|s| s.folder),
-            Some(core.id)
-        );
+
+        assert!(h.tree.notice.is_none());
+        let moved = h
+            .stored()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == a.id)
+            .expect("alpha");
+        assert_eq!(moved.folder, None, "Ctrl+Shift+V: top level");
+        assert_eq!(h.names(), ["Lab", "  Core", "    bravo", "Other", "alpha"]);
     }
 
     #[test]
@@ -3490,7 +4468,7 @@ mod tests {
 
         let _ = key(&mut h, TreeKey::Paste);
 
-        assert_eq!(h.tree.cut, None);
+        assert!(h.tree.clip.is_none());
         assert!(h.tree.notice.is_none());
     }
 
@@ -3506,17 +4484,17 @@ mod tests {
         };
         let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
         let _ = key(&mut h, TreeKey::Paste);
-        assert_eq!(folder_of_alpha(&h), Some(core.id), "nothing was cut");
+        assert_eq!(folder_of_alpha(&h), Some(Some(core.id)), "nothing was cut");
 
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Cut);
         let _ = h.tree.update(Message::Cancel);
-        assert_eq!(h.tree.cut, None);
+        assert!(h.tree.clip.is_none());
         let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
         let _ = key(&mut h, TreeKey::Paste);
         assert_eq!(
             folder_of_alpha(&h),
-            Some(core.id),
+            Some(Some(core.id)),
             "after Escape a paste moves nothing"
         );
     }
@@ -3534,7 +4512,449 @@ mod tests {
             })
             .expect("outside delete");
 
-        assert!(h.tick_until(|h| h.tree.cut.is_none()));
+        assert!(h.tick_until(|h| h.tree.clip.is_none()));
+    }
+
+    // ---- menus, copy and paste, move to folder (19-7) ----
+
+    fn stored_session(h: &Harness, id: SessionId) -> Session {
+        h.stored()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == id)
+            .expect("stored session")
+    }
+
+    /// Chooses `command` in the menu of `node`.
+    fn choose(h: &mut Harness, node: NodeId, command: MenuCommand) -> Vec<Action> {
+        let _ = h.send(Message::OpenMenu(node));
+        h.send(Message::Menu(command))
+    }
+
+    /// The names of the stored sessions in `folder`, sorted.
+    fn stored_names_in(h: &Harness, folder: Option<FolderId>) -> Vec<String> {
+        let mut names: Vec<String> = h
+            .stored()
+            .sessions
+            .into_iter()
+            .filter(|s| s.folder == folder)
+            .map(|s| s.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_panel_menu_offers_its_own_commands_and_paste_is_off_without_a_copy() {
+        let (mut h, ..) = move_fixture();
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+
+        assert_eq!(menu_labels(&h), PANEL_MENU);
+        assert!(!enabled(&h, "Paste"));
+        assert!(
+            menu_nodes(&h).into_iter().any(|node| matches!(
+                node,
+                MenuNode::Item { reason: Some(reason), .. }
+                    if reason == strings::TREE_MENU_NOTHING_COPIED
+            )),
+            "the disabled Paste says why"
+        );
+        for label in ["New folder", "New session...", "Expand all", "Collapse all"] {
+            assert!(enabled(&h, label), "{label}");
+        }
+    }
+
+    #[test]
+    fn paste_is_offered_once_something_is_copied_and_does_nothing_before() {
+        let (mut h, _, core, other, a, _) = move_fixture();
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
+        assert_eq!(
+            h.stored().sessions.len(),
+            2,
+            "nothing copied, nothing pasted"
+        );
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(other.id)));
+        assert!(!enabled(&h, "Paste"));
+
+        let _ = choose(&mut h, node_of(&a), MenuCommand::Copy);
+
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(core.id)));
+        assert!(enabled(&h, "Paste"));
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        assert!(enabled(&h, "Paste"));
+    }
+
+    #[test]
+    fn copy_then_paste_in_a_folder_copies_the_session_and_leaves_the_source() {
+        let (mut h, _, core, other, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = choose(&mut h, node_of(&a), MenuCommand::Copy);
+        assert_eq!(h.tree.clip_nodes(), [node_of(&a)]);
+        assert_eq!(
+            h.stored().sessions.len(),
+            2,
+            "copying alone creates nothing"
+        );
+
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
+
+        let stored = h.stored();
+        assert_eq!(stored.sessions.len(), 3);
+        assert_eq!(
+            stored_session(&h, a.id).folder,
+            Some(core.id),
+            "the source stays"
+        );
+        assert_eq!(stored_session(&h, b.id).folder, Some(core.id));
+        let copy = stored
+            .sessions
+            .iter()
+            .find(|s| s.folder == Some(other.id))
+            .expect("a copy in Other");
+        assert_ne!(copy.id, a.id, "a new session");
+        assert_eq!(copy.name, "alpha", "no sibling has the name, so it is kept");
+        assert_eq!(host_of(copy), "10.0.0.1", "the same settings");
+        assert_eq!(
+            h.tree.clip_nodes(),
+            [node_of(&a)],
+            "a copy can be pasted again"
+        );
+        assert_eq!(h.names().last().map(String::as_str), Some("  alpha"));
+    }
+
+    #[test]
+    fn a_copy_takes_the_copy_name_only_when_a_sibling_has_its_name() {
+        let (mut h, _, core, other, a, _) = move_fixture();
+        let _ = choose(&mut h, node_of(&a), MenuCommand::Copy);
+
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
+        let _ = choose(&mut h, NodeId::Folder(core.id), MenuCommand::Paste);
+
+        assert_eq!(
+            stored_names_in(&h, Some(other.id)),
+            ["alpha", "alpha (copy)"]
+        );
+        assert_eq!(
+            stored_names_in(&h, Some(core.id)),
+            ["alpha", "alpha (copy)", "bravo"]
+        );
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_v_copy_a_folder_with_its_content_to_the_top_level() {
+        let (mut h, _, core, ..) = move_fixture();
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+
+        let _ = key(&mut h, TreeKey::Copy);
+        assert_eq!(h.stored().folders.len(), 3, "copying alone creates nothing");
+        let _ = key(&mut h, TreeKey::PasteTopLevel);
+
+        let stored = h.stored();
+        assert_eq!(stored.folders.len(), 4);
+        assert_eq!(stored.sessions.len(), 4);
+        let copy = stored
+            .folders
+            .iter()
+            .find(|f| f.id != core.id && f.name == "Core")
+            .expect("the copied folder");
+        assert_eq!(copy.parent, None);
+        assert_eq!(
+            stored
+                .sessions
+                .iter()
+                .filter(|s| s.folder == Some(copy.id))
+                .count(),
+            2,
+            "its sessions are copied with it"
+        );
+    }
+
+    #[test]
+    fn ctrl_v_next_to_a_session_pastes_into_its_folder() {
+        let (mut h, _, core, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Copy);
+        let _ = h.send(Message::Pressed(node_of(&b)));
+
+        let _ = key(&mut h, TreeKey::Paste);
+
+        assert_eq!(
+            stored_names_in(&h, Some(core.id)),
+            ["alpha", "alpha (copy)", "bravo"]
+        );
+    }
+
+    #[test]
+    fn copy_and_cut_take_the_whole_selection() {
+        let (mut h, _, core, other, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+
+        let _ = key(&mut h, TreeKey::Copy);
+        assert_eq!(h.tree.clip_nodes(), [node_of(&a), node_of(&b)]);
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        assert_eq!(stored_names_in(&h, Some(other.id)), ["alpha", "bravo"]);
+        assert_eq!(stored_names_in(&h, Some(core.id)), ["alpha", "bravo"]);
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = key(&mut h, TreeKey::PasteTopLevel);
+
+        assert_eq!(stored_names_in(&h, None), ["alpha", "bravo"]);
+        assert_eq!(stored_session(&h, a.id).folder, None, "the cut ones moved");
+        assert!(h.tree.clip.is_none(), "and the cut is spent");
+    }
+
+    #[test]
+    fn escape_drops_a_pending_copy() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Copy);
+        assert!(h.tree.clip.is_some());
+
+        let _ = h.tree.update(Message::Cancel);
+
+        assert!(h.tree.clip.is_none());
+    }
+
+    #[test]
+    fn the_panel_menu_creates_and_pastes_at_the_top_level() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = choose(&mut h, node_of(&a), MenuCommand::Copy);
+
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        let _ = h.send(Message::Menu(MenuCommand::Paste));
+        assert_eq!(
+            stored_names_in(&h, None),
+            ["alpha"],
+            "pasted at the top level"
+        );
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(h.stored().folders[0].id)));
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        let _ = h.send(Message::Menu(MenuCommand::PanelNewFolder));
+        let created = h
+            .stored()
+            .folders
+            .into_iter()
+            .find(|f| f.name == "New folder")
+            .expect("a new folder");
+        assert_eq!(
+            created.parent, None,
+            "at the top level whatever is selected"
+        );
+
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        assert_eq!(
+            h.send(Message::Menu(MenuCommand::PanelNewSession)),
+            vec![Action::NewSession { folder: None }]
+        );
+    }
+
+    #[test]
+    fn the_panel_menu_expands_and_collapses_everything() {
+        let (mut h, ..) = move_fixture();
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        let _ = h.send(Message::Menu(MenuCommand::PanelCollapseAll));
+        assert_eq!(h.names(), ["Lab", "Other"]);
+
+        let _ = h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        let _ = h.send(Message::Menu(MenuCommand::PanelExpandAll));
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "    alpha", "    bravo", "Other"]
+        );
+    }
+
+    #[test]
+    fn a_folder_menu_expands_and_collapses_its_subtree_only() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", Some(lab.id));
+        let rack = folder("Rack", Some(core.id));
+        let a = session("alpha", rack.id, "10.0.0.1", &[]);
+        let other = folder("Other", None);
+        let b = session("bravo", other.id, "10.0.0.2", &[]);
+        let mut h = Harness::new(&[lab.clone(), core, rack, other.clone()], &[a, b]);
+        let _ = h.send(Message::ToggleFolder(other.id));
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "    Rack", "      alpha", "Other"]
+        );
+
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::CollapseSubtree);
+        assert_eq!(h.names(), ["Lab", "Other"]);
+        let _ = h.send(Message::ToggleFolder(lab.id));
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "Other"],
+            "the folders below stayed collapsed with it"
+        );
+
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::ExpandSubtree);
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "    Rack", "      alpha", "Other"],
+            "every folder below opened, Other did not"
+        );
+    }
+
+    #[test]
+    fn properties_opens_the_session_properties_window() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+
+        assert_eq!(
+            choose(&mut h, node_of(&a), MenuCommand::Edit),
+            vec![Action::Edit(a.id)]
+        );
+    }
+
+    #[test]
+    fn the_move_items_reorder_like_alt_up_and_alt_down() {
+        let (mut by_menu, a, b, c) = order_fixture();
+        let (mut by_key, key_a, key_b, key_c) = order_fixture();
+        let _ = by_menu.send(Message::OpenMenu(node_of(&b)));
+        assert!(enabled(&by_menu, "Move up"));
+        assert!(enabled(&by_menu, "Move down"));
+        let _ = by_menu.send(Message::Menu(MenuCommand::MoveDown));
+        let _ = by_key.send(Message::Pressed(node_of(&key_b)));
+        let _ = key(&mut by_key, TreeKey::MoveSibling(Direction::Down));
+
+        assert_eq!(by_menu.names(), ["Lab", "  alpha", "  charlie", "  bravo"]);
+        assert_eq!(by_menu.names(), by_key.names());
+        for (menu_side, key_side) in [(&a, &key_a), (&b, &key_b), (&c, &key_c)] {
+            assert_eq!(
+                stored_order(&by_menu, menu_side),
+                stored_order(&by_key, key_side)
+            );
+        }
+        assert_eq!(stored_order(&by_menu, &b), Some(2));
+        assert_eq!(
+            selected(&by_menu),
+            ["bravo"],
+            "the selection follows the row"
+        );
+
+        let _ = choose(&mut by_menu, node_of(&b), MenuCommand::MoveUp);
+        assert_eq!(by_menu.names(), ["Lab", "  alpha", "  bravo", "  charlie"]);
+    }
+
+    #[test]
+    fn move_up_and_down_are_off_at_the_ends_and_a_moved_folder_stays_among_folders() {
+        let (mut h, a, _, c) = order_fixture();
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert!(!enabled(&h, "Move up"));
+        assert!(enabled(&h, "Move down"));
+        let _ = h.send(Message::OpenMenu(node_of(&c)));
+        assert!(enabled(&h, "Move up"));
+        assert!(!enabled(&h, "Move down"));
+
+        let (mut h, lab, ..) = move_fixture();
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+        assert!(!enabled(&h, "Move up"));
+        assert!(enabled(&h, "Move down"), "Other is a sibling folder");
+        let _ = h.send(Message::Menu(MenuCommand::MoveDown));
+        assert_eq!(
+            h.names(),
+            ["Other", "Lab", "  Core", "    alpha", "    bravo"]
+        );
+    }
+
+    fn request_of(actions: Vec<Action>) -> MoveRequest {
+        match actions.as_slice() {
+            [Action::ChooseFolder(request)] => request.clone(),
+            other => panic!("expected a folder question, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn move_to_folder_asks_with_every_folder_by_path_and_marks_where_it_is() {
+        let (mut h, lab, core, other, a, _) = move_fixture();
+
+        let request = request_of(choose(&mut h, node_of(&a), MenuCommand::MoveToFolder));
+
+        assert_eq!(
+            request.folders(),
+            [
+                (lab.id, "Lab".to_owned()),
+                (core.id, "Lab / Core".to_owned()),
+                (other.id, "Other".to_owned()),
+            ]
+        );
+        assert_eq!(request.here(), Some(Some(core.id)));
+        assert_eq!(request.subject(), "Move \"alpha\" to");
+    }
+
+    #[test]
+    fn move_to_folder_leaves_out_a_moved_folder_and_everything_below_it() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+
+        let request = request_of(choose(
+            &mut h,
+            NodeId::Folder(lab.id),
+            MenuCommand::MoveToFolder,
+        ));
+
+        assert_eq!(request.folders(), [(other.id, "Other".to_owned())]);
+        assert_eq!(request.here(), Some(None), "Lab is at the top level");
+    }
+
+    #[test]
+    fn the_pickers_answer_moves_the_session_and_nothing_moves_before_it() {
+        let (mut h, _, core, other, a, _) = move_fixture();
+        let request = request_of(choose(&mut h, node_of(&a), MenuCommand::MoveToFolder));
+        assert_eq!(
+            stored_session(&h, a.id).folder,
+            Some(core.id),
+            "asking moves nothing"
+        );
+
+        let _ = h.send(Message::MoveTo(request.into_nodes(), Some(other.id)));
+
+        assert_eq!(stored_session(&h, a.id).folder, Some(other.id));
+        assert_eq!(selected(&h), ["alpha"]);
+    }
+
+    #[test]
+    fn the_pickers_answer_can_be_the_top_level_and_covers_the_whole_selection() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+        let request = request_of(choose(&mut h, node_of(&b), MenuCommand::MoveToFolder));
+        assert_eq!(request.subject(), "Move 2 items to");
+
+        let _ = h.send(Message::MoveTo(request.into_nodes(), None));
+
+        assert_eq!(stored_names_in(&h, None), ["alpha", "bravo"]);
+    }
+
+    #[test]
+    fn a_move_the_rules_refuse_says_why() {
+        let (mut h, lab, core, ..) = move_fixture();
+
+        let _ = h.send(Message::MoveTo(vec![NodeId::Folder(lab.id)], Some(core.id)));
+
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::IntoDescendant))
+        );
+        assert_eq!(
+            h.stored()
+                .folders
+                .iter()
+                .find(|f| f.id == lab.id)
+                .map(|f| f.parent),
+            Some(None)
+        );
     }
 
     // ---- sibling order ----
@@ -3592,8 +5012,7 @@ mod tests {
         settle(&mut h);
         h.events.clear();
 
-        // The toolbar button does the same as the key.
-        let _ = h.send(Message::MoveSibling(Direction::Down));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
         settle(&mut h);
 
         assert_eq!(h.names(), ["Lab", "  bravo", "  charlie", "  alpha"]);
@@ -3811,7 +5230,11 @@ mod tests {
         drop(h.tree.content());
         let _ = key(&mut h, TreeKey::Cut);
         drop(h.tree.content());
+        let _ = key(&mut h, TreeKey::Copy);
+        drop(h.tree.content());
         assert!(!keys::CUT_MARK.trim().is_empty());
+        assert!(!keys::COPY_MARK.trim().is_empty());
+        assert_ne!(keys::CUT_MARK, keys::COPY_MARK);
     }
 
     #[test]
@@ -3936,22 +5359,30 @@ mod tests {
     }
 
     #[test]
-    fn the_context_menu_strip_is_a_tab_stop_before_the_list() {
+    fn the_open_context_menu_is_not_a_tab_stop_and_tab_closes_it() {
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
+        assert_eq!(
+            menu_labels(&h).len(),
+            SESSION_MENU.len(),
+            "the menu is open"
+        );
+
+        // The search box is followed by the list: no menu control sits between them.
         let mut probe = Probe::new(h.tree.content());
-        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
-
-        // The strip reads Close, Connect, Edit, Duplicate, Rename, Delete, and the list follows.
-        // Focus starts on Connect: four steps reach Delete, the fifth the list.
-        for _ in 0..4 {
-            let _ = probe.apply(widget::operation::focus_next::<Message>());
-            assert_ne!(probe.focused(), Some(named(TREE_ID)));
-        }
+        let _ = probe.apply(widget::operation::focus::<Message>(SEARCH_ID));
         let _ = probe.apply(widget::operation::focus_next::<Message>());
-
         assert_eq!(probe.focused(), Some(named(TREE_ID)));
+        drop(probe);
+
+        let tab = Probe::new(h.tree.content()).send(&[press(Named::Tab, false)]);
+        assert_eq!(shown(&tab), [format!("{:?}", Message::CloseMenu)]);
+        let outcome = h.tree.update(Message::CloseMenu);
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
     }
 
     // ---- escape listeners ----
@@ -4077,31 +5508,155 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbar_and_every_prompt_button_are_tab_stops() {
-        // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
-        // selected and both Move buttons are disabled and skipped), the search box, the row
-        // list, the protocol list, the quick-connect input and Go.
+    fn the_header_and_every_prompt_button_are_tab_stops() {
+        // Nothing selected: the five header buttons, the search box and the row list.
         let (mut h, _, _, _, a, _) = move_fixture();
-        assert_eq!(tab_stops(h.tree.content()), 9);
+        assert_eq!(tab_stops(h.tree.content()), 7);
 
-        // A selection enables Connect selected, and alpha, first in its folder, can move down.
+        // A selection adds nothing: Connect and Move live on the keyboard and in the menus.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 11);
+        assert_eq!(tab_stops(h.tree.content()), 7);
 
-        // The menu strip adds its five commands and Close.
+        // The floating menu adds none: it owns the keys while it is open.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 17);
+        assert_eq!(tab_stops(h.tree.content()), 7);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 13);
+        assert_eq!(tab_stops(h.tree.content()), 9);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 12);
+        assert_eq!(tab_stops(h.tree.content()), 8);
         let _ = h.send(Message::SearchChanged("alpha".into()));
-        assert_eq!(tab_stops(h.tree.content()), 13);
+        assert_eq!(tab_stops(h.tree.content()), 9);
+    }
+
+    fn header_names(tree: &SessionTree) -> Vec<(String, String)> {
+        collect::<ControlName, Message>(tree.content())
+            .into_iter()
+            .inspect(|name| assert!(!name.labelled, "icon only: {name:?}"))
+            .map(|name| (name.glyph, name.name))
+            .collect()
+    }
+
+    fn icon_named(icon: Icon, name: &str) -> (String, String) {
+        (icon.glyph().to_string(), name.to_owned())
+    }
+
+    #[test]
+    fn the_header_is_the_five_named_icon_buttons_in_order_above_the_search_box() {
+        let (h, ..) = move_fixture();
+
+        assert_eq!(
+            header_names(&h.tree),
+            [
+                icon_named(Icon::PinOff, strings::SESSION_HEADER_UNPIN),
+                icon_named(Icon::FolderPlus, strings::TREE_NEW_FOLDER),
+                icon_named(Icon::ChevronsDown, strings::TREE_EXPAND_ALL),
+                icon_named(Icon::ChevronsUp, strings::TREE_COLLAPSE_ALL),
+                icon_named(Icon::Plus, strings::TREE_NEW_SESSION),
+            ],
+            "no Move up, Move down or Connect selected button"
+        );
+
+        // The search box is the focusable right after the five buttons.
+        let mut probe = Probe::new(h.tree.content());
+        for _ in 0..5 {
+            let _ = probe.apply(widget::operation::focus_next::<Message>());
+            assert_ne!(probe.focused(), Some(named(SEARCH_ID)));
+        }
+        let _ = probe.apply(widget::operation::focus_next::<Message>());
+        assert_eq!(probe.focused(), Some(named(SEARCH_ID)));
+    }
+
+    #[test]
+    fn the_header_buttons_send_the_messages_they_are_named_for() {
+        let (h, ..) = move_fixture();
+        let sent: Vec<String> = Probe::new(PanelHost::<crate::app::Message>::view(&h.tree))
+            .activate_each(iced::keyboard::key::Named::Enter)
+            .into_iter()
+            .take(5)
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+
+        assert_eq!(
+            sent,
+            [
+                "[Panels(TogglePinned(PanelId(\"session-tree\")))]",
+                "[SessionTree(NewFolder)]",
+                "[SessionTree(ExpandAll)]",
+                "[SessionTree(CollapseAll)]",
+                "[SessionTree(NewSession)]",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pin_button_flips_the_dock_pin_and_follows_it() {
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(SessionTree::new(), Slot::Left)
+            .expect("left");
+        let id = SessionTree::panel_id();
+        let _ = panels.sync();
+        assert!(panels.dock().is_pinned(&id));
+        let pin_face = |panels: &Panels<crate::app::Message>| {
+            let tree = panels.host::<SessionTree>(&id).expect("the tree");
+            header_names(tree).remove(0)
+        };
+        assert_eq!(
+            pin_face(&panels),
+            icon_named(Icon::PinOff, strings::SESSION_HEADER_UNPIN)
+        );
+
+        let tree = panels.host::<SessionTree>(&id).expect("the tree");
+        let mut pressed = Probe::new(PanelHost::<crate::app::Message>::view(tree))
+            .activate_each(iced::keyboard::key::Named::Enter)
+            .remove(0);
+        let Some(crate::app::Message::Panels(message)) = pressed.pop() else {
+            panic!("the pin button sends the dock message");
+        };
+        let _ = panels.update(message);
+
+        assert!(!panels.dock().is_pinned(&id), "the dock auto-hides it");
+        assert_eq!(
+            pin_face(&panels),
+            icon_named(Icon::Pin, strings::SESSION_HEADER_PIN)
+        );
+    }
+
+    #[test]
+    fn a_plain_press_on_a_row_shows_no_top_level_strip_until_the_pointer_leaves_it() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(!h.tree.shows_top_level_drop(), "a click is not a drag");
+        let _ = h.send(Message::Released);
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+        assert!(h.tree.shows_top_level_drop(), "the pointer left the row");
+        let _ = h.send(Message::Entered(DropTarget::TopLevel));
+        assert!(
+            h.tree.shows_top_level_drop(),
+            "still dragging over a target"
+        );
+        let _ = h.send(Message::Released);
+        assert!(!h.tree.shows_top_level_drop(), "the drag ended");
+    }
+
+    #[test]
+    fn dropping_a_session_with_a_missing_folder_on_the_top_level_clears_its_stored_folder() {
+        let orphan = session("orphan", FolderId::random(), "10.0.0.9", &[]);
+        let mut h = Harness::new(&[], std::slice::from_ref(&orphan));
+        assert_eq!(h.names(), ["orphan"], "it shows at the top level");
+
+        drag(&mut h, node_of(&orphan), DropTarget::TopLevel);
+
+        assert_eq!(h.stored().sessions[0].folder, None);
+        assert!(h.tree.notice.is_none());
     }
 }

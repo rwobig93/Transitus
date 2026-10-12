@@ -21,12 +21,15 @@ use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer, text as advanced_text};
 use iced::widget::button::{Status, Style};
 use iced::widget::tooltip::Position;
-use iced::widget::{container, text, tooltip};
+use iced::widget::{container, row, text, tooltip};
 use iced::{
-    Element, Event, Length, Padding, Point, Rectangle, Size, Theme, Vector, keyboard, mouse,
+    Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Theme, Vector, keyboard,
+    mouse,
 };
 
+use super::icon::{ICON_FONT, Icon};
 use super::key_button::{KeyState, is_pointer_press, key_button};
+use crate::style;
 
 /// Gap between a control and its tip, in logical pixels.
 const TIP_GAP: f32 = 4.0;
@@ -34,6 +37,10 @@ const TIP_GAP: f32 = 4.0;
 const TIP_PADDING: f32 = 4.0;
 /// Text size of a tip.
 const TIP_TEXT_SIZE: f32 = 12.0;
+/// The text glyph of a button whose face is an [`Icon`].
+const NO_GLYPH: &str = "";
+/// Gap between an icon and the visible label beside it.
+const LABEL_GAP: f32 = 6.0;
 
 /// What a named control reports to widget operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,8 +60,25 @@ where
 {
     container(text(name.to_owned()).size(TIP_TEXT_SIZE))
         .padding(TIP_PADDING)
-        .style(container::bordered_box)
+        .style(style::chip)
         .into()
+}
+
+/// `control` with a hover tooltip giving `reason` (why a disabled control is unavailable), or
+/// `control` itself when there is no reason. The control's own name is unchanged.
+pub fn with_reason<'a, Message, Renderer>(
+    control: impl Into<Element<'a, Message, Theme, Renderer>>,
+    reason: Option<&str>,
+    position: Position,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: advanced_text::Renderer + 'a,
+{
+    match reason {
+        Some(reason) => tooltip(control, tip_element(reason), position).into(),
+        None => control.into(),
+    }
 }
 
 /// Wraps a [`key_button`] element so a tip with `name` shows while the button has keyboard
@@ -332,24 +356,39 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
         glyph,
         name,
         on_press,
+        icon: None,
         labelled: false,
         size: None,
         padding: Padding::new(4.0),
         width: Length::Shrink,
+        height: Length::Shrink,
         position: Position::Bottom,
-        style: Box::new(iced::widget::button::text),
+        style: Box::new(style::button_ghost),
     }
+}
+
+/// Like [`named_icon_button`], with the face drawn from the bundled icon font.
+pub fn named_icon<'a, Message: Clone + 'a>(
+    icon: Icon,
+    name: &'a str,
+    on_press: Option<Message>,
+) -> NamedButton<'a, Message> {
+    let mut button = named_icon_button(NO_GLYPH, name, on_press);
+    button.icon = Some(icon);
+    button
 }
 
 /// Builder for an icon-only control with a name. See the module docs.
 pub struct NamedButton<'a, Message> {
     glyph: &'a str,
+    icon: Option<Icon>,
     name: &'a str,
     on_press: Option<Message>,
     labelled: bool,
     size: Option<f32>,
     padding: Padding,
     width: Length,
+    height: Length,
     position: Position,
     style: StyleFn<'a>,
 }
@@ -384,6 +423,12 @@ impl<'a, Message: Clone + 'a> NamedButton<'a, Message> {
         self
     }
 
+    #[must_use]
+    pub fn height(mut self, height: impl Into<Length>) -> Self {
+        self.height = height.into();
+        self
+    }
+
     /// Which side of the button the tooltip and the focus tip appear on.
     #[must_use]
     pub fn position(mut self, position: Position) -> Self {
@@ -400,24 +445,48 @@ impl<'a, Message: Clone + 'a> NamedButton<'a, Message> {
 
 impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Message> {
     fn from(button: NamedButton<'a, Message>) -> Self {
-        let face = if button.labelled {
-            format!("{} {}", button.glyph, button.name)
+        let glyph = button
+            .icon
+            .map_or_else(|| button.glyph.to_owned(), |icon| icon.glyph().to_string());
+        // An icon is drawn in its own font, so a visible label is a separate text beside it.
+        let beside = button.icon.is_some() && button.labelled;
+        let face = if button.labelled && !beside {
+            format!("{} {}", glyph, button.name)
         } else {
-            button.glyph.to_owned()
+            glyph.clone()
         };
         let mut face = text(face).center();
+        if button.icon.is_some() {
+            face = face.font(ICON_FONT).shaping(advanced_text::Shaping::Basic);
+        }
         if let Some(size) = button.size {
             face = face.size(size);
         }
+        // A button given a size centers its glyph in it.
+        if button.width != Length::Shrink && !beside {
+            face = face.width(Length::Fill);
+        }
+        if button.height != Length::Shrink && !beside {
+            face = face.height(Length::Fill);
+        }
+        let face: Element<'a, Message> = if beside {
+            row![face, text(button.name).center()]
+                .spacing(LABEL_GAP)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            face.into()
+        };
         let key = key_button(face)
             .padding(button.padding)
             .width(button.width)
+            .height(button.height)
             .style(button.style)
             .on_press_maybe(button.on_press);
         let control = focus_tip(
             key,
             ControlName {
-                glyph: button.glyph.to_owned(),
+                glyph,
                 name: button.name.to_owned(),
                 labelled: button.labelled,
             },
@@ -499,6 +568,39 @@ mod tests {
         assert_eq!(quads(&mut ui), idle + 2, "a key press means keyboard use");
     }
 
+    /// The quads of one frame with the pointer resting on the control at `at`.
+    fn hovered_quads(view: Probe, at: Point) -> usize {
+        let mut ui = build(view);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+        send(&mut ui, &[moved], Some(at));
+        send(&mut ui, &[], Some(at));
+        let mut renderer = Recorder::default();
+        ui.draw(
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            mouse::Cursor::Available(at),
+        );
+        renderer.quads.len()
+    }
+
+    #[test]
+    fn a_disabled_control_with_a_reason_shows_it_on_hover() {
+        let disabled = || key_button(text("Send")).padding(10.0);
+        let at = Point::new(12.0, 12.0);
+
+        let bare = hovered_quads(with_reason(disabled(), None, Position::Bottom), at);
+        let reasoned = hovered_quads(
+            with_reason(disabled(), Some("Pick a target"), Position::Bottom),
+            at,
+        );
+
+        assert!(
+            reasoned > bare,
+            "the reason tooltip draws a box: {reasoned} vs {bare}"
+        );
+    }
+
     #[test]
     fn a_plain_key_button_has_no_tip() {
         let mut ui = build::<()>(key_button(text("+")).padding(10.0).on_press(()).into());
@@ -561,6 +663,26 @@ mod tests {
         assert!(collect::<ControlName, ()>(view(true))[0].labelled);
     }
 
+    #[test]
+    fn a_named_icon_reports_the_icon_codepoint_as_its_glyph() {
+        let view = |labelled| -> Element<'static, ()> {
+            named_icon(Icon::Pin, "Pin", Some(()))
+                .labelled(labelled)
+                .into()
+        };
+
+        for labelled in [false, true] {
+            assert_eq!(
+                collect::<ControlName, ()>(view(labelled)),
+                [ControlName {
+                    glyph: Icon::Pin.glyph().to_string(),
+                    name: "Pin".to_owned(),
+                    labelled,
+                }]
+            );
+        }
+    }
+
     /// Source of `strings.rs`, to check the glyph and hint pairs.
     fn strings_source() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strings.rs");
@@ -597,17 +719,6 @@ mod tests {
     fn a_name_is_never_the_glyph_itself() {
         let pairs = [
             (strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
-            (
-                strings::TILE_SPLIT_RIGHT_GLYPH,
-                strings::TILE_SPLIT_RIGHT_HINT,
-            ),
-            (
-                strings::TILE_SPLIT_DOWN_GLYPH,
-                strings::TILE_SPLIT_DOWN_HINT,
-            ),
-            (strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT),
-            (strings::TILE_MAXIMIZE_GLYPH, strings::TILE_MAXIMIZE_HINT),
-            (strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT),
             (strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
             (strings::TAB_CLOSE_GLYPH, strings::TAB_CLOSE_HINT),
         ];

@@ -50,7 +50,7 @@ impl Reconnector {
         self.policy.max_attempts
     }
 
-    /// A connection came up: the attempt count starts over.
+    /// A connection came up and showed the desktop: the attempt count starts over.
     pub fn connected(&mut self) {
         self.attempt = 0;
         self.established = true;

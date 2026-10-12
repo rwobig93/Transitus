@@ -6,3 +6,5 @@ Exec=transitus
 Icon=transitus
 Categories=Network;
 Terminal=false
+StartupWMClass=transitus
+Keywords=ssh;telnet;rdp;vnc;serial;terminal;remote;

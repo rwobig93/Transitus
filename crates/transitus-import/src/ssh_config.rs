@@ -163,7 +163,7 @@ impl SshConfigImporter {
             bundle.entities.sessions.push(Session {
                 id: alias.session_id(),
                 name: alias.name.clone(),
-                folder,
+                folder: Some(folder),
                 tags: Vec::new(),
                 protocol: ProtocolConfig::Ssh(SshSessionConfig {
                     host: host.host,
@@ -220,6 +220,7 @@ impl SshConfigImporter {
             id,
             kind: EntryKind::KeyFileRef(path.clone()),
             label: EntryLabel::lossy(&format!("SSH key {}", alias.name)),
+            username: None,
         };
         (Some(id), Some(entry))
     }

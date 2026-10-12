@@ -65,6 +65,10 @@ use crate::reserved_keys::Reserved;
 /// Redraws requested while waiting for the renderer to report its scale factor.
 const SCALE_PROBES: u8 = 3;
 
+/// The smallest width or height, in logical pixels, the widget reports to the remote side. A
+/// tile collapsed by a drag or a layout pass without room is not a size to resize the desktop to.
+const MIN_SYNC_SIDE: f32 = 64.0;
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// One remote session's display: framebuffer, pointer shape, scaling and input state.
@@ -279,6 +283,14 @@ impl RemoteDisplay {
         self.focused && self.window_active
     }
 
+    /// Whether `size` is a real area of the tab: finite and at least [`MIN_SYNC_SIDE`] each way.
+    fn reportable(size: Size) -> bool {
+        size.width.is_finite()
+            && size.height.is_finite()
+            && size.width >= MIN_SYNC_SIDE
+            && size.height >= MIN_SYNC_SIDE
+    }
+
     pub fn update(&mut self, message: Message) -> Option<Event> {
         if message.id != self.id {
             return None;
@@ -311,9 +323,12 @@ impl RemoteDisplay {
                 events
             }
             Kind::Sync { scale, size } => {
-                if self.window_scale == Some(scale) && self.size == size {
+                if !Self::reportable(size)
+                    || (self.window_scale == Some(scale) && self.size == size)
+                {
                     return None;
                 }
+                tracing::debug!(old = ?self.size, new = ?size, scale, "remote display sync");
                 self.window_scale = Some(scale);
                 self.size = size;
                 return Some(Event::Resize(DisplayRequest::for_area(
@@ -422,7 +437,10 @@ impl RemoteDisplayWidget<'_> {
     ) -> Option<shader::Action<Message>> {
         let display = self.display;
         match display.observed_scale.get() {
-            Some(scale) if display.window_scale != Some(scale) || display.size != bounds.size() => {
+            Some(scale)
+                if RemoteDisplay::reportable(bounds.size())
+                    && (display.window_scale != Some(scale) || display.size != bounds.size()) =>
+            {
                 self.publish(Kind::Sync {
                     scale,
                     size: bounds.size(),
@@ -1009,6 +1027,38 @@ mod tests {
         );
         assert_eq!(display.update(sync(&display, 1.5)), None);
         assert!(display.update(sync(&display, 2.0)).is_some());
+    }
+
+    #[test]
+    fn sync_below_the_minimum_or_non_finite_asks_for_nothing() {
+        let mut display = display(8, 8);
+        let sync = |display: &RemoteDisplay, width, height| {
+            display.message(Kind::Sync {
+                scale: 1.0,
+                size: Size::new(width, height),
+            })
+        };
+        for (width, height) in [
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (63.0, 400.0),
+            (400.0, 63.0),
+            (f32::NAN, 300.0),
+            (400.0, f32::INFINITY),
+        ] {
+            let message = sync(&display, width, height);
+            assert_eq!(display.update(message), None, "{width}x{height}");
+        }
+        let real = sync(&display, 400.0, 300.0);
+        assert_eq!(
+            display.update(real),
+            Some(Event::Resize(DisplayRequest {
+                width: 400,
+                height: 300,
+                scale: 1.0
+            })),
+            "the rejected sizes were not remembered"
+        );
     }
 
     #[test]

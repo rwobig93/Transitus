@@ -1,0 +1,318 @@
+//! The context menu of a tab: Disconnect, Reconnect, Properties and Close.
+//!
+//! A right press on any tab (not only the active one) or the Menu key or Shift+F10 on a tab
+//! that has keyboard focus opens it. [`TabMenu`] holds the one open menu and what its items
+//! allow; the host sets the latter with [`Workspace::set_open_tab_menu`] after every update,
+//! because it alone knows whether a tab's session is connected or saved. Close is handled by
+//! the workspace; the other actions are reported as [`Event::TabAction`] for the host.
+//!
+//! [`Workspace::set_open_tab_menu`]: super::Workspace::set_open_tab_menu
+//! [`Event::TabAction`]: super::Event::TabAction
+
+use iced::advanced::widget::Id;
+use iced::{Point, Task};
+
+use super::Message;
+use super::content::TabId;
+use crate::strings;
+use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem};
+
+/// What the tab menu can do to a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAction {
+    Disconnect,
+    Reconnect,
+    Properties,
+    Close,
+}
+
+impl TabAction {
+    /// The actions in the order the menu lists them.
+    pub const ALL: [Self; 4] = [
+        Self::Disconnect,
+        Self::Reconnect,
+        Self::Properties,
+        Self::Close,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Disconnect => strings::TAB_MENU_DISCONNECT,
+            Self::Reconnect => strings::TAB_MENU_RECONNECT,
+            Self::Properties => strings::TAB_MENU_PROPERTIES,
+            Self::Close => strings::TAB_MENU_CLOSE,
+        }
+    }
+
+    /// Why the action can be unavailable, where the label alone does not say.
+    fn disabled_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Properties => Some(strings::TAB_MENU_PROPERTIES_QUICK),
+            Self::Disconnect | Self::Reconnect | Self::Close => None,
+        }
+    }
+}
+
+/// Which actions the menu of one tab offers. Close is on unless turned off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabMenuState {
+    disconnect: bool,
+    reconnect: bool,
+    properties: bool,
+    close: bool,
+}
+
+impl Default for TabMenuState {
+    /// Only Close: what a tab with no session offers.
+    fn default() -> Self {
+        Self {
+            disconnect: false,
+            reconnect: false,
+            properties: false,
+            close: true,
+        }
+    }
+}
+
+impl TabMenuState {
+    /// This state with `action` allowed or not.
+    #[must_use]
+    pub fn allowing(mut self, action: TabAction, allowed: bool) -> Self {
+        match action {
+            TabAction::Disconnect => self.disconnect = allowed,
+            TabAction::Reconnect => self.reconnect = allowed,
+            TabAction::Properties => self.properties = allowed,
+            TabAction::Close => self.close = allowed,
+        }
+        self
+    }
+
+    pub fn enabled(self, action: TabAction) -> bool {
+        match action {
+            TabAction::Disconnect => self.disconnect,
+            TabAction::Reconnect => self.reconnect,
+            TabAction::Properties => self.properties,
+            TabAction::Close => self.close,
+        }
+    }
+}
+
+/// A menu that is open, and the tab it belongs to.
+#[derive(Debug)]
+struct Open {
+    tab: TabId,
+    state: ContextMenuState,
+    allowed: TabMenuState,
+    /// Opened from the keyboard, so the tab's key region gets focus back when it closes.
+    keyboard: bool,
+}
+
+/// The tab menu of a workspace: the one open menu.
+#[derive(Debug)]
+pub struct TabMenu {
+    open: Option<Open>,
+    /// The state of every menu that is not open.
+    closed: ContextMenuState,
+}
+
+impl Default for TabMenu {
+    fn default() -> Self {
+        Self {
+            open: None,
+            closed: ContextMenuState::new(Id::new("workspace-tab-menu-closed")),
+        }
+    }
+}
+
+impl TabMenu {
+    /// The widget id of the focusable region of `tab`, which gets focus back when a menu opened
+    /// from the keyboard closes.
+    pub fn key_id(tab: TabId) -> Id {
+        Id::from(format!("workspace-tab-key-{}", tab.get()))
+    }
+
+    /// The tab whose menu is open.
+    pub fn tab(&self) -> Option<TabId> {
+        self.open.as_ref().map(|open| open.tab)
+    }
+
+    /// Sets what the open menu's items allow; the closed menus have no items to set.
+    pub fn set_allowed(&mut self, allowed: TabMenuState) {
+        if let Some(open) = &mut self.open {
+            open.allowed = allowed;
+        }
+    }
+
+    /// Opens the menu of `tab` at `at`, relative to the tab. Until the host says otherwise only
+    /// Close is on.
+    pub fn open_at(&mut self, tab: TabId, at: Point) {
+        let mut state = ContextMenuState::new(Self::key_id(tab));
+        state.open_at(at);
+        self.open = Some(Open {
+            tab,
+            state,
+            allowed: TabMenuState::default(),
+            keyboard: false,
+        });
+    }
+
+    /// Opens the menu of `tab` below the tab, as the keyboard does.
+    pub fn open_on_content(&mut self, tab: TabId) {
+        let mut state = ContextMenuState::new(Self::key_id(tab));
+        state.open_on_content();
+        self.open = Some(Open {
+            tab,
+            state,
+            allowed: TabMenuState::default(),
+            keyboard: true,
+        });
+    }
+
+    /// Drops the open menu without a focus change, because its tab is gone.
+    pub fn forget(&mut self) {
+        self.open = None;
+    }
+
+    /// Closes the menu. After a menu opened from the keyboard the task gives focus back to the
+    /// tab; after one opened by a click nothing takes focus, so the terminal keeps the keyboard.
+    pub fn close(&mut self) -> Task<Message> {
+        match self.open.take() {
+            Some(Open {
+                mut state,
+                keyboard: true,
+                ..
+            }) => state.close(),
+            _ => Task::none(),
+        }
+    }
+
+    /// The state to draw `tab`'s menu with: the open one, or a closed one.
+    pub fn state_for(&self, tab: TabId) -> &ContextMenuState {
+        match &self.open {
+            Some(open) if open.tab == tab => &open.state,
+            _ => &self.closed,
+        }
+    }
+
+    /// The items of `tab`'s menu; none unless it is open.
+    pub fn entries(&self, tab: TabId) -> Vec<MenuEntry<Message>> {
+        let Some(open) = self.open.as_ref().filter(|open| open.tab == tab) else {
+            return Vec::new();
+        };
+        TabAction::ALL
+            .into_iter()
+            .map(|action| {
+                let item = MenuItem::new(action.label(), Message::TabAction(tab, action));
+                match (open.allowed.enabled(action), action.disabled_reason()) {
+                    (true, _) => item.into(),
+                    (false, Some(reason)) => item.enabled(false).disabled_reason(reason).into(),
+                    (false, None) => item.enabled(false).into(),
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::text;
+
+    use super::*;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::context_menu::{MenuNode, context_menu};
+
+    fn tab(n: u64) -> TabId {
+        TabId::test(n)
+    }
+
+    /// The items of the menu of `tab` as its view reports them.
+    fn shown(menu: &TabMenu, tab: TabId) -> Vec<MenuNode> {
+        let view = context_menu(text("tab"), menu.entries(tab), menu.state_for(tab));
+        collect::<MenuNode, Message>(view.into())
+            .into_iter()
+            .filter(|node| matches!(node, MenuNode::Item { .. }))
+            .collect()
+    }
+
+    fn item(label: &str, enabled: bool, reason: Option<&str>) -> MenuNode {
+        MenuNode::Item {
+            label: label.to_owned(),
+            enabled,
+            reason: reason.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_state_offers_only_close_until_actions_are_allowed() {
+        let state = TabMenuState::default();
+        for action in TabAction::ALL {
+            assert_eq!(
+                state.enabled(action),
+                action == TabAction::Close,
+                "{action:?}"
+            );
+        }
+
+        let state = state
+            .allowing(TabAction::Reconnect, true)
+            .allowing(TabAction::Close, false);
+
+        assert!(state.enabled(TabAction::Reconnect));
+        assert!(!state.enabled(TabAction::Disconnect));
+        assert!(!state.enabled(TabAction::Close));
+    }
+
+    #[test]
+    fn only_the_open_tab_has_items_and_they_follow_what_is_allowed() {
+        let mut menu = TabMenu::default();
+        assert!(shown(&menu, tab(1)).is_empty(), "closed");
+
+        menu.open_at(tab(1), Point::ORIGIN);
+        menu.set_allowed(TabMenuState::default().allowing(TabAction::Disconnect, true));
+
+        assert!(shown(&menu, tab(2)).is_empty(), "another tab's menu");
+        assert_eq!(
+            shown(&menu, tab(1)),
+            [
+                item(strings::TAB_MENU_DISCONNECT, true, None),
+                item(strings::TAB_MENU_RECONNECT, false, None),
+                item(
+                    strings::TAB_MENU_PROPERTIES,
+                    false,
+                    Some(strings::TAB_MENU_PROPERTIES_QUICK)
+                ),
+                item(strings::TAB_MENU_CLOSE, true, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_menu_just_opened_offers_only_close() {
+        let mut menu = TabMenu::default();
+
+        menu.open_on_content(tab(1));
+
+        let enabled: Vec<bool> = shown(&menu, tab(1))
+            .iter()
+            .map(|node| matches!(node, MenuNode::Item { enabled: true, .. }))
+            .collect();
+        assert_eq!(enabled, [false, false, false, true]);
+    }
+
+    #[test]
+    fn only_a_menu_opened_from_the_keyboard_refocuses_its_tab() {
+        let mut clicked = TabMenu::default();
+        clicked.open_at(tab(1), Point::ORIGIN);
+        let mut keyed = TabMenu::default();
+        keyed.open_on_content(tab(1));
+
+        assert_eq!(
+            clicked.close().units(),
+            0,
+            "the terminal keeps the keyboard"
+        );
+        assert_eq!(keyed.close().units(), 1, "focus goes back to the tab");
+        assert_eq!(clicked.tab(), None);
+        assert_eq!(keyed.tab(), None);
+    }
+}

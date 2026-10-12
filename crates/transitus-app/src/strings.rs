@@ -61,16 +61,12 @@ pub const APP_NAME: &str = "Transitus";
 pub const fn region_label(region: Region) -> &'static str {
     match region {
         Region::MenuToolbar => "Menu and toolbar",
-        Region::LeftPanel => "Left panel",
-        Region::RightPanel => "Right panel",
-        Region::BottomPanel => "Bottom panel",
         Region::Workspace => "Workspace",
         Region::StatusBar => "Status bar",
     }
 }
 
 // Toolbar
-pub const NAV_WORKSPACE: &str = "Workspace";
 pub const NAV_SETTINGS: &str = "Settings";
 
 // Status bar
@@ -82,6 +78,12 @@ pub fn status_theme(theme_name: &str) -> String {
 
 // Settings screen: structure
 pub const SETTINGS_TITLE: &str = "Settings";
+
+/// The title of the settings window.
+pub fn settings_window_title() -> String {
+    format!("{SETTINGS_TITLE} - {APP_NAME}")
+}
+
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";
@@ -296,8 +298,6 @@ pub const fn verdict_label(verdict: Verdict) -> &'static str {
 pub const REPLIES_VALIDATED: &str = "Validated replies only";
 
 // --- Panels framework (4-4) ---
-pub const PANEL_PIN: &str = "Pin";
-pub const PANEL_UNPIN: &str = "Unpin";
 pub const PANEL_COLLAPSE: &str = "Collapse";
 pub const PANEL_HIDE: &str = "Hide";
 pub const PANEL_LAYOUT_FROM_BACKUP: &str =
@@ -314,6 +314,18 @@ pub fn panel_layout_unavailable(reason: &str) -> String {
 pub fn panel_layout_save_failed(reason: &str) -> String {
     format!("Panel layout could not be saved: {reason}")
 }
+
+// Bottom drawer (18-16)
+/// The header button that closes the open bottom drawer.
+pub const DRAWER_CLOSE: &str = "Close";
+
+// Session list hover (18-20)
+/// The pin button of a left panel's header shows the panel's state: a marker and a word on its
+/// face, the sentence naming the click as its name and tooltip.
+pub const PANEL_PINNED_FACE: &str = "[*] Pinned";
+pub const PANEL_PINNED_NAME: &str = "Pinned, click to auto-hide";
+pub const PANEL_AUTO_HIDE_FACE: &str = "[ ] Auto-hide";
+pub const PANEL_AUTO_HIDE_NAME: &str = "Auto-hide, click to pin";
 
 // Terminal widget (4-2)
 /// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.
@@ -594,20 +606,15 @@ pub const TREE_NEW_FOLDER: &str = "New folder";
 pub const TREE_NEW_SESSION: &str = "New session";
 pub const TREE_EXPAND_ALL: &str = "Expand all";
 pub const TREE_COLLAPSE_ALL: &str = "Collapse all";
-pub const TREE_MOVE_UP: &str = "Move up";
-pub const TREE_MOVE_UP_ICON: &str = "^";
-pub const TREE_MOVE_DOWN: &str = "Move down";
-pub const TREE_MOVE_DOWN_ICON: &str = "v";
 pub const TREE_SEARCH_PLACEHOLDER: &str = "Search name, host or tag";
 pub const TREE_CLEAR_SEARCH: &str = "Clear";
-pub const TREE_CLOSE_MENU: &str = "Close";
 pub const TREE_NAME_PLACEHOLDER: &str = "Name";
 pub const TREE_RENAME_OK: &str = "OK";
 pub const TREE_RENAME_CANCEL: &str = "Cancel";
 pub const TREE_EXPANDED: &str = "v";
 pub const TREE_COLLAPSED: &str = ">";
 pub const TREE_LOADING: &str = "Loading sessions...";
-pub const TREE_EMPTY: &str = "No sessions yet. Create a folder to start.";
+pub const TREE_EMPTY: &str = "No sessions yet. Create a session or folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
 pub const TREE_DROP_TOP_LEVEL: &str = "Drop here for the top level";
 pub const TREE_DROP_ACCEPT: &str = " (move here)";
@@ -616,27 +623,94 @@ pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
 pub const TREE_DELETE_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
-pub const QUICK_CONNECT_PLACEHOLDER: &str = "host or host:port";
-pub const QUICK_CONNECT_GO: &str = "Connect";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
-pub fn connect_selected(count: usize) -> String {
-    if count == 0 {
-        "Connect selected".to_owned()
-    } else {
-        format!("Connect selected ({count})")
-    }
-}
+// Session panel header (19-6)
+/// The name of the header's pin button while the panel is auto-hidden.
+pub const SESSION_HEADER_PIN: &str = "Pin panel";
+/// The name of the header's pin button while the panel is pinned.
+pub const SESSION_HEADER_UNPIN: &str = "Unpin panel (auto-hide)";
 
 pub const fn menu_label(command: MenuCommand) -> &'static str {
     match command {
         MenuCommand::Connect => "Connect",
-        MenuCommand::Edit => "Edit...",
+        MenuCommand::Edit => "Properties...",
         MenuCommand::NewFolder => "New folder here",
         MenuCommand::NewSession => "New session here...",
+        MenuCommand::Copy => "Copy",
+        MenuCommand::Paste => "Paste",
+        MenuCommand::MoveToFolder => "Move to folder...",
+        MenuCommand::MoveUp => "Move up",
+        MenuCommand::MoveDown => "Move down",
+        MenuCommand::ExpandSubtree => "Expand",
+        MenuCommand::CollapseSubtree => "Collapse",
         MenuCommand::Duplicate => "Duplicate",
         MenuCommand::Rename => "Rename",
         MenuCommand::Delete => "Delete...",
+        MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
+        MenuCommand::PanelNewSession => "New session...",
+        MenuCommand::PanelExpandAll => TREE_EXPAND_ALL,
+        MenuCommand::PanelCollapseAll => TREE_COLLAPSE_ALL,
+    }
+}
+
+// Session tree context menu (18-22)
+pub const TREE_MENU_CONNECT_KEYS: &str = "Enter";
+pub const TREE_MENU_RENAME_KEYS: &str = "F2";
+pub const TREE_MENU_DELETE_KEYS: &str = "Delete";
+
+/// The keys that do the same in the row list, shown right aligned in the menu.
+pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
+    match command {
+        MenuCommand::Connect => Some(TREE_MENU_CONNECT_KEYS),
+        MenuCommand::Rename => Some(TREE_MENU_RENAME_KEYS),
+        MenuCommand::Delete => Some(TREE_MENU_DELETE_KEYS),
+        MenuCommand::Copy => Some(TREE_MENU_COPY_KEYS),
+        MenuCommand::Paste => Some(TREE_MENU_PASTE_KEYS),
+        MenuCommand::MoveUp => Some(TREE_MENU_MOVE_UP_KEYS),
+        MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
+        MenuCommand::Edit
+        | MenuCommand::NewFolder
+        | MenuCommand::NewSession
+        | MenuCommand::MoveToFolder
+        | MenuCommand::ExpandSubtree
+        | MenuCommand::CollapseSubtree
+        | MenuCommand::Duplicate
+        | MenuCommand::PanelNewFolder
+        | MenuCommand::PanelNewSession
+        | MenuCommand::PanelExpandAll
+        | MenuCommand::PanelCollapseAll => None,
+    }
+}
+
+// Session tree menus (19-7)
+pub const TREE_MENU_COPY_KEYS: &str = "Ctrl+C";
+pub const TREE_MENU_PASTE_KEYS: &str = "Ctrl+V";
+pub const TREE_MENU_MOVE_UP_KEYS: &str = "Alt+Up";
+pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
+/// Why Paste is disabled.
+pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
+
+// Move to folder picker (19-7)
+pub const FOLDER_PICKER_TOP_LEVEL: &str = "Top level";
+pub const FOLDER_PICKER_FILTER_PLACEHOLDER: &str = "Filter folders";
+pub const FOLDER_PICKER_NO_MATCHES: &str = "No folder matches";
+pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
+pub const FOLDER_PICKER_MOVE: &str = "Move";
+pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
+
+// Session tree reorder (19-9)
+/// Said after a row's label while a drag is over its upper edge.
+pub const TREE_DROP_ABOVE: &str = " (insert above)";
+/// Said after a row's label while a drag is over its lower edge.
+pub const TREE_DROP_BELOW: &str = " (insert below)";
+
+/// The question the move picker asks: `Move "alpha" to` or `Move 3 items to`. `name` is set when
+/// exactly one node moves.
+pub fn move_subject(name: Option<&str>, count: usize) -> String {
+    match name {
+        Some(name) => format!("Move \"{name}\" to"),
+        None => format!("Move {} to", count_noun(count, "item")),
     }
 }
 
@@ -650,27 +724,9 @@ pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
     }
 }
 
-pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
-    match protocol {
-        QuickProtocol::Ssh => "SSH",
-        QuickProtocol::Telnet => "Telnet",
-        QuickProtocol::Rdp => "RDP",
-        QuickProtocol::Vnc => "VNC",
-    }
-}
-
-pub const fn quick_connect_error(error: QuickConnectError) -> &'static str {
-    match error {
-        QuickConnectError::Empty => "Enter a host",
-        QuickConnectError::InvalidHost => "That is not a valid host name or address",
-        QuickConnectError::InvalidPort => "The port must be a number from 1 to 65535",
-    }
-}
-
 pub const fn move_error(error: MoveError) -> &'static str {
     match error {
         MoveError::Unknown => "The item was removed, so it cannot be moved",
-        MoveError::SessionNeedsFolder => "A session must be inside a folder",
         MoveError::IntoSelf => "A folder cannot be moved into itself",
         MoveError::IntoDescendant => "A folder cannot be moved into one of its own subfolders",
         MoveError::AlreadyThere => "The item is already there",
@@ -839,7 +895,6 @@ pub fn workspace_placeholder(kind: &str) -> String {
 }
 
 pub const WORKSPACE_EMPTY_TILE: &str = "No tabs open in this tile";
-pub const WORKSPACE_NEW_TERMINAL: &str = "New terminal";
 pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
 
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
@@ -847,16 +902,6 @@ pub const TAB_CLOSE_GLYPH: &str = "x";
 pub const TAB_CLOSE_HINT: &str = "Close tab";
 pub const TAB_NEW_GLYPH: &str = "+";
 pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
-pub const TILE_SPLIT_RIGHT_GLYPH: &str = "|";
-pub const TILE_SPLIT_RIGHT_HINT: &str = "Split side by side (Ctrl+Shift+E)";
-pub const TILE_SPLIT_DOWN_GLYPH: &str = "-";
-pub const TILE_SPLIT_DOWN_HINT: &str = "Split one above the other (Ctrl+Shift+O)";
-pub const TILE_RENAME_GLYPH: &str = "Aa";
-pub const TILE_RENAME_HINT: &str = "Name this tile (Ctrl+Shift+L)";
-pub const TILE_MAXIMIZE_GLYPH: &str = "[]";
-pub const TILE_MAXIMIZE_HINT: &str = "Maximize (Ctrl+Shift+X)";
-pub const TILE_RESTORE_GLYPH: &str = "][";
-pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 
@@ -866,6 +911,16 @@ pub const TAB_BELL_HINT: &str = "Rang the bell while in the background";
 pub const TAB_BROADCAST_GLYPH: &str = "»";
 pub const TAB_BROADCAST_HINT: &str = "Receives lines from the send panel";
 
+// Tab state colours (18-17)
+pub const TAB_STATUS_WAITING_GLYPH: &str = "?";
+pub const TAB_STATUS_WAITING_HINT: &str = "Waiting for your answer";
+pub const TAB_STATUS_CLOSED_GLYPH: &str = "✗";
+pub const TAB_STATUS_CLOSED_HINT: &str = "Disconnected";
+pub const TAB_STATUS_CHANGED_GLYPH: &str = "*";
+pub const TAB_STATUS_CHANGED_HINT: &str = "New output while in the background";
+pub const TAB_STATUS_ACTIVE_GLYPH: &str = "✓";
+pub const TAB_STATUS_ACTIVE_HINT: &str = "Connected";
+
 /// The title the host set, shown after the tab's own title.
 pub fn tab_host_title_suffix(host: &str) -> String {
     format!(" - {host}")
@@ -874,6 +929,12 @@ pub fn tab_host_title_suffix(host: &str) -> String {
 /// The tab's title and the title the host set, for the tab's tooltip.
 pub fn tab_host_title_tip(title: &str, host: &str) -> String {
     format!("{title} - {host}")
+}
+
+// Tab title applied (18-27)
+/// The session name and the text a tab shows instead of it, for the tab's tooltip.
+pub fn tab_label_tip(name: &str, label: &str) -> String {
+    format!("{name} - {label}")
 }
 
 // State cues that do not depend on color (12-52)
@@ -943,8 +1004,7 @@ pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
-pub const EDITOR_NO_FOLDERS: &str =
-    "There are no folders yet. Create a folder in the session tree first.";
+pub const EDITOR_FOLDER_TOP_LEVEL: &str = "Top level";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -1025,7 +1085,6 @@ pub fn session_option_label(name: &str, host: &str) -> String {
 pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
-        ErrorKind::FolderRequired => "Choose a folder",
         ErrorKind::FolderMissing => "That folder no longer exists",
         ErrorKind::HostEmpty => "Enter a host",
         ErrorKind::HostInvalid => "That is not a valid host name or address",
@@ -1061,6 +1120,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
+        ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
     }
 }
 
@@ -1295,6 +1355,65 @@ pub const fn session_logging_label(logging: transitus_core::model::SessionLoggin
         SessionLogging::Inherit => "Use the app setting",
         SessionLogging::Off => "Off for this session",
         SessionLogging::On => "On for this session",
+    }
+}
+
+// Tab title options (18-26)
+pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
+pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";
+pub const EDITOR_LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
+pub const SECTION_TAB_TITLES: &str = "Session tab text";
+pub const LABEL_TAB_TITLE: &str = "Show in tab";
+pub const LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
+pub const NOTE_TAB_TITLE: &str =
+    "Chosen when a tab connects or reconnects; a session can choose its own";
+pub const TAB_TITLE_TEMPLATE_PLACEHOLDER: &str = "{user}@{host}:{port}";
+pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port} {user} {protocol} {folder} {title}. Write {{ or }} for a literal brace. An empty value is shown empty.";
+
+pub const fn tab_title_mode_label(mode: transitus_core::model::TabTitleMode) -> &'static str {
+    use transitus_core::model::TabTitleMode;
+    match mode {
+        TabTitleMode::Inherit => "Use the app setting",
+        TabTitleMode::Name => "Session name",
+        TabTitleMode::NameAndHost => "Session name and host title",
+        TabTitleMode::Host => "Host title",
+        TabTitleMode::Template => "Template",
+    }
+}
+
+/// The "Use the app setting" entry of the session picker, naming the app's choice.
+pub fn tab_title_inherit_label(app: transitus_core::model::TabTitleMode) -> String {
+    format!("Use the app setting ({})", tab_title_mode_label(app))
+}
+
+pub const fn tab_title_problem(
+    problem: transitus_core::tab_title::TemplateProblem,
+) -> &'static str {
+    use transitus_core::tab_title::TemplateProblem;
+    match problem {
+        TemplateProblem::Empty => "Enter a template",
+        TemplateProblem::TooLong => "A template is at most 200 characters",
+        TemplateProblem::Unknown => "The template uses a name that is not available in a tab title",
+        TemplateProblem::Braces => "A { or } is not paired; write {{ or }} for a literal brace",
+    }
+}
+
+/// Where and what is wrong in a template.
+pub fn tab_title_template_error(error: &transitus_core::tab_title::TemplateError) -> String {
+    use transitus_core::tab_title::TemplateError;
+    match error {
+        TemplateError::Unknown { name, position } => {
+            format!("{{{name}}} at position {position} is not available in a tab title")
+        }
+        TemplateError::Unclosed { position } => {
+            format!("The {{ at position {position} is never closed; write {{{{ for a literal brace")
+        }
+        TemplateError::Stray { position } => {
+            format!("The }} at position {position} has no {{; write }}}} for a literal brace")
+        }
+        TemplateError::Empty | TemplateError::TooLong => {
+            tab_title_problem(error.problem()).to_owned()
+        }
     }
 }
 
@@ -1784,6 +1903,7 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
         DisconnectReason::KeepaliveFailed { detail } => {
             with("the server stopped answering keepalives", detail)
         }
+        DisconnectReason::AuthFailed { detail } => with(AUTH_FAILED_REASON, detail),
         DisconnectReason::NotStarted { detail } => format!("not started ({detail})"),
     }
 }
@@ -2391,7 +2511,8 @@ pub fn button_bars_resolve_error(error: &transitus_core::variables::ResolveError
         }
         ResolveError::Unanswered(label) => format!("No value was given for {label}"),
         ResolveError::Secret { source, .. } => match source {
-            SecretError::Unavailable => "The vault is locked or not available".to_owned(),
+            SecretError::Unavailable | SecretError::Locked => BUTTON_BARS_VAULT_LOCKED.to_owned(),
+            SecretError::NoUsername => BUTTON_BARS_NO_USERNAME.to_owned(),
             SecretError::NotFound => "A credential the button uses is not in the vault".to_owned(),
             SecretError::NoPassword => "A credential the button uses has no password".to_owned(),
         },
@@ -2414,6 +2535,32 @@ pub fn button_bars_import_error(error: &transitus_core::button_bar::ImportError)
 
 pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
+}
+
+// Button bar credentials (18-10)
+pub const BUTTON_BARS_VAULT_LOCKED: &str = "The vault is locked or not available";
+pub const BUTTON_BARS_NO_USERNAME: &str = "A credential the button uses has no username";
+pub const BAR_PLACEHOLDER_CREDENTIAL: &str = "Credential";
+pub const BAR_INSERT_PASSWORD: &str = "Insert password";
+pub const BAR_INSERT_USERNAME: &str = "Insert username";
+pub const BAR_PASSWORD_ENTER: &str = "Password + Enter";
+pub const BAR_NO_CREDENTIALS: &str = "The vault has no credentials to pick from";
+pub const BAR_PREVIEW_VAULT_USER: &str = "<vault username>";
+
+pub fn bar_preview_password(credential: &str) -> String {
+    format!("<password of {credential}>")
+}
+
+pub fn bar_preview_username(credential: &str) -> String {
+    format!("<username of {credential}>")
+}
+
+/// The note after an import whose buttons name credentials this vault does not hold.
+pub fn button_bars_imported_missing(count: usize) -> String {
+    match count {
+        1 => "1 credential the imported buttons use is not in this vault; those buttons will report it when pressed".to_owned(),
+        count => format!("{count} credentials the imported buttons use are not in this vault; those buttons will report it when pressed"),
+    }
 }
 
 // 17-44 button bar targets
@@ -3220,6 +3367,131 @@ pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
     }
 }
 
+// Credential username (18-8)
+pub const VAULT_ENTRY_USERNAME: &str = "Username";
+pub const VAULT_ENTRY_USERNAME_PLACEHOLDER: &str = "Optional";
+pub const VAULT_ENTRY_USERNAME_PROBLEM: &str =
+    "Give a username of up to 256 characters without control characters, or leave it empty";
+
+/// A credential in a list: its name followed by its username.
+pub fn credential_with_username(name: &str, username: &str) -> String {
+    format!("{name} ({username})")
+}
+
+// Context menu (18-21)
+pub const CONTEXT_MENU_NAME: &str = "Context menu";
+/// Shown after a disabled menu item that gives no reason.
+pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
+pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
+
+// SFTP and terminal context menus (18-23)
+pub const SFTP_MENU_OPEN: &str = "Open";
+pub const SFTP_MENU_UPLOAD: &str = "Upload";
+pub const SFTP_MENU_DOWNLOAD: &str = "Download";
+pub const SFTP_MENU_OPEN_KEYS: &str = "Enter";
+pub const SFTP_MENU_TRANSFER_KEYS: &str = "F5";
+pub const SFTP_MENU_RENAME_KEYS: &str = "F2";
+pub const SFTP_MENU_NEW_FOLDER_KEYS: &str = "F7";
+pub const SFTP_MENU_DELETE_KEYS: &str = "Delete";
+pub const SFTP_MENU_ONLY_FOLDERS: &str = "Only folders open";
+pub const SFTP_MENU_NO_SERVER_FOLDER: &str = "No server folder yet";
+pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
+pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";
+pub const SFTP_MENU_NEEDS_LOCAL_ITEM: &str = "Select a local item";
+pub const TERMINAL_MENU_COPY: &str = "Copy";
+pub const TERMINAL_MENU_PASTE: &str = "Paste";
+pub const TERMINAL_MENU_SELECT_ALL: &str = "Select all";
+pub const TERMINAL_MENU_CLEAR_SCROLLBACK: &str = "Clear scrollback";
+pub const TERMINAL_MENU_OPEN_LINK: &str = "Open link";
+pub const TERMINAL_MENU_COPY_KEYS: &str = "Ctrl+Shift+C";
+pub const TERMINAL_MENU_PASTE_KEYS: &str = "Ctrl+Shift+V";
+pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
+pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
+
+// Connect bar (18-18)
+pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
+pub const CONNECT_BAR_GO: &str = "Connect";
+pub const CONNECT_BAR_NAME: &str = "Connect bar (Ctrl+Shift+Q)";
+pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
+pub const CONNECT_BAR_TILE_HEADING: &str =
+    "Open a saved session or connect to a host. Esc closes this";
+/// The empty-tile button that shows the connect bar in the tile.
+pub const CONNECT_BAR_OPEN: &str = "New connection";
+/// Leads an error so it does not rest on color alone.
+pub const CONNECT_BAR_ERROR_MARK: &str = "[!]";
+
+pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
+    match protocol {
+        QuickProtocol::Ssh => "SSH",
+        QuickProtocol::Telnet => "Telnet",
+        QuickProtocol::Rdp => "RDP",
+        QuickProtocol::Vnc => "VNC",
+    }
+}
+
+pub const fn quick_connect_error(error: QuickConnectError) -> &'static str {
+    match error {
+        QuickConnectError::Empty => "Enter a host",
+        QuickConnectError::InvalidUser => {
+            "The user name before @ must not be empty or contain spaces, : or /"
+        }
+        QuickConnectError::InvalidHost => "That is not a valid host name or address",
+        QuickConnectError::InvalidPort => "The port must be a number from 1 to 65535",
+    }
+}
+
+/// The error line under the connect bar.
+pub fn connect_bar_error(error: QuickConnectError) -> String {
+    format!("{CONNECT_BAR_ERROR_MARK} {}", quick_connect_error(error))
+}
+
+// Connect bar resize (19-5)
+/// The name and hover tip of the handle on the toolbar connect bar's right edge.
+pub const CONNECT_BAR_RESIZE_NAME: &str =
+    "Resize connect bar (drag, or Ctrl+Alt+Shift+Left or Right while it has focus)";
+
+// Session properties window (18-24)
+/// Shown in a session's properties window while the session has open tabs.
+pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";
+
+/// The title of a session properties window: `heading` (`EDITOR_TITLE_NEW` or
+/// `EDITOR_TITLE_EDIT`) and, once read, the saved session's name.
+pub fn session_properties_title(heading: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{name} - {heading} - {APP_NAME}"),
+        None => format!("{heading} - {APP_NAME}"),
+    }
+}
+
+/// The notice when a session with an open properties window was deleted elsewhere.
+pub fn session_properties_deleted(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("\"{name}\" was deleted, so its properties window closed"),
+        None => "The session was deleted, so its properties window closed".to_owned(),
+    }
+}
+
+// Custom title bar (18-19)
+pub const LABEL_TITLE_BAR: &str = "Title bar";
+
+pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> &'static str {
+    use transitus_core::settings::TitleBarStyle;
+    match style {
+        TitleBarStyle::Custom => "Transitus: in the theme's colors",
+        TitleBarStyle::Native => "System: drawn by the desktop",
+    }
+}
+
+pub const TITLE_BAR_MINIMIZE_GLYPH: &str = "─";
+pub const TITLE_BAR_MINIMIZE_HINT: &str = "Minimize";
+pub const TITLE_BAR_MAXIMIZE_GLYPH: &str = "□";
+pub const TITLE_BAR_MAXIMIZE_HINT: &str = "Maximize";
+/// Two overlapping boxes: a maximized window shows this instead of the single box.
+pub const TITLE_BAR_RESTORE_GLYPH: &str = "❐";
+pub const TITLE_BAR_RESTORE_HINT: &str = "Restore";
+pub const TITLE_BAR_CLOSE_GLYPH: &str = "✕";
+pub const TITLE_BAR_CLOSE_HINT: &str = "Close";
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";
@@ -3468,6 +3740,45 @@ pub const UPDATE_FEEDBACK_NOT_AUTOMATIC: &str =
 pub const UPDATE_FEEDBACK_NOTHING_TO_CANCEL: &str = "There is nothing to cancel";
 pub const UPDATE_FEEDBACK_SHUT_DOWN: &str = "Updates are shutting down";
 pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
+
+// Disabled reasons (18-12)
+pub const SEND_DISABLED_NO_TARGETS: &str = "Select at least one session tab to send to";
+
+// RDP tab failure view (18-6)
+pub const AUTH_FAILED_REASON: &str = "the sign-in was refused";
+pub const RDP_TAB_SIGN_IN_FAILED: &str = "Sign-in failed";
+pub const RDP_TAB_DISCONNECTED: &str = "Disconnected";
+pub const RDP_TAB_RECONNECTING: &str = "Connection lost, reconnecting";
+pub const RDP_TAB_HINT_CREDENTIALS: &str =
+    "Check the user name and password. The next try asks for the password again";
+pub const RDP_TAB_HINT_NO_DESKTOP: &str =
+    "The server closed the connection before it showed a desktop. Check the user name and password";
+pub const RDP_TAB_RETRY: &str = "Retry";
+pub const RDP_TAB_EDIT_CREDENTIALS: &str = "Edit credentials";
+pub const RDP_TAB_CANCEL: &str = "Cancel";
+
+// Tab context menu (18-25)
+pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
+pub const TAB_MENU_RECONNECT: &str = "Reconnect";
+pub const TAB_MENU_PROPERTIES: &str = "Properties";
+pub const TAB_MENU_CLOSE: &str = "Close";
+/// Why Properties is off: shown in place of the shortcut of a disabled item.
+pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// Shown when Reconnect cannot read the saved session again because it was deleted.
+pub const TAB_MENU_SESSION_GONE: &str =
+    "The saved session no longer exists, so Reconnect used the settings the tab opened with";
+
+// Standalone GUI (18-1)
+#[cfg(windows)]
+pub const STARTUP_TITLE: &str = "Transitus";
+
+pub fn startup_data_dirs_failed(reason: &str) -> String {
+    format!("Transitus cannot set up its data directories: {reason}")
+}
+
+pub fn startup_panic(details: &str) -> String {
+    format!("Transitus hit an unexpected error and has to stop: {details}")
+}
 
 #[cfg(test)]
 mod tests {

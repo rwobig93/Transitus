@@ -1,0 +1,506 @@
+//! Design tokens and the widget style functions of the flat, near-black look: panels with a 1 px
+//! border and 4-6 px corners, compact chips, one accent color and a subtle hover.
+//!
+//! Every function reads only the six palette colors and [`Derived`], so the light and
+//! high-contrast themes get the same shapes in their own colors. Focus is not drawn here: the
+//! key widgets (`key_button`, `key_check`, `key_select`) draw their own ring.
+//!
+//! Pass a function straight to a widget, for example `button(..).style(style::button_secondary)`
+//! or `container(..).style(style::panel)`.
+
+use iced::overlay::menu;
+use iced::theme::palette::{Extended, Pair};
+use iced::widget::pick_list::{Status as ListStatus, Style as ListStyle};
+use iced::widget::{Scrollable, TextInput, button, container, scrollable, text_input};
+use iced::{Background, Border, Color, Element, Shadow, Theme, border};
+
+use crate::theme::Derived;
+
+pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_MD: f32 = 6.0;
+/// Width of every border and divider.
+pub const BORDER: f32 = 1.0;
+pub const SPACE_XS: f32 = 4.0;
+pub const SPACE_SM: f32 = 8.0;
+pub const SPACE_MD: f32 = 12.0;
+pub const TEXT_SM: f32 = 12.0;
+pub const TEXT_BASE: f32 = 13.0;
+pub const TEXT_CHIP: f32 = 11.0;
+
+fn fill(color: Color) -> Option<Background> {
+    Some(Background::Color(color))
+}
+
+/// A 1 px outline in the theme's border color.
+fn outline(theme: &Theme, radius: f32) -> Border {
+    outlined(Derived::border(theme), radius)
+}
+
+fn outlined(color: Color, radius: f32) -> Border {
+    Border {
+        color,
+        width: BORDER,
+        radius: radius.into(),
+    }
+}
+
+/// The flat body of a panel.
+pub fn panel(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::panel_fill(theme)),
+        border: outline(theme, RADIUS_MD),
+        ..container::Style::default()
+    }
+}
+
+/// A full-width strip such as the toolbar or status bar: the panel fill between 1 px dividers.
+pub fn bar(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::panel_fill(theme)),
+        border: outline(theme, 0.0),
+        ..container::Style::default()
+    }
+}
+
+/// A compact label pill, such as a panel header.
+pub fn chip(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::raised_fill(theme)),
+        border: outline(theme, RADIUS_SM),
+        ..container::Style::default()
+    }
+}
+
+/// A raised block on a panel.
+pub fn card(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::raised_fill(theme)),
+        border: outline(theme, RADIUS_MD),
+        ..container::Style::default()
+    }
+}
+
+/// A button in its disabled look: the fixed disabled colors, since a custom style bypasses
+/// iced's alpha halving of a disabled button. It has no border of its own: the key widgets
+/// draw a dashed outline on its edge, which a solid border would fill in.
+fn button_disabled(theme: &Theme) -> button::Style {
+    button::Style {
+        background: fill(Derived::disabled_surface(theme)),
+        text_color: Derived::disabled_text(theme),
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A button filled with one of the palette's accent pairs.
+fn button_accent(
+    theme: &Theme,
+    status: button::Status,
+    pair: impl Fn(&Extended) -> (Pair, Pair),
+) -> button::Style {
+    let (base, strong) = pair(theme.extended_palette());
+    let shown = match status {
+        button::Status::Active => base,
+        button::Status::Hovered | button::Status::Pressed => strong,
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background: fill(shown.color),
+        text_color: shown.text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// The main action: the accent color filled.
+pub fn button_primary(theme: &Theme, status: button::Status) -> button::Style {
+    button_accent(theme, status, |p| (p.primary.base, p.primary.strong))
+}
+
+/// A destructive action: the danger color filled.
+pub fn button_danger(theme: &Theme, status: button::Status) -> button::Style {
+    button_accent(theme, status, |p| (p.danger.base, p.danger.strong))
+}
+
+/// An ordinary action: a raised fill with a border.
+pub fn button_secondary(theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Active => Derived::raised_fill(theme),
+        button::Status::Hovered | button::Status::Pressed => Derived::hover_fill(theme),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background: fill(background),
+        text_color: theme.palette().text,
+        border: outline(theme, RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A quiet action: no fill or border until the pointer is over it.
+pub fn button_ghost(theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Active => None,
+        button::Status::Hovered | button::Status::Pressed => fill(Derived::hover_fill(theme)),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: theme.palette().text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A compact action in a panel header: muted text and no fill until the pointer is over it, then
+/// the hover fill with the body text color.
+pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text) = match status {
+        button::Status::Active => (None, Derived::secondary_text(theme)),
+        button::Status::Hovered | button::Status::Pressed => {
+            (fill(Derived::hover_fill(theme)), theme.palette().text)
+        }
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A single-line text field.
+pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let palette = theme.palette();
+    let secondary = Derived::secondary_text(theme);
+    let (background, outline_color, text) = match status {
+        text_input::Status::Active => (palette.background, Derived::border(theme), palette.text),
+        text_input::Status::Hovered => (
+            palette.background,
+            Derived::secondary_text(theme),
+            palette.text,
+        ),
+        text_input::Status::Focused { .. } => (
+            palette.background,
+            theme.extended_palette().primary.strong.color,
+            palette.text,
+        ),
+        text_input::Status::Disabled => (
+            Derived::disabled_surface(theme),
+            Derived::border(theme),
+            Derived::disabled_text(theme),
+        ),
+    };
+    let disabled = status == text_input::Status::Disabled;
+    text_input::Style {
+        background: Background::Color(background),
+        border: outlined(outline_color, RADIUS_SM),
+        icon: if disabled { text } else { secondary },
+        placeholder: if disabled { text } else { secondary },
+        value: text,
+        selection: theme.extended_palette().primary.weak.color,
+    }
+}
+
+/// A single-line text field in the [`input`] look.
+pub fn text_field<'a, Message: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+) -> TextInput<'a, Message> {
+    text_input(placeholder, value).style(input)
+}
+
+/// The closed face of a drop-down.
+pub fn pick_list(theme: &Theme, status: ListStatus) -> ListStyle {
+    let palette = theme.palette();
+    let (background, outline_color) = match status {
+        ListStatus::Active => (Derived::raised_fill(theme), Derived::border(theme)),
+        ListStatus::Hovered => (Derived::hover_fill(theme), Derived::border(theme)),
+        ListStatus::Opened { .. } => (
+            Derived::raised_fill(theme),
+            theme.extended_palette().primary.strong.color,
+        ),
+    };
+    ListStyle {
+        text_color: palette.text,
+        placeholder_color: Derived::secondary_text(theme),
+        handle_color: Derived::secondary_text(theme),
+        background: Background::Color(background),
+        border: outlined(outline_color, RADIUS_SM),
+    }
+}
+
+/// The list a drop-down opens.
+pub fn menu(theme: &Theme) -> menu::Style {
+    let text = theme.palette().text;
+    menu::Style {
+        background: Background::Color(Derived::raised_fill(theme)),
+        border: outline(theme, RADIUS_SM),
+        text_color: text,
+        selected_text_color: text,
+        selected_background: Background::Color(Derived::hover_fill(theme)),
+        shadow: Shadow::default(),
+    }
+}
+
+/// One tab of a tab strip, rounded at the top; an inactive tab under the pointer takes the hover
+/// fill.
+pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {
+    let (background, text) = if active || !hovered {
+        let pair = Derived::tab_fill(theme, active);
+        (pair.color, pair.text)
+    } else {
+        (Derived::hover_fill(theme), theme.palette().text)
+    };
+    container::Style {
+        text_color: Some(text),
+        background: fill(background),
+        border: Border {
+            radius: border::top(RADIUS_SM),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A scrollable area with the [`scrollbar`] look.
+pub fn scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Scrollable<'a, Message> {
+    scrollable(content).style(scrollbar)
+}
+
+/// A scroll bar: a slim rail with a rounded thumb that takes the accent color under the pointer.
+pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let thumb = |color: Color| scrollable::Rail {
+        background: None,
+        border: border::rounded(RADIUS_SM),
+        scroller: scrollable::Scroller {
+            background: Background::Color(color),
+            border: border::rounded(RADIUS_SM),
+        },
+    };
+    let idle = thumb(Derived::border(theme));
+    let accent = thumb(theme.extended_palette().primary.strong.color);
+    let (vertical, horizontal) = match status {
+        scrollable::Status::Active { .. } => (idle, idle),
+        scrollable::Status::Hovered {
+            is_vertical_scrollbar_hovered,
+            is_horizontal_scrollbar_hovered,
+            ..
+        } => (
+            if is_vertical_scrollbar_hovered {
+                accent
+            } else {
+                idle
+            },
+            if is_horizontal_scrollbar_hovered {
+                accent
+            } else {
+                idle
+            },
+        ),
+        scrollable::Status::Dragged {
+            is_vertical_scrollbar_dragged,
+            is_horizontal_scrollbar_dragged,
+            ..
+        } => (
+            if is_vertical_scrollbar_dragged {
+                accent
+            } else {
+                idle
+            },
+            if is_horizontal_scrollbar_dragged {
+                accent
+            } else {
+                idle
+            },
+        ),
+    };
+    scrollable::Style {
+        vertical_rail: vertical,
+        horizontal_rail: horizontal,
+        ..scrollable::default(theme, status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeCatalog;
+
+    fn themes() -> Vec<(String, Theme)> {
+        ThemeCatalog::builtin()
+            .themes()
+            .iter()
+            .map(|t| (t.id.clone(), t.iced()))
+            .collect()
+    }
+
+    fn color_of(background: Option<Background>) -> Color {
+        match background {
+            Some(Background::Color(color)) => color,
+            other => panic!("expected a color fill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn containers_carry_the_radius_and_border_tokens() {
+        for (id, theme) in themes() {
+            for (name, style, radius) in [
+                ("panel", panel(&theme), RADIUS_MD),
+                ("card", card(&theme), RADIUS_MD),
+                ("chip", chip(&theme), RADIUS_SM),
+            ] {
+                assert_eq!(style.border.width, BORDER, "{id} {name}");
+                assert_eq!(style.border.radius, radius.into(), "{id} {name}");
+                assert_eq!(style.border.color, Derived::border(&theme), "{id} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn controls_carry_the_radius_and_border_tokens() {
+        for (id, theme) in themes() {
+            let secondary = button_secondary(&theme, button::Status::Active);
+            assert_eq!(secondary.border.width, BORDER, "{id}");
+            assert_eq!(secondary.border.radius, RADIUS_SM.into(), "{id}");
+            let field = input(&theme, text_input::Status::Active);
+            assert_eq!(field.border.width, BORDER, "{id}");
+            assert_eq!(field.border.radius, RADIUS_SM.into(), "{id}");
+            let list = pick_list(&theme, ListStatus::Active);
+            assert_eq!(list.border.width, BORDER, "{id}");
+            assert_eq!(list.border.radius, RADIUS_SM.into(), "{id}");
+            assert_eq!(menu(&theme).border.radius, RADIUS_SM.into(), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_button_uses_the_disabled_colors_when_disabled() {
+        let styles: [fn(&Theme, button::Status) -> button::Style; 5] = [
+            button_primary,
+            button_secondary,
+            button_ghost,
+            button_danger,
+            button_header,
+        ];
+        for (id, theme) in themes() {
+            for style in styles {
+                let disabled = style(&theme, button::Status::Disabled);
+                assert_eq!(
+                    color_of(disabled.background),
+                    Derived::disabled_surface(&theme),
+                    "{id}"
+                );
+                assert_eq!(disabled.text_color, Derived::disabled_text(&theme), "{id}");
+                assert_eq!(
+                    disabled.border.width, 0.0,
+                    "{id}: the dashed outline needs a bare edge"
+                );
+                assert_ne!(
+                    disabled.text_color,
+                    style(&theme, button::Status::Active).text_color,
+                    "{id}: a disabled button must not look enabled"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hover_uses_the_hover_fill() {
+        for (id, theme) in themes() {
+            let hover = Derived::hover_fill(&theme);
+            let hovered = button::Status::Hovered;
+            assert_eq!(
+                color_of(button_secondary(&theme, hovered).background),
+                hover,
+                "{id}"
+            );
+            assert_eq!(
+                color_of(button_ghost(&theme, hovered).background),
+                hover,
+                "{id}"
+            );
+            assert_eq!(
+                color_of(button_header(&theme, hovered).background),
+                hover,
+                "{id}"
+            );
+            assert!(
+                button_ghost(&theme, button::Status::Active)
+                    .background
+                    .is_none()
+            );
+            assert_eq!(color_of(tab(&theme, false, true).background), hover, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_header_button_text_reads_at_rest_and_under_the_pointer() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            let at_rest = button_header(&theme, button::Status::Active);
+            let hovered = button_header(&theme, button::Status::Hovered);
+            for (state, style, fill) in [
+                ("rest on the panel", at_rest, Derived::panel_fill(&theme)),
+                ("rest on a chip", at_rest, Derived::raised_fill(&theme)),
+                ("hover", hovered, Derived::hover_fill(&theme)),
+            ] {
+                let ratio = style.text_color.relative_contrast(fill);
+                assert!(ratio >= floor::TEXT, "{id} {state}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_is_a_panel_fill_between_dividers_that_show_against_the_page() {
+        for (id, theme) in themes() {
+            let bar = bar(&theme);
+            assert_eq!(
+                color_of(bar.background),
+                Derived::panel_fill(&theme),
+                "{id}"
+            );
+            assert_eq!(bar.border.width, BORDER, "{id}");
+            let page = theme.palette().background;
+            assert!(
+                bar.border.color.relative_contrast(page) >= crate::theme::floor::BORDER,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focused_field_is_outlined_in_the_accent() {
+        for (id, theme) in themes() {
+            let focused = input(&theme, text_input::Status::Focused { is_hovered: false });
+            assert_eq!(
+                focused.border.color,
+                theme.extended_palette().primary.strong.color,
+                "{id}"
+            );
+            assert_ne!(
+                focused.border.color,
+                input(&theme, text_input::Status::Active).border.color,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_active_tab_differs_from_the_inactive_one() {
+        for (id, theme) in themes() {
+            assert_ne!(
+                color_of(tab(&theme, true, false).background),
+                color_of(tab(&theme, false, false).background),
+                "{id}"
+            );
+        }
+    }
+}

@@ -25,7 +25,7 @@
 use std::net::Ipv6Addr;
 
 use iced::Element;
-use iced::widget::{button, column, text, text_input};
+use iced::widget::{column, text};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
@@ -35,15 +35,14 @@ use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
+use super::tab_title::{self, TabTitleForm};
 use super::terminal::{self, TerminalForm};
-use super::{Message, NAME_ID};
+use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::key_button::key_button;
-
-/// "Manage credentials..." under the credential picker.
-pub const MANAGE_CREDENTIALS_ID: &str = "session-editor-manage-credentials";
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
@@ -143,6 +142,7 @@ pub struct GeneralForm {
     pub credential: Option<CredentialRef>,
     pub jump: JumpDraft,
     pub terminal: TerminalForm,
+    pub tab_title: TabTitleForm,
 }
 
 impl GeneralForm {
@@ -158,6 +158,7 @@ impl GeneralForm {
             credential: None,
             jump: JumpDraft::None,
             terminal: TerminalForm::default(),
+            tab_title: TabTitleForm::default(),
         }
     }
 
@@ -166,13 +167,14 @@ impl GeneralForm {
         let (host, port) = read_endpoint(&session.protocol);
         Self {
             name: session.name.clone(),
-            folder: Some(session.folder),
+            folder: session.folder,
             protocol,
             host,
             port,
             credential: session.protocol.credential(),
             jump: JumpDraft::of(session.protocol.proxy()),
             terminal: TerminalForm::from_session(session),
+            tab_title: TabTitleForm::from_session(session),
         }
     }
 
@@ -241,14 +243,11 @@ impl GeneralForm {
         {
             report(FieldId::Name, ErrorKind::Name(error));
         }
-        if policy.allows(FieldId::Folder) {
-            match self.folder {
-                None => report(FieldId::Folder, ErrorKind::FolderRequired),
-                Some(folder) if !refs.has_folder(folder) => {
-                    report(FieldId::Folder, ErrorKind::FolderMissing);
-                }
-                Some(_) => {}
-            }
+        if policy.allows(FieldId::Folder)
+            && let Some(folder) = self.folder
+            && !refs.has_folder(folder)
+        {
+            report(FieldId::Folder, ErrorKind::FolderMissing);
         }
         if self.protocol.is_network() {
             if policy.allows(FieldId::Host)
@@ -280,6 +279,12 @@ impl GeneralForm {
                 }
             }
         }
+        if let Some(error) = self.tab_title.template_error() {
+            report(
+                FieldId::TabTitleTemplate,
+                ErrorKind::TabTitleTemplate(error.problem()),
+            );
+        }
         errors
     }
 
@@ -291,10 +296,8 @@ impl GeneralForm {
         {
             session.name = name;
         }
-        if policy.allows(FieldId::Folder)
-            && let Some(folder) = self.folder
-        {
-            session.folder = folder;
+        if policy.allows(FieldId::Folder) {
+            session.folder = self.folder;
         }
         let endpoint = endpoint(&mut session.protocol);
         if policy.allows(FieldId::Host)
@@ -317,6 +320,7 @@ impl GeneralForm {
             *proxy = stored;
         }
         self.terminal.apply(session, self.protocol, policy);
+        self.tab_title.apply(session, self.protocol);
     }
 }
 
@@ -487,30 +491,35 @@ pub fn jump_options(
 
 // ---- view ----
 
+/// The General tab; `ids` are the editor's focus ids (the name field, "Manage credentials...").
 pub fn view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
     jump_filter: &str,
+    ids: &EditorIds,
 ) -> Element<'a, Message> {
+    let name_id = ids.name.clone();
     let form = fields.form;
     let general = form.general();
     let is_network = general.protocol.is_network();
 
     let name = general.name.clone();
-    let folders: Vec<Choice<FolderId>> = context
-        .folders
-        .iter()
-        .map(|folder| Choice {
-            value: folder.id,
+    let top_level = Choice {
+        value: None,
+        label: strings::EDITOR_FOLDER_TOP_LEVEL.to_owned(),
+    };
+    let folders: Vec<Choice<Option<FolderId>>> = std::iter::once(top_level)
+        .chain(context.folders.iter().map(|folder| Choice {
+            value: Some(folder.id),
             label: folder.path.clone(),
-        })
+        }))
         .collect();
-    let shown_folder = general
-        .folder
-        .and_then(|id| context.folders.iter().find(|folder| folder.id == id))
-        .map(|folder| folder.path.clone())
-        .unwrap_or_default();
     let current_folder = general.folder;
+    let shown_folder = folders
+        .iter()
+        .find(|choice| choice.value == current_folder)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
     let kinds: Vec<Choice<ProtocolKind>> = ProtocolKind::ALL
         .into_iter()
         .map(|value| Choice {
@@ -526,8 +535,8 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_NAME,
             general.name.clone(),
             move || {
-                text_input(strings::EDITOR_PLACEHOLDER_NAME, &name)
-                    .id(NAME_ID)
+                style::text_field(strings::EDITOR_PLACEHOLDER_NAME, &name)
+                    .id(name_id)
                     .on_input(|v| Message::Edit(Edit::Name(v)))
                     .into()
             },
@@ -536,7 +545,7 @@ pub fn view<'a>(
             FieldId::Folder,
             strings::EDITOR_LABEL_FOLDER,
             shown_folder,
-            move || choice_list(folders, current_folder.as_ref(), |v| {
+            move || choice_list(folders, Some(&current_folder), |v| {
                 Message::Edit(Edit::Folder(v))
             }),
         ),
@@ -548,9 +557,6 @@ pub fn view<'a>(
         ),
     ]
     .spacing(10);
-    if context.folders.is_empty() {
-        content = content.push(text(strings::EDITOR_NO_FOLDERS).style(text::warning));
-    }
 
     if is_network {
         let host = general.host.clone();
@@ -561,7 +567,7 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_HOST,
                 general.host.clone(),
                 move || {
-                    text_input(strings::EDITOR_PLACEHOLDER_HOST, &host)
+                    style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &host)
                         .on_input(|v| Message::Edit(Edit::Host(v)))
                         .into()
                 },
@@ -571,7 +577,7 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_PORT,
                 general.port.clone(),
                 move || {
-                    text_input(strings::EDITOR_PLACEHOLDER_PORT, &port)
+                    style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &port)
                         .on_input(|v| Message::Edit(Edit::Port(v)))
                         .into()
                 },
@@ -601,8 +607,8 @@ pub fn view<'a>(
     }
     content = content.push(
         key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
-            .id(MANAGE_CREDENTIALS_ID)
-            .style(button::secondary)
+            .id(ids.manage_credentials.clone())
+            .style(style::button_secondary)
             .on_press(Message::ManageCredentials),
     );
 
@@ -613,6 +619,7 @@ pub fn view<'a>(
     if TerminalForm::applies_to(general.protocol) {
         content = content.push(terminal::view(fields, context));
     }
+    content = content.push(tab_title::view(fields, context));
 
     content.into()
 }
@@ -668,7 +675,7 @@ fn connect_through<'a>(
                 detail,
                 move || {
                     column![
-                        text_input(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
+                        style::text_field(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
                             .on_input(Message::JumpFilter),
                         choice_list(jumps.options, Some(&current), |v| {
                             Message::Edit(Edit::Jump(v))
@@ -802,19 +809,29 @@ mod tests {
     }
 
     #[test]
-    fn a_session_needs_an_existing_folder() {
+    fn a_session_may_sit_at_the_top_level_but_not_in_a_missing_folder() {
         let (mut form, refs) = valid(FolderId::random());
         form.folder = None;
-        assert_eq!(
-            errors(&form, &refs),
-            vec![FormError::new(FieldId::Folder, ErrorKind::FolderRequired)]
-        );
+        assert!(errors(&form, &refs).is_empty());
 
         form.folder = Some(FolderId::random());
         assert_eq!(
             errors(&form, &refs),
             vec![FormError::new(FieldId::Folder, ErrorKind::FolderMissing)]
         );
+    }
+
+    #[test]
+    fn choosing_the_top_level_takes_a_saved_session_out_of_its_folder() {
+        let mut saved = stored_ssh(None, None);
+        let mut form = GeneralForm::from_session(&saved);
+        assert!(saved.folder.is_some() && form.folder == saved.folder);
+
+        form.folder = None;
+        form.apply(&mut saved, &FieldPolicy::default());
+
+        assert_eq!(saved.folder, None);
+        assert_eq!(GeneralForm::from_session(&saved).folder, None);
     }
 
     #[test]
@@ -897,7 +914,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: vec!["t".to_owned()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "h".to_owned(),
@@ -1398,8 +1415,9 @@ mod tests {
             form: &form,
             errors: &[],
         };
-        let mut ui = Ui::new(view(&fields, &ctx, ""));
-        ui.focus(MANAGE_CREDENTIALS_ID);
+        let ids = EditorIds::default();
+        let mut ui = Ui::new(view(&fields, &ctx, "", &ids));
+        ui.focus(ids.manage_credentials.clone());
         let pressed: Vec<String> = ui
             .tap(iced::keyboard::key::Named::Enter)
             .iter()

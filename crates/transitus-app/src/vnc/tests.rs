@@ -14,12 +14,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
+    CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
     SshSessionConfig, TerminalSettings, VncDisplaySettings, VncSecurityPreference,
     VncSessionConfig,
 };
 use transitus_core::settings::{ProxyMode, WindowMode};
 use transitus_core::storage::TypedStore;
+use transitus_core::tab_title::{TabTitle, TabTitleMode};
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
 use transitus_serial::fake::FakeBackend;
@@ -123,7 +124,7 @@ fn session(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -243,6 +244,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &chains,
     };
     let mut windows = windows();
@@ -328,6 +330,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -382,6 +385,7 @@ async fn open_focus_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
     let mut vnc = VncSessions::default();
@@ -641,6 +645,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -793,6 +798,7 @@ struct Data {
     vault: Arc<Mutex<Vault>>,
     credential: CredentialRef,
     proxy: ProxyMode,
+    tab_title: TabTitle,
 }
 
 impl Data {
@@ -807,6 +813,7 @@ impl Data {
             vault: Arc::new(Mutex::new(vault)),
             credential: entry.id,
             proxy: ProxyMode::System,
+            tab_title: TabTitle::app_default(),
         }
     }
 
@@ -824,6 +831,7 @@ impl Data {
             proxy: &self.proxy,
             locked_proxy: false,
             forbid_changed_identity_update: false,
+            tab_title: &self.tab_title,
             chains,
         }
     }
@@ -849,6 +857,7 @@ fn quick_key(port: u16) -> String {
     VncKey::Quick {
         host: "127.0.0.1".into(),
         port,
+        username: None,
     }
     .to_string()
 }
@@ -909,6 +918,7 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
     let quick = VncKey::Quick {
         host: "kvm.lan".into(),
         port: 5901,
+        username: None,
     };
     let keys = [
         VncKey::Saved(id),
@@ -916,11 +926,35 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
         VncKey::Quick {
             host: "2001:db8::1".into(),
             port: 5900,
+            username: None,
+        },
+        VncKey::Quick {
+            host: "kvm.lan".into(),
+            port: 5901,
+            username: Some("alice".into()),
         },
     ];
     for key in keys {
         assert_eq!(key.to_string().parse::<VncKey>(), Ok(key.clone()), "{key}");
     }
+    let typed = VncTarget::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Vnc,
+            username: Some("alice".into()),
+            host: "kvm.lan".into(),
+            port: 5901,
+        },
+        &ProxyMode::System,
+    )
+    .expect("VNC")
+    .expect("resolves");
+    assert_eq!(typed.key.to_string(), "vnc:quick:alice@kvm.lan:5901");
+    assert_eq!(typed.title, "alice@kvm.lan:5901");
+    assert_eq!(
+        typed.hop_username(None),
+        "alice",
+        "the typed user signs in, as a saved one would"
+    );
     assert_eq!(VncKey::Saved(id).to_string(), format!("vnc:saved:{}", id.0));
 
     for bad in [
@@ -970,6 +1004,7 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
             .expect("VNC");
         let request = QuickConnect {
             protocol: QuickProtocol::Vnc,
+            username: None,
             host: "127.0.0.1".into(),
             port: quick_addr.port(),
         };
@@ -1063,6 +1098,192 @@ fn a_restored_tab_whose_session_cannot_be_connected_stays_a_placeholder_with_a_n
     assert!(tabs.iter().all(|tab| is_placeholder(&windows, main, *tab)));
 }
 
+// ---- Tab text ----
+
+fn title_choice(mode: TabTitleMode, template: &str) -> TabTitle {
+    TabTitle {
+        mode,
+        template: template.to_owned(),
+    }
+}
+
+/// The text the tab strip draws for `tab` and the secondary-style suffix.
+fn label_of(windows: &WindowModes, tab: TabId) -> (String, Option<String>) {
+    let tab = windows
+        .workspaces()
+        .flat_map(|(_, workspace)| workspace.tabs())
+        .find(|candidate| candidate.id() == tab)
+        .expect("the tab");
+    let parts = tab.label_parts();
+    (parts.main.to_owned(), parts.host_suffix.map(str::to_owned))
+}
+
+/// A saved VNC session "desktop" that signs in as "bob" and chose `choice` for its tab.
+fn titled_vnc_session(data: &Data, port: u16, choice: TabTitle) -> Session {
+    let mut session = vnc_session("desktop", port, Some(data.credential));
+    if let ProtocolConfig::Vnc(config) = &mut session.protocol {
+        config.display.username = Some("bob".into());
+    }
+    session.terminal.tab_title = choice;
+    TypedStore::<Folder>::open(data.dir.path(), 3)
+        .expect("folder store")
+        .save(&Folder {
+            id: session.folder.expect("in a folder"),
+            name: "Lab".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+            order: None,
+        })
+        .expect("save the folder");
+    data.save(&session);
+    session
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_template_titles_a_vnc_tab_when_it_opens_and_when_it_is_restored() {
+    let data = Data::new();
+    let (addr, _closed) = fake_vnc_server().await;
+    let port = addr.port();
+    let session = titled_vnc_session(
+        &data,
+        port,
+        title_choice(
+            TabTitleMode::Template,
+            "{session} {user}@{host}:{port} {protocol} {folder}",
+        ),
+    );
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let config = tempfile::tempdir().expect("tempdir");
+    let expected = format!("desktop bob@127.0.0.1:{port} vnc Lab");
+
+    {
+        let mut windows = windows();
+        windows.load_persisted(config.path());
+        let mut vnc = VncSessions::default();
+        let _hub = vnc.take_hub();
+        let _ = vnc
+            .connect_saved(session.id, &env, &mut windows)
+            .expect("VNC");
+        let tab = only_tab(&windows);
+        assert_eq!(label_of(&windows, tab), (expected.clone(), None));
+        let name = windows
+            .workspaces()
+            .flat_map(|(_, w)| w.tabs())
+            .next()
+            .map(|tab| tab.title().to_owned());
+        assert_eq!(
+            name.as_deref(),
+            Some("desktop"),
+            "the tab keeps the session name"
+        );
+    }
+
+    let (mut windows, main) = relaunched(config.path());
+    let tab = tab_ids(&windows, main)[0];
+    assert_eq!(
+        label_of(&windows, tab).0,
+        "desktop",
+        "a placeholder shows the name"
+    );
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let restored = vnc.restore(main, &env, &mut windows);
+    assert!(restored.notices.is_empty(), "{:?}", restored.notices);
+    assert_eq!(label_of(&windows, tab), (expected, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vnc_has_no_host_title_so_the_host_choices_show_the_name() {
+    let (addr, _closed) = fake_vnc_server().await;
+    for mode in [
+        TabTitleMode::Host,
+        TabTitleMode::NameAndHost,
+        TabTitleMode::Name,
+    ] {
+        let data = Data::new();
+        let session = titled_vnc_session(&data, addr.port(), title_choice(mode, ""));
+        let no_chains = |_: &str| None;
+        let env = data.env(&no_chains);
+        let mut windows = windows();
+        let mut vnc = VncSessions::default();
+        let _hub = vnc.take_hub();
+        let _ = vnc
+            .connect_saved(session.id, &env, &mut windows)
+            .expect("VNC");
+
+        let tab = only_tab(&windows);
+        assert_eq!(
+            label_of(&windows, tab),
+            ("desktop".to_owned(), None),
+            "{mode:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_app_setting() {
+    let mut data = Data::new();
+    data.tab_title = title_choice(TabTitleMode::Template, "{protocol} {host}");
+    let (addr, _closed) = fake_vnc_server().await;
+    let session = titled_vnc_session(&data, addr.port(), TabTitle::default());
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+    let saved_tab = only_tab(&windows);
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+    };
+    let _ = vnc
+        .connect_quick(&request, &env, &mut windows)
+        .expect("VNC");
+    let quick_tab = windows
+        .workspace(windows.main_window())
+        .expect("main")
+        .tabs()
+        .map(|tab| tab.id())
+        .find(|tab| *tab != saved_tab)
+        .expect("a second tab");
+
+    assert_eq!(label_of(&windows, saved_tab).0, "vnc 127.0.0.1");
+    assert_eq!(label_of(&windows, quick_tab).0, "vnc 127.0.0.1");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnecting_a_saved_vnc_tab_applies_the_edited_title_choice() {
+    let data = Data::new();
+    let (addr, _closed) = fake_vnc_server().await;
+    let mut session = titled_vnc_session(
+        &data,
+        addr.port(),
+        title_choice(TabTitleMode::Template, "{host}"),
+    );
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    assert_eq!(label_of(&windows, tab).0, "127.0.0.1");
+
+    session.terminal.tab_title = title_choice(TabTitleMode::Template, "{user} on {host}");
+    data.save(&session);
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+
+    assert_eq!(label_of(&windows, tab).0, "bob on 127.0.0.1");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_restored_tabs_ask_for_their_passwords_separately() {
     let (first, _first_closed) = fake_vnc_server().await;
@@ -1084,6 +1305,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
     let mut vnc = VncSessions::default();
@@ -1158,6 +1380,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -1237,4 +1460,104 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     for expected in [(true, 0x61), (false, 0x61), (true, 0x62), (false, 0x62)] {
         assert_eq!(bounded(keys.recv()).await, Some(expected));
     }
+}
+
+fn host_port_of(windows: &mut WindowModes, tab: TabId) -> u16 {
+    let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    vnc.host_port().1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vnc_tab_offers_reconnect_only_once_it_has_ended_and_reconnect_reads_the_session_again() {
+    let data = Data::new();
+    let (first, _first_closed) = fake_vnc_server().await;
+    let (second, _second_closed) = fake_vnc_server().await;
+    let mut saved = vnc_session("desktop", first.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    let offers = |windows: &mut WindowModes| {
+        let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        (vnc.can_disconnect(), vnc.can_reconnect())
+    };
+    assert_eq!(offers(&mut windows), (true, false), "connecting");
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert_eq!(offers(&mut windows), (true, false), "connected");
+
+    windows
+        .display_tab_mut::<VncTab>(tab)
+        .expect("a VNC tab")
+        .1
+        .disconnect();
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    assert_eq!(offers(&mut windows), (false, true), "ended");
+
+    saved.protocol = vnc_session("desktop", second.port(), Some(data.credential)).protocol;
+    data.save(&saved);
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert_eq!(host_port_of(&mut windows, tab), second.port());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
+    let data = Data::new();
+    let (addr, _closed) = fake_vnc_server().await;
+    let saved = vnc_session("desktop", addr.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let saved_tab = only_tab(&windows);
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+    };
+    let _ = vnc
+        .connect_quick(&request, &env, &mut windows)
+        .expect("VNC");
+    let quick_tab = windows
+        .workspace(windows.main_window())
+        .expect("main")
+        .tabs()
+        .map(|tab| tab.id())
+        .find(|tab| *tab != saved_tab)
+        .expect("a second tab");
+
+    assert_eq!(vnc.reconnect(quick_tab, &env, &mut windows), None);
+    assert_eq!(host_port_of(&mut windows, quick_tab), addr.port());
+
+    TypedStore::<Session>::open(data.dir.path(), 3)
+        .expect("store")
+        .delete(saved.id)
+        .expect("delete");
+    assert_eq!(
+        vnc.reconnect(saved_tab, &env, &mut windows).as_deref(),
+        Some(strings::TAB_MENU_SESSION_GONE)
+    );
+    assert_eq!(host_port_of(&mut windows, saved_tab), addr.port());
 }

@@ -1,6 +1,6 @@
 //! Keyboard shortcuts for the window chrome outside the panels and the workspace (plan item
-//! 12-44): the toolbar's Settings, Workspace and Profile editors, and the session status bar's
-//! Reconnect, Disconnect and SFTP actions.
+//! 12-44): the toolbar's Settings, Profile editors and connect bar, the main workspace, and the session
+//! status bar's Reconnect, Disconnect and SFTP actions.
 //!
 //! The chrome's buttons are focusable (`widgets::key_button`), but Tab does not reach them
 //! while a terminal owns the keyboard (Tab belongs to the host there, see `dialogs::focus`), so
@@ -8,12 +8,13 @@
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Shift+P | Show the settings screen |
-//! | Ctrl+Shift+B | Back to the workspace (and the keyboard to its terminal) |
+//! | Ctrl+Shift+P | Open the settings window, or focus it when it is open (from any window) |
+//! | Ctrl+Shift+B | Focus the main window's workspace (and the keyboard to its terminal), from any window |
 //! | Ctrl+Shift+A | Open the profile editors |
 //! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
 //! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
 //! | Ctrl+Shift+F | Open or close the SFTP panel of the active SSH tab (when its bar offers it) |
+//! | Ctrl+Shift+Q | The connect bar: focus the toolbar's in the main window, open the focused tile's connect prompt in a window without a toolbar |
 //!
 //! The family is the workspace's (Ctrl+Shift+letter, `workspace::shortcut`) and no letter is
 //! shared with it or with the terminal's copy and paste. No chord uses Alt, so AltGr layouts
@@ -42,16 +43,18 @@ pub enum Chord {
     Reconnect,
     Disconnect,
     Sftp,
+    ConnectBar,
 }
 
 impl Chord {
-    pub const ALL: [Chord; 6] = [
+    pub const ALL: [Chord; 7] = [
         Chord::Settings,
         Chord::Workspace,
         Chord::ProfileEditors,
         Chord::Reconnect,
         Chord::Disconnect,
         Chord::Sftp,
+        Chord::ConnectBar,
     ];
 
     /// The letter that, with Ctrl and Shift, makes this chord.
@@ -63,6 +66,7 @@ impl Chord {
             Chord::Reconnect => 'r',
             Chord::Disconnect => 'd',
             Chord::Sftp => 'f',
+            Chord::ConnectBar => 'q',
         }
     }
 
@@ -121,14 +125,15 @@ impl Chord {
             Chord::Reconnect => Some(BarAction::Reconnect),
             Chord::Disconnect => Some(BarAction::Disconnect),
             Chord::Sftp => Some(BarAction::Sftp),
-            Chord::Settings | Chord::Workspace | Chord::ProfileEditors => None,
+            Chord::Settings | Chord::Workspace | Chord::ProfileEditors | Chord::ConnectBar => None,
         }
     }
 
-    /// Whether this chord acts on the main window's chrome (the others act on the session of
-    /// the window the keys were pressed in).
+    /// Whether this chord acts on the main window's chrome only (Settings and Workspace work
+    /// from any window; the session chords act on the window the keys were pressed in: its
+    /// session, or its connect prompt).
     pub const fn is_main_window_only(self) -> bool {
-        self.bar_action().is_none()
+        matches!(self, Chord::ProfileEditors)
     }
 }
 
@@ -180,6 +185,7 @@ mod tests {
             ("r", Chord::Reconnect),
             ("d", Chord::Disconnect),
             ("f", Chord::Sftp),
+            ("q", Chord::ConnectBar),
         ];
         for (letter, chord) in expected {
             assert_eq!(
@@ -262,11 +268,16 @@ mod tests {
                 None,
                 Some(BarAction::Reconnect),
                 Some(BarAction::Disconnect),
-                Some(BarAction::Sftp)
+                Some(BarAction::Sftp),
+                None,
             ]
         );
         for chord in Chord::ALL {
-            assert_eq!(chord.is_main_window_only(), chord.bar_action().is_none());
+            assert_eq!(
+                chord.is_main_window_only(),
+                chord == Chord::ProfileEditors,
+                "{chord:?}: only the profile editors need the main window's toolbar"
+            );
         }
     }
 }

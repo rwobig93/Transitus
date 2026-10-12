@@ -47,6 +47,7 @@ async fn connected() -> (Harness, TabId, RecordingTransport) {
     let spec = ConnectSpec::quick(
         &QuickConnect {
             protocol: QuickProtocol::Telnet,
+            username: None,
             host: "core-sw1".into(),
             port: 23,
         },
@@ -539,7 +540,7 @@ fn pump_tree(tree: &mut SessionTree, automation: &Automation, done: impl Fn() ->
 fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
     api::CreateSessionRequest {
         name: name.to_owned(),
-        folder,
+        folder: Some(folder),
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "10.0.0.1".to_owned(),

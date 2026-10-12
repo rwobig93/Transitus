@@ -2,10 +2,15 @@
 //!
 //! Each UI module is declared with exactly one `mod` line below, in alphabetical order; a new
 //! item adds its line and the message/route wiring described in `app.rs`.
+//!
+//! On Windows this is a GUI-subsystem program: no console window opens, and the flags that print
+//! attach to the parent console first (`console.rs`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod automation;
 mod chrome_keys;
+mod console;
 #[cfg(test)]
 mod contrast;
 mod dialogs;
@@ -21,8 +26,11 @@ mod run_script;
 mod session;
 mod session_lock;
 mod settings_screen;
+mod snap_layouts;
 mod strings;
+mod style;
 mod theme;
+mod title_bar;
 mod updates;
 mod vnc;
 mod widgets;
@@ -32,6 +40,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
+use console::{ConsoleFlags, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
 use transitus_core::logging;
 use transitus_core::paths::AppPaths;
@@ -60,6 +69,10 @@ fn startup_log_level(
 }
 
 fn main() -> ExitCode {
+    if ConsoleFlags::needed(std::env::args_os()) {
+        ParentConsole::attach();
+    }
+    PanicReport::install();
     if VersionFlag::handle(std::env::args_os()) {
         return ExitCode::SUCCESS;
     }
@@ -81,7 +94,7 @@ fn main() -> ExitCode {
     let paths = match prepare_paths() {
         Ok(paths) => paths,
         Err(err) => {
-            eprintln!("transitus: cannot set up its data directories: {err}");
+            StartupFailure::report(&strings::startup_data_dirs_failed(&err));
             return ExitCode::FAILURE;
         }
     };
@@ -125,7 +138,7 @@ fn main() -> ExitCode {
     match app::run(paths, vault) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("transitus: {err}");
+            StartupFailure::report(&err.to_string());
             ExitCode::FAILURE
         }
     }

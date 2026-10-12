@@ -1,13 +1,14 @@
 use transitus_core::model::{
-    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
-    TerminalSettings,
+    Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
+use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
+use super::tab::Body;
 use super::*;
-use crate::session::connect::DisconnectReason;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
 
@@ -27,7 +28,7 @@ fn saved(protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: "win-desk".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -70,7 +71,7 @@ fn target(security: RdpSecurity) -> RdpTarget {
 
 /// Goes through the account dialog for `target` and returns the tab it opened.
 fn connect(rdp: &mut RdpSessions, windows: &mut WindowModes, target: RdpTarget) -> TabId {
-    let _ = rdp.ask_account(Ok(target), None);
+    let _ = rdp.ask_account(Ok(target), None, false);
     let _ = rdp.update(
         Message::Prompt(prompt::Message::Username("alice".into())),
         windows,
@@ -97,6 +98,12 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
         RdpKey::Quick {
             host: "::1".into(),
             port: 3389,
+            username: None,
+        },
+        RdpKey::Quick {
+            host: "win".into(),
+            port: 3389,
+            username: Some(r"CORP\alice".into()),
         },
     ];
     for key in keys {
@@ -109,6 +116,7 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
         "rdp:saved:nope",
         "quick:rdp:h:1",
         "rdp:quick:h:x",
+        "rdp:quick:@h:3389",
     ] {
         assert!(bad.parse::<RdpKey>().is_err(), "{bad}");
     }
@@ -205,6 +213,7 @@ fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
 
     let quick = QuickConnect {
         protocol: QuickProtocol::Rdp,
+        username: None,
         host: "h".into(),
         port: 3389,
     };
@@ -456,6 +465,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     let target = RdpTarget::quick(
         &QuickConnect {
             protocol: QuickProtocol::Rdp,
+            username: None,
             host: "127.0.0.1".into(),
             port: 1,
         },
@@ -464,7 +474,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     .expect("RDP")
     .expect("connectable");
 
-    let _ = rdp.ask_account(Ok(target.clone()), None);
+    let _ = rdp.ask_account(Ok(target.clone()), None, false);
     for message in [
         prompt::Message::Username("alice".into()),
         prompt::Message::Password("pw".into()),
@@ -577,7 +587,7 @@ fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run
     };
 
     // Untouched: only the monitor that was not left out, and nothing kept for the run.
-    let _ = rdp.ask_account(Ok(target.clone()), None);
+    let _ = rdp.ask_account(Ok(target.clone()), None, false);
     account(&mut rdp, &mut windows, Vec::new());
     assert_eq!(monitor_windows(&windows).len(), 1);
     assert!(rdp.monitor_choices.is_empty());
@@ -658,6 +668,214 @@ fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered()
     assert_eq!(tabs, 1);
 }
 
+/// A saved RDP session in a store under `dir`, and a registry that reads that store.
+fn stored_session(dir: &Path) -> (Session, TypedStore<Session>, RdpSessions) {
+    let session = saved(rdp(RdpSecurity::Nla, None));
+    let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).expect("store");
+    store.save(&session).expect("save");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir, None, false);
+    (session, store, rdp)
+}
+
+/// Answers the account dialog a reconnect opened (only the password is typed again).
+fn finish_reconnect(rdp: &mut RdpSessions, windows: &mut WindowModes) {
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Password("pw".into())),
+        windows,
+    );
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), windows);
+    assert!(!rdp.has_prompt(), "the dialog closed");
+}
+
+#[test]
+fn a_manual_reconnect_reads_the_saved_session_again_so_edits_apply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut session, store, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let tab = connect(
+        &mut rdp,
+        &mut windows,
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "win.example:3390");
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "new.example".into();
+        config.port = 3391;
+    }
+    store.save(&session).expect("edit");
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    finish_reconnect(&mut rdp, &mut windows);
+
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "new.example:3391");
+}
+
+#[test]
+fn a_manual_reconnect_of_a_deleted_session_keeps_the_target_and_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (session, store, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let tab = connect(
+        &mut rdp,
+        &mut windows,
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+    store.delete(session.id).expect("delete");
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+
+    // The notice comes first; dismissing it leaves the account dialog.
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(rdp.has_prompt(), "the notice was there, the dialog follows");
+    finish_reconnect(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "win.example:3390");
+}
+
+#[test]
+fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, _, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: None,
+        host: "quick.example".into(),
+        port: 3389,
+    };
+    let quick = RdpTarget::quick(&request, &ProxyMode::System)
+        .expect("RDP")
+        .expect("connectable");
+    let tab = connect(&mut rdp, &mut windows, quick);
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+
+    finish_reconnect(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "quick.example:3389");
+}
+
+// ---- Tab text ----
+
+fn title_choice(mode: TabTitleMode, template: &str) -> TabTitle {
+    TabTitle {
+        mode,
+        template: template.to_owned(),
+    }
+}
+
+/// The text the tab strip draws for `tab` and the secondary-style suffix.
+fn label_of(windows: &WindowModes, tab: TabId) -> (String, Option<String>) {
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.tabs().find(|candidate| candidate.id() == tab))
+        .expect("the tab");
+    let parts = tab.label_parts();
+    (parts.main.to_owned(), parts.host_suffix.map(str::to_owned))
+}
+
+#[test]
+fn a_tab_title_template_is_applied_when_the_session_opens_and_again_on_reconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut session, store, mut rdp) = stored_session(dir.path());
+    TypedStore::<Folder>::open(dir.path(), STORE_BACKUPS)
+        .expect("folder store")
+        .save(&Folder {
+            id: session.folder.expect("in a folder"),
+            name: "Lab".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+            order: None,
+        })
+        .expect("save the folder");
+    session.terminal.tab_title = title_choice(
+        TabTitleMode::Template,
+        "{user}@{host}:{port} {protocol} {folder}",
+    );
+    store.save(&session).expect("save");
+    let mut windows = windows();
+    let target = rdp
+        .saved_target(session.id, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("connectable");
+    let tab = connect(&mut rdp, &mut windows, target);
+
+    assert_eq!(
+        label_of(&windows, tab),
+        ("alice@win.example:3390 rdp Lab".to_owned(), None)
+    );
+    let name = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.title());
+    assert_eq!(name, Some("win-desk"), "the tab keeps the session name");
+
+    session.terminal.tab_title = title_choice(TabTitleMode::Template, "{host}");
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "new.example".into();
+    }
+    store.save(&session).expect("edit");
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    finish_reconnect(&mut rdp, &mut windows);
+
+    assert_eq!(label_of(&windows, tab).0, "new.example", "the reused tab");
+}
+
+#[test]
+fn rdp_has_no_host_title_so_host_and_name_and_host_show_the_name() {
+    for mode in [
+        TabTitleMode::Host,
+        TabTitleMode::NameAndHost,
+        TabTitleMode::Name,
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut session, store, mut rdp) = stored_session(dir.path());
+        session.terminal.tab_title = title_choice(mode, "");
+        store.save(&session).expect("save");
+        let mut windows = windows();
+        let target = rdp
+            .saved_target(session.id, &ProxyMode::System, false)
+            .expect("RDP")
+            .expect("connectable");
+        let tab = connect(&mut rdp, &mut windows, target);
+
+        assert_eq!(
+            label_of(&windows, tab),
+            ("win-desk".to_owned(), None),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (session, _, mut rdp) = stored_session(dir.path());
+    rdp.tab_title_default = title_choice(TabTitleMode::Template, "{protocol}://{host}");
+    let mut windows = windows();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: None,
+        host: "quick.example".into(),
+        port: 3389,
+    };
+    let quick = RdpTarget::quick(&request, &ProxyMode::System)
+        .expect("RDP")
+        .expect("connectable");
+    let quick_tab = connect(&mut rdp, &mut windows, quick);
+    assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
+
+    let target = rdp
+        .saved_target(session.id, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("connectable");
+    let saved_tab = connect(&mut rdp, &mut windows, target);
+    assert_eq!(label_of(&windows, saved_tab).0, "rdp://win.example");
+}
+
 // ---- 7-12: smart card sign-in without NLA ----
 
 /// A saved session on a closed local port (the connection fails fast) redirecting a reader,
@@ -689,7 +907,7 @@ fn start_saved(
     target: RdpTarget,
     password: Option<&str>,
 ) -> TabId {
-    let _ = rdp.ask_account(Ok(target), None);
+    let _ = rdp.ask_account(Ok(target), None, false);
     if let Some(password) = password {
         for message in [
             prompt::Message::Username("alice".into()),
@@ -839,7 +1057,7 @@ fn a_policy_forbidding_tls_only_refuses_such_a_session_before_the_account_dialog
     };
     let mut windows = windows();
 
-    let _ = rdp.ask_account(Ok(target(RdpSecurity::TlsOnly)), None);
+    let _ = rdp.ask_account(Ok(target(RdpSecurity::TlsOnly)), None, false);
     for message in [
         prompt::Message::Username("alice".into()),
         prompt::Message::Password("pw".into()),
@@ -873,9 +1091,15 @@ fn a_tls_only_session_is_not_started_while_the_policy_forbids_it() {
     let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     rdp.gate = tls_only_forbidden();
 
-    for tab in [tls, nla] {
-        let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
-    }
+    // The first tab is hidden by the second, so it starts with the size of its first showing.
+    report_size(&mut rdp, &mut windows, tls);
+    let _ = rdp.update(
+        Message::StartDue {
+            tab: nla,
+            generation: 1,
+        },
+        &mut windows,
+    );
 
     assert_eq!(
         rdp.state(tls),
@@ -920,6 +1144,15 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
         },
         &mut windows,
     );
+    assert_eq!(cue(&rdp, &windows), None, "the desktop is not drawn yet");
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::Frame,
+        },
+        &mut windows,
+    );
     assert_eq!(cue(&rdp, &windows), Some(false));
 
     let display = windows
@@ -941,11 +1174,8 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
     assert!(rdp.bar(&windows, main).is_some());
 }
 
-#[test]
-fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
-    let mut rdp = RdpSessions::default();
-    let mut windows = windows();
-    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+/// A certificate question of `tab`'s session and the receiver its session waits on.
+fn trust_ask(tab: TabId) -> (TrustAsk, tokio::sync::oneshot::Receiver<TrustDecision>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ask = TrustAsk {
         certificate: UntrustedCertificate {
@@ -961,12 +1191,24 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
             },
         },
         reply: TrustReply::new(tx),
+        tab,
     };
+    (ask, rx)
+}
+
+#[test]
+fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, rx) = trust_ask(tab);
     let _ = rdp.update(Message::Trust(ask), &mut windows);
     assert!(rdp.has_prompt());
+    assert_eq!(rdp.tabs_waiting().collect::<Vec<_>>(), [tab]);
 
     // The session's question timed out: its future, and with it the receiver, is gone.
     drop(rx);
+    assert_eq!(rdp.tabs_waiting().count(), 0, "nobody waits for it");
     let _ = rdp.update(
         Message::Event {
             tab,
@@ -976,6 +1218,54 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
         &mut windows,
     );
     assert!(!rdp.has_prompt(), "the abandoned dialog is withdrawn");
+}
+
+#[test]
+fn a_certificate_question_marks_only_its_own_tab_until_it_is_answered() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let asking = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let other = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, mut rx) = trust_ask(asking);
+
+    let _ = rdp.update(Message::Trust(ask), &mut windows);
+    assert_eq!(rdp.tabs_waiting().collect::<Vec<_>>(), [asking]);
+    assert_ne!(asking, other);
+
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::Reject)),
+        &mut windows,
+    );
+    assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+    assert_eq!(rdp.tabs_waiting().count(), 0, "answered");
+}
+
+#[test]
+fn a_frame_marks_a_background_rdp_tab_as_changed_and_not_the_one_in_view() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let background = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let shown = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let changed = |windows: &WindowModes, id: TabId| {
+        windows
+            .main_workspace()
+            .and_then(|workspace| workspace.tabs().find(|tab| tab.id() == id))
+            .is_some_and(workspace::Tab::changed)
+    };
+
+    for tab in [background, shown] {
+        let _ = rdp.update(
+            Message::Event {
+                tab,
+                generation: 1,
+                event: RdpEvent::Frame,
+            },
+            &mut windows,
+        );
+    }
+
+    assert!(changed(&windows, background));
+    assert!(!changed(&windows, shown), "the active tab is in view");
 }
 
 /// A saved session on a closed local port sharing the clipboard as `sharing`.
@@ -1040,4 +1330,428 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
         );
         assert_eq!(regained(&mut rdp, &mut windows, tab), 0, "{sharing:?}");
     }
+}
+
+// ---- 18-6: the tab body ----
+
+/// `target` on a closed local port, so a started session fails fast and offline.
+fn local(target: RdpTarget) -> RdpTarget {
+    RdpTarget {
+        host: "127.0.0.1".into(),
+        port: 1,
+        ..target
+    }
+}
+
+/// What the body of RDP tab `tab` shows; `None` without an [`RdpTab`].
+fn body_of(windows: &mut WindowModes, tab: TabId) -> Option<Snapshot> {
+    windows
+        .display_tab_mut::<RdpTab>(tab)
+        .map(|(_, chrome)| chrome.snapshot())
+}
+
+/// The display reports its first size, which starts the waiting session.
+fn report_size(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {
+    let window = windows.main_window();
+    let _ = rdp.on_display(
+        tab,
+        window,
+        remote_display::Event::Resize(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        }),
+        windows,
+    );
+}
+
+fn send(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId, event: RdpEvent) {
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event,
+        },
+        windows,
+    );
+}
+
+/// Whether the account dialog asks for the password.
+fn asks_for_password(rdp: &RdpSessions) -> bool {
+    rdp.prompts
+        .account_request()
+        .expect("the account dialog")
+        .needs_password
+}
+
+#[test]
+fn the_display_stays_until_the_start_and_shows_again_once_a_frame_arrived() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
+    let body = |windows: &mut WindowModes| body_of(windows, tab).expect("an RDP tab body").body();
+
+    assert_eq!(
+        body(&mut windows),
+        Body::Display,
+        "its size report starts it"
+    );
+    report_size(&mut rdp, &mut windows, tab);
+    assert!(rdp.entries[&tab].session.is_some(), "the session started");
+    assert_eq!(body(&mut windows), Body::Connecting);
+
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::State(TransportState::Connected),
+    );
+    assert_eq!(body(&mut windows), Body::Connecting, "nothing drawn yet");
+    send(&mut rdp, &mut windows, tab, RdpEvent::Frame);
+    assert_eq!(body(&mut windows), Body::Display);
+
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::State(TransportState::Reconnecting),
+    );
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::Reconnecting {
+            attempt: 1,
+            max_attempts: 5,
+            delay: Duration::from_secs(1),
+        },
+    );
+    let reconnecting = body_of(&mut windows, tab).expect("body");
+    assert_eq!(reconnecting.body(), Body::Reconnecting);
+    assert!(
+        reconnecting
+            .lines()
+            .contains(&strings::rdp_reconnect_attempt(1, 5))
+    );
+    let _ = rdp.update(Message::Tab(tab, TabAction::Cancel), &mut windows);
+    assert_eq!(
+        rdp.state(tab),
+        Some(&ConnectionState::Disconnected(
+            DisconnectReason::ClosedByUser
+        ))
+    );
+    assert_eq!(body(&mut windows), Body::Failure);
+}
+
+#[test]
+fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_display() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
+    report_size(&mut rdp, &mut windows, tab);
+
+    let raw = "authentication failed:\n\x1b[31m logon\tdenied";
+    send(&mut rdp, &mut windows, tab, RdpEvent::Error(raw.into()));
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::State(TransportState::Failed(ErrorKind::Auth)),
+    );
+    assert!(matches!(
+        rdp.state(tab),
+        Some(ConnectionState::Disconnected(
+            DisconnectReason::AuthFailed { .. }
+        ))
+    ));
+    let shown = body_of(&mut windows, tab).expect("an RDP tab body");
+    assert_eq!(shown.body(), Body::Failure, "not the black display");
+    assert!(
+        shown
+            .lines()
+            .contains(&strings::rdp_server_reason(&clean_remote_text(raw, 300))),
+        "{:?}",
+        shown.lines()
+    );
+    assert!(
+        shown
+            .lines()
+            .contains(&strings::RDP_TAB_HINT_CREDENTIALS.to_owned())
+    );
+    assert_eq!(
+        shown.actions(),
+        [TabAction::Retry, TabAction::EditCredentials]
+    );
+}
+
+#[test]
+fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek =
+        transitus_vault::MasterPasswordKek::new(Secret::new("vault pass".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let entry = transitus_vault::VaultEntry::new(EntryKind::Password(Secret::new("pw".into())));
+    vault.put_entry(&entry).expect("store the password");
+    // Saved, so the status bar's reconnect finds the session to read again.
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.credential = Some(entry.id);
+    }
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), Some(Arc::new(Mutex::new(vault))), false);
+    let mut windows = windows();
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = local(
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+
+    let _ = rdp.ask_account(Ok(target), None, false);
+    assert!(!asks_for_password(&rdp), "the vault has it");
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Username("alice".into())),
+        &mut windows,
+    );
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), &mut windows);
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+    report_size(&mut rdp, &mut windows, tab);
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::State(TransportState::Failed(ErrorKind::Io)),
+    );
+    let cancel = |rdp: &mut RdpSessions, windows: &mut WindowModes| {
+        let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), windows);
+        assert!(!rdp.has_prompt());
+    };
+
+    let _ = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+    assert!(
+        !asks_for_password(&rdp),
+        "a retry reuses the vault password"
+    );
+    cancel(&mut rdp, &mut windows);
+    let _ = rdp.update(Message::Tab(tab, TabAction::EditCredentials), &mut windows);
+    assert!(asks_for_password(&rdp), "edit credentials always asks");
+    cancel(&mut rdp, &mut windows);
+
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::State(TransportState::Failed(ErrorKind::Auth)),
+    );
+    let _ = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+    assert!(asks_for_password(&rdp), "the vault password was refused");
+    cancel(&mut rdp, &mut windows);
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    assert!(asks_for_password(&rdp), "the status bar's reconnect too");
+}
+
+/// A tab opened behind another reports no size, so connecting it at the fallback time would
+/// start the desktop at the default size and resize it the first time the tab is shown.
+#[test]
+fn a_tab_that_is_not_shown_is_not_started_at_the_default_size() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
+    let main = windows.main_window();
+    let _other = windows
+        .workspace_mut(main)
+        .expect("the main workspace")
+        .open_content(
+            "other",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    assert!(!is_shown(&windows, tab), "the new tab covers it");
+
+    let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
+    assert!(rdp.entries[&tab].session.is_none(), "not started blind");
+    assert!(rdp.entries[&tab].waiting.is_some(), "still waiting");
+
+    // Its first showing reports the real size, which starts it with that size.
+    report_size(&mut rdp, &mut windows, tab);
+    assert!(rdp.entries[&tab].session.is_some());
+    assert_eq!(
+        rdp.entries[&tab].request,
+        Some(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0
+        })
+    );
+}
+
+#[test]
+fn a_size_equal_to_the_last_one_is_not_sent_to_the_session_again() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let entry = rdp.entries.get_mut(&tab).expect("the entry");
+    let request = DisplayRequest {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+    };
+    assert!(entry.note_request(request), "the first size is new");
+    assert!(!entry.note_request(request), "the same size again");
+    assert!(entry.note_request(DisplayRequest {
+        width: 801,
+        ..request
+    }));
+}
+
+/// The bar of an RDP tab is taller once it shows the keyboard cue and with a standing warning,
+/// which resized the desktop when focus moved to a tab with another bar; the slot gives every
+/// state, and a tab without a bar, the height of the tallest.
+#[test]
+fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
+    use crate::dialogs::keys::harness::natural_height;
+    use crate::session::bar_slot::BarSlot;
+
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.warnings(), [strings::RDP_NLA_OFF_WARNING]);
+
+    let bare = natural_height(bar_view(tab, entry, None));
+    let cued = natural_height(bar_view(tab, entry, Some(true)));
+    assert!(cued > bare + 10.0, "the cue line is part of the difference");
+
+    let slot = |shown: Option<Element<'_, Message>>| {
+        let tallest = rdp.tallest_bar_of(tab).expect("an RDP tab");
+        natural_height(BarSlot::new(shown).sized_by(tallest).into())
+    };
+    for cue in [None, Some(false), Some(true)] {
+        let height = slot(Some(bar_view(tab, entry, cue)));
+        assert!((height - cued).abs() < 0.01, "{cue:?}: {height} for {cued}");
+    }
+    assert!((slot(None) - cued).abs() < 0.01, "a tab without a bar");
+}
+
+/// The username the account dialog for `target` opens with; the dialog is cancelled again.
+fn prefilled_username(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    target: RdpTarget,
+) -> String {
+    let _ = rdp.ask_account(Ok(target), None, false);
+    let name = rdp
+        .prompts
+        .account_username()
+        .expect("the account dialog")
+        .to_owned();
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), windows);
+    name
+}
+
+#[test]
+fn a_quick_connect_user_starts_the_account_dialog_and_names_the_tab() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let request = |username: Option<&str>| QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: username.map(str::to_owned),
+        host: "win".into(),
+        port: 3389,
+    };
+    let target = |username| {
+        RdpTarget::quick(&request(username), &ProxyMode::System)
+            .expect("RDP")
+            .expect("resolves")
+    };
+
+    assert_eq!(target(Some("alice")).title, "alice@win:3389");
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, target(Some("alice"))),
+        "alice"
+    );
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, target(None)),
+        "",
+        "the same host without a user is another key"
+    );
+}
+
+#[test]
+fn the_account_dialog_prefills_the_credential_username_before_a_name_typed_this_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned()))
+        .expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let password = || EntryKind::Password(Secret::new("pw".into()));
+    let named = transitus_vault::VaultEntry::new(password())
+        .with_username("alice")
+        .expect("a valid username");
+    let bare = transitus_vault::VaultEntry::new(password());
+    vault.put_entry(&named).expect("store the named credential");
+    vault.put_entry(&bare).expect("store the bare credential");
+    let vault = Arc::new(Mutex::new(vault));
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), Some(vault.clone()), false);
+    let mut windows = windows();
+    let base = local(target(RdpSecurity::Nla));
+    let using = |credential: CredentialRef| RdpTarget {
+        credential: Some(credential),
+        ..base.clone()
+    };
+    rdp.usernames.insert(base.key.to_string(), "bob".into());
+
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "alice",
+        "the credential's username beats the one typed this run"
+    );
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(bare.id)),
+        "bob",
+        "the typed one is the fallback"
+    );
+
+    // Signing in as somebody else is for this connect only; the credential keeps its name.
+    let _ = rdp.ask_account(Ok(using(named.id)), None, false);
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Username("dave".into())),
+        &mut windows,
+    );
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), &mut windows);
+    let stored = vault
+        .lock()
+        .expect("vault")
+        .username(named.id)
+        .expect("read the username");
+    assert_eq!(stored.as_deref(), Some("alice"));
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "alice"
+    );
+
+    // A locked vault reads nothing: the name typed this run, else an empty field.
+    vault.lock().expect("vault").lock();
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        "dave"
+    );
+    rdp.usernames.clear();
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        ""
+    );
 }

@@ -15,7 +15,7 @@
 //! Remote text (banner, reasons) is shown as plain text with control characters removed; it
 //! never goes through the terminal emulator.
 
-use iced::widget::{button, column, container, row, space, text, tooltip};
+use iced::widget::{column, container, row, space, text, tooltip};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::ForwardingFeature;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
@@ -23,8 +23,8 @@ use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
-use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::{strings, style};
 
 /// Longest banner excerpt shown in the bar, in characters.
 const MAX_BANNER_CHARS: usize = 240;
@@ -297,13 +297,13 @@ pub fn action_button<'a, M: Clone + 'a>(
         BarAction::Sftp if sftp == SftpButton::Close => strings::SESSION_SFTP_CLOSE,
         BarAction::Sftp => strings::SESSION_SFTP_OPEN,
     };
-    let control = key_button(text(label).size(12))
+    let control = key_button(text(label).size(style::TEXT_SM))
         .padding([1, 8])
         .on_press(message);
     if action == BarAction::Reconnect {
-        control.into()
+        control.style(style::button_primary).into()
     } else {
-        control.style(button::secondary).into()
+        control.style(style::button_secondary).into()
     }
 }
 
@@ -315,9 +315,12 @@ pub fn view<'a, M: Clone + 'a>(
     sftp: SftpButton,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
-    let mut summary = row![text(status.summary(state)).size(13), space::horizontal()]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut summary = row![
+        text(status.summary(state)).size(style::TEXT_BASE),
+        space::horizontal()
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     for action in offered_actions(state, sftp) {
         summary = summary.push(action_button(action, sftp, on_action(action)));
     }
@@ -326,15 +329,19 @@ pub fn view<'a, M: Clone + 'a>(
         lines = lines.push(forwards_line(status.forwards()));
     }
     for warning in status.warnings() {
-        lines = lines.push(text(warning.text()).size(13).style(text::danger));
+        lines = lines.push(
+            text(warning.text())
+                .size(style::TEXT_BASE)
+                .style(text::danger),
+        );
     }
     if let Some(banner) = status.banner() {
-        lines = lines.push(text(strings::session_banner(banner)).size(12));
+        lines = lines.push(text(strings::session_banner(banner)).size(style::TEXT_SM));
     }
     container(lines)
         .padding([2, 8])
         .width(Length::Fill)
-        .style(container::rounded_box)
+        .style(style::panel)
         .into()
 }
 
@@ -342,11 +349,11 @@ pub fn view<'a, M: Clone + 'a>(
 fn forwards_line<'a, M: 'a>(forwards: &[ForwardKind]) -> Element<'a, M> {
     let mut list = column![].spacing(2);
     for forward in forwards {
-        list = list.push(text(strings::session_forward_detail(forward)).size(12));
+        list = list.push(text(strings::session_forward_detail(forward)).size(style::TEXT_SM));
     }
     tooltip(
-        text(strings::session_forwards(forwards)).size(12),
-        container(list).padding(4).style(container::bordered_box),
+        text(strings::session_forwards(forwards)).size(style::TEXT_SM),
+        container(list).padding(4).style(style::card),
         tooltip::Position::Top,
     )
     .into()

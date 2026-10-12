@@ -8,12 +8,12 @@
 //! name = "Dark"        # shown in the UI
 //!
 //! [palette]            # every key is required, `#rrggbb` only
-//! background = "#1b1d23"
-//! text = "#d7dae0"
+//! background = "#0a0a0b"
+//! text = "#e4e4e7"
 //! primary = "#4f8cff"
-//! success = "#4caf78"
+//! success = "#3fb97a"
 //! warning = "#e0a030"
-//! danger = "#e05561"
+//! danger = "#f0616d"
 //!
 //! [terminal]           # optional: the terminal's 16 ANSI colors, black to bright white
 //! ansi = ["#000000", ...]   # exactly 16 entries; without it the terminal keeps xterm's
@@ -255,6 +255,12 @@ pub mod floor {
     pub const HIGH_TEXT: f32 = 7.0;
     /// [`TAB`] for a high-contrast theme; its active tab is inverted, far above this.
     pub const HIGH_TAB: f32 = 3.0;
+
+    /// A plain 1 px divider against the page. Decorative, so no WCAG floor, but it must show in a
+    /// monochrome rendering.
+    pub const BORDER: f32 = 1.2;
+    /// Disabled text on the disabled surface. WCAG exempts it; it stays legible.
+    pub const DISABLED: f32 = 3.0;
 }
 
 /// The floors [`Derived`] works to for one theme: the normal ones, or the high-contrast ones for
@@ -265,6 +271,8 @@ pub mod floor {
 struct Level {
     text: f32,
     tab: f32,
+    border: f32,
+    disabled: f32,
     high: bool,
 }
 
@@ -275,16 +283,31 @@ impl Level {
             Self {
                 text: floor::HIGH_TEXT,
                 tab: floor::HIGH_TAB,
+                border: floor::SELECTION,
+                disabled: floor::DISABLED,
                 high: true,
             }
         } else {
             Self {
                 text: floor::TEXT,
                 tab: floor::TAB,
+                border: floor::BORDER,
+                disabled: floor::DISABLED,
                 high: false,
             }
         }
     }
+}
+
+/// The state a tab's status mark shows; [`Derived::tab_status`] gives the color of each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "the tab strip draws these marks")]
+pub enum TabStatus {
+    Closed,
+    Active,
+    Changed,
+    Waiting,
+    Neutral,
 }
 
 /// Colors the app derives on top of iced's extended palette where iced's own derivation falls
@@ -292,7 +315,7 @@ impl Level {
 /// palette that already clears its floor keeps iced's look.
 ///
 /// iced derives `secondary`, `background.weak/strong` and `primary.weak` from the page color
-/// alone (`secondary.base` is also the fill of `button::secondary`), so the six palette colors
+/// alone (`secondary.base` is also the fill of the stock secondary button), so the six palette colors
 /// cannot lift them independently.
 pub struct Derived;
 
@@ -301,6 +324,11 @@ impl Derived {
     const STEPS: u8 = 50;
     /// Headroom above a floor so rounding in the renderer cannot dip below it.
     const MARGIN: f32 = 0.05;
+    /// How far the page moves toward the body text for the panel, raised, hover and border colors.
+    const PANEL_MIX: f32 = 0.04;
+    const RAISED_MIX: f32 = 0.08;
+    const HOVER_MIX: f32 = 0.14;
+    const BORDER_MIX: f32 = 0.16;
 
     /// The first color on the line from `start` to `target` that satisfies `ok`, else `target`.
     fn toward(start: Color, target: Color, ok: impl Fn(Color) -> bool) -> Color {
@@ -350,15 +378,25 @@ impl Derived {
     }
 
     /// Secondary text (hints, notes, column headings): `secondary.base` moved toward the body
-    /// text color until it reaches [`floor::TEXT`] on the page ([`floor::HIGH_TEXT`] in a
-    /// high-contrast theme).
+    /// text color until it reaches [`floor::TEXT`] ([`floor::HIGH_TEXT`] in a high-contrast
+    /// theme) on the page and on the panel, raised and hover fills it is drawn over.
     pub fn secondary_text(theme: &iced::Theme) -> Color {
         let palette = theme.palette();
         let min = Level::of(theme).text + Self::MARGIN;
+        let fills = [
+            palette.background,
+            Self::panel_fill(theme),
+            Self::raised_fill(theme),
+            Self::hover_fill(theme),
+        ];
         Self::toward(
             theme.extended_palette().secondary.base.color,
             palette.text,
-            |color| color.relative_contrast(palette.background) >= min,
+            |color| {
+                fills
+                    .iter()
+                    .all(|fill| color.relative_contrast(*fill) >= min)
+            },
         )
     }
 
@@ -415,6 +453,100 @@ impl Derived {
             Self::toward(strongest, theme.palette().text, apart)
         };
         palette::Pair::new(fill, background.strong.text)
+    }
+
+    /// `from` moved toward `to` by `amount` (0 to 1), mixed in sRGB so a small amount is a small
+    /// step on a near-black page (`palette::mix` blends in linear light, which jumps far at the
+    /// dark end).
+    fn blend(from: Color, to: Color, amount: f32) -> Color {
+        let lerp = |a: f32, b: f32| a + (b - a) * amount;
+        Color::from_rgb(lerp(from.r, to.r), lerp(from.g, to.g), lerp(from.b, to.b))
+    }
+
+    /// The page color moved toward the body text by `amount` (0 to 1).
+    fn lifted(theme: &iced::Theme, amount: f32) -> Color {
+        let palette = theme.palette();
+        Self::blend(palette.background, palette.text, amount)
+    }
+
+    /// The flat fill of a panel body.
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn panel_fill(theme: &iced::Theme) -> Color {
+        Self::lifted(theme, Self::PANEL_MIX)
+    }
+
+    /// The fill of a control or card that sits on a panel.
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn raised_fill(theme: &iced::Theme) -> Color {
+        Self::lifted(theme, Self::RAISED_MIX)
+    }
+
+    /// The fill of a control the pointer is over.
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn hover_fill(theme: &iced::Theme) -> Color {
+        Self::lifted(theme, Self::HOVER_MIX)
+    }
+
+    /// The 1 px divider and control outline: the page moved toward the body text until it is
+    /// [`floor::BORDER`] from the page ([`floor::SELECTION`] in a high-contrast theme).
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn border(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        let min = Level::of(theme).border + Self::MARGIN;
+        Self::toward(
+            Self::lifted(theme, Self::BORDER_MIX),
+            palette.text,
+            |color| color.relative_contrast(palette.background) >= min,
+        )
+    }
+
+    /// The fill of a disabled control: the panel fill moved halfway to the page.
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn disabled_surface(theme: &iced::Theme) -> Color {
+        Self::blend(Self::panel_fill(theme), theme.palette().background, 0.5)
+    }
+
+    /// The text of a disabled control: the body text moved toward the page until it is just
+    /// above [`floor::DISABLED`] on [`Self::disabled_surface`].
+    #[allow(dead_code, reason = "the widget styles in `style` read it")]
+    pub fn disabled_text(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        let surface = Self::disabled_surface(theme);
+        let min = Level::of(theme).disabled + Self::MARGIN;
+        Self::toward(palette.background, palette.text, |color| {
+            color.relative_contrast(surface) >= min
+        })
+    }
+
+    /// The color of a tab's status mark: the palette color of `status` (secondary text for
+    /// `Neutral`) moved toward the body text, or failing that toward the page, until it is
+    /// [`floor::SELECTION`] from both the inactive and the active tab fill.
+    #[allow(dead_code, reason = "the tab strip draws the status marks")]
+    pub fn tab_status(theme: &iced::Theme, status: TabStatus) -> Color {
+        let palette = theme.palette();
+        let base = match status {
+            TabStatus::Closed => palette.danger,
+            TabStatus::Active => palette.success,
+            TabStatus::Changed => palette.primary,
+            TabStatus::Waiting => palette.warning,
+            TabStatus::Neutral => Self::secondary_text(theme),
+        };
+        let fills = [
+            Self::tab_fill(theme, false).color,
+            Self::tab_fill(theme, true).color,
+        ];
+        let min = floor::SELECTION + Self::MARGIN;
+        let clear = |color: Color| {
+            fills
+                .iter()
+                .all(|fill| color.relative_contrast(*fill) >= min)
+        };
+        let lighter = Self::toward(base, palette.text, clear);
+        if clear(lighter) {
+            lighter
+        } else {
+            Self::toward(base, palette.background, clear)
+        }
     }
 }
 
@@ -943,5 +1075,101 @@ mod tests {
             fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/OFL.txt"))
                 .expect("OFL license text next to the fonts");
         assert!(license.contains("SIL OPEN FONT LICENSE Version 1.1"));
+    }
+
+    fn builtin(id: &str) -> iced::Theme {
+        ThemeCatalog::builtin()
+            .themes()
+            .iter()
+            .find(|theme| theme.id == id)
+            .expect("built-in theme")
+            .iced()
+    }
+
+    #[test]
+    fn the_dark_background_is_neutral_and_near_black() {
+        let page = builtin(DARK_ID).palette().background;
+
+        let [r, g, b, _] = page.into_rgba8();
+        let spread = r.max(g).max(b) - r.min(g).min(b);
+
+        assert!(spread <= 3, "channel spread {spread} gives the page a tint");
+        assert!(page.relative_luminance() < 0.01);
+    }
+
+    #[test]
+    fn surfaces_step_up_from_the_page_in_every_theme() {
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let page = iced.palette().background;
+            let steps = [
+                page,
+                Derived::panel_fill(&iced),
+                Derived::raised_fill(&iced),
+                Derived::hover_fill(&iced),
+            ];
+            let distance = |color: Color| color.relative_contrast(page);
+            assert!(
+                steps
+                    .windows(2)
+                    .all(|pair| distance(pair[0]) < distance(pair[1])),
+                "{}: panel, raised and hover must each be farther from the page than the last",
+                theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_border_shows_against_the_page_and_a_high_contrast_one_shows_more() {
+        let ratio = |id: &str| {
+            let iced = builtin(id);
+            Derived::border(&iced).relative_contrast(iced.palette().background)
+        };
+
+        assert!(ratio(DARK_ID) >= floor::BORDER);
+        assert!(ratio(LIGHT_ID) >= floor::BORDER);
+        assert!(ratio(HIGH_CONTRAST_DARK_ID) >= floor::SELECTION);
+        assert!(ratio(HIGH_CONTRAST_LIGHT_ID) >= floor::SELECTION);
+    }
+
+    #[test]
+    fn disabled_text_is_dimmer_than_body_text_and_still_above_its_floor() {
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let surface = Derived::disabled_surface(&iced);
+            let disabled = Derived::disabled_text(&iced).relative_contrast(surface);
+
+            assert!(disabled >= floor::DISABLED, "{}", theme.id);
+            assert!(
+                disabled < iced.palette().text.relative_contrast(surface),
+                "{}",
+                theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn each_tab_status_has_its_own_color_in_every_theme() {
+        let all = [
+            TabStatus::Closed,
+            TabStatus::Active,
+            TabStatus::Changed,
+            TabStatus::Waiting,
+            TabStatus::Neutral,
+        ];
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let colors: Vec<Color> = all
+                .iter()
+                .map(|&status| Derived::tab_status(&iced, status))
+                .collect();
+            for (i, a) in colors.iter().enumerate() {
+                assert!(
+                    colors[i + 1..].iter().all(|b| a != b),
+                    "{}: two tab statuses share a color",
+                    theme.id
+                );
+            }
+        }
     }
 }

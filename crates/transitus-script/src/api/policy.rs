@@ -57,7 +57,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: "desk".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desk.example".into(),

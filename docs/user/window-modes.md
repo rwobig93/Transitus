@@ -6,9 +6,9 @@ Transitus has two ways to lay out your sessions. In Central mode everything is i
 
 ## Choose a mode
 
-1. Choose **Settings** in the toolbar
+1. Choose **Settings** in the toolbar, which opens the settings window
 2. Under **Window mode**, pick **Central: tabs and tiles in one window** or **Session list: one window per session**
-3. If you leave Central mode while tabs are open in the main window, a confirmation asks first. Choose **Close tabs and switch** or **Cancel**
+3. If you leave Central mode while tabs are open in the main window, a confirmation asks first in the main window, which comes forward for it. Choose **Close tabs and switch** or **Cancel**
 
 Central is the default. An administrator can lock the setting, in which case it is shown read-only
 
@@ -40,6 +40,27 @@ Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are 
 | Session list to Central | A fresh main workspace opens and offers the saved layout. Nothing is closed, so nothing is asked |
 
 The mode is saved before the running app switches. If saving fails, or an administrator locks the setting, the app does not switch
+
+## Title bar
+
+By default Transitus draws the title bar of the main window, the extra windows and the session properties windows itself, in the theme's colors. In the main window the toolbar is part of it. Windows that show one monitor of a remote desktop are not changed
+
+| To | Do |
+| --- | --- |
+| Move a window | Drag an empty part of the title bar |
+| Maximize or restore | Double-click an empty part of the title bar, or use the middle button. While the window is maximized the button shows two boxes and is named Restore |
+| Snap the window into a layout (Windows 11) | Rest the pointer on the maximize button and pick a zone in the Snap Layouts menu, as on the desktop's title bar |
+| Minimize or close | Use the buttons at the right end of the title bar |
+| Resize | Drag any edge or corner of the window |
+| Open the window menu | Right-click an empty part of the title bar (Windows and Wayland) |
+
+Closing a session properties window with unsaved changes asks first, as the desktop's close button does. The buttons are also reached with **Tab** and pressed with **Enter** or **Space**
+
+To use the desktop's own title bar instead, open **Settings** and under **Title bar** pick **System: drawn by the desktop**. Open windows switch at once
+
+Platform notes:
+
+- Wayland draws no shadow around a window without the desktop's title bar; Transitus draws a thin border instead
 
 ## Saved layout
 

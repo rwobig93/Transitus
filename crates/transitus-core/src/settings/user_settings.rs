@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::CredentialRef;
 use crate::storage::Versioned;
+use crate::tab_title::TabTitle;
 
 /// UI color theme. `System` follows the OS light/dark preference only; `SystemHighContrast` is the
 /// opt-in that also follows the OS high-contrast setting (high-contrast dark or light while it is
@@ -59,6 +60,15 @@ pub enum WindowMode {
     #[default]
     Central,
     SessionList,
+}
+
+/// Who draws the title bar of the main, workspace and session properties windows: the app, in
+/// the theme's colors (the default), or the desktop environment. No admin policy governs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TitleBarStyle {
+    #[default]
+    Custom,
+    Native,
 }
 
 /// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
@@ -367,6 +377,9 @@ pub struct UserSettings {
     #[serde(deserialize_with = "lenient_theme")]
     pub theme: ThemeChoice,
     pub window_mode: WindowMode,
+    /// A file written before this setting existed loads with the app's own title bar.
+    #[serde(default)]
+    pub title_bar: TitleBarStyle,
     pub update_mode: UpdateMode,
     /// Whether the app looks for updates by itself, on a schedule (15-8); on by default. A manual
     /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
@@ -396,6 +409,10 @@ pub struct UserSettings {
     /// Terminal input options. A file written before these existed loads with the defaults.
     #[serde(default)]
     pub terminal_input: TerminalInputSettings,
+    /// What session tabs show unless a session chooses otherwise; no admin policy governs it. A
+    /// file written before this existed loads the session name and the host title.
+    #[serde(default = "TabTitle::app_default")]
+    pub tab_title: TabTitle,
     /// The user's SSH host key choices; an admin policy value for the same field wins. A file
     /// written before these existed loads with none set.
     #[serde(default)]
@@ -443,6 +460,7 @@ impl Default for UserSettings {
         Self {
             theme: ThemeChoice::default(),
             window_mode: WindowMode::default(),
+            title_bar: TitleBarStyle::default(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
@@ -453,6 +471,7 @@ impl Default for UserSettings {
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
             terminal_input: TerminalInputSettings::default(),
+            tab_title: TabTitle::app_default(),
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
@@ -471,6 +490,29 @@ impl Versioned for UserSettings {
 mod tests {
     use super::*;
     use crate::storage::{LoadError, SingletonStore};
+    use crate::tab_title::TabTitleMode;
+
+    #[test]
+    fn a_settings_file_without_a_tab_title_loads_the_name_and_host_title() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store.save(&UserSettings::default()).expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("tab_title"), "{text}");
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("tab_title") && !line.contains("name_and_host"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("tab_title"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.tab_title.mode, TabTitleMode::NameAndHost);
+    }
 
     /// Acceptance criterion: `Osc52Policy::default()` (and therefore
     /// `UserSettings::default().osc52_policy`) is `Allow` - a deliberate
@@ -884,10 +926,45 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_without_a_title_bar_loads_the_custom_title_bar() {
+        assert_eq!(UserSettings::default().title_bar, TitleBarStyle::Custom);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                title_bar: TitleBarStyle::Native,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("title_bar = \"Native\""), "{text}");
+        assert_eq!(
+            store.load().expect("load").into_value().title_bar,
+            TitleBarStyle::Native,
+            "the choice persists"
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("title_bar"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.title_bar, TitleBarStyle::Custom);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
             theme: ThemeChoice::Light,
             window_mode: WindowMode::SessionList,
+            title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 1,
@@ -916,6 +993,10 @@ mod tests {
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },
+            tab_title: TabTitle {
+                mode: TabTitleMode::Template,
+                template: "{user}@{host}".to_owned(),
+            },
             ssh_host_key: SshHostKeySettings {
                 tofu: Some(false),
                 strict_kex_required: Some(true),
@@ -943,6 +1024,7 @@ mod tests {
         let settings = UserSettings {
             theme: ThemeChoice::Light,
             window_mode: WindowMode::SessionList,
+            title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 2,
@@ -969,6 +1051,10 @@ mod tests {
                 copy_on_select: true,
                 confirm_multiline_paste: true,
                 alternate_scroll: false,
+            },
+            tab_title: TabTitle {
+                mode: TabTitleMode::Host,
+                template: String::new(),
             },
             ssh_host_key: SshHostKeySettings {
                 tofu: None,

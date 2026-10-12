@@ -17,7 +17,40 @@ use std::process::Command as Process;
 pub struct MsiPackager;
 
 impl MsiPackager {
+    /// The MSI ProductVersion for a package version: `major.minor.build` without a SemVer
+    /// pre-release or build metadata suffix (`0.0.0-dev` -> `0.0.0`). Windows Installer rejects
+    /// labels, and allows major and minor up to 255 and build up to 65535.
+    fn product_version(version: &str) -> Result<String> {
+        let numeric = version.split(['-', '+']).next().unwrap_or_default();
+        let parts = numeric.split('.').collect::<Vec<_>>();
+        let [major, minor, build] = parts[..] else {
+            bail!(
+                "version `{version}` is not major.minor.build, which an MSI ProductVersion needs"
+            );
+        };
+        let number = |part: &str, name: &str, max: u32| -> Result<u32> {
+            let value = part
+                .parse::<u32>()
+                .ok()
+                .filter(|_| part.bytes().all(|byte| byte.is_ascii_digit()))
+                .with_context(|| {
+                    format!("{name} `{part}` of version `{version}` is not a number")
+                })?;
+            if value > max {
+                bail!("{name} {value} of version `{version}` exceeds the MSI limit of {max}");
+            }
+            Ok(value)
+        };
+        Ok(format!(
+            "{}.{}.{}",
+            number(major, "major", 255)?,
+            number(minor, "minor", 255)?,
+            number(build, "build", 65535)?
+        ))
+    }
+
     pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
+        let product_version = Self::product_version(version)?;
         let layout = PackageLayout::stage("msi", version, TargetOs::Windows, flavor)?;
         layout.assert_binaries_present()?;
 
@@ -45,7 +78,7 @@ impl MsiPackager {
         }
         build
             .arg("-d")
-            .arg(format!("Version={version}"))
+            .arg(format!("Version={product_version}"))
             .arg("-d")
             .arg(format!("StageDir={}", layout.dir.display()))
             .arg("-out")
@@ -93,8 +126,55 @@ const SOURCES: [&str; 2] = ["main.wxs", "ui.wxs"];
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTENSIONS, SOURCES};
+    use super::{EXTENSIONS, MsiPackager, SOURCES};
     use std::fs;
+
+    #[test]
+    fn the_product_version_drops_the_dev_suffix() {
+        assert_eq!(MsiPackager::product_version("0.0.0-dev").unwrap(), "0.0.0");
+        assert_eq!(MsiPackager::product_version("1.2.3-rc.1").unwrap(), "1.2.3");
+    }
+
+    #[test]
+    fn the_product_version_of_a_release_is_unchanged() {
+        assert_eq!(MsiPackager::product_version("1.2.3").unwrap(), "1.2.3");
+        assert_eq!(
+            MsiPackager::product_version("255.255.65535").unwrap(),
+            "255.255.65535"
+        );
+    }
+
+    #[test]
+    fn the_product_version_drops_build_metadata() {
+        assert_eq!(
+            MsiPackager::product_version("1.2.3+abc.4").unwrap(),
+            "1.2.3"
+        );
+        assert_eq!(
+            MsiPackager::product_version("1.2.3-dev+abc").unwrap(),
+            "1.2.3"
+        );
+    }
+
+    #[test]
+    fn a_version_beyond_the_msi_ranges_is_rejected() {
+        for version in ["256.0.0", "0.256.0", "0.0.65536", "1.2.3.4", "1.2"] {
+            assert!(MsiPackager::product_version(version).is_err(), "{version}");
+        }
+        assert!(
+            MsiPackager::product_version("0.0.65536")
+                .unwrap_err()
+                .to_string()
+                .contains("65535")
+        );
+    }
+
+    #[test]
+    fn a_non_numeric_version_is_rejected() {
+        for version in ["a.b.c", "1.x.3", "1.2.", "", "1.-2.3", "1.+2.3", "v1.2.3"] {
+            assert!(MsiPackager::product_version(version).is_err(), "{version}");
+        }
+    }
 
     const KEY: &str = r#"Key="Software\Transitus" Name="InstallFolder""#;
 

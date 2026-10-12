@@ -16,7 +16,8 @@
   harvesting model does not fit, not a WiX-v5-support gap in cargo-wix.
 
   Preprocessor variables passed via `wix build -d Name=Value` (see msi.rs):
-    Version  - the resolved package version (xtask's naming::resolve_version).
+    Version  - the numeric ProductVersion major.minor.build (the package version without its
+               pre-release/build suffix, msi.rs MsiPackager::product_version).
     StageDir - absolute path to this run's PackageLayout staging directory
                (transitus.exe, transitus-cli.exe, LICENSE,
                THIRD-PARTY-NOTICES, python-runtime\, python-client\).

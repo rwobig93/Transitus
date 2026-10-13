@@ -67,16 +67,19 @@ use std::path::{Path, PathBuf};
 use iced::widget::space;
 use iced::{Element, Size, Subscription, Task, window};
 use transitus_core::settings::{TitleBarStyle, WindowMode};
+use transitus_display::Monitor;
 use transitus_term::security_gate::SharedEscapePolicy;
 
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::dialogs::popup::{self, Popup};
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
+use crate::monitors;
 use crate::settings_screen::SettingsModel;
 use crate::strings;
 use crate::title_bar::{self, Command, Grip, TitleBar};
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
+use crate::window_state::Placement;
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, TitleRule, Workspace};
 
@@ -173,21 +176,26 @@ pub struct WindowModes {
 impl WindowModes {
     /// Starts in `mode`, returning the task that opens the main window.
     pub fn new(mode: WindowMode, escape_policy: SharedEscapePolicy) -> (Self, Task<Message>) {
-        Self::with_title_bar(mode, TitleBarStyle::default(), escape_policy)
+        Self::with_title_bar(
+            mode,
+            TitleBarStyle::default(),
+            escape_policy,
+            ChildWindows::default(),
+        )
     }
 
-    /// Starts in `mode` with title bar `title_bar`, returning the task that opens the main
-    /// window.
+    /// Starts in `mode` with title bar `title_bar` and the window geometry `children` loaded,
+    /// returning the task that opens the main window where it was last (see
+    /// [`Self::main_request`]).
     pub fn with_title_bar(
         mode: WindowMode,
         title_bar: TitleBarStyle,
         escape_policy: SharedEscapePolicy,
+        children: ChildWindows,
     ) -> (Self, Task<Message>) {
         let mut registry = WindowRegistry::with_title_bar(title_bar);
-        let (main, open) = registry.open(
-            WindowRole::Main,
-            &WindowRequest::sized(MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
-        );
+        let request = Self::main_request(&children, monitors::local_monitors);
+        let (main, open) = registry.open(WindowRole::Main, &request);
         let tracker = LiveTracker::default();
         let main_workspace = (mode == WindowMode::Central)
             .then(|| Workspace::with_tracker(escape_policy.clone(), tracker.clone()));
@@ -206,9 +214,23 @@ impl WindowModes {
             monitors: MonitorWindows::default(),
             modal: false,
             grip: Grip::default(),
-            children: ChildWindows::default(),
+            children,
         };
         (modes, open.discard())
+    }
+
+    /// How the main window opens: as it was left when that fits the monitors, else centered on
+    /// the primary one (see [`crate::window_state::Geometry::resolve`]); the default size on
+    /// the first run.
+    fn main_request(
+        children: &ChildWindows,
+        monitors: impl FnOnce() -> Vec<Monitor>,
+    ) -> WindowRequest {
+        let placement = match children.saved_main() {
+            Some(saved) => saved.resolve(&monitors(), MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
+            None => Placement::opening(MAIN_WINDOW_SIZE),
+        };
+        WindowRequest::restored(placement, MAIN_WINDOW_MIN_SIZE)
     }
 
     /// Saves and restores the main workspace's layout in `config_dir` (now and after every
@@ -461,8 +483,10 @@ impl WindowModes {
         (id, open.discard())
     }
 
-    /// Reads the dialog window sizes saved in `config_dir` and saves there from now on; a
-    /// notice for the user when the saved file could not be used.
+    /// Reads the window geometry saved in `config_dir` and saves there from now on; a notice
+    /// for the user when the saved file could not be used. The app does this before the main
+    /// window opens (see [`Self::with_title_bar`]).
+    #[cfg(test)]
     pub fn load_window_states(&mut self, config_dir: &Path) -> Option<String> {
         self.children.load(config_dir)
     }
@@ -612,7 +636,14 @@ impl WindowModes {
         }
         match message {
             Message::Window(message) => {
+                let main_unfocused = matches!(
+                    &message,
+                    windows::Message::Event(id, window::Event::Unfocused) if *id == self.main
+                );
                 let update = self.registry.update(message, Message::Window);
+                if main_unfocused {
+                    self.save_main_geometry();
+                }
                 let teardown = match update.closed {
                     Some(closed) => self.window_closed(closed),
                     None => Task::none(),
@@ -695,6 +726,10 @@ impl WindowModes {
     fn window_closed(&mut self, closed: ClosedWindow) -> Task<Message> {
         match closed.role {
             WindowRole::Main => {
+                if let Some(restored) = closed.restored {
+                    self.children.remember_main(restored);
+                }
+                self.children.save();
                 self.shutting_down = true;
                 self.pending_switch = None;
                 if let Some(workspace) = self.main_workspace.take() {
@@ -719,6 +754,15 @@ impl WindowModes {
                 Task::none()
             }
         }
+    }
+
+    /// Writes where the main window is, so a crash or a kill does not lose it. Done when the
+    /// window loses focus, which also happens whenever a dialog opens over it.
+    fn save_main_geometry(&mut self) {
+        if let Some(restored) = self.registry.restored_geometry(self.main) {
+            self.children.remember_main(restored);
+        }
+        self.children.save();
     }
 
     /// Drops a window's workspace, reporting each of its tabs as closed.
@@ -846,10 +890,12 @@ fn main_window_title() -> String {
 #[cfg(test)]
 mod tests {
     use iced::Point;
+    use iced::window::Position;
     use transitus_core::settings;
     use transitus_term::security_gate::EscapePolicy;
 
     use super::*;
+    use crate::window_state::Geometry;
 
     fn policy() -> SharedEscapePolicy {
         SharedEscapePolicy::new(EscapePolicy::default())
@@ -987,15 +1033,23 @@ mod tests {
             assert!(h.modes.title_bar(id).is_none(), "{id:?}");
         }
 
-        let (native, _) =
-            WindowModes::with_title_bar(WindowMode::Central, TitleBarStyle::Native, policy());
+        let (native, _) = WindowModes::with_title_bar(
+            WindowMode::Central,
+            TitleBarStyle::Native,
+            policy(),
+            ChildWindows::default(),
+        );
         assert!(native.title_bar(native.main_window()).is_none());
     }
 
     #[test]
     fn a_fresh_central_main_workspace_has_no_tabs() {
-        let (modes, _) =
-            WindowModes::with_title_bar(WindowMode::Central, TitleBarStyle::Native, policy());
+        let (modes, _) = WindowModes::with_title_bar(
+            WindowMode::Central,
+            TitleBarStyle::Native,
+            policy(),
+            ChildWindows::default(),
+        );
 
         let workspace = modes.main_workspace().expect("a central workspace");
         assert_eq!(workspace.tabs().count(), 0);
@@ -1739,5 +1793,92 @@ mod tests {
         assert!(h.modes.role(id).is_none());
         assert!(!h.modes.is_shutting_down());
         assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
+    }
+
+    fn display(x: i32, width: u32, primary: bool) -> Monitor {
+        Monitor {
+            name: String::new(),
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            scale: 1.0,
+            primary,
+        }
+    }
+
+    fn remembered(x: f32, maximized: bool) -> Geometry {
+        Geometry {
+            size: Size::new(1000.0, 700.0),
+            position: Some(Point::new(x, 100.0)),
+            maximized,
+            scale: Some(1.0),
+        }
+    }
+
+    #[test]
+    fn the_main_window_opens_where_it_was_left_or_by_default_on_the_first_run() {
+        let monitors = || vec![display(0, 1920, true), display(-1920, 1920, false)];
+        let first_run = WindowModes::main_request(&ChildWindows::default(), || {
+            panic!("no monitors are asked for on the first run")
+        });
+        assert_eq!(first_run.settings().size, MAIN_WINDOW_SIZE);
+        assert!(matches!(first_run.settings().position, Position::Default));
+        assert!(!first_run.settings().maximized);
+
+        let mut children = ChildWindows::default();
+        children.remember_main(remembered(-1500.0, true));
+        let request = WindowModes::main_request(&children, monitors);
+        let settings = request.settings();
+        assert_eq!(settings.size, Size::new(1000.0, 700.0));
+        assert!(
+            matches!(settings.position, Position::Specific(at) if at == Point::new(-1500.0, 100.0))
+        );
+        assert!(settings.maximized);
+        assert_eq!(settings.min_size, Some(MAIN_WINDOW_MIN_SIZE));
+
+        let only_primary = || vec![display(0, 1920, true)];
+        let request = WindowModes::main_request(&children, only_primary);
+        assert!(
+            matches!(request.settings().position, Position::Specific(at) if at == Point::new(460.0, 190.0)),
+            "the monitor it was on is gone: {:?}",
+            request.settings().position
+        );
+    }
+
+    #[test]
+    fn the_main_window_is_saved_when_it_closes_and_when_it_loses_focus() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        assert_eq!(h.modes.load_window_states(h.dir.path()), None);
+        let saved = |h: &Harness| {
+            let mut next = ChildWindows::default();
+            assert_eq!(next.load(h.dir.path()), None);
+            next.saved_main()
+        };
+        let move_to = |h: &mut Harness, at| {
+            h.window_event(main, window::Event::Moved(at));
+            h.send(Message::Window(windows::Message::Maximized(main, false)));
+        };
+
+        move_to(&mut h, Point::new(50.0, 60.0));
+        assert_eq!(
+            saved(&h),
+            None,
+            "nothing is written while the window is in use"
+        );
+
+        h.window_event(main, window::Event::Unfocused);
+        let on_unfocus = saved(&h).expect("saved when focus is lost");
+        assert_eq!(on_unfocus.position, Some(Point::new(50.0, 60.0)));
+        assert_eq!(on_unfocus.size, Size::new(800.0, 600.0));
+
+        move_to(&mut h, Point::new(70.0, 80.0));
+        h.window_event(main, window::Event::Closed);
+        assert_eq!(
+            saved(&h).map(|geometry| geometry.position),
+            Some(Some(Point::new(70.0, 80.0))),
+            "saved when the main window closes"
+        );
     }
 }

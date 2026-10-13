@@ -64,6 +64,14 @@ Platform notes:
 
 - Wayland draws no shadow around a window without the desktop's title bar; Transitus draws a thin border instead
 
+## Window size and position
+
+The main window reopens at the size and position it had when you closed it, and maximized if it was maximized. Un-maximizing returns to the size and position it had before. This is stored in `window-state.toml` in the configuration folder
+
+If the saved window would not fit entirely inside one display, for example because a display was unplugged, its resolution changed, or the window straddled two displays, it opens centered on the primary display, made smaller if needed to fit it
+
+Wayland does not let an application place or read the position of its windows, so there only the size and the maximized state are remembered
+
 ## Saved layout
 
 Only the main window's workspace is saved and offered for restore. Extra windows are not saved and are closed when you exit

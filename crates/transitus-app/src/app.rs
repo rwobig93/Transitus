@@ -229,7 +229,10 @@ impl App {
     pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
-        let (mut app, open) = Self::with_parts(settings, themes, vault.vault);
+        // Read before the main window opens, which reopens where it was.
+        let mut window_states = ChildWindows::default();
+        let window_notice = window_states.load(paths.config_dir());
+        let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
@@ -241,7 +244,7 @@ impl App {
         app.panels.load_persisted(paths.config_dir());
         app.connect_bar.set_width(app.panels.connect_width());
         app.windows.load_persisted(paths.config_dir());
-        if let Some(notice) = app.windows.load_window_states(paths.config_dir()) {
+        if let Some(notice) = window_notice {
             app.sessions.notify(notice);
         }
         let panels_ready = app.panels.sync();
@@ -324,12 +327,14 @@ impl App {
         settings: SettingsModel,
         themes: ThemeCatalog,
         vault: Option<Vault>,
+        window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
         let (windows, open) = WindowModes::with_title_bar(
             settings.effective().window_mode,
             settings.effective().title_bar,
             escape_policy.clone(),
+            window_states,
         );
         let mut panels = Panels::default();
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
@@ -1969,7 +1974,13 @@ mod tests {
             locked,
             Vec::new(),
         );
-        let mut app = App::with_parts(settings, ThemeCatalog::builtin(), None).0;
+        let mut app = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        )
+        .0;
         // The main workspace starts empty; most tests need a terminal that holds the keyboard.
         let main = app.windows.main_window();
         let terminal = crate::widgets::terminal::Terminal::interim(app.escape_policy.clone());
@@ -2101,7 +2112,12 @@ mod tests {
         let settings =
             SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
 
-        let (app, _) = App::with_parts(settings, ThemeCatalog::builtin(), None);
+        let (app, _) = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        );
 
         assert!(app.escape_policy.get().is_strict());
         let plain = tempfile::tempdir().expect("tempdir");
@@ -3998,7 +4014,13 @@ mod tests {
         };
         let settings =
             SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
-        let mut app = App::with_parts(settings, ThemeCatalog::builtin(), None).0;
+        let mut app = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        )
+        .0;
         let _ = app
             .automation
             .open(dir.path(), locked, None, &mut app.panels);

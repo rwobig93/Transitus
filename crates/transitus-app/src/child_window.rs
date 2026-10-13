@@ -7,6 +7,9 @@
 //! Every window of a kind shares one size; with several session properties windows open, the
 //! last one closed wins.
 //!
+//! [`ChildWindows`] also holds the main window's remembered geometry (size, position and
+//! maximized state), because the whole `window-state.toml` has one owner.
+//!
 //! To add a kind: a [`ChildKind`] variant (the compiler lists its sizes and key), a
 //! `WindowRole` variant mapped back in `WindowRole::child_kind`, then open it with
 //! `App::open_child` and draw it with [`ChildWindows::frame`].
@@ -77,6 +80,8 @@ pub struct ChildWindows {
     states: WindowStates,
     /// `None` until [`ChildWindows::load`], and in tests that never touch the disk.
     store: Option<WindowStateStore>,
+    /// Geometry changed since the last successful save.
+    dirty: bool,
 }
 
 impl ChildWindows {
@@ -132,16 +137,33 @@ impl ChildWindows {
         let Some(restored) = closed.restored else {
             return;
         };
-        if !self
+        if self
             .states
             .remember(kind.key(), Geometry::sized(restored.size))
         {
-            return;
+            self.dirty = true;
+            self.save();
         }
-        if let Some(store) = &self.store
-            && let Err(err) = store.save(&self.states)
-        {
-            tracing::warn!(error = %err, "window sizes could not be saved");
+    }
+
+    /// The main window's remembered geometry; `None` on the first run.
+    pub fn saved_main(&self) -> Option<Geometry> {
+        self.states.get(WindowKey::Main)
+    }
+
+    /// Keeps `geometry` as the main window's, for [`Self::save`] to write.
+    pub fn remember_main(&mut self, geometry: Geometry) {
+        self.dirty |= self.states.remember(WindowKey::Main, geometry);
+    }
+
+    /// Writes the remembered geometry when it changed since the last save.
+    pub fn save(&mut self) {
+        let Some(store) = self.store.as_ref().filter(|_| self.dirty) else {
+            return;
+        };
+        match store.save(&self.states) {
+            Ok(()) => self.dirty = false,
+            Err(err) => tracing::warn!(error = %err, "window sizes could not be saved"),
         }
     }
 
@@ -167,6 +189,7 @@ mod tests {
             size: Size::new(1200.0, 800.0),
             position: Some(Point::new(x, y)),
             maximized: false,
+            scale: None,
         }
     }
 
@@ -313,6 +336,40 @@ mod tests {
                 .settings()
                 .size,
             Size::new(1000.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn the_main_geometry_is_written_only_by_a_save_and_never_costs_a_child_its_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut children = ChildWindows::default();
+        assert_eq!(children.load(dir.path()), None);
+        children.remember(&closed(ChildKind::Settings, Some(Size::new(1000.0, 900.0))));
+        let main = Geometry {
+            maximized: true,
+            scale: Some(1.25),
+            ..main_at(-1700.0, 300.0)
+        };
+
+        children.remember_main(main);
+        let mut unsaved = ChildWindows::default();
+        assert_eq!(unsaved.load(dir.path()), None);
+        assert_eq!(
+            unsaved.saved_main(),
+            None,
+            "remembering alone writes nothing"
+        );
+
+        children.save();
+        let mut next = ChildWindows::default();
+        assert_eq!(next.load(dir.path()), None);
+        assert_eq!(next.saved_main(), Some(main));
+        assert_eq!(
+            next.request(ChildKind::Settings, None, None)
+                .settings()
+                .size,
+            Size::new(1000.0, 900.0),
+            "the child's size is in the same file"
         );
     }
 }

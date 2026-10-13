@@ -564,8 +564,7 @@ fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
 }
 
 /// The tab's text, followed in the secondary style by the title its host set when the tab shows
-/// the session name with it. Clipped to the tab width, with the whole text in a tip when it is
-/// not just the session name.
+/// the session name with it. Clipped to the tab width, with the whole text in a tip.
 fn title_label(tab: &Tab) -> Element<'_, Message> {
     let line = |content: String| {
         text(content)
@@ -578,20 +577,17 @@ fn title_label(tab: &Tab) -> Element<'_, Message> {
         label = label.push(line(strings::tab_host_title_suffix(host)).style(secondary_text));
     }
     let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
-    match label_tip(tab) {
-        Some(full) => tooltip(clipped, tip(full), tooltip::Position::Bottom).into(),
-        None => clipped.into(),
-    }
+    tooltip(clipped, tip(label_tip(tab)), tooltip::Position::Bottom).into()
 }
 
-/// The tooltip of a tab's text: the whole of it, with the session name when it shows something
-/// else; none when the text is the session name.
-fn label_tip(tab: &Tab) -> Option<String> {
+/// The tooltip of a tab's text: the whole of it, with the session name when the tab shows
+/// something else.
+fn label_tip(tab: &Tab) -> String {
     let parts = tab.label_parts();
     match parts.host_suffix {
-        Some(host) => Some(strings::tab_host_title_tip(parts.main, host)),
-        None if parts.main != tab.title() => Some(strings::tab_label_tip(tab.title(), parts.main)),
-        None => None,
+        Some(host) => strings::tab_host_title_tip(parts.main, host),
+        None if parts.main != tab.title() => strings::tab_label_tip(tab.title(), parts.main),
+        None => tab.title().to_owned(),
     }
 }
 
@@ -988,24 +984,36 @@ mod tests {
     }
 
     #[test]
-    fn the_tooltip_holds_the_whole_text_and_exists_when_the_tab_shows_more_than_its_name() {
+    fn the_tooltip_holds_the_whole_text_of_every_tab() {
         let tracker = LiveTracker::default();
         let tip_of = |mode, template| label_tip(&titled(&tracker, mode, template));
 
-        assert_eq!(tip_of(TabTitleMode::Name, ""), None);
+        assert_eq!(tip_of(TabTitleMode::Name, ""), "router");
         assert_eq!(
             tip_of(TabTitleMode::NameAndHost, ""),
-            Some(strings::tab_host_title_tip("router", "vim"))
+            strings::tab_host_title_tip("router", "vim")
         );
         assert_eq!(
             tip_of(TabTitleMode::Host, ""),
-            Some(strings::tab_label_tip("router", "vim"))
+            strings::tab_label_tip("router", "vim")
         );
         assert_eq!(
             tip_of(TabTitleMode::Template, "{host}"),
-            Some(strings::tab_label_tip("router", "10.0.0.1"))
+            strings::tab_label_tip("router", "10.0.0.1")
         );
-        assert_eq!(label_tip(&tab(&tracker, "router")), None);
+        assert_eq!(label_tip(&tab(&tracker, "router")), "router");
+    }
+
+    #[test]
+    fn a_disconnected_tab_has_a_tip_with_its_whole_name() {
+        let tracker = LiveTracker::default();
+        let long = "a-very-long-session-name-that-is-wider-than-the-tab-title-width-for-sure";
+        for status in STATUSES {
+            let mut tab = tab(&tracker, long);
+            set_status(&mut tab, status);
+
+            assert_eq!(label_tip(&tab), long, "{status:?}");
+        }
     }
 
     /// A background tab with `status`, set through what the app reports.

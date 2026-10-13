@@ -17,7 +17,7 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
 use iced::widget::{column, container, mouse_area, responsive, space, stack, text};
-use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
+use iced::{Alignment, Border, Color, Element, Length, Size, Theme, border};
 
 use super::Message;
 use super::content::{Tab, TabId};
@@ -350,6 +350,9 @@ const MIN_TILE_SIZE: f32 = 80.0;
 /// the non-color cue of focus, 12-52).
 const BORDER_WIDTH: f32 = 1.0;
 const FOCUSED_BORDER_WIDTH: f32 = 2.0;
+/// Space between a tile's border and its body, so a body that paints its whole area (a terminal)
+/// leaves the border visible. The same for every tile, so focus never resizes a body.
+const BODY_INSET: f32 = FOCUSED_BORDER_WIDTH;
 const RESIZE_LEEWAY: f32 = 6.0;
 
 /// Draws the tiles: a tab bar and controls per tile, the active tab's content as the body, and
@@ -396,8 +399,8 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     .into()
 }
 
-/// The tile body: the active tab's content under the drop layer. Always two layers, so the
-/// content keeps its widget state when a drag starts or ends.
+/// The tile body: the active tab's content under the drop layer, inset from the tile border.
+/// Always two layers, so the content keeps its widget state when a drag starts or ends.
 fn body<'a>(
     pane: Pane,
     tile: &'a Tile,
@@ -414,7 +417,11 @@ fn body<'a>(
     } else {
         space().into()
     };
-    stack![content, layer].into()
+    inset(stack![content, layer].into())
+}
+
+fn inset(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content).padding(BODY_INSET).into()
 }
 
 /// The connect prompt filling a tile, near its top so the match list has room below it.
@@ -524,14 +531,23 @@ fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
     } else {
         Derived::panel_fill(theme)
     };
+    // The fill covers the tile's top edge, so the title bar draws the border there itself.
     container::Style {
         text_color: Some(theme.palette().text),
         background: Some(fill.into()),
+        border: tile_border(theme, focused, border::top(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
+    container::Style {
+        border: tile_border(theme, focused, border::radius(style::RADIUS_SM)),
+        ..container::Style::default()
+    }
+}
+
+fn tile_border(theme: &Theme, focused: bool, radius: border::Radius) -> Border {
     let (color, width) = if focused {
         (
             theme.extended_palette().primary.strong.color,
@@ -540,13 +556,10 @@ fn content_style(theme: &Theme, focused: bool) -> container::Style {
     } else {
         (Derived::border(theme), BORDER_WIDTH)
     };
-    container::Style {
-        border: Border {
-            color,
-            width,
-            radius: style::RADIUS_SM.into(),
-        },
-        ..container::Style::default()
+    Border {
+        color,
+        width,
+        radius,
     }
 }
 
@@ -1316,6 +1329,138 @@ mod tests {
                 app_theme.id
             );
             assert!(focused.width > idle.width, "{}", app_theme.id);
+        }
+    }
+
+    #[derive(Default)]
+    struct Containers(Vec<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for Containers {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+
+        fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+            self.0.push(bounds);
+        }
+    }
+
+    #[test]
+    fn the_body_of_a_tile_is_inset_from_the_tile_border() {
+        let tracker = LiveTracker::default();
+        let tiling = tiles_with(&tracker, 1, &["a"]);
+        let pane = tiling.focus();
+        let tile = tiling.tile(pane).expect("tile");
+        let mut probe = Probe::new(body(pane, tile, &plain_ctx(), None));
+        let mut found = Containers::default();
+        probe.operate(&mut found);
+
+        // The first container is the inset, the second the placeholder content inside it.
+        let (outer, inner) = (found.0[0], found.0[1]);
+        assert_eq!(inner.x - outer.x, FOCUSED_BORDER_WIDTH);
+        assert_eq!(inner.y - outer.y, FOCUSED_BORDER_WIDTH);
+        assert_eq!(outer.width - inner.width, 2.0 * FOCUSED_BORDER_WIDTH);
+        assert_eq!(outer.height - inner.height, 2.0 * FOCUSED_BORDER_WIDTH);
+    }
+
+    #[test]
+    fn a_body_painting_its_whole_area_leaves_the_border_of_side_by_side_tiles_visible() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+        use iced::widget::row;
+
+        let opaque = Color::from_rgb(1.0, 0.0, 0.0);
+        let size = iced::Size::new(104, 40);
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let tile = || {
+                container(inset(
+                    container(space())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(opaque.into()),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|theme: &Theme| content_style(theme, false))
+            };
+            let page = theme.palette().background;
+            let image = render(
+                row![tile(), tile()].spacing(SPACING).into(),
+                &theme,
+                size,
+                page,
+            );
+            let border = rgb8(Derived::border(&theme));
+            let y = size.height / 2;
+
+            // Tiles span x 0..50 and 54..104; the border is the outermost pixel of each.
+            for edge in [49, 54] {
+                assert_eq!(image.rgb(edge, y), border, "{}: x {edge}", app_theme.id);
+            }
+            for gap in [48, 55] {
+                assert_eq!(image.rgb(gap, y), rgb8(page), "{}: x {gap}", app_theme.id);
+            }
+            assert_eq!(image.rgb(47, y), rgb8(opaque), "{}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_title_bar_draws_the_tile_border_over_its_fill_on_the_top_edge() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+
+        let tracker = LiveTracker::default();
+        let mut tiling = tiles_with(&tracker, 1, &["a"]);
+        let top = tiling.focus();
+        let bottom = tiling.split(top, Axis::Horizontal).expect("split");
+        tiling
+            .tile_mut(bottom)
+            .expect("tile")
+            .push(tab(&tracker, "b"));
+        let size = iced::Size::new(300, 200);
+        // The tiles split the height less the spacing; the focused one is the lower.
+        let lower_top = (size.height - SPACING as u32) / 2 + SPACING as u32;
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let image = render(
+                view(&tiling, &plain_ctx()),
+                &theme,
+                size,
+                theme.palette().background,
+            );
+
+            assert_eq!(
+                image.rgb(150, 0),
+                rgb8(Derived::border(&theme)),
+                "{}: idle top edge",
+                app_theme.id
+            );
+            assert_eq!(
+                image.rgb(150, lower_top),
+                rgb8(theme.extended_palette().primary.strong.color),
+                "{}: focused top edge",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_title_bar_border_matches_the_tile_border() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            for focused in [false, true] {
+                let bar = title_bar_style(&theme, focused).border;
+                let tile = content_style(&theme, focused).border;
+
+                assert_eq!(bar.color, tile.color, "{}", app_theme.id);
+                assert_eq!(bar.width, tile.width, "{}", app_theme.id);
+            }
         }
     }
 

@@ -1271,7 +1271,6 @@ impl Selection {
         self.selected.contains(&node)
     }
 
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.selected.len()
     }

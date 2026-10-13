@@ -22,6 +22,7 @@
 //! | [`Action::Edit`], [`Action::NewSession`] | 4-8, the session editor dialog |
 //! | [`Action::Connect`], [`Action::QuickConnect`] | 5-11, terminal session integration |
 //! | [`Action::ChooseFolder`] | the folder picker dialog, which answers with [`Message::MoveTo`] |
+//! | [`Action::BulkEdit`] | the bulk properties window for the selected sessions |
 //!
 //! Multi-select connect emits one [`Action::Connect`] per selected session, in display order.
 //! Saving a session through the store needs no message back to the panel: the store watcher
@@ -169,6 +170,8 @@ pub enum Action {
     /// Ask where these nodes should move to, in the folder picker; it answers with
     /// [`Message::MoveTo`].
     ChooseFolder(MoveRequest),
+    /// Edit these saved sessions together (bulk properties), in display order.
+    BulkEdit(Vec<SessionId>),
     /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
@@ -226,6 +229,12 @@ pub enum MenuCommand {
     Duplicate,
     Rename,
     Delete,
+    /// Connects the selected sessions; folders in the selection are ignored.
+    ConnectSelected,
+    /// Edits the selected sessions together; folders in the selection are ignored.
+    BulkProperties,
+    /// Deletes every selected row.
+    DeleteSelected,
     /// The panel menu's commands act on the whole tree and create at the top level.
     PanelNewFolder,
     PanelNewSession,
@@ -265,6 +274,15 @@ impl MenuCommand {
                 &[Self::Delete],
             ],
         }
+    }
+
+    /// The commands offered inside a selection of several rows, in menu order, split into groups.
+    const fn for_selection() -> &'static [Group] {
+        &[
+            &[Self::ConnectSelected, Self::BulkProperties],
+            &[Self::MoveToFolder],
+            &[Self::DeleteSelected],
+        ]
     }
 
     /// The commands of the menu on empty space, in menu order, split into groups.
@@ -1417,7 +1435,19 @@ impl SessionTree {
                 Some(name) => Outcome::task(self.begin_rename(node, name)),
                 None => Outcome::none(),
             },
-            (MenuCommand::Delete, node) => Outcome::task(self.request_delete(node)),
+            (MenuCommand::Delete | MenuCommand::DeleteSelected, node) => {
+                Outcome::task(self.request_delete(node))
+            }
+            (MenuCommand::ConnectSelected, _) => Outcome::actions(
+                self.selection
+                    .sessions(&self.rows)
+                    .into_iter()
+                    .map(Action::Connect)
+                    .collect(),
+            ),
+            (MenuCommand::BulkProperties, _) => {
+                Outcome::actions(vec![Action::BulkEdit(self.selection.sessions(&self.rows))])
+            }
             // A command the node's menu never offers.
             (
                 MenuCommand::Connect | MenuCommand::Edit | MenuCommand::Duplicate,
@@ -1479,6 +1509,11 @@ impl SessionTree {
         };
         self.delete = Some(PendingDelete { nodes });
         popup::focus(DELETE_POPUP)
+    }
+
+    /// Whether `node` is inside a selection of several rows, which gets its own menu.
+    fn is_multi(&self, node: NodeId) -> bool {
+        self.selection.len() > 1 && self.selection.contains(node)
     }
 
     /// Opens the menu of `node` at `at` in its row, or below the row.
@@ -1570,7 +1605,12 @@ impl SessionTree {
                 Some(at) => state.open_at(at),
                 None => state.open_on_content(),
             }
-            entries = self.menu_entries(MenuCommand::for_node(node), Some(node));
+            let groups = if self.is_multi(node) {
+                MenuCommand::for_selection()
+            } else {
+                MenuCommand::for_node(node)
+            };
+            entries = self.menu_entries(groups, Some(node));
         }
         context_menu(line, entries, &state)
             .on_open(move |at| Message::OpenMenuAt(node, at))
@@ -1615,6 +1655,12 @@ impl SessionTree {
             MenuCommand::Paste if self.clip.is_none() => item
                 .enabled(false)
                 .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
+            MenuCommand::ConnectSelected | MenuCommand::BulkProperties
+                if self.selection.sessions(&self.rows).is_empty() =>
+            {
+                item.enabled(false)
+                    .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED)
+            }
             MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
             MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
             _ => item,
@@ -3576,6 +3622,9 @@ mod tests {
             MenuCommand::PanelNewSession,
             MenuCommand::PanelExpandAll,
             MenuCommand::PanelCollapseAll,
+            MenuCommand::ConnectSelected,
+            MenuCommand::BulkProperties,
+            MenuCommand::DeleteSelected,
         ];
         let labels: HashSet<&str> = all.iter().map(|c| strings::menu_label(*c)).collect();
         assert_eq!(labels.len(), all.len());
@@ -4171,6 +4220,157 @@ mod tests {
 
         assert_eq!(entry_shape(&entries), "ii-i");
         assert!(MenuCommand::separated([group(0), group(0)]).is_empty());
+    }
+
+    const SELECTION_MENU: [&str; 4] = [
+        "Connect to selected",
+        "Bulk properties...",
+        "Move to folder...",
+        "Delete selected...",
+    ];
+
+    /// Clicks the first node, then Ctrl+clicks the others: they are the selection.
+    fn ctrl_select(h: &mut Harness, nodes: &[NodeId]) {
+        let _ = h.send(Message::Pressed(nodes[0]));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        for node in &nodes[1..] {
+            let _ = h.send(Message::Pressed(*node));
+        }
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+    }
+
+    #[test]
+    fn a_right_click_inside_a_ctrl_selection_opens_the_grouped_selection_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = h.send(Message::OpenMenuAt(node_of(&a), Point::new(4.0, 4.0)));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+        let entries = h
+            .tree
+            .menu_entries(MenuCommand::for_selection(), Some(node_of(&a)));
+        assert_eq!(entry_shape(&entries), "ii-i-i");
+        assert_eq!(selected(&h), ["alpha", "bravo"], "the selection is kept");
+    }
+
+    #[test]
+    fn a_right_click_inside_a_shift_selection_opens_the_grouped_selection_menu() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::SHIFT));
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+        assert_eq!(h.tree.selection.len(), 5);
+
+        let _ = h.send(Message::OpenMenuAt(
+            NodeId::Folder(lab.id),
+            Point::new(4.0, 4.0),
+        ));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+    }
+
+    #[test]
+    fn a_single_row_selection_gets_the_normal_menu() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        assert_eq!(menu_labels(&h), SESSION_MENU);
+    }
+
+    #[test]
+    fn a_right_click_outside_the_selection_selects_only_that_row_and_shows_the_normal_menu() {
+        let (mut h, _, _, other, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = h.send(Message::OpenMenuAt(
+            NodeId::Folder(other.id),
+            Point::new(4.0, 4.0),
+        ));
+
+        assert_eq!(selected(&h), ["Other"]);
+        assert_eq!(menu_labels(&h), FOLDER_MENU);
+    }
+
+    #[test]
+    fn the_menu_key_inside_a_multi_selection_opens_the_selection_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = key(&mut h, TreeKey::Menu);
+
+        assert_eq!(h.tree.row_menu(), Some(node_of(&b)));
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+    }
+
+    #[test]
+    fn connect_to_selected_connects_the_selected_sessions_in_display_order() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&b), NodeId::Folder(lab.id), node_of(&a)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::ConnectSelected);
+
+        assert_eq!(actions, vec![Action::Connect(a.id), Action::Connect(b.id)]);
+    }
+
+    #[test]
+    fn bulk_properties_asks_for_the_selected_sessions_in_display_order() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&b), NodeId::Folder(lab.id), node_of(&a)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::BulkProperties);
+
+        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+    }
+
+    #[test]
+    fn move_to_folder_in_the_selection_menu_covers_every_selected_row() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id), node_of(&b)]);
+
+        let request = request_of(choose(&mut h, node_of(&a), MenuCommand::MoveToFolder));
+
+        assert_eq!(request.subject(), "Move 3 items to");
+    }
+
+    #[test]
+    fn delete_selected_asks_about_every_selected_row() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id), node_of(&b)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::DeleteSelected);
+
+        assert!(actions.is_empty());
+        let pending = h.tree.delete.as_ref().expect("a delete question");
+        assert_eq!(pending.nodes.len(), 3);
+        assert_eq!(h.stored().sessions.len(), 2, "asking deletes nothing");
+        assert!(h.tree.delete_popup().is_some());
+    }
+
+    #[test]
+    fn a_selection_of_only_folders_cannot_connect_or_bulk_edit() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+        ctrl_select(&mut h, &[NodeId::Folder(lab.id), NodeId::Folder(other.id)]);
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+        assert!(!enabled(&h, "Connect to selected"));
+        assert!(!enabled(&h, "Bulk properties..."));
+        assert!(enabled(&h, "Move to folder..."));
+        assert!(enabled(&h, "Delete selected..."));
+    }
+
+    #[test]
+    fn a_selection_with_a_session_can_connect_and_bulk_edit() {
+        let (mut h, lab, _, _, a, _) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id)]);
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        assert!(enabled(&h, "Connect to selected"));
+        assert!(enabled(&h, "Bulk properties..."));
     }
 
     const FOLDER_MENU: [&str; 11] = [

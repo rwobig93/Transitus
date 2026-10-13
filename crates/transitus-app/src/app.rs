@@ -1874,6 +1874,8 @@ impl App {
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
+            // The bulk properties window is not built yet.
+            session_tree::Action::BulkEdit(_) => Task::none(),
             session_tree::Action::NewSession { folder } => {
                 self.open_properties_window(session_editor::Target::New(folder))
             }

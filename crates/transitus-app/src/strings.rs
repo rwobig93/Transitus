@@ -680,6 +680,9 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
         MenuCommand::Duplicate => "Duplicate",
         MenuCommand::Rename => "Rename",
         MenuCommand::Delete => "Delete...",
+        MenuCommand::ConnectSelected => "Connect to selected",
+        MenuCommand::BulkProperties => "Bulk properties...",
+        MenuCommand::DeleteSelected => "Delete selected...",
         MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
         MenuCommand::PanelNewSession => "New session...",
         MenuCommand::PanelExpandAll => TREE_EXPAND_ALL,
@@ -695,14 +698,15 @@ pub const TREE_MENU_DELETE_KEYS: &str = "Delete";
 /// The keys that do the same in the row list, shown right aligned in the menu.
 pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
     match command {
-        MenuCommand::Connect => Some(TREE_MENU_CONNECT_KEYS),
+        MenuCommand::Connect | MenuCommand::ConnectSelected => Some(TREE_MENU_CONNECT_KEYS),
         MenuCommand::Rename => Some(TREE_MENU_RENAME_KEYS),
-        MenuCommand::Delete => Some(TREE_MENU_DELETE_KEYS),
+        MenuCommand::Delete | MenuCommand::DeleteSelected => Some(TREE_MENU_DELETE_KEYS),
         MenuCommand::Copy => Some(TREE_MENU_COPY_KEYS),
         MenuCommand::Paste => Some(TREE_MENU_PASTE_KEYS),
         MenuCommand::MoveUp => Some(TREE_MENU_MOVE_UP_KEYS),
         MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
         MenuCommand::Edit
+        | MenuCommand::BulkProperties
         | MenuCommand::NewFolder
         | MenuCommand::NewSession
         | MenuCommand::MoveToFolder
@@ -723,6 +727,8 @@ pub const TREE_MENU_MOVE_UP_KEYS: &str = "Alt+Up";
 pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
 /// Why Paste is disabled.
 pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
+/// Why Connect to selected and Bulk properties are disabled when only folders are selected.
+pub const TREE_MENU_NO_SESSION_SELECTED: &str = "No session is selected";
 
 // Move to folder picker (19-7)
 /// The root, where a session or folder sits outside any folder.

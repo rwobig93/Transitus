@@ -28,8 +28,6 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
-/// The tallest the editor area grows before it scrolls.
-const BODY_MAX_HEIGHT: f32 = 460.0;
 const LIST_WIDTH: f32 = 210.0;
 
 /// The kind of the discard and delete question popups: their "keep editing" button is focused
@@ -624,10 +622,11 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(text(strings::PROFILES_NEW))
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
-            container(style::scroll(list)).max_height(BODY_MAX_HEIGHT),
+            container(style::scroll(list)).height(Length::Fill),
         ]
         .spacing(8)
         .width(LIST_WIDTH)
+        .height(Length::Fill)
         .into()
     }
 
@@ -649,9 +648,10 @@ impl<E: ProfileEditor> Shell<E> {
             container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
         )
         .width(Length::Fill);
-        let mut content = column![name, container(body).max_height(BODY_MAX_HEIGHT),]
+        let mut content = column![name, container(body).height(Length::Fill)]
             .spacing(12)
-            .width(Length::Fill);
+            .width(Length::Fill)
+            .height(Length::Fill);
         for problem in &current.problems {
             content = content.push(text(strings::profile_problem(problem)).style(text::danger));
         }

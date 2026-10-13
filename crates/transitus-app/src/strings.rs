@@ -1524,6 +1524,12 @@ pub fn secondary_window_title(active_tab: Option<&str>) -> String {
 // --- Profile editors (4-9) ---
 pub const PROFILES_TOOLBAR: &str = "Profiles";
 pub const PROFILES_TITLE: &str = "Profiles";
+
+/// The title of the profile editors window.
+pub fn profiles_window_title() -> String {
+    format!("{PROFILES_TITLE} - {APP_NAME}")
+}
+
 pub const PROFILES_STORE_UNAVAILABLE: &str = "The profile store is not available";
 pub const PROFILES_LIST_EMPTY: &str = "No profiles yet";
 pub const PROFILES_NEW: &str = "New profile";

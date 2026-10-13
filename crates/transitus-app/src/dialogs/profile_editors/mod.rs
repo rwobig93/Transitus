@@ -10,26 +10,29 @@
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
 //! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
 //!   editors; [`color_import`] reads scheme files for [`color`];
-//! - this file is the thin iced shell: [`ProfileEditors`] owns the open dialog and draws it as a
-//!   modal over the app.
+//! - this file is the thin iced shell: [`ProfileEditors`] owns the open editors and draws them as
+//!   the content of the window the app opens for them.
 //!
 //! # How the app uses it
 //!
-//! `App::view` draws [`toolbar`] next to the navigation buttons and wraps the whole window with
-//! [`ProfileEditors::overlay`]; the dialog's messages come back through
-//! `Message::ProfileEditors`. Saving needs no message elsewhere: the stores are the hand-off.
-//! Just before it sends `Message::Open`, the app gives the dialog the names of the script
+//! `App::view` draws [`toolbar`] next to the navigation buttons. The editors are a window of
+//! their own (`child_window::ChildKind::Profiles`, at most one) that [`ProfileEditors::view`]
+//! fills; their messages come back through `Message::ProfileEditors`. The app opens the window
+//! on [`Message::Open`] or [`Message::Show`] and closes it once [`ProfileEditors::is_open`] is
+//! false; the window's close button sends [`Message::Close`], which asks first when the open
+//! profile has unsaved changes. Saving needs no message elsewhere: the stores are the hand-off.
+//! Just before it sends `Message::Open`, the app gives the editors the names of the script
 //! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against,
 //! and the vault's credential names ([`ProfileEditors::set_credentials`]) it offers in a picker.
 //!
 //! # Keyboard
 //!
-//! The dialog follows the contract in `dialogs`: the open type's tab is focused when it opens,
-//! Tab walks the tabs, the list, the fields and the buttons, Escape closes (asking first when
-//! the open profile has unsaved changes, and answering that question or the delete question
-//! with "keep editing"), Enter saves the open profile, and closing gives focus back to what had
-//! it. Enter never discards or deletes. Both questions are `dialogs::popup` popups over the
-//! dialog, with "keep editing" focused first.
+//! The editors follow the contract in `dialogs`: the open type's tab is focused when they open,
+//! Tab walks the tabs, the list, the fields and the buttons and stays inside the window, Escape
+//! closes (asking first when the open profile has unsaved changes, and answering that question
+//! or the delete question with "keep editing"), and Enter saves the open profile. Enter never
+//! discards or deletes. Both questions are `dialogs::popup` popups over the window, with "keep
+//! editing" focused first.
 //!
 //! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
@@ -39,7 +42,7 @@
 //! 3. Add one line to the `profile_types!` list below, and the strings the compiler asks for
 //!    (`strings::profile_type_label` matches on [`ProfileType`] without a wildcard).
 //!
-//! # Not in the dialog
+//! # Not in the editors
 //!
 //! The rendering of colors and highlights in sessions (4-2, 3-4, 5-11), which read the defaults
 //! chosen here; per-session profile selectors (4-8), which only offer what is stored here.
@@ -60,26 +63,26 @@ use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Task};
+use iced::{Element, Length, Task};
 
 use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
+use super::ModalKeys;
 use super::popup::{self, Popup};
-use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
-/// The dialog's width.
-const DIALOG_WIDTH: f32 = 980.0;
 const PADDING: f32 = 16.0;
 
-/// The tab button of the open type: focused when the dialog opens (it is the first control).
+/// The tab button of the open type: focused when the editors open (it is the first control).
 const TAB_ID: &str = "profile-editors-tab";
-/// The Close button of a dialog that failed to open: its only control, focused on open.
+/// The Close button of editors that failed to open: their only control, focused on open.
 const CLOSE_ID: &str = "profile-editors-close";
-/// The toolbar button that opens the dialog, so focus goes back to it on close.
+/// The row holding Close, at the bottom edge of the window.
+const FOOTER_ID: &str = "profile-editors-footer";
+/// The toolbar button that opens the editors.
 const TOOLBAR_ID: &str = "toolbar-profile-editors";
 
 /// Declares the profile types the dialog offers, once: each line is a type's name and its
@@ -101,14 +104,14 @@ macro_rules! profile_types {
         /// Messages of the profile editors dialog.
         #[derive(Clone, Debug)]
         pub enum Message {
-            /// The widget that had focus when the dialog opened (answer of
-            /// [`FocusRestore::capture`]).
-            Remembered(Id),
-            /// Opens the dialog on a type.
+            /// Opens the editors on a type.
             Open(ProfileType),
+            /// Opens the editors on the color type unless they are open (the toolbar button
+            /// and its chord, which must not drop what is being edited).
+            Show,
             /// A tab was clicked (asks first when the open profile has unsaved changes).
             Switch(ProfileType),
-            /// Close the dialog (asks first when the open profile has unsaved changes).
+            /// Close the editors (asks first when the open profile has unsaved changes).
             Close,
             $($variant(MessageOf<$editor>)),+
         }
@@ -232,7 +235,7 @@ struct Dialog {
     pending_switch: Option<ProfileType>,
 }
 
-/// Owns the profile editors dialog, if one is open.
+/// Owns the profile editors, if they are open.
 #[derive(Default)]
 pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
@@ -241,8 +244,6 @@ pub struct ProfileEditors {
     /// The vault's credentials a button can name, as of the last [`Self::set_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
-    /// What had focus before the dialog opened; given back on close.
-    restore: FocusRestore,
 }
 
 impl ProfileEditors {
@@ -273,31 +274,22 @@ impl ProfileEditors {
         }
     }
 
-    /// Applies `message`; the task puts keyboard focus where the dialog's state calls for it
-    /// (the tab strip when the dialog opens, the safe button of a question, the widget that
-    /// had focus before when the dialog closes).
+    /// Applies `message`; the task puts keyboard focus where the editors' state calls for it
+    /// (the tab strip when they open, the safe button of a question).
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let was_open = self.dialog.is_some();
         let was_asking = self.is_asking();
         let mut focus = Task::none();
         match message {
-            Message::Remembered(id) => {
-                if was_open {
-                    self.restore.remember(id);
-                }
-                return Task::none();
-            }
             Message::Open(ty) => {
-                // Ask what has focus before the dialog is drawn; a reopen keeps the first answer.
-                if !was_open {
-                    focus = FocusRestore::capture().map(Message::Remembered);
-                }
                 self.dialog = Some(Dialog {
                     state: self.open_type(ty),
                     pending_switch: None,
                 });
-                return focus.chain(self.initial_focus());
+                return self.initial_focus();
             }
+            Message::Show if was_open => return Task::none(),
+            Message::Show => return self.update(Message::Open(ProfileType::Color)),
             Message::Switch(ty) => {
                 if let Some(Dialog {
                     state: State::Ready(open),
@@ -316,7 +308,7 @@ impl ProfileEditors {
             }
         }
         if was_open && self.dialog.is_none() {
-            return self.restore.restore();
+            return Task::none();
         }
         let asking = self.is_asking();
         if asking && !was_asking {
@@ -343,15 +335,15 @@ impl ProfileEditors {
     }
 
     /// Whether the open type shows a discard or delete question.
-    fn is_asking(&self) -> bool {
+    pub fn is_asking(&self) -> bool {
         matches!(
             &self.dialog,
             Some(Dialog { state: State::Ready(open), .. }) if open.is_confirming()
         )
     }
 
-    /// The control the dialog starts with: the open type's tab (the first control), or Close
-    /// when the dialog could not open.
+    /// The control the editors start with: the open type's tab (the first control), or Close
+    /// when they could not open.
     fn initial_focus(&self) -> Task<Message> {
         match &self.dialog {
             Some(Dialog {
@@ -363,7 +355,7 @@ impl ProfileEditors {
         }
     }
 
-    /// Asks the open shell to leave; when it does, opens `switch_to` or closes the dialog.
+    /// Asks the open shell to leave; when it does, opens `switch_to` or closes the editors.
     fn leave(&mut self, switch_to: Option<ProfileType>) {
         let outcome = match self.dialog.as_mut() {
             Some(Dialog {
@@ -408,16 +400,14 @@ impl ProfileEditors {
         }
     }
 
-    /// Draws the dialog over `base` when one is open, otherwise `base` alone.
-    pub fn overlay<'a, M: 'a>(
-        &'a self,
-        base: Element<'a, M>,
-        wrap: impl Fn(Message) -> M + 'a,
-    ) -> Element<'a, M> {
-        match &self.dialog {
-            Some(dialog) => super::modal(base, dialog.view().map(wrap)),
-            None => base,
-        }
+    /// The window's content while the editors are open.
+    pub fn view(&self) -> Option<Element<'_, Message>> {
+        self.dialog.as_ref().map(Dialog::view)
+    }
+
+    /// Closes the editors, dropping whatever was being edited: their window is gone.
+    pub fn close(&mut self) {
+        self.dialog = None;
     }
 
     #[cfg(test)]
@@ -428,7 +418,7 @@ impl ProfileEditors {
         }
     }
 
-    /// Whether the dialog is open (a modal over the main window).
+    /// Whether the editors are open (the app keeps a window for them while they are).
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
     }
@@ -437,7 +427,7 @@ impl ProfileEditors {
 impl Dialog {
     /// What Escape and Enter do now. Escape backs out: it answers an open question with "keep
     /// editing", otherwise closes (asking first when there are unsaved changes). Enter saves
-    /// the open profile and never discards or deletes; a dialog that failed to open closes.
+    /// the open profile and never discards or deletes; editors that failed to open close.
     fn keys(&self) -> ModalKeys<Message> {
         let keys = ModalKeys::new("profile-editors");
         match &self.state {
@@ -461,25 +451,28 @@ impl Dialog {
                 .selected_id(TAB_ID);
                 tab_pane(tabs, open.view())
             }
-            State::Failed(reason) => text(reason).style(text::danger).into(),
+            State::Failed(reason) => container(text(reason).style(text::danger))
+                .height(Length::Fill)
+                .into(),
         };
         let dialog = container(
             column![
                 text(strings::PROFILES_TITLE).size(20),
                 body,
-                row![
+                container(row![
                     space::horizontal(),
                     key_button(text(strings::EDITOR_CLOSE))
                         .id(CLOSE_ID)
                         .on_press(Message::Close)
                         .style(style::button_secondary),
-                ],
+                ])
+                .id(FOOTER_ID),
             ]
             .spacing(12),
         )
         .padding(PADDING)
-        .width(DIALOG_WIDTH)
-        .style(style::card)
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into();
         let question = match &self.state {
             State::Ready(open) => open.question(),
@@ -489,17 +482,17 @@ impl Dialog {
             Some(popup) => popup::over(dialog, popup),
             None => dialog,
         };
-        self.keys().wrap(dialog)
+        self.keys().with_tab_traversal().wrap(dialog)
     }
 }
 
-/// The toolbar button that opens the dialog.
+/// The toolbar button that opens the editors.
 pub fn toolbar<'a>() -> Element<'a, Message> {
     container(
         key_button(text(strings::PROFILES_TOOLBAR))
             .style(style::button_secondary)
             .id(TOOLBAR_ID)
-            .on_press(Message::Open(ProfileType::Color)),
+            .on_press(Message::Show),
     )
     .padding(6)
     .into()
@@ -806,11 +799,12 @@ mod tests {
 
         let mut toolbar = Ui::new(toolbar());
         toolbar.focus(TOOLBAR_ID);
-        assert_eq!(names(&toolbar.tap(Named::Enter)), ["Open(Color)"]);
-        assert_eq!(names(&toolbar.tap(Named::Space)), ["Open(Color)"]);
+        assert_eq!(names(&toolbar.tap(Named::Enter)), ["Show"]);
+        assert_eq!(names(&toolbar.tap(Named::Space)), ["Show"]);
 
-        let task = editors.update(Message::Open(ProfileType::Color));
-        assert_eq!(task.units(), 2, "ask what had focus, then focus the tab");
+        let task = editors.update(Message::Show);
+        assert_eq!(task.units(), 1, "focus the tab");
+        assert!(matches!(editors.open(), Some(Open::Color(_))));
         let mut ui = view(&editors);
         let tabs = ui
             .focusables()
@@ -915,7 +909,7 @@ mod tests {
     fn a_dialog_that_could_not_open_closes_with_enter_or_escape() {
         let mut editors = ProfileEditors::default();
         let task = editors.update(Message::Open(ProfileType::Color));
-        assert_eq!(task.units(), 2);
+        assert_eq!(task.units(), 1, "Close gets the focus");
         assert!(editors.open().is_none());
 
         let mut ui = view(&editors);
@@ -930,28 +924,64 @@ mod tests {
     }
 
     #[test]
-    fn closing_gives_focus_back_to_what_had_it_before_the_dialog_opened() {
+    fn show_opens_the_color_tab_and_leaves_open_editors_as_they_are() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut editors = dialog(&dir);
+        assert!(editors.view().is_none(), "nothing to draw while closed");
 
-        // An answer with no dialog open is dropped.
-        let _ = editors.update(Message::Remembered(Id::new("toolbar")));
-        assert!(editors.restore.pending().is_none());
+        let _ = editors.update(Message::Show);
+        assert!(matches!(editors.open(), Some(Open::Color(_))));
+        assert!(editors.view().is_some());
 
+        send_color(&mut editors, ShellMessage::New);
+
+        let task = editors.update(Message::Show);
+        assert_eq!(task.units(), 0);
+        assert!(matches!(editors.open(), Some(Open::Color(_))));
+        assert!(
+            color_shell(&editors).is_new(),
+            "the new profile is still there"
+        );
+    }
+
+    #[test]
+    fn close_drops_the_open_editors_without_asking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
         let _ = editors.update(Message::Open(ProfileType::Color));
-        let _ = editors.update(Message::Remembered(Id::new(TOOLBAR_ID)));
-        assert!(editors.restore.pending().is_some());
+        send_color(&mut editors, ShellMessage::New);
 
-        let task = editors.update(Message::Close);
+        editors.close();
+
         assert!(!editors.is_open());
-        assert_eq!(task.units(), 1, "the remembered widget is focused again");
-        assert!(editors.restore.pending().is_none(), "and only once");
+        assert!(editors.view().is_none());
+    }
 
+    #[test]
+    fn the_editors_fill_the_window_and_keep_close_at_its_bottom_right() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
         let _ = editors.update(Message::Open(ProfileType::Color));
-        assert_eq!(
-            editors.update(Message::Close).units(),
-            0,
-            "nothing remembered, nothing to focus"
+        send_color(&mut editors, ShellMessage::New);
+
+        // The harness window is 900x700; the editors have no width or height of their own.
+        let footer = Ui::new(editors.view().expect("open"))
+            .bounds_of(FOOTER_ID)
+            .expect("laid out");
+        assert_eq!(footer.x + footer.width, 900.0 - PADDING);
+        assert!(
+            (footer.y + footer.height - (700.0 - PADDING)).abs() < 0.5,
+            "{footer:?}"
+        );
+
+        let mut failed = ProfileEditors::default();
+        let _ = failed.update(Message::Open(ProfileType::Color));
+        let footer = Ui::new(failed.view().expect("open"))
+            .bounds_of(FOOTER_ID)
+            .expect("laid out");
+        assert!(
+            (footer.y + footer.height - (700.0 - PADDING)).abs() < 0.5,
+            "{footer:?}"
         );
     }
 

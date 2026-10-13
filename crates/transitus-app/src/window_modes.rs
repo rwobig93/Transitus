@@ -749,7 +749,10 @@ impl WindowModes {
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
             // The app keeps no other state for them (a properties editor is dropped when the
             // app asks for the close); only the size is remembered for the next one.
-            WindowRole::SessionProperties | WindowRole::Settings | WindowRole::Credentials => {
+            WindowRole::SessionProperties
+            | WindowRole::Settings
+            | WindowRole::Credentials
+            | WindowRole::Profiles => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -839,6 +842,7 @@ impl WindowModes {
             Some(WindowRole::SessionProperties) => strings::secondary_window_title(None),
             Some(WindowRole::Settings) => strings::settings_window_title(),
             Some(WindowRole::Credentials) => strings::credentials_window_title(),
+            Some(WindowRole::Profiles) => strings::profiles_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }

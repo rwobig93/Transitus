@@ -32,14 +32,15 @@
 //! (the session editor, one per saved session) are not modal: their state lives in
 //! `session_editors` and their messages route through [`Message::SessionProperties`]. The
 //! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
-//! so is the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s and
-//! [`App::update`] keeps its window and that state in step). All three are dialog windows
+//! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
+//! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`);
+//! [`App::update`] keeps each window and its state in step. All four are dialog windows
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
-//! While any modal is open ([`App::modal_open`]: the profile editors, a session or an RDP
+//! While any modal is open ([`App::modal_open`]: the folder picker, a session or an RDP
 //! prompt, a vault dialog, a panel or mode-switch question popup) every workspace in every window holds no keyboard (see the
 //! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
 //! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
@@ -135,7 +136,7 @@ pub enum Message {
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
-    /// The profile editors dialog (color, highlight, keepalive), opened from the toolbar.
+    /// The profile editors (color, highlight, keepalive, ...), a window opened from the toolbar.
     ProfileEditors(profile_editors::Message),
     /// The SFTP panels of connected sessions (one per session, see `sftp_panel`).
     Sftp(sftp_panel::Event),
@@ -205,7 +206,7 @@ pub struct App {
     windows: WindowModes,
     /// The create/edit session editors, one per session properties window.
     session_editors: SessionEditors,
-    /// The profile editors dialog, a modal drawn over the whole window in `view`.
+    /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
@@ -406,8 +407,25 @@ impl App {
         Task::batch([
             task,
             self.sync_credentials_window(),
+            self.sync_profiles_window(),
             self.sync_modal_keyboard(),
         ])
+    }
+
+    /// Keeps the profile editors and their window together: the window closes once the editors
+    /// are, and a window that went away takes the editors with it. Either way bars or
+    /// assignments may have changed, so the button bar panel reads them again.
+    fn sync_profiles_window(&mut self) -> Task<Message> {
+        let close = match (self.profile_editors.is_open(), self.profiles_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.profile_editors.close();
+                Task::none()
+            }
+            _ => return Task::none(),
+        };
+        let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
+        Task::batch([close, reload])
     }
 
     /// Keeps the credential manager and its window together: the window closes once the manager
@@ -570,6 +588,12 @@ impl App {
             {
                 return self.route(Message::VaultManager(vault_manager::Message::Close));
             }
+            // So does the profile editors': it asks when the open profile has unsaved changes.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::Profiles) =>
+            {
+                return self.route(Message::ProfileEditors(profile_editors::Message::Close));
+            }
             // With keyboard focus in the connect bar, the divider chord sizes the bar.
             Message::Panels(panels::Message::ResizeDivider(heading))
                 if self.connect_bar.is_focused()
@@ -593,14 +617,16 @@ impl App {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
             }
-            // A properties or credentials window's own close button asks about unsaved changes
-            // first, as the OS close button does.
+            // A properties, credentials or profiles window's own close button asks about unsaved
+            // changes first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
                 window,
                 title_bar::Message::Close,
             )) if matches!(
                 self.windows.role(window),
-                Some(WindowRole::SessionProperties | WindowRole::Credentials)
+                Some(
+                    WindowRole::SessionProperties | WindowRole::Credentials | WindowRole::Profiles
+                )
             ) =>
             {
                 return self.route(Message::SessionProperties(
@@ -635,25 +661,7 @@ impl App {
                 }
                 return task;
             }
-            Message::ProfileEditors(message) => {
-                let was_open = self.profile_editors.is_open();
-                if matches!(message, profile_editors::Message::Open(_)) {
-                    self.profile_editors
-                        .set_scripts(self.automation.script_names());
-                    self.profile_editors
-                        .set_credentials(self.session_lock.credential_names());
-                }
-                let task = self
-                    .profile_editors
-                    .update(message)
-                    .map(Message::ProfileEditors);
-                if was_open && !self.profile_editors.is_open() {
-                    // The dialog may have changed bars or assignments.
-                    let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
-                    return Task::batch([task, reload]);
-                }
-                return task;
-            }
+            Message::ProfileEditors(message) => return self.route_profile_editors(message),
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
@@ -780,9 +788,9 @@ impl App {
                 let sessions = self.after_windows_changed();
                 Task::batch([shown, sessions])
             }
-            Chord::ProfileEditors => self.route(Message::ProfileEditors(
-                profile_editors::Message::Open(profile_editors::ProfileType::Color),
-            )),
+            Chord::ProfileEditors => {
+                self.route(Message::ProfileEditors(profile_editors::Message::Show))
+            }
             Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
             Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
             Chord::Sftp => chord
@@ -1383,6 +1391,14 @@ impl App {
                     .map_or_else(|| space().into(), |view| view.map(Message::VaultManager));
                 ChildWindows::frame(slim, manager)
             }
+            // Empty while closing; the editors' own keys keep Tab inside the window.
+            Some(WindowRole::Profiles) => {
+                let editors = self
+                    .profile_editors
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ProfileEditors));
+                ChildWindows::frame(slim, editors)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -1486,9 +1502,6 @@ impl App {
             self.panels.fill_slots(&mut slots, Message::Panels);
             layout::view(slots)
         };
-        // The profile editors are a modal over the main window (workspace windows have no
-        // toolbar, so they are never opened from them): when open they cover the whole window.
-        let base = self.profile_editors.overlay(base, Message::ProfileEditors);
         // Questions of the window itself: a panel's (the session tree's delete) or the mode switch.
         let base = self.panels.overlay_popup(base);
         let base = match self.windows.confirmation_view() {
@@ -1569,12 +1582,11 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the profile editors, the folder picker, a session or RDP
-    /// prompt, or a vault dialog (unlock, create). Session properties and credential manager
+    /// Whether a modal dialog is open: the folder picker, a session or RDP prompt, or a vault
+    /// dialog (unlock, create). Session properties, credential manager and profile editors
     /// windows are not modal.
     fn modal_open(&self) -> bool {
         self.session_lock.is_dialog_open()
-            || self.profile_editors.is_open()
             || self.folder_picker.is_some()
             || self.panels.has_popup()
             || self.windows.pending_switch().is_some()
@@ -1861,6 +1873,52 @@ impl App {
                     || matches!(key.parse(), Ok(rdp_session::RdpKey::Saved(id)) if id == session)
                     || matches!(key.parse(), Ok(crate::vnc::VncKey::Saved(id)) if id == session)
             })
+    }
+
+    /// The profile editors window, unless it is closing.
+    fn profiles_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Profiles).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Hands a message to the profile editors. Opening them opens their window, or focuses it
+    /// when it is already open; a type asked for then is a tab switch, which asks first when
+    /// the open profile has unsaved changes.
+    fn route_profile_editors(&mut self, message: profile_editors::Message) -> Task<Message> {
+        let opening = matches!(
+            message,
+            profile_editors::Message::Open(_) | profile_editors::Message::Show
+        );
+        if opening {
+            self.profile_editors
+                .set_scripts(self.automation.script_names());
+            self.profile_editors
+                .set_credentials(self.session_lock.credential_names());
+        }
+        let window = self.profiles_window();
+        let message = match message {
+            profile_editors::Message::Open(ty) if window.is_some() => {
+                profile_editors::Message::Switch(ty)
+            }
+            message => message,
+        };
+        let task = self
+            .profile_editors
+            .update(message)
+            .map(Message::ProfileEditors);
+        match (opening, window) {
+            (false, _) => task,
+            (true, Some(window)) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            (true, None) => self.open_child(ChildKind::Profiles).1.chain(task),
+        }
     }
 
     /// The credential manager window, unless it is closing.
@@ -3004,6 +3062,228 @@ mod tests {
         assert!(app.session_lock.is_dialog_open());
     }
 
+    // ---- Profile editors window (20-16b) ----
+
+    fn profiles_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Profiles)
+            .collect()
+    }
+
+    fn app_with_profiles(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        app
+    }
+
+    fn show_profiles() -> Message {
+        Message::ProfileEditors(profile_editors::Message::Show)
+    }
+
+    /// Starts a new color profile, which has unsaved changes.
+    fn start_color_profile(app: &mut App) {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::New,
+        )));
+    }
+
+    #[test]
+    fn the_profiles_button_opens_one_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+
+        let opened = app.update(show_profiles());
+        let windows = profiles_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.profile_editors.is_open());
+        assert_eq!(app.title(window), strings::profiles_window_title());
+        drop(app.view(window));
+        assert!(
+            !app.modal_open(),
+            "a window, not a modal over the main window"
+        );
+
+        let again = app.update(show_profiles());
+        assert_eq!(profiles_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn pressing_the_profiles_button_again_keeps_the_open_tab_and_unsaved_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+
+        let _ = app.update(show_profiles());
+        let _ = app.update(Message::Chrome(
+            Some(app.windows.main_window()),
+            Chord::ProfileEditors,
+        ));
+
+        assert_eq!(profiles_windows(&app).len(), 1);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        assert!(
+            app.profile_editors.is_open(),
+            "the new profile was kept, so closing asks"
+        );
+    }
+
+    #[test]
+    fn asking_for_a_type_while_the_window_is_open_switches_to_it_and_asks_when_dirty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+        let edit_bars = || Message::ButtonBar(button_bar_panel::Message::EditBars);
+
+        let _ = app.update(edit_bars());
+        assert_eq!(profiles_windows(&app).len(), 1, "still one window");
+        assert!(
+            app.profile_editors.is_asking(),
+            "unsaved changes ask before the tab switches"
+        );
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_asks_before_losing_unsaved_changes() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        start_color_profile(&mut app);
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.profile_editors.is_open());
+        assert!(app.profile_editors.is_asking());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::KeepEditing,
+        )));
+        assert!(
+            !closing(&app, window),
+            "keep editing leaves the window open"
+        );
+
+        title_bar_close(&mut app, window);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::Discard,
+        )));
+        assert!(!app.profile_editors.is_open());
+        assert!(closing(&app, window), "discarding closes the window");
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_closes_it_when_nothing_is_unsaved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+
+        title_bar_close(&mut app, window);
+
+        assert!(!app.profile_editors.is_open());
+        assert!(closing(&app, window));
+        assert_eq!(app.profiles_window(), None);
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_closes_it_after_a_save() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        start_color_profile(&mut app);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::Save,
+        )));
+
+        title_bar_close(&mut app, window);
+
+        assert!(closing(&app, window), "saved: nothing to ask");
+    }
+
+    #[test]
+    fn a_profiles_window_the_os_closed_takes_the_editors_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+        let window = profiles_windows(&app)[0];
+
+        close_window(&mut app, window);
+
+        assert!(profiles_windows(&app).is_empty());
+        assert!(!app.profile_editors.is_open(), "the open profile is gone");
+        let _ = app.update(show_profiles());
+        assert_eq!(profiles_windows(&app).len(), 1, "a fresh window opens");
+        assert!(app.profile_editors.is_open());
+    }
+
+    #[test]
+    fn the_profiles_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::Profiles)
+                .settings()
+                .clone()
+        };
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::Profiles.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::Profiles.min_size()));
+        open_and_resize(
+            &mut app,
+            window,
+            None,
+            opened.size,
+            Size::new(1100.0, 800.0),
+        );
+
+        title_bar_close(&mut app, window);
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(1100.0, 800.0));
+    }
+
+    #[test]
+    fn the_main_window_stays_usable_behind_the_profiles_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let main = app.windows.main_window();
+
+        let _ = app.update(show_profiles());
+
+        assert!(!app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        drop(app.view(main));
+        assert!(
+            !heard_chords(&app, main, "p").is_empty(),
+            "chords are still heard"
+        );
+    }
+
     #[test]
     fn deleting_a_session_closes_its_properties_window_with_a_notice() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3142,11 +3422,11 @@ mod tests {
             "clicking back into the workspace returns Tab to the terminal"
         );
 
-        let _ = app.update(open_profile_editors());
+        open_modal(&mut app);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
         drop(app.view(main));
         drop(app.subscription());
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        close_modal(&mut app);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
 
         let _ = app.session_tree_action(session_tree::Action::Connect(
@@ -3160,11 +3440,17 @@ mod tests {
         );
     }
 
-    /// Opens a modal dialog of the main window: the profile editors.
-    fn open_profile_editors() -> Message {
-        Message::ProfileEditors(profile_editors::Message::Open(
-            profile_editors::ProfileType::Color,
-        ))
+    /// Opens a modal over the main window: the question before the window mode switches.
+    fn open_modal(app: &mut App) {
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::WindowModeSelected(WindowMode::SessionList),
+        ));
+        assert!(app.modal_open());
+    }
+
+    fn close_modal(app: &mut App) {
+        let _ = app.update(Message::Windows(window_modes::Message::CancelModeSwitch));
+        assert!(!app.modal_open());
     }
 
     #[test]
@@ -3220,9 +3506,10 @@ mod tests {
         let _ = app.update(Message::Chrome(Some(opened[0]), Chord::Settings));
         assert_eq!(settings_windows(&app), opened, "again from it: still one");
 
-        assert!(!app.profile_editors.is_open());
+        assert!(profiles_windows(&app).is_empty());
         let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
         assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+        assert_eq!(profiles_windows(&app).len(), 1, "in a window of their own");
     }
 
     #[test]
@@ -3298,8 +3585,7 @@ mod tests {
         let main = app.windows.main_window();
         assert!(!heard_chords(&app, main, "p").is_empty());
 
-        let _ = app.update(open_profile_editors());
-        assert!(app.modal_open());
+        open_modal(&mut app);
         assert!(heard_chords(&app, main, "p").is_empty(), "not listened for");
 
         // One that was already in flight when the dialog opened.
@@ -3309,7 +3595,7 @@ mod tests {
             "a dropped chord does nothing"
         );
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        close_modal(&mut app);
         assert!(!heard_chords(&app, main, "p").is_empty(), "heard again");
     }
 
@@ -3660,8 +3946,7 @@ mod tests {
         assert!(main_terminal_focused(&app));
         assert_eq!(heard(&app), (1, 1), "F6 and Ctrl+Shift+W are heard");
 
-        let _ = app.update(open_profile_editors());
-        assert!(app.profile_editors.is_open());
+        open_modal(&mut app);
         assert!(!main_terminal_focused(&app));
         assert!(
             app.windows
@@ -3676,8 +3961,7 @@ mod tests {
         )));
         assert_eq!(main_tabs(&app), tabs, "a shortcut in flight is dropped");
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
-        assert!(!app.profile_editors.is_open());
+        close_modal(&mut app);
         assert!(
             main_terminal_focused(&app),
             "closing hands the keyboard back without a click"
@@ -4166,8 +4450,7 @@ mod tests {
         assert!(dragging(&app));
         let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
         assert!(dragging(&app), "a properties window is no modal");
-        let _ = app.update(open_profile_editors());
-        assert!(app.modal_open());
+        open_modal(&mut app);
         assert!(!dragging(&app), "a drag started before the dialog ends");
 
         let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(
@@ -4178,8 +4461,7 @@ mod tests {
         drop_file(&mut app);
         assert_eq!(notice(&app), quiet, "a drop under the dialog is lost");
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
-        assert!(!app.modal_open());
+        close_modal(&mut app);
         drop_file(&mut app);
         assert_ne!(notice(&app), quiet, "closing the dialog restores drops");
     }

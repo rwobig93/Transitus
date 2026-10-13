@@ -29,6 +29,7 @@ pub enum Icon {
     ChevronsUp,
     Plus,
     Folder,
+    FolderOpen,
     Copy,
     Trash,
     Close,
@@ -38,7 +39,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -46,6 +47,7 @@ impl Icon {
         Self::ChevronsUp,
         Self::Plus,
         Self::Folder,
+        Self::FolderOpen,
         Self::Copy,
         Self::Trash,
         Self::Close,
@@ -64,6 +66,7 @@ impl Icon {
             Self::ChevronsUp => '\u{e074}',
             Self::Plus => '\u{e13d}',
             Self::Folder => '\u{e0d7}',
+            Self::FolderOpen => '\u{e247}',
             Self::Copy => '\u{e09e}',
             Self::Trash => '\u{e18e}',
             Self::Close => '\u{e1b2}',

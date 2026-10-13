@@ -17,7 +17,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | --- | --- |
 | Open a session | Double-click it, or right-click and choose **Connect** |
 | Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then press Enter, or right-click one of them and choose **Connect**. Each selected session opens, in the order of the list |
-| Open or close a folder | Double-click it, or use the arrow. The **Expand all** and **Collapse all** icon buttons at the top act on the whole tree |
+| Open or close a folder | Double-click it, or click its folder icon (closed when collapsed, open when expanded). The **Expand all** and **Collapse all** icon buttons at the top act on the whole tree |
 | Search | Type in **Search name, host or tag**. Matching sessions are shown with the folders that hold them. **Clear** resets it |
 | Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the root when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
 | Edit | Right-click a session and choose **Properties...** |

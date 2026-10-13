@@ -144,7 +144,8 @@ const TICK: Duration = Duration::from_millis(250);
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
-const ARROW_WIDTH: f32 = 16.0;
+/// The cell before a row's name: a folder's icon, blank on a session so the names line up.
+const ICON_WIDTH: f32 = 20.0;
 const OVERSCAN_ROWS: usize = 8;
 /// Assumed until the first scroll event reports the real height.
 const DEFAULT_VIEWPORT_HEIGHT: f32 = 1000.0;
@@ -1754,21 +1755,21 @@ impl SessionTree {
         }
 
         let selected = self.selection.contains(node);
-        let arrow: Element<'_, Message> = match node {
-            NodeId::Folder(id) if line.has_children => button(
-                text(if line.expanded {
-                    strings::TREE_EXPANDED
+        let marker: Element<'_, Message> = match node {
+            NodeId::Folder(id) => {
+                let icon = folder_icon(line.expanded).view(TEXT_SIZE);
+                if line.has_children {
+                    button(icon)
+                        .padding(0.0)
+                        .width(ICON_WIDTH)
+                        .style(style::button_ghost)
+                        .on_press(Message::ToggleFolder(id))
+                        .into()
                 } else {
-                    strings::TREE_COLLAPSED
-                })
-                .size(TEXT_SIZE),
-            )
-            .padding(0.0)
-            .width(ARROW_WIDTH)
-            .style(style::button_ghost)
-            .on_press(Message::ToggleFolder(id))
-            .into(),
-            _ => space::horizontal().width(ARROW_WIDTH).into(),
+                    container(icon).width(ICON_WIDTH).into()
+                }
+            }
+            NodeId::Session(_) => space::horizontal().width(ICON_WIDTH).into(),
         };
         let label: Element<'_, Message> = match node {
             NodeId::Folder(id) => {
@@ -1842,7 +1843,7 @@ impl SessionTree {
         };
         // A selected row also carries a bar at its left edge, not only the fill.
         let line_box = container(
-            row![row_cues::selection_bar(selected), indent, arrow, label]
+            row![row_cues::selection_bar(selected), indent, marker, label]
                 .height(Length::Fill)
                 .align_y(Alignment::Center),
         )
@@ -1964,6 +1965,15 @@ fn small_key_button<'a>(
         .padding([2.0, 6.0])
         .style(style::button_secondary)
         .on_press_maybe(on_press)
+}
+
+/// The icon of a folder row: open while its children show, closed otherwise.
+const fn folder_icon(expanded: bool) -> Icon {
+    if expanded {
+        Icon::FolderOpen
+    } else {
+        Icon::Folder
+    }
 }
 
 /// The look of a row: selected, or highlighted as an accepted or refused drop target.
@@ -2158,6 +2168,63 @@ mod tests {
     use super::test_support::{folder, session};
     use super::*;
     use crate::panels::Panels;
+
+    fn folder_row_icons(model: &TreeModel) -> Vec<Icon> {
+        model
+            .rows()
+            .iter()
+            .filter(|row| matches!(row.node, NodeId::Folder(_)))
+            .map(|row| folder_icon(row.expanded))
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_row_shows_an_open_folder_only_while_expanded() {
+        let lab = folder("Lab", None);
+        let empty = folder("Empty", None);
+        let (lab_id, empty_id) = (lab.id, empty.id);
+        let mut model = TreeModel::default();
+        model.replace_all(
+            vec![lab.clone(), empty],
+            vec![session("alpha", lab.id, "10.0.0.1", &[])],
+        );
+        let icons = |model: &TreeModel| {
+            model
+                .rows()
+                .iter()
+                .filter_map(|row| match row.node {
+                    NodeId::Folder(id) => Some((id, folder_icon(row.expanded))),
+                    NodeId::Session(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            icons(&model),
+            [(empty_id, Icon::Folder), (lab_id, Icon::FolderOpen)]
+        );
+        model.toggle_collapsed(lab_id);
+        assert_eq!(
+            icons(&model),
+            [(empty_id, Icon::Folder), (lab_id, Icon::Folder)]
+        );
+    }
+
+    #[test]
+    fn a_filtered_tree_shows_open_folders_on_the_way_to_a_match() {
+        let lab = folder("Lab", None);
+        let mut model = TreeModel::default();
+        model.replace_all(
+            vec![lab.clone()],
+            vec![session("alpha", lab.id, "10.0.0.1", &[])],
+        );
+        model.toggle_collapsed(lab.id);
+        assert_eq!(folder_row_icons(&model), [Icon::Folder]);
+
+        model.set_filter("alpha");
+
+        assert_eq!(folder_row_icons(&model), [Icon::FolderOpen]);
+    }
 
     #[test]
     fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {

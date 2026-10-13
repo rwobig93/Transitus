@@ -27,9 +27,9 @@
 //! adopted unlocked. Connections, button bars and scripts were handed the vault (or none) at
 //! start, so they use a vault created later after a restart; the session editor's picker and
 //! the credential manager use it at once. While the vault is unlocked the toolbar offers the
-//! credential manager (`dialogs::vault_manager`); opened from the session editor while the
-//! vault is locked, the manager asks for the unlock first. Any lock closes the manager and wipes
-//! what was typed in it.
+//! credential manager (`dialogs::vault_manager`, in a window of its own); opened from the
+//! session editor while the vault is locked, the manager asks for the unlock first. Any lock
+//! closes the manager (and the app its window) and wipes what was typed in it.
 //!
 //! # Idle lock
 //!
@@ -711,9 +711,16 @@ impl SessionLock {
         self.idle = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
     }
 
-    /// Whether one of the vault's dialogs (unlock, create, manager) is open.
+    /// Whether one of the vault's modal dialogs (unlock, create) is open. The credential manager
+    /// is a window of its own, not a modal.
     pub fn is_dialog_open(&self) -> bool {
-        self.dialog.is_open() || self.setup.is_open() || self.manager.is_open()
+        self.dialog.is_open() || self.setup.is_open()
+    }
+
+    /// Closes the credential manager without a window to show it in: the window was closed
+    /// behind the app's back.
+    pub fn close_manager(&mut self) {
+        self.manager.discard();
     }
 
     /// Opens the unlock dialog at start when the vault waits for its master password.
@@ -955,16 +962,19 @@ impl SessionLock {
         self.dialog.overlay(base, wrap)
     }
 
-    /// Draws the "Create vault" dialog and the credential manager over `base` (the main window)
-    /// while one is open. The unlock dialog goes over them ([`SessionLock::overlay`]).
+    /// Draws the "Create vault" dialog over `base` (the main window) while it is open. The unlock
+    /// dialog goes over it ([`SessionLock::overlay`]).
     pub fn overlay_main<'a, M: 'a>(
         &'a self,
         base: Element<'a, M>,
         setup: impl Fn(vault_setup::Message) -> M + 'a,
-        manager: impl Fn(vault_manager::Message) -> M + 'a,
     ) -> Element<'a, M> {
-        let base = self.manager.overlay(base, manager);
         self.setup.overlay(base, setup)
+    }
+
+    /// The credential manager's content, for its own window; `None` while it is closed.
+    pub fn manager_view(&self) -> Option<Element<'_, vault_manager::Message>> {
+        self.manager.view()
     }
 
     #[cfg(test)]

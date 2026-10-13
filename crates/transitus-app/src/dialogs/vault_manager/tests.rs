@@ -780,6 +780,75 @@ fn a_key_file_over_the_cap_or_that_is_no_regular_file_is_refused() {
 }
 
 #[test]
+fn the_windows_close_closes_the_list_and_a_form_with_nothing_typed() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send(&mut manager, &vault, Message::Close);
+    assert!(!manager.is_open());
+
+    let mut manager = opened(&vault);
+    send(&mut manager, &vault, Message::New);
+    send(&mut manager, &vault, Message::Close);
+    assert!(!manager.is_open(), "a clean form is not worth asking about");
+}
+
+#[test]
+fn the_windows_close_over_typed_text_asks_and_discarding_then_closes_the_window() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::New, Message::Password("typed".to_owned())],
+    );
+
+    send(&mut manager, &vault, Message::Close);
+    assert!(manager.is_open() && open(&manager).asking_discard, "asked");
+    send(&mut manager, &vault, Message::Close);
+    assert!(manager.is_open(), "the question blocks a second press");
+
+    send(&mut manager, &vault, Message::KeepEditing);
+    assert!(manager.is_open() && !open(&manager).asking_discard);
+    assert!(!form(&manager).password.is_empty(), "still typed");
+
+    send(&mut manager, &vault, Message::Close);
+    send(&mut manager, &vault, Message::Discard);
+    assert!(!manager.is_open(), "discard after a close press closes");
+}
+
+#[test]
+fn discarding_after_back_returns_to_the_list_not_out_of_the_window() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Password("typed".to_owned()),
+            Message::Back,
+            Message::Discard,
+        ],
+    );
+
+    assert!(manager.is_open());
+    assert!(matches!(open(&manager).view, View::List));
+}
+
+#[test]
+fn a_dirty_rename_asks_before_the_window_closes() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "a", "pw");
+    select_and(&mut manager, &vault, Message::Rename);
+    send(&mut manager, &vault, Message::Name("b".to_owned()));
+
+    send(&mut manager, &vault, Message::Close);
+
+    assert!(manager.is_open() && open(&manager).asking_discard);
+}
+
+#[test]
 fn a_late_message_after_a_close_wipes_what_it_carries() {
     let (_dir, vault) = vault();
     let mut manager = VaultManager::default();
@@ -956,7 +1025,7 @@ mod keyboard {
     }
 
     #[test]
-    fn leaving_a_form_with_typed_text_asks_and_enter_keeps_editing() {
+    fn leaving_a_form_with_typed_text_asks_in_a_popup_and_enter_keeps_editing() {
         let (_dir, vault) = vault();
         let mut manager = opened(&vault);
         send_all(
@@ -971,6 +1040,7 @@ mod keyboard {
         assert!(open(&manager).asking_discard);
 
         let mut ui = Ui::new(manager.view().expect("dialog"));
+        ui.focus(popup::focus_id(DISCARD_POPUP));
         assert_eq!(pressed(&mut ui, Named::Enter), ["KeepEditing"]);
         assert_eq!(escape(&mut ui), ["KeepEditing"]);
         drop(ui);
@@ -980,16 +1050,32 @@ mod keyboard {
     }
 
     #[test]
-    fn the_delete_question_has_no_enter_default_and_escape_keeps_the_entry() {
+    fn a_question_popup_keeps_tab_off_the_window_under_it() {
+        let (_dir, vault) = vault();
+        let mut manager = opened(&vault);
+        add_password(&mut manager, &vault, "a", "pw");
+        select_and(&mut manager, &vault, Message::Delete);
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+        assert_eq!(ui.focusables().len(), 2, "Keep and Delete only");
+        drop(ui);
+
+        send_all(&mut manager, &vault, vec![Message::Back, Message::New]);
+        send(&mut manager, &vault, Message::Password("typed".to_owned()));
+        send(&mut manager, &vault, Message::Back);
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+        assert_eq!(ui.focusables().len(), 2, "Keep editing and Discard only");
+    }
+
+    #[test]
+    fn the_delete_question_enter_and_escape_keep_the_entry_never_delete_it() {
         let (_dir, vault) = vault();
         let mut manager = opened(&vault);
         add_password(&mut manager, &vault, "a", "pw");
         select_and(&mut manager, &vault, Message::Delete);
         let mut ui = Ui::new(manager.view().expect("dialog"));
 
-        assert!(pressed(&mut ui, Named::Enter).is_empty(), "nothing focused");
         assert_eq!(escape(&mut ui), ["Back"]);
-        ui.focus(KEEP_ID);
+        ui.focus(popup::focus_id(DELETE_POPUP));
         assert_eq!(pressed(&mut ui, Named::Enter), ["Back"]);
     }
 }

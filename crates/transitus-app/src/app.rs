@@ -31,9 +31,11 @@
 //! Everything window-related routes through [`Message::Windows`]. Session properties windows
 //! (the session editor, one per saved session) are not modal: their state lives in
 //! `session_editors` and their messages route through [`Message::SessionProperties`]. The
-//! settings are a window of their own too ([`App::open_settings`]), at most one at a time.
-//! Both are dialog windows (`child_window`), opened by [`App::open_child`] over the main window
-//! at the size last used for their kind.
+//! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
+//! so is the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s and
+//! [`App::update`] keeps its window and that state in step). All three are dialog windows
+//! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
+//! for their kind.
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
@@ -394,7 +396,29 @@ impl App {
             self.settings.sync_updates(&self.updates);
             self.sync_settings_panels();
         }
-        Task::batch([task, self.sync_modal_keyboard()])
+        Task::batch([
+            task,
+            self.sync_credentials_window(),
+            self.sync_modal_keyboard(),
+        ])
+    }
+
+    /// Keeps the credential manager and its window together: the window closes once the manager
+    /// is (a lock closes it from anywhere), and a window the OS closed takes the manager with
+    /// it.
+    fn sync_credentials_window(&mut self) -> Task<Message> {
+        match (
+            self.session_lock.is_manager_open(),
+            self.credentials_window(),
+        ) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.session_lock.close_manager();
+                self.refresh_editor_credentials();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
     }
 
     /// Tells the update service what is open now (15-6): any message may have opened or closed
@@ -528,12 +552,16 @@ impl App {
                 }
                 return task.map(Message::VaultManager);
             }
-            // The credential manager is a dialog of the main window; the editor stays open and
-            // gets the changed credentials when it closes (`refresh_editor_credentials`).
+            // The credential manager has a window of its own; the editor stays open and gets the
+            // changed credentials when it closes (`refresh_editor_credentials`).
             Message::SessionProperties(_, session_editor::Message::ManageCredentials) => {
-                let main = self.windows.main_window();
-                let focus = self.windows.focus_window(main).map(Message::Windows);
-                return Task::batch([focus, self.open_vault_manager()]);
+                return self.open_vault_manager();
+            }
+            // The credential manager's close button asks the manager first, like the editor's.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::Credentials) =>
+            {
+                return self.route(Message::VaultManager(vault_manager::Message::Close));
             }
             // With keyboard focus in the connect bar, the divider chord sizes the bar.
             Message::Panels(panels::Message::ResizeDivider(heading))
@@ -558,12 +586,16 @@ impl App {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
             }
-            // A properties window's own close button asks about unsaved changes first, as the OS
-            // close button does.
+            // A properties or credentials window's own close button asks about unsaved changes
+            // first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
                 window,
                 title_bar::Message::Close,
-            )) if self.windows.role(window) == Some(WindowRole::SessionProperties) => {
+            )) if matches!(
+                self.windows.role(window),
+                Some(WindowRole::SessionProperties | WindowRole::Credentials)
+            ) =>
+            {
                 return self.route(Message::SessionProperties(
                     window,
                     session_editor::Message::CloseRequested,
@@ -1292,11 +1324,7 @@ impl App {
                 let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
                 let main = self.sessions.overlay(main, Message::Session);
-                let main = self.session_lock.overlay_main(
-                    main,
-                    Message::VaultSetup,
-                    Message::VaultManager,
-                );
+                let main = self.session_lock.overlay_main(main, Message::VaultSetup);
                 self.session_lock.overlay(main, Message::VaultUnlock)
             }
             Some(WindowRole::Workspace) => {
@@ -1334,6 +1362,14 @@ impl App {
                     .with_tab_traversal()
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
                 ChildWindows::frame(slim, settings)
+            }
+            // The manager's own keys keep Tab inside the window; it is empty while closing.
+            Some(WindowRole::Credentials) => {
+                let manager = self
+                    .session_lock
+                    .manager_view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::VaultManager));
+                ChildWindows::frame(slim, manager)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -1522,8 +1558,8 @@ impl App {
     }
 
     /// Whether a modal dialog is open: the profile editors, the folder picker, a session or RDP
-    /// prompt, or a vault dialog (unlock, create, credential manager). Session properties windows
-    /// are not modal.
+    /// prompt, or a vault dialog (unlock, create). Session properties and credential manager
+    /// windows are not modal.
     fn modal_open(&self) -> bool {
         self.session_lock.is_dialog_open()
             || self.profile_editors.is_open()
@@ -1815,13 +1851,41 @@ impl App {
             })
     }
 
-    /// Opens the credential manager, or first the unlock or "Create vault" dialog it needs.
+    /// The credential manager window, unless it is closing.
+    fn credentials_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Credentials).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the credential manager window, or focuses it when it is already open. A locked
+    /// vault or none asks first (unlock or "Create vault", drawn on the main window, which comes
+    /// forward); the window opens once the vault is unlocked.
     fn open_vault_manager(&mut self) -> Task<Message> {
         match self.session_lock.open_manager() {
-            ManagerOpening::Manager(task) => task.map(Message::VaultManager),
-            ManagerOpening::Unlock(task) => task.map(Message::VaultUnlock),
-            ManagerOpening::Setup(task) => task.map(Message::VaultSetup),
+            ManagerOpening::Manager(task) => {
+                let task = task.map(Message::VaultManager);
+                match self.credentials_window() {
+                    Some(window) => self.windows.focus_window(window).map(Message::Windows),
+                    // The list's first focus request has to find the window's widgets.
+                    None => self.open_child(ChildKind::Credentials).1.chain(task),
+                }
+            }
+            ManagerOpening::Unlock(task) => self.on_main_window(task.map(Message::VaultUnlock)),
+            ManagerOpening::Setup(task) => self.on_main_window(task.map(Message::VaultSetup)),
         }
+    }
+
+    /// `task` after the main window has come forward.
+    fn on_main_window(&mut self, task: Task<Message>) -> Task<Message> {
+        let main = self.windows.main_window();
+        self.windows
+            .focus_window(main)
+            .map(Message::Windows)
+            .chain(task)
     }
 
     /// Gives every open session editor the vault's credentials again (they changed).
@@ -2651,7 +2715,8 @@ mod tests {
     }
 
     #[test]
-    fn manage_credentials_opens_the_vault_dialog_in_the_main_window_and_keeps_the_editor() {
+    fn manage_credentials_without_a_vault_asks_to_create_one_in_the_main_window_and_keeps_the_editor()
+     {
         let dir = tempfile::tempdir().expect("tempdir");
         // Without a vault, the manager starts with the "Create vault" dialog.
         let without_vault = || {
@@ -2675,12 +2740,213 @@ mod tests {
 
         assert_eq!(
             task.units(),
-            toolbar + 1,
-            "what the toolbar button does, and the main window is focused"
+            toolbar,
+            "what the toolbar button does: the main window comes forward for the dialog"
         );
         assert!(app.session_lock.is_dialog_open());
+        assert!(
+            credentials_windows(&app).is_empty(),
+            "no window until a vault exists"
+        );
         assert!(app.session_editors.is_open(window));
         assert!(!closing(&app, window));
+    }
+
+    // ---- Credential manager window (20-17) ----
+
+    fn credentials_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Credentials)
+            .collect()
+    }
+
+    fn app_with_unlocked_vault(dir: &tempfile::TempDir) -> App {
+        let mut app = app_with_editors(dir);
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("master password".to_owned()),
+        )
+        .expect("kek");
+        let vault_dir = dir.path().join("vault");
+        let vault = Vault::create(&vault_dir, &kek).expect("create vault");
+        app.session_lock = SessionLock::new(Some(vault));
+        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app
+    }
+
+    fn manage(app: &mut App) -> Task<Message> {
+        app.update(Message::SessionLock(session_lock::Message::Manage))
+    }
+
+    fn title_bar_close(app: &mut App, window: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            window,
+            title_bar::Message::Close,
+        )));
+    }
+
+    #[test]
+    fn manage_credentials_opens_one_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+
+        let opened = manage(&mut app);
+        let windows = credentials_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.session_lock.is_manager_open());
+        assert_eq!(app.title(window), strings::credentials_window_title());
+        drop(app.view(window));
+        assert!(
+            !app.modal_open(),
+            "a window, not a modal over the main window"
+        );
+
+        let again = manage(&mut app);
+        assert_eq!(credentials_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn manage_credentials_from_a_session_editor_opens_the_window_and_leaves_the_editor_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let editor = properties_windows(&app)[0];
+
+        let _ = app.update(Message::SessionProperties(
+            editor,
+            session_editor::Message::ManageCredentials,
+        ));
+
+        assert_eq!(credentials_windows(&app).len(), 1);
+        assert!(app.session_lock.is_manager_open());
+        assert!(app.session_editors.is_open(editor));
+        assert!(!closing(&app, editor));
+        assert!(
+            !app.session_lock.is_dialog_open(),
+            "nothing opened over the main window"
+        );
+    }
+
+    #[test]
+    fn locking_the_vault_closes_the_credentials_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        assert!(!closing(&app, window));
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window));
+        assert_eq!(app.credentials_window(), None);
+    }
+
+    #[test]
+    fn the_credentials_windows_close_button_asks_before_losing_typed_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        for message in [
+            vault_manager::Message::New,
+            vault_manager::Message::Name("typed".to_owned()),
+        ] {
+            let _ = app.update(Message::VaultManager(message));
+        }
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.session_lock.is_manager_open());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::VaultManager(vault_manager::Message::Discard));
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window), "discarding closes the window");
+    }
+
+    #[test]
+    fn the_credentials_windows_close_button_closes_it_when_nothing_is_typed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+
+        title_bar_close(&mut app, window);
+
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_credentials_window_the_os_closed_takes_the_manager_state_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let _ = app.update(Message::VaultManager(vault_manager::Message::New));
+        let window = credentials_windows(&app)[0];
+
+        close_window(&mut app, window);
+
+        assert!(credentials_windows(&app).is_empty());
+        assert!(!app.session_lock.is_manager_open(), "typed text is gone");
+        let _ = manage(&mut app);
+        assert_eq!(credentials_windows(&app).len(), 1, "a fresh window opens");
+        assert!(app.session_lock.is_manager_open());
+    }
+
+    #[test]
+    fn the_credentials_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::Credentials)
+                .settings()
+                .clone()
+        };
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::Credentials.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::Credentials.min_size()));
+        open_and_resize(&mut app, window, None, opened.size, Size::new(900.0, 700.0));
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(900.0, 700.0));
+        assert_eq!(
+            app.windows
+                .child_request(ChildKind::Settings)
+                .settings()
+                .size,
+            ChildKind::Settings.default_size(),
+            "another kind keeps its own size"
+        );
+    }
+
+    #[test]
+    fn manage_credentials_on_a_locked_vault_asks_to_unlock_before_any_window_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        app.session_lock.lock();
+        let _ = manage(&mut app);
+        assert!(
+            credentials_windows(&app).is_empty(),
+            "locked: the unlock dialog first"
+        );
+        assert!(app.session_lock.is_dialog_open());
     }
 
     #[test]

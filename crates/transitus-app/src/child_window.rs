@@ -30,6 +30,9 @@ pub enum ChildKind {
     /// The properties of one saved session, or of a new one; its close button asks the app
     /// first.
     SessionProperties,
+    /// The credential manager; at most one is open. Its close button asks the app first, so a
+    /// form with typed text is not lost.
+    Credentials,
 }
 
 impl ChildKind {
@@ -37,6 +40,7 @@ impl ChildKind {
         match self {
             Self::Settings => WindowRole::Settings,
             Self::SessionProperties => WindowRole::SessionProperties,
+            Self::Credentials => WindowRole::Credentials,
         }
     }
 
@@ -44,18 +48,22 @@ impl ChildKind {
         match self {
             Self::Settings => WindowKey::Settings,
             Self::SessionProperties => WindowKey::SessionProperties,
+            Self::Credentials => WindowKey::Credentials,
         }
     }
 
     /// The size the first window of this kind opens at.
     pub fn default_size(self) -> Size {
-        Size::new(720.0, 640.0)
+        match self {
+            Self::Settings | Self::SessionProperties => Size::new(720.0, 640.0),
+            Self::Credentials => Size::new(640.0, 560.0),
+        }
     }
 
     /// The smallest the window can be made.
     pub fn min_size(self) -> Size {
         match self {
-            Self::Settings => Size::new(480.0, 360.0),
+            Self::Settings | Self::Credentials => Size::new(480.0, 360.0),
             Self::SessionProperties => Size::new(560.0, 420.0),
         }
     }
@@ -63,7 +71,7 @@ impl ChildKind {
     /// Whether the window's close button only asks the app (see
     /// [`WindowRequest::asking_before_close`]).
     pub fn asks_before_close(self) -> bool {
-        self == Self::SessionProperties
+        matches!(self, Self::SessionProperties | Self::Credentials)
     }
 
     /// `size` no larger than `monitor` and no smaller than the minimum, which wins on a
@@ -181,7 +189,11 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 2] = [ChildKind::Settings, ChildKind::SessionProperties];
+    const KINDS: [ChildKind; 3] = [
+        ChildKind::Settings,
+        ChildKind::SessionProperties,
+        ChildKind::Credentials,
+    ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
     fn main_at(x: f32, y: f32) -> Geometry {
@@ -277,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_session_properties_ask_before_closing() {
+    fn only_the_session_properties_and_credentials_ask_before_closing() {
         let children = ChildWindows::default();
         let asks = |kind| {
             !children
@@ -286,6 +298,7 @@ mod tests {
                 .exit_on_close_request
         };
         assert!(asks(ChildKind::SessionProperties));
+        assert!(asks(ChildKind::Credentials));
         assert!(!asks(ChildKind::Settings));
     }
 

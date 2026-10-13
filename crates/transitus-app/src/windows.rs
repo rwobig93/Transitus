@@ -112,6 +112,9 @@ pub enum WindowRole {
     /// The settings, in a window of its own; at most one is open. The OS or the title bar
     /// closes it directly.
     Settings,
+    /// The credential manager, in a window of its own; at most one is open. Its close button
+    /// asks the app first.
+    Credentials,
 }
 
 impl WindowRole {
@@ -126,6 +129,7 @@ impl WindowRole {
         match self {
             Self::SessionProperties => Some(ChildKind::SessionProperties),
             Self::Settings => Some(ChildKind::Settings),
+            Self::Credentials => Some(ChildKind::Credentials),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1288,6 +1292,7 @@ mod tests {
             WindowRole::Workspace,
             WindowRole::SessionProperties,
             WindowRole::Settings,
+            WindowRole::Credentials,
         ];
         for role in titled {
             assert!(

@@ -3293,6 +3293,12 @@ pub fn vault_setup_failed(failure: &SetupFailure) -> String {
 }
 
 pub const VAULT_MANAGER_TITLE: &str = "Credentials";
+
+/// The title of the credential manager window.
+pub fn credentials_window_title() -> String {
+    format!("{VAULT_MANAGER_TITLE} - {APP_NAME}")
+}
+
 pub const VAULT_MANAGER_EMPTY: &str = "The vault holds no credentials yet";
 pub const VAULT_MANAGER_NEW: &str = "New";
 pub const VAULT_MANAGER_EDIT: &str = "Edit";

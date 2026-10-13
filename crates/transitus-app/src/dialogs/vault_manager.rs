@@ -1,7 +1,10 @@
 //! The credential manager: lists the vault's entries by name and adds, edits, renames and
-//! deletes them. `session_lock` owns it, opens it from the toolbar and the session editor's
+//! deletes them, all in the one window the app opens for it (`child_window::ChildKind::Credentials`).
+//! `session_lock` owns its state, opens it from the toolbar and the session editor's
 //! "Manage credentials..." while the vault is unlocked (after the unlock dialog otherwise), and
-//! closes it, wiping everything typed, whenever the vault locks.
+//! closes it, wiping everything typed, whenever the vault locks; the app then closes the window.
+//! The window's close button sends [`Message::Close`], which leaves a dirty form only after the
+//! discard question.
 //!
 //! # What it reads
 //!
@@ -25,7 +28,7 @@
 //! Every write is one atomic vault write (`put_entry`, `set_label` for a rename, or
 //! `set_details` when only the name or username of an edited entry changed); one that fails
 //! leaves the entry as it was and the form as typed. Delete asks first, naming the
-//! entry and what still uses it: saved sessions (their credential or their proxy's), the default
+//! entry and what still uses it, in a popup over the list: saved sessions (their credential or their proxy's), the default
 //! proxy, button bars and library scripts (`references.rs`); a place that cannot be read is named
 //! as not checked, never counted as unused. Those keep the reference. Deleting removes the
 //! entry's temp files and backups, then its file, so a failure leaves it listed to delete again.
@@ -33,10 +36,9 @@
 //! # Keyboard
 //!
 //! The dialog contract (`dialogs`): the list focuses its first entry (or New), a form its name
-//! field, the delete question "Keep". Escape closes the list, leaves a form (asking first when
-//! something was typed, with "Keep editing" as Enter's answer) and answers the delete question
-//! with Keep; Enter saves a form and does nothing in the delete question but press the focused
-//! button.
+//! field, each question (`dialogs::popup`) its safe button. Escape closes the list, leaves a form
+//! (asking first when something was typed, with "Keep editing" as Enter's answer) and answers the
+//! delete question with Keep; Enter saves a form. Tab stays inside the window.
 //!
 //! # Security
 //!
@@ -64,8 +66,9 @@ use zeroize::Zeroizing;
 
 use self::key_file::{KeyFile, KeyFileError};
 pub use self::references::{Sources, Uses};
+use super::ModalKeys;
+use super::popup::{self, Popup, PopupButton};
 use super::secret_field::{Reveal, SecretField};
-use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -92,13 +95,11 @@ pub const FILE_PATH_ID: &str = "vault-manager-file-path";
 pub const SHOW_ID: &str = "vault-manager-show";
 pub const BACK_ID: &str = "vault-manager-back";
 pub const SAVE_ID: &str = "vault-manager-save";
-pub const KEEP_EDITING_ID: &str = "vault-manager-keep-editing";
-pub const DISCARD_ID: &str = "vault-manager-discard";
-pub const KEEP_ID: &str = "vault-manager-keep";
-pub const CONFIRM_DELETE_ID: &str = "vault-manager-confirm-delete";
+/// The popup scopes of the discard and delete questions.
+pub const DISCARD_POPUP: &str = "vault-manager-discard";
+pub const DELETE_POPUP: &str = "vault-manager-delete-question";
 
-const DIALOG_WIDTH: f32 = 560.0;
-const LIST_HEIGHT: f32 = 260.0;
+const PADDING: f32 = 16.0;
 
 /// The id of the entry row at `index`.
 fn row_id(index: usize) -> Id {
@@ -139,8 +140,6 @@ impl fmt::Display for EntryChoice {
 /// Messages of the dialog. Typed text is never printed (see `Debug`).
 #[derive(Clone)]
 pub enum Message {
-    /// What had focus when the dialog opened (see [`FocusRestore`]).
-    Remembered(Id),
     Select(CredentialRef),
     New,
     Edit,
@@ -172,7 +171,6 @@ pub enum Message {
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Self::Remembered(id) => return write!(f, "Remembered({id:?})"),
             Self::Select(id) => return write!(f, "Select({id:?})"),
             Self::Kind(kind) => return write!(f, "Kind({kind:?})"),
             Self::Show(show) => return write!(f, "Show({show})"),
@@ -491,6 +489,9 @@ struct Open {
     view: View,
     /// The discard question over a form.
     asking_discard: bool,
+    /// The discard question came from the window's close button: discarding closes the window
+    /// instead of going back to the list.
+    closing: bool,
     error: Option<String>,
 }
 
@@ -509,10 +510,25 @@ impl Open {
             selected: None,
             view: View::List,
             asking_discard: false,
+            closing: false,
             error: None,
         };
         open.refresh(vault);
         open
+    }
+
+    /// Whether the window cannot just close: something is typed or a question is up.
+    fn must_ask_before_closing(&self) -> bool {
+        self.asking_discard || self.view.is_dirty()
+    }
+
+    /// Asks whether to discard what was typed; `closing` when the window's close button asked.
+    fn ask_discard(&mut self, closing: bool) -> Task<Message> {
+        if !self.asking_discard {
+            self.asking_discard = true;
+            self.closing = closing;
+        }
+        popup::focus(DISCARD_POPUP)
     }
 
     /// Reads the list again; keeps the selection while the entry exists.
@@ -607,8 +623,7 @@ impl Open {
                 View::List => {}
                 View::Delete(_) => return self.back_to_list(),
                 View::Form(_) | View::Rename { .. } if self.view.is_dirty() => {
-                    self.asking_discard = true;
-                    return focus(KEEP_EDITING_ID);
+                    return self.ask_discard(false);
                 }
                 View::Form(_) | View::Rename { .. } => return self.back_to_list(),
             },
@@ -637,16 +652,17 @@ impl Open {
 
     fn show(&mut self, view: View) -> Task<Message> {
         let first = match view {
-            View::Delete(_) => KEEP_ID,
-            View::List | View::Form(_) | View::Rename { .. } => NAME_ID,
+            View::Delete(_) => popup::focus(DELETE_POPUP),
+            View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
         };
         self.error = None;
         self.view = view;
-        focus(first)
+        first
     }
 
     fn keep_editing(&mut self) -> Task<Message> {
         self.asking_discard = false;
+        self.closing = false;
         focus(NAME_ID)
     }
 
@@ -654,6 +670,7 @@ impl Open {
     fn back_to_list(&mut self) -> Task<Message> {
         self.view = View::List;
         self.asking_discard = false;
+        self.closing = false;
         self.focus_list()
     }
 
@@ -690,7 +707,6 @@ impl Open {
 #[derive(Default)]
 pub struct VaultManager {
     open: Option<Open>,
-    restore: FocusRestore,
 }
 
 impl fmt::Debug for VaultManager {
@@ -707,7 +723,7 @@ impl VaultManager {
     }
 
     /// Opens the dialog on the entries of `vault`, which must be unlocked. Does nothing while
-    /// it is open.
+    /// it is open. The task focuses the list, so run it once the window exists.
     pub fn open(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
         if self.open.is_some() {
             return Task::none();
@@ -715,12 +731,10 @@ impl VaultManager {
         let open = Open::new(&guard(vault));
         let focus = open.focus_list();
         self.open = Some(open);
-        FocusRestore::capture()
-            .map(Message::Remembered)
-            .chain(focus)
+        focus
     }
 
-    /// Closes without giving focus back, wiping what was typed: the vault locked.
+    /// Closes, wiping what was typed: the vault locked or the window is gone.
     pub fn discard(&mut self) {
         self.open = None;
     }
@@ -738,19 +752,21 @@ impl VaultManager {
             .as_ref()
             .is_some_and(|open| matches!(open.view, View::List));
         match message {
-            Message::Remembered(id) => {
-                if self.open.is_some() {
-                    self.restore.remember(id);
+            Message::Close => match self.open.as_mut() {
+                Some(open) if open.must_ask_before_closing() => {
+                    return (open.ask_discard(true), None);
                 }
-            }
-            Message::Close if in_list => {
-                self.open = None;
-                return (self.restore.restore(), None);
-            }
+                _ => self.open = None,
+            },
             Message::Lock if in_list => {
                 self.open = None;
-                return (self.restore.restore(), Some(Request::Lock));
+                return (Task::none(), Some(Request::Lock));
             }
+            Message::Discard => match self.open.as_mut() {
+                Some(open) if open.asking_discard && open.closing => self.open = None,
+                Some(open) => return (open.update(message, vault, sources), None),
+                None => {}
+            },
             message => match self.open.as_mut() {
                 Some(open) => return (open.update(message, vault, sources), None),
                 None => message.wipe(),
@@ -759,18 +775,8 @@ impl VaultManager {
         (Task::none(), None)
     }
 
-    /// Draws the dialog over `base` while it is open.
-    pub fn overlay<'a, M: 'a>(
-        &'a self,
-        base: Element<'a, M>,
-        wrap: impl Fn(Message) -> M + 'a,
-    ) -> Element<'a, M> {
-        match self.view() {
-            Some(dialog) => super::modal(base, dialog.map(wrap)),
-            None => base,
-        }
-    }
-
+    /// The window's content while the dialog is open: the list, a form or the rename field, with
+    /// a question over it when one is asked.
     pub fn view(&self) -> Option<Element<'_, Message>> {
         let open = self.open.as_ref()?;
         let (content, keys) = match &open.view {
@@ -778,29 +784,44 @@ impl VaultManager {
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Close),
             ),
+            View::Delete(_) => (
+                Self::list_view(open),
+                ModalKeys::new("vault-manager").cancel(Message::Back),
+            ),
             View::Form(form) => (
-                Self::form_view(form, open.asking_discard),
+                Self::form_view(form),
                 Self::editing_keys(open.asking_discard),
             ),
             View::Rename { name, .. } => (
-                Self::rename_view(name, open.asking_discard),
+                Self::rename_view(name),
                 Self::editing_keys(open.asking_discard),
-            ),
-            View::Delete(question) => (
-                Self::delete_view(question),
-                ModalKeys::new("vault-manager").cancel(Message::Back),
             ),
         };
         let mut content = content;
         if let Some(error) = &open.error {
             content = content.push(text(error.as_str()).style(text::danger));
         }
-        let dialog: Element<'_, Message> = container(content)
-            .padding(16)
-            .max_width(DIALOG_WIDTH)
-            .style(style::card)
+        // A form can be taller than a window made small.
+        let content: Element<'_, Message> = match &open.view {
+            View::Form(_) => style::scroll(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            View::List | View::Delete(_) | View::Rename { .. } => content.into(),
+        };
+        let window: Element<'_, Message> = container(content)
+            .padding(PADDING)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into();
-        Some(keys.wrap(dialog))
+        let window = match (&open.view, open.asking_discard) {
+            (View::Delete(question), _) => popup::over(window, Self::delete_question(question)),
+            (View::Form(_) | View::Rename { .. }, true) => {
+                popup::over(window, Self::discard_question())
+            }
+            _ => window,
+        };
+        Some(keys.with_tab_traversal().wrap(window))
     }
 
     fn editing_keys(asking_discard: bool) -> ModalKeys<Message> {
@@ -814,9 +835,12 @@ impl VaultManager {
     }
 
     fn list_view(open: &Open) -> iced::widget::Column<'_, Message> {
-        let mut content = column![text(strings::VAULT_MANAGER_TITLE).size(18)].spacing(10);
+        let mut content = column![text(strings::VAULT_MANAGER_TITLE).size(18)]
+            .spacing(10)
+            .height(Length::Fill);
         if open.entries.is_empty() {
-            content = content.push(text(strings::VAULT_MANAGER_EMPTY));
+            content =
+                content.push(container(text(strings::VAULT_MANAGER_EMPTY)).height(Length::Fill));
         } else {
             let rows = open.entries.iter().enumerate().map(|(index, entry)| {
                 let selected = open.selected == Some(entry.id);
@@ -833,8 +857,8 @@ impl VaultManager {
             });
             content = content.push(
                 container(style::scroll(column(rows).spacing(2)))
-                    .max_height(LIST_HEIGHT)
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .height(Length::Fill),
             );
         }
         let chosen = open.selected.is_some();
@@ -882,7 +906,7 @@ impl VaultManager {
             .into()
     }
 
-    fn form_view(form: &EntryForm, asking_discard: bool) -> iced::widget::Column<'_, Message> {
+    fn form_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
         let title = if form.target.is_some() {
             strings::VAULT_MANAGER_EDIT_TITLE
         } else {
@@ -991,10 +1015,10 @@ impl VaultManager {
                     .on_toggle(Message::Show),
             );
         }
-        content.push(Self::editing_buttons(asking_discard))
+        content.push(Self::editing_buttons())
     }
 
-    fn rename_view(name: &str, asking_discard: bool) -> iced::widget::Column<'_, Message> {
+    fn rename_view(name: &str) -> iced::widget::Column<'_, Message> {
         column![
             text(strings::VAULT_MANAGER_RENAME_TITLE).size(18),
             Self::labelled(
@@ -1004,31 +1028,25 @@ impl VaultManager {
                     .on_input(Message::Name)
                     .on_submit(Message::Save),
             ),
-            Self::editing_buttons(asking_discard),
+            Self::editing_buttons(),
         ]
         .spacing(10)
     }
 
-    /// Back and Save, or the discard question in their place.
-    fn editing_buttons<'a>(asking_discard: bool) -> Element<'a, Message> {
-        if asking_discard {
-            return column![
-                text(strings::VAULT_MANAGER_DISCARD_QUESTION),
-                row![
-                    space::horizontal(),
-                    key_button(text(strings::VAULT_MANAGER_DISCARD))
-                        .id(DISCARD_ID)
-                        .style(style::button_secondary)
-                        .on_press(Message::Discard),
-                    key_button(text(strings::VAULT_MANAGER_KEEP_EDITING))
-                        .id(KEEP_EDITING_ID)
-                        .on_press(Message::KeepEditing),
-                ]
-                .spacing(8),
-            ]
-            .spacing(8)
-            .into();
-        }
+    /// The discard question over a form: "Keep editing" is the safe answer.
+    fn discard_question() -> Popup<'static, Message> {
+        Popup::new(
+            DISCARD_POPUP,
+            strings::EDITOR_DISCARD_TITLE,
+            Message::KeepEditing,
+        )
+        .text(strings::VAULT_MANAGER_DISCARD_QUESTION)
+        .button(PopupButton::new(strings::VAULT_MANAGER_KEEP_EDITING, Message::KeepEditing).safe())
+        .button(PopupButton::new(strings::VAULT_MANAGER_DISCARD, Message::Discard).danger())
+    }
+
+    /// Back and Save.
+    fn editing_buttons<'a>() -> Element<'a, Message> {
         row![
             space::horizontal(),
             key_button(text(strings::VAULT_MANAGER_BACK))
@@ -1043,27 +1061,20 @@ impl VaultManager {
         .into()
     }
 
-    fn delete_view(question: &DeleteQuestion) -> iced::widget::Column<'_, Message> {
-        column![
-            text(strings::VAULT_MANAGER_DELETE_TITLE).size(18),
-            text(strings::vault_delete_question(
-                &question.name,
-                &question.uses
-            )),
-            row![
-                space::horizontal(),
-                key_button(text(strings::VAULT_MANAGER_KEEP))
-                    .id(KEEP_ID)
-                    .style(style::button_secondary)
-                    .on_press(Message::Back),
-                key_button(text(strings::VAULT_MANAGER_DELETE))
-                    .id(CONFIRM_DELETE_ID)
-                    .style(style::button_danger)
-                    .on_press(Message::ConfirmDelete),
-            ]
-            .spacing(8),
-        ]
-        .spacing(10)
+    /// The delete question over the list, naming what still uses the entry; "Keep" is the safe
+    /// answer.
+    fn delete_question(question: &DeleteQuestion) -> Popup<'_, Message> {
+        Popup::new(
+            DELETE_POPUP,
+            strings::VAULT_MANAGER_DELETE_TITLE,
+            Message::Back,
+        )
+        .text(strings::vault_delete_question(
+            &question.name,
+            &question.uses,
+        ))
+        .button(PopupButton::new(strings::VAULT_MANAGER_KEEP, Message::Back).safe())
+        .button(PopupButton::new(strings::VAULT_MANAGER_DELETE, Message::ConfirmDelete).danger())
     }
 }
 

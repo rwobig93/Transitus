@@ -24,13 +24,15 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 
 Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
 
+The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. The window's close button closes the manager, asking first if a form holds typed text
+
 | Action | What it does |
 | --- | --- |
 | **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP connects without a connect dialog (the dialog opens, filled in, only when the credential has no password) and VNC uses it when the session has no username of its own (see [User name](sessions.md#user-name)). A name typed at connect is never saved to the entry |
 | **Edit** | Changes the selected entry's name, username or secret. Empty the **Username** field to remove the username. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
 | **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
-| **Lock vault** | Closes the manager and locks the vault |
+| **Lock vault** | Closes the manager window and locks the vault |
 
 | Kind | What you give |
 | --- | --- |
@@ -40,7 +42,7 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 
 A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
-**Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager and discards what was typed
+**Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
 
 ## Unlocking
 

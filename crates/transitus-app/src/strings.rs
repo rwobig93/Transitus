@@ -886,6 +886,37 @@ pub const fn terminal_paste_note(bracketed: bool) -> &'static str {
     }
 }
 
+// --- Paste review popup ---
+pub const PASTE_REVIEW_ASK: &str = "Ask before pasting text with line breaks";
+pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Terminal input";
+pub const PASTE_REVIEW_REMOVE_INVISIBLE: &str = "Remove them";
+pub const PASTE_REVIEW_EDIT_HINT: &str = "You can edit the text before it is sent.";
+
+/// Title of the paste review: the edited text may no longer end with a line break.
+pub fn paste_review_title(lines: usize, has_break: bool) -> String {
+    if has_break {
+        terminal_paste_title(lines)
+    } else {
+        "Paste 1 line?".to_owned()
+    }
+}
+
+/// The warning about characters the editor shows raw.
+pub fn paste_review_invisible(count: usize) -> String {
+    format!(
+        "Contains {}",
+        count_noun(count, "invisible or direction-control character")
+    )
+}
+
+/// Shown instead of the editor for a paste too big to edit.
+pub fn paste_review_read_only(limit_bytes: usize) -> String {
+    format!(
+        "Too large to edit (over {} KiB): the start is shown and the whole text is pasted as it is.",
+        limit_bytes / 1024
+    )
+}
+
 /// Which clipboards an OSC 52 write would change, and how much text it carries.
 pub fn terminal_clipboard_targets(standard: bool, primary: bool, chars: usize) -> String {
     let targets = match (standard, primary) {

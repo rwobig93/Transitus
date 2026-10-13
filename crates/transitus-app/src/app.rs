@@ -41,7 +41,7 @@
 //! # Modal dialogs own the keyboard (12-43)
 //!
 //! While any modal is open ([`App::modal_open`]: the folder picker, a session or an RDP
-//! prompt, a vault dialog, a panel or mode-switch question popup) every workspace in every window holds no keyboard (see the
+//! prompt, a vault dialog, a panel or mode-switch question popup, a multi-line paste review) every workspace in every window holds no keyboard (see the
 //! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
 //! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
 //! re-derives this after every message, so no dialog has to remember to; closing the last
@@ -73,6 +73,7 @@ use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::folder_picker::{self, FolderPicker};
+use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, popup};
@@ -87,6 +88,7 @@ use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
+use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::{SessionKey, saved_session_id};
 use crate::session::status_bar::BarAction;
@@ -166,6 +168,8 @@ pub enum Message {
     Chrome(Option<window::Id>, Chord),
     /// The toolbar's connect bar.
     ConnectBar(connect_bar::Message),
+    /// The review popup of a multi-line paste: its editor, checkbox and answer.
+    PasteReview(paste_review::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -228,6 +232,8 @@ pub struct App {
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
     connect_bar: ConnectBar,
+    /// Multi-line pastes under review, one popup in the window of each tab.
+    paste_reviews: PasteReviews,
 }
 
 impl App {
@@ -390,6 +396,7 @@ impl App {
             automation: Automation::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
+            paste_reviews: PasteReviews::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -408,6 +415,7 @@ impl App {
             task,
             self.sync_credentials_window(),
             self.sync_profiles_window(),
+            self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
     }
@@ -426,6 +434,66 @@ impl App {
         };
         let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
         Task::batch([close, reload])
+    }
+
+    /// Opens a review popup for each terminal that holds a multi-line paste and drops the ones
+    /// whose tab closed or whose paste ended; a paste held for a session that has ended is
+    /// dropped. Returns the task that focuses a popup just opened.
+    fn sync_paste_reviews(&mut self) -> Task<Message> {
+        let holds = |tab: &workspace::Tab| {
+            tab.content()
+                .terminal()
+                .is_some_and(|terminal| terminal.pending_paste().is_some())
+        };
+        let ended: Vec<TabId> = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter(|tab| holds(tab))
+            .map(workspace::Tab::id)
+            .filter(|tab| {
+                self.sessions
+                    .state(*tab)
+                    .is_some_and(ConnectionState::is_disconnected)
+            })
+            .collect();
+        for tab in ended {
+            if let Some(terminal) = self.windows.terminal_mut(tab) {
+                terminal.resolve_paste(None);
+            }
+        }
+        let pending = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| Some((tab.id(), tab.content().terminal()?.pending_paste()?)));
+        if self.paste_reviews.sync(pending) {
+            popup::focus(paste_review::SCOPE)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Carries out a review popup's message: the checkbox is the terminal input setting, the
+    /// answer goes to the terminal that holds the paste.
+    fn route_paste_review(&mut self, message: paste_review::Message) -> Task<Message> {
+        if let paste_review::Message::AskToggled(on) = message {
+            return self.route(Message::Settings(
+                settings_screen::Message::ConfirmMultilinePasteToggled(on),
+            ));
+        }
+        match self.paste_reviews.update(message) {
+            Some(Answer::Paste(tab, text)) => self.resolve_paste(tab, Some(text)),
+            Some(Answer::Cancel(tab)) => self.resolve_paste(tab, None),
+            None => {}
+        }
+        Task::none()
+    }
+
+    fn resolve_paste(&mut self, tab: TabId, text: Option<String>) {
+        if let Some(terminal) = self.windows.terminal_mut(tab) {
+            terminal.resolve_paste(text);
+        }
     }
 
     /// Keeps the credential manager and its window together: the window closes once the manager
@@ -731,6 +799,7 @@ impl App {
                 return self.route_chord(window, chord);
             }
             Message::ConnectBar(message) => return self.route_connect_bar(message),
+            Message::PasteReview(message) => return self.route_paste_review(message),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -1341,6 +1410,7 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
+                let main = self.paste_review_overlay(window, main);
                 let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
                 let main = self.sessions.overlay(main, Message::Session);
@@ -1356,7 +1426,8 @@ impl App {
                     self.session_bar(window),
                 ]
                 .height(Length::Fill);
-                let content = self.rdp.overlay(content.into(), Message::Rdp);
+                let content = self.paste_review_overlay(window, content.into());
+                let content = self.rdp.overlay(content, Message::Rdp);
                 let content = self.sessions.overlay(content, Message::Session);
                 self.session_lock.overlay(content, Message::VaultUnlock)
             }
@@ -1438,6 +1509,29 @@ impl App {
             }
         }
         slot.into()
+    }
+
+    /// The paste review popup over `base`, in the window that holds the pasting tab only.
+    fn paste_review_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let review = self
+            .windows
+            .workspace(window)
+            .and_then(|workspace| self.paste_reviews.find(|tab| workspace.contains_tab(tab)));
+        match review {
+            Some(review) => {
+                let ask = self
+                    .settings
+                    .effective()
+                    .terminal_input
+                    .confirm_multiline_paste;
+                popup::over(base, review.popup(ask).map(Message::PasteReview))
+            }
+            None => base,
+        }
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -1589,6 +1683,7 @@ impl App {
         self.session_lock.is_dialog_open()
             || self.folder_picker.is_some()
             || self.panels.has_popup()
+            || self.paste_reviews.is_open()
             || self.windows.pending_switch().is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
@@ -2106,6 +2201,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
 #[cfg(test)]
 mod tests {
     use iced::Color;
+    use iced::widget::text_editor;
     use transitus_core::settings::{LockedFields, Osc52Policy, ThemeChoice};
 
     use super::*;
@@ -2340,6 +2436,198 @@ mod tests {
         let config = terminal_copy.get();
         assert!(config.copy_on_select && !config.alternate_scroll);
         assert!(config.confirm_multiline_paste);
+    }
+
+    /// What an input sink received, shared with the test.
+    #[derive(Clone, Default)]
+    struct Received(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl Received {
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    impl crate::widgets::terminal::InputSink for Received {
+        fn send(&mut self, bytes: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+        }
+    }
+
+    /// The main window's terminal tab, wired to the app's shared input settings and to a sink.
+    fn main_terminal(app: &mut App) -> (TabId, Received) {
+        let main = app.windows.main_window();
+        let tab = app
+            .windows
+            .workspace(main)
+            .and_then(|workspace| workspace.tabs().next())
+            .map(workspace::Tab::id)
+            .expect("the main terminal tab");
+        let received = Received::default();
+        let shared = app.input_config.clone();
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        terminal.share_input_config(shared);
+        terminal.set_input_sink(Box::new(received.clone()));
+        (tab, received)
+    }
+
+    /// Lets the app notice what the terminals hold, as after any message.
+    fn settle(app: &mut App) {
+        let _ = app.update(Message::Focus(FocusMove::Next));
+    }
+
+    /// Whether `window` draws the paste review popup (its Cancel button can take focus).
+    fn shows_paste_review(app: &App, window: window::Id) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ui.focus(popup::focus_id(paste_review::SCOPE));
+        ui.focused().is_some()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_popup_opens_only_in_the_window_that_owns_the_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(
+            window, main,
+            "Session list mode: the tab has its own window"
+        );
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+
+        settle(&mut app);
+
+        assert!(app.paste_reviews.is_open());
+        assert!(app.modal_open());
+        assert!(shows_paste_review(&app, window));
+        assert!(!shows_paste_review(&app, main), "not over the main window");
+    }
+
+    #[test]
+    fn unchecking_the_box_saves_the_setting_and_updates_terminals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.paste_reviews.is_open());
+        assert!(app.input_config.get().confirm_multiline_paste);
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::AskToggled(
+            false,
+        )));
+
+        assert!(!app.input_config.get().confirm_multiline_paste);
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .terminal_input
+                .confirm_multiline_paste,
+            "saved to settings.toml"
+        );
+        assert!(app.paste_reviews.is_open(), "this paste is still waiting");
+        assert!(received.take().is_empty());
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
+        assert_eq!(received.take(), b"one\rtwo".to_vec());
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+
+        // Later pastes go straight out.
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("three\nfour");
+        assert_eq!(received.take(), b"three\rfour".to_vec());
+    }
+
+    #[test]
+    fn cancelling_and_editing_decide_what_the_terminal_sends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        let paste = |app: &mut App, text: &str| {
+            app.windows.terminal_mut(tab).expect("terminal").paste(text);
+            settle(app);
+        };
+
+        paste(&mut app, "one\ntwo");
+        let _ = app.update(Message::PasteReview(paste_review::Message::Cancel(tab)));
+        assert!(received.take().is_empty());
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+
+        paste(&mut app, "one\ntwo");
+        let select_all = text_editor::Action::SelectAll;
+        let typed = text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+            "ls\x1b\n".to_owned(),
+        )));
+        for action in [select_all, typed] {
+            let _ = app.update(Message::PasteReview(paste_review::Message::Edit(
+                tab, action,
+            )));
+        }
+        let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
+        assert_eq!(received.take(), b"ls\r".to_vec(), "the edit, sanitised");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_review_for_a_session_that_ended_is_dropped_and_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.paste_reviews.is_open());
+
+        app.sessions.disconnect(tab);
+        settle(&mut app);
+
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        assert!(terminal.pending_paste().is_none());
+    }
+
+    #[test]
+    fn closing_the_tab_drops_the_popup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let (tab, _received) = main_terminal(&mut app);
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.modal_open());
+        assert!(shows_paste_review(&app, main));
+
+        assert!(
+            app.windows
+                .workspace_mut(main)
+                .expect("workspace")
+                .close_tab(tab)
+        );
+        settle(&mut app);
+
+        assert!(!app.paste_reviews.is_open());
+        assert!(!app.modal_open());
+        assert!(!shows_paste_review(&app, main));
     }
 
     #[test]

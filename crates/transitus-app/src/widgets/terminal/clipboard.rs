@@ -27,6 +27,12 @@
 //! paste early and have the rest executed as typed input. In bracketed-paste mode (DECSET 2004,
 //! read when the paste starts) the payload is wrapped in `ESC [ 200 ~` ... `ESC [ 201 ~`.
 //!
+//! A paste with a line break is not queued as a prompt here: `Terminal` holds it as the pending
+//! paste (`Terminal::pending_paste`) while the app shows it in a popup with the text editable,
+//! and `Terminal::resolve_paste` sanitises whatever the user sends back exactly like a fresh
+//! paste, so nothing typed into the editor can reach the host as a control character.
+//! [`count_invisible`] and [`remove_invisible`] serve that popup, which shows the text raw.
+//!
 //! A paste is sent in chunks ([`PasteJob`]) paced by the widget's redraw timer and the sink's
 //! free room, so a large paste can be cancelled part-way; [`PasteJob::cancel`] returns what must
 //! still be sent to leave the host consistent (the end marker in bracketed mode). While a modal
@@ -293,19 +299,35 @@ pub fn preview(text: &str, keep_lines: bool, max_lines: usize) -> String {
     out
 }
 
+/// Zero-width, bidirectional and other format characters that draw nothing yet change how text
+/// reads or what it contains (control characters are not part of the set).
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+    )
+}
+
+/// How many invisible or direction-control characters `text` holds (the ones [`preview`]
+/// escapes, apart from control characters).
+pub fn count_invisible(text: &str) -> usize {
+    text.chars().filter(|c| is_invisible(*c)).count()
+}
+
+/// `text` without its invisible and direction-control characters.
+pub fn remove_invisible(text: &str) -> String {
+    text.chars().filter(|c| !is_invisible(*c)).collect()
+}
+
 fn push_visible(out: &mut String, c: char) {
-    let invisible = c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{061c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-        );
+    let invisible = c.is_control() || is_invisible(c);
     if invisible && c != '\t' {
         out.push_str(&format!("\\u{{{:04x}}}", u32::from(c)));
     } else {
@@ -316,8 +338,6 @@ fn push_visible(out: &mut String, c: char) {
 /// Something the terminal is waiting for the user to decide (or acknowledge).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
-    /// A multi-line paste, sent only after the user accepts.
-    Paste(PreparedPaste),
     /// A gate-approved OSC 52 write the policy wants confirmed: `text` is the full payload.
     ClipboardWrite {
         kinds: Vec<ClipboardKind>,
@@ -335,10 +355,7 @@ pub enum Prompt {
 impl Prompt {
     /// Whether the prompt offers a choice (else it only has a dismiss button).
     pub fn is_question(&self) -> bool {
-        matches!(
-            self,
-            Self::Paste(_) | Self::ClipboardWrite { .. } | Self::OpenLink { .. }
-        )
+        matches!(self, Self::ClipboardWrite { .. } | Self::OpenLink { .. })
     }
 }
 
@@ -549,15 +566,6 @@ pub fn prompt_view<'a>(
             .style(style::card)
     };
     let (mut items, accept, decline): (Vec<Element<'a, Message>>, _, _) = match prompt {
-        Prompt::Paste(paste) => (
-            vec![
-                title(strings::terminal_paste_title(paste.lines())).into(),
-                body(strings::terminal_paste_note(paste.is_bracketed()).to_owned()).into(),
-                preview_box(preview(paste.text(), true, PREVIEW_LINES)).into(),
-            ],
-            Some(strings::TERMINAL_PASTE_ACCEPT),
-            strings::TERMINAL_PROMPT_CANCEL,
-        ),
         Prompt::ClipboardWrite { kinds, text, .. } => (
             vec![
                 title(strings::TERMINAL_CLIPBOARD_TITLE.to_owned()).into(),
@@ -802,6 +810,20 @@ mod tests {
         assert_eq!(preview("one\rtwo", false, 5), "one\\u{000d}two");
         let long = "x".repeat(PREVIEW_CHARS + 5);
         assert!(preview(&long, false, 1).ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn invisible_characters_are_exactly_the_ones_the_preview_escapes() {
+        let text = "a\u{202e}b\u{200b}c\u{feff}d\u{00ad}e\u{2066}f\tg\nh";
+        assert_eq!(count_invisible(text), 5);
+        assert_eq!(remove_invisible(text), "abcdef\tg\nh");
+        assert_eq!(count_invisible("plain \u{4e2d}\u{6587} \u{1f600}"), 0);
+        for c in text.chars().filter(|c| is_invisible(*c)) {
+            assert!(
+                preview(&c.to_string(), false, 1).starts_with("\\u{"),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]

@@ -3515,20 +3515,15 @@ mod prompt_key_tests {
     }
 
     #[test]
-    fn a_multiline_paste_is_accepted_by_the_chord_only() {
+    fn a_second_prompt_is_accepted_by_the_chord_only() {
         let mut window = Window::with_clipboard_prompt();
         window.shown(long_ago());
         assert_eq!(
             window.pass(&[escape()]),
             [false],
-            "the OSC 52 write is declined"
+            "the first OSC 52 write is declined"
         );
-        let paste = Message {
-            id: window.terminal.id,
-            kind: Kind::Paste("echo one\necho two\n".to_owned()),
-        };
-        let _ = window.terminal.update(paste);
-        assert!(matches!(window.terminal.prompt(), Some(Prompt::Paste(_))));
+        window.remote_write();
         window.shown(long_ago());
         for modifiers in [
             Modifiers::empty(),
@@ -3900,7 +3895,6 @@ mod menu_tests {
     use transitus_term::reply::NullReply;
     use transitus_term::security_gate::EscapePolicy;
 
-    use super::super::clipboard::Prompt;
     use super::super::{Kind, Message, Terminal, TerminalConfig, TerminalTheme};
     use super::modal_tests::renderer;
     use super::{InputSink, keyboard};
@@ -4085,7 +4079,7 @@ mod menu_tests {
     }
 
     #[test]
-    fn paste_in_the_menu_reads_the_clipboard_and_confirms_a_multi_line_paste() {
+    fn paste_in_the_menu_reads_the_clipboard_and_holds_a_multi_line_paste_for_review() {
         let mut window = Window::new();
         let at = window.at(1, 3);
         window.pass(&[right_press()], at);
@@ -4114,8 +4108,8 @@ mod menu_tests {
             "{published:?}"
         );
         assert!(
-            matches!(window.terminal.prompt(), Some(Prompt::Paste(_))),
-            "a multi-line paste is confirmed first"
+            window.terminal.pending_paste().is_some(),
+            "a multi-line paste is reviewed first"
         );
         assert!(
             window.sent.take().is_empty(),

@@ -25,7 +25,8 @@
 //! A yes/no question that blocks one window is a [`popup::Popup`], not a bar that grows inside a
 //! panel: it adopts the whole contract above (safe button focused and Enter default, Escape
 //! cancels, Tab stays inside, no accepting Enter default) and is drawn with [`popup::over`], or
-//! returned from `PanelHost::popup` by a docked panel. Prefer it to hand-building a dialog.
+//! returned from `PanelHost::popup` by a docked panel. Prefer it to hand-building a dialog. The
+//! multi-line paste review ([`paste_review`]) is a popup with an editor as its body.
 //!
 //! # How a dialog adopts the contract
 //!
@@ -43,6 +44,7 @@
 pub mod focus;
 pub mod folder_picker;
 pub mod keys;
+pub mod paste_review;
 pub mod popup;
 pub mod profile_editors;
 mod secret_field;

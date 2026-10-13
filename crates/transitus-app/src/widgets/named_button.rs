@@ -720,7 +720,6 @@ mod tests {
     #[test]
     fn a_name_is_never_the_glyph_itself() {
         let pairs = [
-            (strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
             (strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
             (strings::TAB_CLOSE_GLYPH, strings::TAB_CLOSE_HINT),
         ];

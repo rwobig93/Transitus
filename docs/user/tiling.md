@@ -16,7 +16,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 | Task | How |
 | --- | --- |
-| New tab | **+** in the tile's tab bar, Ctrl+Shift+T, or **New connection** in an empty tile. The tile shows the [connect bar](sessions.md#connect-bar): type a saved session's name or `[user@]host[:port]` and press Enter, and the new tab opens in that tile. Escape, or clicking another tile, closes the bar and shows the tile's tab again. In a window of its own, Alt+R opens the bar in the focused tile too |
+| New tab | **+** at the start of the tile's tab bar, Ctrl+Shift+T, or **New connection** in an empty tile. The tile shows the [connect bar](sessions.md#connect-bar): type a saved session's name or `[user@]host[:port]` and press Enter, and the new tab opens in that tile. Escape, or clicking another tile, closes the bar and shows the tile's tab again. In a window of its own, Alt+R opens the bar in the focused tile too |
 | Switch tab | Click it, or Ctrl+Tab and Ctrl+Shift+Tab for the next and previous tab of the focused tile |
 | Close tab | **x** on the tab, or Ctrl+Shift+W. Closing a tab ends its connection and frees its scrollback |
 | Reorder | Drag a tab onto another tab's slot |
@@ -59,7 +59,7 @@ Each session tab shows the state of its session as a colored stripe on its left 
 | Name a tile | Press Ctrl+Shift+L, then type a name. Click a name already set to change it. A tile without a name shows only its tabs |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
-| Close a tile | **X** button. This closes the tile and all its tabs |
+| Close a tile | **X** button at the right end of the tab bar, shown while there is more than one tile. It closes the tile and all its tabs. Close the last tab to empty a single tile |
 
 A split always makes two equal halves. A tile whose last tab closes is closed too, except the last remaining tile, so the workspace never disappears. Only the active tab of each tile is drawn; the others keep running
 

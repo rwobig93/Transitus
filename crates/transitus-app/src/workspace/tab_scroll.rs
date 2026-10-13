@@ -26,15 +26,9 @@ use crate::style;
 use super::Message;
 use super::content::TabId;
 
-/// Room for one tile control button (a short glyph at the control size plus its padding).
-const CONTROL_WIDTH: f32 = 24.0;
-
-/// Gap between the tile control buttons.
-pub const CONTROLS_SPACING: f32 = 2.0;
-
-/// Width the tile controls (new tab, close tile) occupy at the right of the title bar; the tab
-/// strip stops this far short of the title bar's end.
-pub const CONTROLS_WIDTH: f32 = 2.0 * CONTROL_WIDTH + CONTROLS_SPACING;
+/// Width the close-tile button (and the gap before it) occupies at the right of the title bar; the
+/// tab strip stops this far short of the title bar's end while the button is drawn.
+pub const CLOSE_WIDTH: f32 = 26.0;
 
 /// Thickness of the scrollbar, and the gap between it and the tabs.
 const RAIL_WIDTH: f32 = 4.0;
@@ -463,6 +457,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
         let far = tile.tabs()[29].id();
@@ -501,6 +496,7 @@ mod tests {
                 hover_slot: None,
                 renaming: None,
                 menu: None,
+                closable: true,
             };
             let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
             let before = placement(&mut probe, pane, far);
@@ -539,6 +535,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         let width_of = |tile: &Tile, index: usize| {
             let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
@@ -594,6 +591,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 
@@ -601,25 +599,30 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_stops_short_of_the_tile_controls() {
+    fn the_strip_stops_short_of_the_close_button_only_while_there_is_one() {
         let tracker = LiveTracker::default();
         let tile = crowded(&tracker, 40);
         let pane = pane();
-        let ctx = BarContext {
-            dragging: false,
-            hover_slot: None,
-            renaming: None,
-            menu: None,
+        let shown = |closable| {
+            let ctx = BarContext {
+                dragging: false,
+                hover_slot: None,
+                renaming: None,
+                menu: None,
+                closable,
+            };
+            let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+            placement(&mut probe, pane, tile.tabs()[0].id())
         };
-        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 
-        let shown = placement(&mut probe, pane, tile.tabs()[0].id());
+        let single = shown(false);
+        let shared = shown(true);
 
-        assert!(
-            shown.viewport <= 900.0 - CONTROLS_WIDTH,
-            "viewport {} leaves {CONTROLS_WIDTH} for the controls",
-            shown.viewport
+        assert_eq!(
+            single.viewport - shared.viewport,
+            CLOSE_WIDTH,
+            "a close button takes its width from the strip"
         );
-        assert!(shown.content > shown.viewport, "the tabs overflow");
+        assert!(shared.content > shared.viewport, "the tabs overflow");
     }
 }

@@ -16,18 +16,23 @@ use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, windo
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_menu::TabMenu;
-use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
+use super::tab_scroll::{CLOSE_WIDTH, TabScroll, inset};
 use crate::strings;
 use crate::style;
 use crate::theme::{Derived, TabStatus, secondary_text};
 use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
+use crate::widgets::icon::Icon;
 use crate::widgets::menu_key::menu_key;
-use crate::widgets::named_button::{ControlName, named_icon_button};
+use crate::widgets::named_button::{ControlName, named_icon, named_icon_button};
 use crate::widgets::selection_cue::underlined;
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
+
+/// Icon size and square hit target of the new-tab button at the start of the bar.
+const NEW_TAB_ICON_SIZE: f32 = 18.0;
+const NEW_TAB_SIZE: f32 = 28.0;
 
 /// Width of the status color stripe on a tab's left edge.
 const STATUS_STRIPE_WIDTH: f32 = 3.0;
@@ -416,12 +421,28 @@ pub struct BarContext<'a> {
     pub renaming: Option<&'a str>,
     /// The tab menu; tabs have none when this is `None`.
     pub menu: Option<&'a TabMenu>,
+    /// The workspace has more than one tile, so the title bar draws a close-tile button and the
+    /// tab strip leaves room for it.
+    pub closable: bool,
 }
 
-/// The tab bar of the tile `pane`: its label (when set or being edited) and its tabs.
+/// The tab bar of the tile `pane`: the new-tab button, its label (when set or being edited) and
+/// its tabs.
 pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<'a, Message> {
     let mut bar = Row::new().spacing(2).align_y(Alignment::Center);
     let mut tabs = Row::new().spacing(2).align_y(Alignment::Center);
+
+    bar = bar.push(
+        named_icon(
+            Icon::Plus,
+            strings::TAB_NEW_HINT,
+            Some(Message::NewTab(pane)),
+        )
+        .size(NEW_TAB_ICON_SIZE)
+        .width(NEW_TAB_SIZE)
+        .height(NEW_TAB_SIZE)
+        .style(style::button_ghost),
+    );
 
     if let Some(buffer) = ctx.renaming {
         bar = bar.push(
@@ -501,7 +522,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
 
     inset(
         container(bar).width(Length::Shrink).padding([0, 2]),
-        CONTROLS_WIDTH,
+        if ctx.closable { CLOSE_WIDTH } else { 0.0 },
     )
 }
 
@@ -656,6 +677,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx))
     }
@@ -684,16 +706,26 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
 
+        let new_tab = ControlName {
+            glyph: crate::widgets::icon::Icon::Plus.glyph().to_string(),
+            name: strings::TAB_NEW_HINT.to_owned(),
+            labelled: false,
+        };
         let close = ControlName {
             glyph: strings::TAB_CLOSE_GLYPH.to_owned(),
             name: strings::TAB_CLOSE_HINT.to_owned(),
             labelled: false,
         };
-        assert_eq!(names, [close.clone(), close]);
+        assert_eq!(
+            names,
+            [new_tab, close.clone(), close],
+            "the new tab button comes first, then one close button per tab"
+        );
     }
 
     #[test]
@@ -713,12 +745,18 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
         let cues = crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx));
 
-        assert_eq!(names.len(), 40);
+        let closes = names
+            .iter()
+            .filter(|name| name.name == strings::TAB_CLOSE_HINT)
+            .count();
+        assert_eq!(closes, 40);
+        assert_eq!(names.len(), 41, "and the new tab button");
         let underlined: Vec<usize> = cues
             .iter()
             .filter(|(shape, _)| *shape == Bar)
@@ -810,10 +848,13 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         collect::<ControlName, Message>(tab_bar(pane, tile, &ctx))
             .into_iter()
-            .filter(|name| name.glyph != strings::TAB_CLOSE_GLYPH)
+            .filter(|name| {
+                name.glyph != strings::TAB_CLOSE_GLYPH && name.name != strings::TAB_NEW_HINT
+            })
             .map(|name| (name.glyph, name.name))
             .collect()
     }
@@ -873,6 +914,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         let plain = cues(tab_bar(pane, &tile, &ctx));
 
@@ -1091,6 +1133,7 @@ mod tests {
             hover_slot: None,
             renaming: None,
             menu: None,
+            closable: true,
         };
         let plain = cues(tab_bar(pane, &tile, &ctx));
 

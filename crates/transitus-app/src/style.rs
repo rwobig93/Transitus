@@ -174,6 +174,22 @@ pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A window caption button: the body text color at rest, so it stays visible, and the hover fill
+/// while the pointer is over it.
+pub fn button_caption(theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Active => None,
+        button::Status::Hovered | button::Status::Pressed => fill(Derived::hover_fill(theme)),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: theme.palette().text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
 /// A single-line text field.
 pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let palette = theme.palette();
@@ -481,6 +497,28 @@ mod tests {
                 let ratio = style.text_color.relative_contrast(fill);
                 assert!(ratio >= floor::TEXT, "{id} {state}: {ratio:.2}");
             }
+        }
+    }
+
+    #[test]
+    fn the_caption_button_shows_the_body_text_at_rest() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            let at_rest = button_caption(&theme, button::Status::Active);
+            assert!(at_rest.background.is_none(), "{id}");
+            assert_eq!(at_rest.text_color, theme.palette().text, "{id}");
+            let ratio = at_rest
+                .text_color
+                .relative_contrast(Derived::panel_fill(&theme));
+            assert!(ratio >= floor::TEXT, "{id}: {ratio:.2}");
+
+            let hovered = button_caption(&theme, button::Status::Hovered);
+            assert_eq!(
+                color_of(hovered.background),
+                Derived::hover_fill(&theme),
+                "{id}"
+            );
         }
     }
 

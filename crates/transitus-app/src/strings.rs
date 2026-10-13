@@ -3504,14 +3504,9 @@ pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> 
     }
 }
 
-pub const TITLE_BAR_MINIMIZE_GLYPH: &str = "─";
 pub const TITLE_BAR_MINIMIZE_HINT: &str = "Minimize";
-pub const TITLE_BAR_MAXIMIZE_GLYPH: &str = "□";
 pub const TITLE_BAR_MAXIMIZE_HINT: &str = "Maximize";
-/// Two overlapping boxes: a maximized window shows this instead of the single box.
-pub const TITLE_BAR_RESTORE_GLYPH: &str = "❐";
 pub const TITLE_BAR_RESTORE_HINT: &str = "Restore";
-pub const TITLE_BAR_CLOSE_GLYPH: &str = "✕";
 pub const TITLE_BAR_CLOSE_HINT: &str = "Close";
 
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs

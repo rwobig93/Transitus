@@ -32,11 +32,13 @@ pub enum Icon {
     Copy,
     Trash,
     Close,
+    Minus,
+    Square,
 }
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -47,6 +49,8 @@ impl Icon {
         Self::Copy,
         Self::Trash,
         Self::Close,
+        Self::Minus,
+        Self::Square,
     ];
 
     /// The icon's codepoint in the bundled font.
@@ -63,6 +67,8 @@ impl Icon {
             Self::Copy => '\u{e09e}',
             Self::Trash => '\u{e18e}',
             Self::Close => '\u{e1b2}',
+            Self::Minus => '\u{e11c}',
+            Self::Square => '\u{e167}',
         }
     }
 

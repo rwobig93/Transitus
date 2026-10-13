@@ -28,7 +28,7 @@
 //!
 //! # Keyboard
 //!
-//! The buttons are named `key_button`s ([`named_icon_button`]): Tab reaches them (they come
+//! The buttons are named `key_button`s ([`named_icon`]): Tab reaches them (they come
 //! last in the window's focus order, so Shift+Tab from the first toolbar control lands on
 //! Close) and Enter or Space presses them. The OS shortcuts for windows keep working.
 
@@ -40,7 +40,8 @@ use iced::window::{self, Direction};
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 
 use crate::snap_layouts::{Inset, MaximizeButton};
-use crate::widgets::named_button::named_icon_button;
+use crate::widgets::icon::Icon;
+use crate::widgets::named_button::named_icon;
 use crate::windows::WindowRole;
 use crate::{layout, strings, style, windows};
 
@@ -277,38 +278,27 @@ impl TitleBar {
     /// Minimize, maximize or restore, and close, each the bar's full height; the maximize button
     /// shows two boxes while maximized, so the state does not rest on its name or color.
     fn controls<'a, M: Clone + 'a>(&self, wrap: &impl Fn(Message) -> M) -> Element<'a, M> {
-        let (glyph, name) = if self.maximized {
-            (
-                strings::TITLE_BAR_RESTORE_GLYPH,
-                strings::TITLE_BAR_RESTORE_HINT,
-            )
+        let (icon, name) = if self.maximized {
+            (Icon::Copy, strings::TITLE_BAR_RESTORE_HINT)
         } else {
-            (
-                strings::TITLE_BAR_MAXIMIZE_GLYPH,
-                strings::TITLE_BAR_MAXIMIZE_HINT,
-            )
+            (Icon::Square, strings::TITLE_BAR_MAXIMIZE_HINT)
         };
-        let button = |glyph, name, message| {
-            named_icon_button(glyph, name, Some(wrap(message)))
+        let button = |icon, name, message| {
+            named_icon(icon, name, Some(wrap(message)))
                 .size(GLYPH_SIZE)
                 .width(BUTTON_WIDTH)
                 .height(Length::Fill)
                 .padding(0.0)
-                .style(style::button_header)
+                .style(style::button_caption)
         };
         row![
             button(
-                strings::TITLE_BAR_MINIMIZE_GLYPH,
+                Icon::Minus,
                 strings::TITLE_BAR_MINIMIZE_HINT,
                 Message::Minimize,
             ),
-            button(glyph, name, Message::ToggleMaximize),
-            button(
-                strings::TITLE_BAR_CLOSE_GLYPH,
-                strings::TITLE_BAR_CLOSE_HINT,
-                Message::Close,
-            )
-            .style(close_style),
+            button(icon, name, Message::ToggleMaximize),
+            button(Icon::Close, strings::TITLE_BAR_CLOSE_HINT, Message::Close).style(close_style),
         ]
         .height(Length::Fill)
         .into()
@@ -378,12 +368,12 @@ fn window_border(theme: &Theme, width: f32) -> container::Style {
     }
 }
 
-/// The close button: quiet like the others, the danger fill only while the pointer is on it.
+/// The close button: like the others at rest, the danger fill only while the pointer is on it.
 fn close_style(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
     use iced::widget::button::Status;
     match status {
         Status::Hovered | Status::Pressed => style::button_danger(theme, status),
-        Status::Active | Status::Disabled => style::button_header(theme, status),
+        Status::Active | Status::Disabled => style::button_caption(theme, status),
     }
 }
 
@@ -592,36 +582,43 @@ mod tests {
                 .map(|name| (name.glyph, name.name))
                 .collect::<Vec<_>>()
         };
-        let named = |glyph: &str, name: &str| (glyph.to_owned(), name.to_owned());
+        let named = |icon: Icon, name: &str| (icon.glyph().to_string(), name.to_owned());
         assert_eq!(
             names(false),
             [
-                named(
-                    strings::TITLE_BAR_MINIMIZE_GLYPH,
-                    strings::TITLE_BAR_MINIMIZE_HINT
-                ),
-                named(
-                    strings::TITLE_BAR_MAXIMIZE_GLYPH,
-                    strings::TITLE_BAR_MAXIMIZE_HINT
-                ),
-                named(
-                    strings::TITLE_BAR_CLOSE_GLYPH,
-                    strings::TITLE_BAR_CLOSE_HINT
-                ),
+                named(Icon::Minus, strings::TITLE_BAR_MINIMIZE_HINT),
+                named(Icon::Square, strings::TITLE_BAR_MAXIMIZE_HINT),
+                named(Icon::Close, strings::TITLE_BAR_CLOSE_HINT),
             ]
         );
         assert_eq!(
             names(true)[1],
-            named(
-                strings::TITLE_BAR_RESTORE_GLYPH,
-                strings::TITLE_BAR_RESTORE_HINT
-            ),
+            named(Icon::Copy, strings::TITLE_BAR_RESTORE_HINT),
             "a distinct glyph while maximized"
         );
-        assert_ne!(
-            strings::TITLE_BAR_RESTORE_GLYPH,
-            strings::TITLE_BAR_MAXIMIZE_GLYPH
-        );
+        assert_ne!(Icon::Copy.glyph(), Icon::Square.glyph());
+    }
+
+    #[test]
+    fn the_close_button_reads_at_rest_and_turns_danger_under_the_pointer() {
+        use iced::widget::button::Status;
+
+        use crate::theme::{Derived, ThemeCatalog, floor};
+
+        for theme in ThemeCatalog::builtin().themes() {
+            let (id, theme) = (&theme.id, theme.iced());
+            let at_rest = close_style(&theme, Status::Active);
+            assert_eq!(at_rest.text_color, theme.palette().text, "{id}");
+            let ratio = at_rest
+                .text_color
+                .relative_contrast(Derived::panel_fill(&theme));
+            assert!(ratio >= floor::TEXT, "{id}: {ratio:.2}");
+            assert_eq!(
+                close_style(&theme, Status::Hovered).background,
+                style::button_danger(&theme, Status::Hovered).background,
+                "{id}"
+            );
+        }
     }
 
     #[test]

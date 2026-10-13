@@ -226,6 +226,14 @@ pub trait PanelHost<M: 'static>: Any {
     /// The panel content, already mapped to the app message.
     fn view(&self) -> Element<'_, M>;
 
+    /// A question the panel is waiting on, drawn as a blocking popup over the whole window
+    /// instead of inside the panel (see [`Panels::overlay_popup`]). The panel keeps the pending
+    /// state and returns the popup while it is open; it focuses the popup itself with
+    /// [`popup::focus`](crate::dialogs::popup::focus) when it opens.
+    fn popup(&self) -> Option<Element<'_, M>> {
+        None
+    }
+
     /// The panel became visible or hidden. Hidden means neither docked nor shown as the
     /// overlay, so a hidden panel can pause work that only feeds its own view.
     fn visibility_changed(&mut self, _visible: bool) -> Task<M> {
@@ -414,6 +422,20 @@ impl<M: Send + 'static> Panels<M> {
             .find(|host| host.id() == *id)?
             .as_mut();
         host.downcast_mut()
+    }
+
+    /// Draws the first popup a panel is asking for centred over `base`, which it dims and makes
+    /// inert; `base` itself when no panel asks anything.
+    pub fn overlay_popup<'a>(&'a self, base: Element<'a, M>) -> Element<'a, M> {
+        match self.hosts.iter().find_map(|host| host.popup()) {
+            Some(popup) => crate::dialogs::modal(base, popup),
+            None => base,
+        }
+    }
+
+    /// Whether a panel is asking a question in a popup, which makes the window modal.
+    pub fn has_popup(&self) -> bool {
+        self.hosts.iter().any(|host| host.popup().is_some())
     }
 
     /// Shows or hides the titles beside the icons of the left edge tabs and saves the
@@ -1763,6 +1785,67 @@ mod tests {
         assert_eq!(slots.extents.left, panels.dock().plan(Slot::Left).extent());
         assert_eq!(slots.extents.bottom, layout::Extents::default().bottom);
         assert!(slots.overlay.is_none());
+    }
+
+    /// A panel that asks a question while `asking` is set.
+    struct Asker {
+        asking: bool,
+    }
+
+    impl PanelHost<()> for Asker {
+        fn id(&self) -> PanelId {
+            PanelId::new("asker")
+        }
+        fn title(&self) -> &str {
+            "asker"
+        }
+        fn icon(&self) -> &str {
+            "A"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Left]
+        }
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+        fn popup(&self) -> Option<Element<'_, ()>> {
+            self.asking.then(|| {
+                crate::dialogs::popup::Popup::confirm("asker", "Title", "Sure?", "Yes", (), ())
+                    .view()
+            })
+        }
+    }
+
+    #[test]
+    fn a_panel_question_blocks_the_window_under_it() {
+        use crate::dialogs::keys::harness::Ui;
+        use crate::widgets::key_button::key_button;
+
+        let base = || -> Element<'static, ()> {
+            iced::widget::column![key_button(iced::widget::text("Base")).on_press(())].into()
+        };
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(Asker { asking: false }, Slot::Left)
+            .expect("register");
+        assert!(!panels.has_popup());
+        assert_eq!(
+            Ui::new(panels.overlay_popup(base())).focusables().len(),
+            1,
+            "without a question the base is as it was"
+        );
+
+        panels
+            .host_mut::<Asker>(&id("asker"))
+            .expect("asker")
+            .asking = true;
+
+        assert!(panels.has_popup());
+        assert_eq!(
+            Ui::new(panels.overlay_popup(base())).focusables().len(),
+            2,
+            "only Cancel and Yes are reachable, the base button is not"
+        );
     }
 
     #[test]

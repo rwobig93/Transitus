@@ -621,7 +621,9 @@ pub const TREE_DROP_ACCEPT: &str = " (move here)";
 pub const TREE_DROP_REFUSE: &str = " (not allowed)";
 pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
-pub const TREE_DELETE_CANCEL: &str = "Cancel";
+pub const TREE_DELETE_TITLE: &str = "Confirm delete";
+/// The safe answer of a confirmation popup.
+pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
@@ -1436,8 +1438,8 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
     )
 }
 
+pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
-pub const WINDOW_MODE_SWITCH_CANCEL: &str = "Cancel";
 
 /// The title of a window holding its own tabs: its active tab's title, if it has one.
 pub fn secondary_window_title(active_tab: Option<&str>) -> String {

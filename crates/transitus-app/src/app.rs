@@ -36,7 +36,7 @@
 //! # Modal dialogs own the keyboard (12-43)
 //!
 //! While any modal is open ([`App::modal_open`]: the profile editors, a session or an RDP
-//! prompt, a vault dialog) every workspace in every window holds no keyboard (see the
+//! prompt, a vault dialog, a panel or mode-switch question popup) every workspace in every window holds no keyboard (see the
 //! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
 //! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
 //! re-derives this after every message, so no dialog has to remember to; closing the last
@@ -69,7 +69,7 @@ use crate::chrome_keys::{self, Chord};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
-use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
@@ -1358,15 +1358,9 @@ impl App {
                 .main_workspace_view(theme)
                 .map(|view| view.map(Message::Windows))
         };
-        // Always two children, so the workspace keeps its widget state when the mode-switch
-        // question comes and goes.
-        let question: Element<'_, Message> = self
-            .windows
-            .confirmation_view()
-            .map_or_else(|| space().into(), |view| view.map(Message::Windows));
         let bar = self.session_bar(self.windows.main_window());
         let workspace = Some(
-            column![question, content.unwrap_or_else(|| space().into()), bar]
+            column![content.unwrap_or_else(|| space().into()), bar]
                 .height(Length::Fill)
                 .into(),
         );
@@ -1420,6 +1414,12 @@ impl App {
         // The profile editors are a modal over the main window (workspace windows have no
         // toolbar, so they are never opened from them): when open they cover the whole window.
         let base = self.profile_editors.overlay(base, Message::ProfileEditors);
+        // Questions of the window itself: a panel's (the session tree's delete) or the mode switch.
+        let base = self.panels.overlay_popup(base);
+        let base = match self.windows.confirmation_view() {
+            Some(popup) => popup::over(base, popup.map(Message::Windows)),
+            None => base,
+        };
         match &self.folder_picker {
             Some(open) => {
                 crate::dialogs::modal(base, open.picker.view().map(Message::FolderPicker))
@@ -1501,6 +1501,8 @@ impl App {
         self.session_lock.is_dialog_open()
             || self.profile_editors.is_open()
             || self.folder_picker.is_some()
+            || self.panels.has_popup()
+            || self.windows.pending_switch().is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
             || self.updates.is_modal()
@@ -3192,10 +3194,12 @@ mod tests {
 
         pick_mode(&mut app, WindowMode::SessionList);
         assert_eq!(app.windows.pending_switch(), Some(WindowMode::SessionList));
+        assert!(app.modal_open(), "the question is a blocking popup");
         let _ = app.update(Message::OpenSettings);
         drop(app.view(app.windows.main_window()));
 
         let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert!(!app.modal_open());
         assert_eq!(app.windows.mode(), WindowMode::SessionList);
         assert_eq!(
             app.settings.effective().window_mode,

@@ -67,7 +67,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Left | Close an open folder, or go to the folder that holds the row |
 | Enter | Open a session (all selected sessions when it is one of several), or open or close a folder |
 | F2 | Rename. Enter saves, Escape cancels |
-| Delete | Ask to delete. Focus lands on **Cancel**, so Tab to **Delete** and press Enter to confirm |
+| Delete | Ask to delete in a popup over the window. Focus lands on **Cancel**, so Tab to **Delete** and press Enter to confirm, or press Escape to keep everything |
 | Menu key, Shift+F10 | Open the menu below the current row with its first action highlighted. The list keeps the keyboard focus and gets it back when the menu closes. Escape closes it |
 | Ctrl+X, then Ctrl+V | Cut the selected rows (the current row when it is not selected), then move them into the current folder, or next to the current session |
 | Ctrl+C, then Ctrl+V | Copy the selected rows, then paste the copies into the current folder, or next to the current session |

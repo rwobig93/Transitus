@@ -20,6 +20,13 @@
 //! down before the dialog appeared cannot press anything (see [`keys::KeyGate`] and
 //! `widgets::key_button`). The discard question keeps "keep editing" as its Enter default.
 //!
+//! # Questions
+//!
+//! A yes/no question that blocks one window is a [`popup::Popup`], not a bar that grows inside a
+//! panel: it adopts the whole contract above (safe button focused and Enter default, Escape
+//! cancels, Tab stays inside, no accepting Enter default) and is drawn with [`popup::over`], or
+//! returned from `PanelHost::popup` by a docked panel. Prefer it to hand-building a dialog.
+//!
 //! # How a dialog adopts the contract
 //!
 //! 1. Draw buttons with `key_button`, and give the one to focus on open an id.
@@ -36,6 +43,7 @@
 pub mod focus;
 pub mod folder_picker;
 pub mod keys;
+pub mod popup;
 pub mod profile_editors;
 mod secret_field;
 pub mod session_editor;

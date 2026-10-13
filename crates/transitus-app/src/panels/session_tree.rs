@@ -72,7 +72,8 @@
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
 //!   offset. Every header, delete and notice button is a `key_button`, so Tab reaches
 //!   them and Enter or Space presses them. The context menu keeps focus on the list and
-//!   highlights its first command; the delete prompt moves focus to its Cancel button (never to
+//!   highlights its first command; the delete question is a blocking popup over the window
+//!   ([`PanelHost::popup`], see `dialogs::popup`) that moves focus to its Cancel button (never to
 //!   Delete); Escape closes them and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
 //!   the same [`model::TreeModel::resolve_move`] rules as a drop.
 //!
@@ -109,6 +110,7 @@ use self::model::{
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
 use super::{PanelHost, PanelId, Slot};
+use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
@@ -131,8 +133,8 @@ const RENAME_ID: widget::Id = widget::Id::new("session-tree-rename");
 const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
 /// The row list as a keyboard stop.
 const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
-/// The Cancel button of the delete prompt, focused when it opens: Enter must not delete.
-const DELETE_CANCEL_ID: widget::Id = widget::Id::new("session-tree-delete-cancel");
+/// The kind of the delete popup; its Cancel button is focused when it opens: Enter must not delete.
+const DELETE_POPUP: &str = "session-tree-delete";
 
 /// How often the store's directories are checked for outside changes.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -1448,7 +1450,7 @@ impl SessionTree {
             vec![node]
         };
         self.delete = Some(PendingDelete { nodes });
-        widget::operation::focus(DELETE_CANCEL_ID)
+        popup::focus(DELETE_POPUP)
     }
 
     /// Opens the menu of `node` at `at` in its row, or below the row.
@@ -1469,9 +1471,6 @@ impl SessionTree {
         body = body.push(self.with_panel_menu(self.tree_view()));
         if self.shows_top_level_drop() {
             body = body.push(self.top_level_drop());
-        }
-        if let Some(pending) = &self.delete {
-            body = body.push(self.delete_bar(pending));
         }
         if let Some(notice) = &self.notice {
             body = body.push(self.notice_bar(notice));
@@ -1845,36 +1844,22 @@ impl SessionTree {
         .into()
     }
 
-    fn delete_bar<'a>(&'a self, pending: &PendingDelete) -> Element<'a, Message> {
+    /// The delete question, while one is pending.
+    fn delete_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.delete.as_ref()?;
         let plan = self.model.delete_plan(&pending.nodes);
         let name = match pending.nodes.as_slice() {
             [only] => self.model.name_of(*only),
             _ => None,
         };
-        container(
-            column![
-                text(strings::delete_prompt(
-                    name,
-                    plan.folders.len(),
-                    plan.sessions.len()
-                ))
-                .size(TEXT_SIZE),
-                row![
-                    small_button(strings::TREE_DELETE_CONFIRM, Some(Message::DeleteConfirm)),
-                    small_button_with_id(
-                        strings::TREE_DELETE_CANCEL,
-                        Some(Message::DeleteCancel),
-                        DELETE_CANCEL_ID
-                    ),
-                ]
-                .spacing(GAP),
-            ]
-            .spacing(GAP),
-        )
-        .padding(GAP)
-        .width(Length::Fill)
-        .style(container::danger)
-        .into()
+        Some(Popup::confirm(
+            DELETE_POPUP,
+            strings::TREE_DELETE_TITLE,
+            strings::delete_prompt(name, plan.folders.len(), plan.sessions.len()),
+            strings::TREE_DELETE_CONFIRM,
+            Message::DeleteConfirm,
+            Message::DeleteCancel,
+        ))
     }
 
     fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
@@ -1897,15 +1882,6 @@ impl SessionTree {
 /// press it.
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
     small_key_button(label, on_press).into()
-}
-
-/// [`small_button`] with a widget id, for the buttons a key press moves focus to.
-fn small_button_with_id<'a>(
-    label: &str,
-    on_press: Option<Message>,
-    id: widget::Id,
-) -> Element<'a, Message> {
-    small_key_button(label, on_press).id(id).into()
 }
 
 fn small_key_button<'a>(
@@ -2024,6 +2000,11 @@ impl PanelHost<crate::app::Message> for SessionTree {
             }
             message => crate::app::Message::SessionTree(message),
         })
+    }
+
+    fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
+        self.delete_popup()
+            .map(|popup| popup.map(crate::app::Message::SessionTree).view())
     }
 
     fn owns_pin(&self) -> bool {
@@ -3945,10 +3926,13 @@ mod tests {
 
     #[test]
     fn delete_asks_first_focuses_cancel_and_deletes_only_on_confirmation() {
+        use crate::dialogs::keys::harness::Ui;
+
         let (mut h, _, _, _, a, b) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         step(&mut h, Step::Down, Reach::Extend);
 
+        let controls_before = Probe::new(h.tree.content()).focusable_count();
         let outcome = key(&mut h, TreeKey::Delete);
 
         assert_eq!(
@@ -3958,10 +3942,35 @@ mod tests {
         );
         assert_eq!(h.stored().sessions.len(), 2, "nothing is deleted yet");
         assert_eq!(
-            focus_after(&h, outcome.task),
-            Some(named(DELETE_CANCEL_ID)),
+            Probe::new(h.tree.content()).focusable_count(),
+            controls_before,
+            "the question is not drawn inside the panel"
+        );
+        let panel_popup = PanelHost::popup(&h.tree);
+        assert!(
+            panel_popup.is_some(),
+            "the panel hands the popup to the app"
+        );
+        drop(panel_popup);
+
+        let mut probe = Probe::new(h.tree.delete_popup().expect("asking").view());
+        assert!(
+            probe.apply(outcome.task) > 0,
+            "the task is a focus operation"
+        );
+        assert_eq!(
+            probe.focused(),
+            Some(named(popup::focus_id(DELETE_POPUP))),
             "focus lands on Cancel, so Enter cannot delete"
         );
+        let mut ui = Ui::new(h.tree.delete_popup().expect("asking").view());
+        ui.focus(popup::focus_id(DELETE_POPUP));
+        assert_eq!(
+            format!("{:?}", ui.tap(iced::keyboard::key::Named::Enter)),
+            "[DeleteCancel]"
+        );
+        assert_eq!(h.stored().sessions.len(), 2, "Enter did not delete");
+        drop((probe, ui));
 
         let outcome = h.tree.update(Message::DeleteConfirm);
         assert!(h.stored().sessions.is_empty(), "confirmed");
@@ -5522,9 +5531,11 @@ mod tests {
         assert_eq!(tab_stops(h.tree.content()), 7);
         let _ = h.tree.update(Message::Cancel);
 
-        // The delete prompt adds Delete and Cancel.
+        // The delete question is a popup over the window: Cancel and Delete are its stops, the
+        // panel gains none.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 9);
+        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.delete_popup().expect("asking").view()), 2);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.

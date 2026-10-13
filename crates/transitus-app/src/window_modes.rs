@@ -64,31 +64,30 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{self, container, row, space, text};
-use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
+use iced::widget::space;
+use iced::{Element, Size, Subscription, Task, window};
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_term::security_gate::SharedEscapePolicy;
 
+use crate::dialogs::popup::{self, Popup};
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
-use crate::style;
 use crate::title_bar::{self, Command, Grip, TitleBar};
-use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, TitleRule, Workspace};
 
-/// The Cancel button of the mode-switch question: the safe answer, so it is the button that
-/// takes keyboard focus when the question appears (see [`focus_question`]).
-const MODE_SWITCH_CANCEL_ID: widget::Id = widget::Id::new("mode-switch-cancel");
+/// The kind of the mode-switch popup. Its Cancel button is the safe answer, so it is the button
+/// that takes keyboard focus when the question appears (see [`focus_question`]).
+const MODE_SWITCH_POPUP: &str = "mode-switch";
 
 /// Moves keyboard focus to the mode-switch question's Cancel button. The question interrupts
 /// the user with a decision that closes tabs, so it takes focus when it appears; Cancel is the
 /// non-destructive answer, so an Enter typed in passing never confirms it.
 pub fn focus_question<M: Send + 'static>() -> Task<M> {
-    widget::operation::focus(MODE_SWITCH_CANCEL_ID)
+    popup::focus(MODE_SWITCH_POPUP)
 }
 
 const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
@@ -727,31 +726,20 @@ impl WindowModes {
     }
 
     /// The question shown while a mode switch waits for confirmation.
-    pub fn confirmation_view(&self) -> Option<Element<'_, Message>> {
+    pub fn confirmation_view(&self) -> Option<Popup<'_, Message>> {
         self.pending_switch?;
         let tabs = self
             .main_workspace
             .as_ref()
             .map_or(0, |workspace| workspace.tabs().count());
-        let content = row![
-            text(strings::window_mode_switch_confirm(tabs)),
-            space::horizontal(),
-            key_button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
-                .style(style::button_danger)
-                .on_press(Message::ConfirmModeSwitch),
-            key_button(text(strings::WINDOW_MODE_SWITCH_CANCEL))
-                .id(MODE_SWITCH_CANCEL_ID)
-                .on_press(Message::CancelModeSwitch),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        Some(
-            container(content)
-                .padding([4, 8])
-                .width(Length::Fill)
-                .style(style::card)
-                .into(),
-        )
+        Some(Popup::confirm(
+            MODE_SWITCH_POPUP,
+            strings::WINDOW_MODE_SWITCH_TITLE,
+            strings::window_mode_switch_confirm(tabs),
+            strings::WINDOW_MODE_SWITCH_ACCEPT,
+            Message::ConfirmModeSwitch,
+            Message::CancelModeSwitch,
+        ))
     }
 
     /// The title of window `id`.
@@ -1081,17 +1069,19 @@ mod tests {
             .request_mode(WindowMode::SessionList, &mut h.settings);
         assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
 
-        let mut probe = Probe::new(h.modes.confirmation_view().expect("question shown"));
+        let view = || h.modes.confirmation_view().expect("question shown").view();
+        let mut probe = Probe::new(view());
         assert_eq!(probe.focused(), None, "nothing is focused before the task");
         assert_eq!(probe.apply(focus_question::<Message>()), 1);
         assert_eq!(
             probe.focused(),
-            Some(named("mode-switch-cancel")),
+            Some(named(popup::focus_id(MODE_SWITCH_POPUP))),
             "Cancel, not the destructive answer"
         );
+        assert_eq!(probe.focused_position(), Some(0), "Cancel comes first");
 
         for key in [Named::Enter, Named::Space] {
-            let mut probe = Probe::new(h.modes.confirmation_view().expect("question shown"));
+            let mut probe = Probe::new(view());
             let pressed: Vec<String> = probe
                 .activate_each(key)
                 .into_iter()
@@ -1099,7 +1089,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 pressed,
-                ["[ConfirmModeSwitch]", "[CancelModeSwitch]"],
+                ["[CancelModeSwitch]", "[ConfirmModeSwitch]"],
                 "{key:?}"
             );
         }

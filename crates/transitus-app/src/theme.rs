@@ -27,9 +27,9 @@
 //! repository's `themes/` directory) and adds every `*.toml` file in the user themes directory
 //! (`<config dir>/themes`). A file that fails to read or validate is never applied and never
 //! replaced by a silent fallback: it is recorded in [`ThemeCatalog::errors`] so the settings
-//! screen can show it. A user theme whose `id` equals a built-in's replaces that built-in; this
-//! is how a user theme is selected today, because `UserSettings::theme` only offers the built-in
-//! choices (there is no setting that names another theme).
+//! screen can show it. A user theme whose `id` equals a built-in's replaces that built-in. Any
+//! loaded user theme can be selected through `UserSettings::custom_theme`, which names a theme by
+//! `id` and wins over `UserSettings::theme` ([`ThemeCatalog::resolve`]).
 //!
 //! # High contrast
 //!
@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use transitus_core::model::{ColorProfile, Rgb as ProfileRgb};
 use transitus_core::settings::ThemeChoice;
 use transitus_term::osc::Rgb;
@@ -115,30 +115,48 @@ pub struct ThemeLoadError {
     pub error: ThemeError,
 }
 
-#[derive(Deserialize)]
+/// The contents of a theme file as plain text: what the file holds, and what the theme editor
+/// edits. Colors stay `#rrggbb` strings until [`Self::validate`] checks them with the same rules
+/// the loader applies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ThemeFile {
-    id: String,
-    name: String,
-    palette: PaletteFile,
-    terminal: Option<TerminalFile>,
+pub struct ThemeSpec {
+    pub id: String,
+    pub name: String,
+    pub palette: PaletteSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalSpec>,
 }
 
-#[derive(Deserialize)]
+/// The `[terminal]` table of a theme file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TerminalFile {
-    ansi: Vec<String>,
+pub struct TerminalSpec {
+    pub ansi: Vec<String>,
 }
 
-#[derive(Deserialize)]
+/// The `[palette]` table of a theme file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PaletteFile {
-    background: String,
-    text: String,
-    primary: String,
-    success: String,
-    warning: String,
-    danger: String,
+pub struct PaletteSpec {
+    pub background: String,
+    pub text: String,
+    pub primary: String,
+    pub success: String,
+    pub warning: String,
+    pub danger: String,
+}
+
+impl ThemeSpec {
+    /// The text of the theme file.
+    pub fn to_toml(&self) -> String {
+        toml::to_string(self).expect("a theme spec of plain strings serializes")
+    }
+
+    /// The theme this spec describes, or the reason the loader would reject it.
+    pub fn validate(&self) -> Result<AppTheme, ThemeError> {
+        AppTheme::parse(&self.to_toml())
+    }
 }
 
 /// A validated theme, ready to hand to iced.
@@ -146,6 +164,8 @@ struct PaletteFile {
 pub struct AppTheme {
     pub id: String,
     pub name: String,
+    /// The user theme file this theme was loaded from; `None` for a built-in.
+    pub path: Option<PathBuf>,
     iced: iced::Theme,
     /// The terminal's ANSI colors when the theme sets them (`[terminal] ansi`).
     ansi: Option<[Rgb; ANSI_COLORS]>,
@@ -154,7 +174,7 @@ pub struct AppTheme {
 impl AppTheme {
     /// Parses and validates the contents of a theme file.
     pub fn parse(source: &str) -> Result<Self, ThemeError> {
-        let file: ThemeFile = toml::from_str(source)?;
+        let file: ThemeSpec = toml::from_str(source)?;
         if !is_valid_id(&file.id) {
             return Err(ThemeError::InvalidId(file.id));
         }
@@ -179,9 +199,37 @@ impl AppTheme {
         Ok(Self {
             id: file.id,
             name: file.name,
+            path: None,
             iced,
             ansi,
         })
+    }
+
+    /// The theme as file contents, with every color as lowercase `#rrggbb`.
+    pub fn spec(&self) -> ThemeSpec {
+        let palette = self.iced.palette();
+        let hex = |color: Color| {
+            let [r, g, b, _] = color.into_rgba8();
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        ThemeSpec {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            palette: PaletteSpec {
+                background: hex(palette.background),
+                text: hex(palette.text),
+                primary: hex(palette.primary),
+                success: hex(palette.success),
+                warning: hex(palette.warning),
+                danger: hex(palette.danger),
+            },
+            terminal: self.ansi.map(|ansi| TerminalSpec {
+                ansi: ansi
+                    .iter()
+                    .map(|c| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
+                    .collect(),
+            }),
+        }
     }
 
     /// The theme in the form iced renders with.
@@ -200,7 +248,6 @@ impl AppTheme {
     }
 
     /// The 16 ANSI colors the theme sets, if any.
-    #[cfg(test)]
     pub fn ansi(&self) -> Option<&[Rgb; ANSI_COLORS]> {
         self.ansi.as_ref()
     }
@@ -429,6 +476,21 @@ impl Derived {
         })
     }
 
+    /// The fill of a settings section title bar, paired with the body text color: `primary.weak`
+    /// moved toward the page until the body text reaches the text floor on it. The bar keeps a
+    /// primary tint where the floor allows and falls toward the page where it does not, as in a
+    /// high-contrast theme.
+    pub fn section_title(theme: &iced::Theme) -> palette::Pair {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        let fill = Self::toward(
+            theme.extended_palette().primary.weak.color,
+            palette.background,
+            |color| palette.text.relative_contrast(color) >= min,
+        );
+        palette::Pair::new(fill, palette.text)
+    }
+
     /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
     /// moved toward `background.strongest`, and on past it toward the text color, until it is
     /// [`floor::TAB`] apart from the inactive fill. In a high-contrast theme the active tab is
@@ -583,7 +645,7 @@ impl ThemeCatalog {
     /// is normal (no user themes); every other failure is recorded in [`Self::errors`].
     pub fn load(config_dir: &Path) -> Self {
         let mut catalog = Self::builtin();
-        let dir = config_dir.join(USER_THEMES_DIR);
+        let dir = Self::user_dir(config_dir);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return catalog,
@@ -611,7 +673,10 @@ impl ThemeCatalog {
                     if seen_user_ids.contains(&theme.id) {
                         Err(ThemeError::DuplicateId(theme.id))
                     } else {
-                        Ok(theme)
+                        Ok(AppTheme {
+                            path: Some(path.clone()),
+                            ..theme
+                        })
                     }
                 });
             match loaded {
@@ -628,6 +693,33 @@ impl ThemeCatalog {
         catalog
     }
 
+    /// The directory user theme files are read from and written to.
+    pub fn user_dir(config_dir: &Path) -> PathBuf {
+        config_dir.join(USER_THEMES_DIR)
+    }
+
+    /// Loads the catalog again, picking up theme files written or removed since.
+    pub fn reload(&mut self, config_dir: &Path) {
+        *self = Self::load(config_dir);
+    }
+
+    /// The themes that came from a user file, including those replacing a built-in.
+    pub fn custom(&self) -> impl Iterator<Item = &AppTheme> {
+        self.themes.iter().filter(|theme| theme.path.is_some())
+    }
+
+    /// The (id, name) of each custom theme, in catalog order.
+    pub fn custom_names(&self) -> Vec<(String, String)> {
+        self.custom()
+            .map(|theme| (theme.id.clone(), theme.name.clone()))
+            .collect()
+    }
+
+    /// The theme with this id.
+    pub fn get(&self, id: &str) -> Option<&AppTheme> {
+        self.themes.iter().find(|theme| theme.id == id)
+    }
+
     /// Adds `theme`, replacing any existing theme with the same id.
     fn insert(&mut self, theme: AppTheme) {
         match self.themes.iter_mut().find(|t| t.id == theme.id) {
@@ -642,15 +734,23 @@ impl ThemeCatalog {
         &self.themes
     }
 
-    /// The theme to render with for `choice`. `system` is the OS light/dark mode, used by the two
-    /// system choices (unknown counts as dark, the default); `contrast` is the OS high-contrast
-    /// setting, used only by [`ThemeChoice::SystemHighContrast`].
+    /// The theme to render with: the user theme `custom` names when it is loaded, else the one
+    /// for `choice`. `system` is the OS light/dark mode, used by the two system choices (unknown
+    /// counts as dark, the default); `contrast` is the OS high-contrast setting, used only by
+    /// [`ThemeChoice::SystemHighContrast`].
     pub fn resolve(
         &self,
         choice: ThemeChoice,
         system: Mode,
         contrast: SystemContrast,
+        custom: Option<&str>,
     ) -> &AppTheme {
+        if let Some(theme) = custom
+            .and_then(|id| self.get(id))
+            .filter(|theme| theme.path.is_some())
+        {
+            return theme;
+        }
         let by_mode = |mode| {
             if mode == Mode::Light {
                 LIGHT_ID
@@ -695,8 +795,8 @@ mod tests {
     fn builtin_dark_and_light_render_different_colors() {
         let catalog = ThemeCatalog::builtin();
 
-        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal);
-        let light = catalog.resolve(ThemeChoice::Light, Mode::None, SystemContrast::Normal);
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal, None);
+        let light = catalog.resolve(ThemeChoice::Light, Mode::None, SystemContrast::Normal, None);
 
         assert_eq!(dark.id, DARK_ID);
         assert_eq!(light.id, LIGHT_ID);
@@ -715,32 +815,47 @@ mod tests {
 
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::System, Mode::Light, SystemContrast::Normal)
+                .resolve(
+                    ThemeChoice::System,
+                    Mode::Light,
+                    SystemContrast::Normal,
+                    None
+                )
                 .id,
             LIGHT_ID
         );
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::System, Mode::Dark, SystemContrast::Normal)
+                .resolve(
+                    ThemeChoice::System,
+                    Mode::Dark,
+                    SystemContrast::Normal,
+                    None
+                )
                 .id,
             DARK_ID
         );
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::System, Mode::None, SystemContrast::Normal)
+                .resolve(
+                    ThemeChoice::System,
+                    Mode::None,
+                    SystemContrast::Normal,
+                    None
+                )
                 .id,
             DARK_ID
         );
         // An explicit choice ignores the OS mode.
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::Dark, Mode::Light, SystemContrast::Normal)
+                .resolve(ThemeChoice::Dark, Mode::Light, SystemContrast::Normal, None)
                 .id,
             DARK_ID
         );
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::Light, Mode::Dark, SystemContrast::Normal)
+                .resolve(ThemeChoice::Light, Mode::Dark, SystemContrast::Normal, None)
                 .id,
             LIGHT_ID
         );
@@ -758,20 +873,20 @@ mod tests {
         ];
         for mode in modes {
             for contrast in contrasts {
-                let dark = catalog.resolve(ThemeChoice::HighContrastDark, mode, contrast);
-                let light = catalog.resolve(ThemeChoice::HighContrastLight, mode, contrast);
+                let dark = catalog.resolve(ThemeChoice::HighContrastDark, mode, contrast, None);
+                let light = catalog.resolve(ThemeChoice::HighContrastLight, mode, contrast, None);
                 assert_eq!(dark.id, HIGH_CONTRAST_DARK_ID);
                 assert_eq!(light.id, HIGH_CONTRAST_LIGHT_ID);
                 // The plain choices ignore the contrast setting.
                 assert_eq!(
-                    catalog.resolve(ThemeChoice::Dark, mode, contrast).id,
+                    catalog.resolve(ThemeChoice::Dark, mode, contrast, None).id,
                     DARK_ID
                 );
                 assert_eq!(
-                    catalog.resolve(ThemeChoice::Light, mode, contrast).id,
+                    catalog.resolve(ThemeChoice::Light, mode, contrast, None).id,
                     LIGHT_ID
                 );
-                let follows_light_dark = catalog.resolve(ThemeChoice::System, mode, contrast);
+                let follows_light_dark = catalog.resolve(ThemeChoice::System, mode, contrast, None);
                 assert!(follows_light_dark.id == DARK_ID || follows_light_dark.id == LIGHT_ID);
             }
         }
@@ -781,7 +896,7 @@ mod tests {
     fn follow_system_with_high_contrast_switches_only_while_the_os_is_in_high_contrast() {
         let catalog = ThemeCatalog::builtin();
         let choice = ThemeChoice::SystemHighContrast;
-        let id = |mode, contrast| catalog.resolve(choice, mode, contrast).id.as_str();
+        let id = |mode, contrast| catalog.resolve(choice, mode, contrast, None).id.as_str();
 
         // Off: behaves like `System`.
         assert_eq!(id(Mode::Light, SystemContrast::Normal), LIGHT_ID);
@@ -813,7 +928,7 @@ mod tests {
             (ThemeChoice::HighContrastDark, true),
             (ThemeChoice::HighContrastLight, false),
         ] {
-            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal);
+            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal, None);
             let palette = theme.iced().palette();
             let (page, text) = if dark {
                 (Color::BLACK, Color::WHITE)
@@ -831,7 +946,7 @@ mod tests {
             );
         }
         for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
-            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal);
+            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal, None);
             assert!(!Level::of(&theme.iced()).high, "{}", theme.id);
             assert_eq!(
                 theme.terminal_theme().ansi,
@@ -961,11 +1076,11 @@ mod tests {
         let builtin = ThemeCatalog::builtin();
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal)
+                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal, None)
                 .iced()
                 .palette(),
             builtin
-                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal)
+                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal, None)
                 .iced()
                 .palette()
         );
@@ -982,7 +1097,7 @@ mod tests {
 
         let catalog = ThemeCatalog::load(dir.path());
 
-        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal);
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal, None);
         assert_eq!(dark.iced().palette().background, Color::from_rgb8(1, 2, 3));
         assert_eq!(
             catalog.themes().len(),
@@ -1000,6 +1115,135 @@ mod tests {
             catalog.errors[0].error,
             ThemeError::DuplicateId(_)
         ));
+    }
+
+    fn spec(id: &str, ansi: Option<Vec<String>>) -> ThemeSpec {
+        ThemeSpec {
+            id: id.to_owned(),
+            name: "Sunset".to_owned(),
+            palette: PaletteSpec {
+                background: "#102030".to_owned(),
+                text: "#f0e0d0".to_owned(),
+                primary: "#ff8800".to_owned(),
+                success: "#00cc66".to_owned(),
+                warning: "#ffcc00".to_owned(),
+                danger: "#ee2244".to_owned(),
+            },
+            terminal: ansi.map(|ansi| TerminalSpec { ansi }),
+        }
+    }
+
+    fn sixteen_colors() -> Vec<String> {
+        (0..16)
+            .map(|i| format!("#{i:02x}{0:02x}ff", 255 - i))
+            .collect()
+    }
+
+    #[test]
+    fn a_theme_spec_round_trips_through_toml_and_the_loader() {
+        for original in [spec("sunset", None), spec("sunset", Some(sixteen_colors()))] {
+            let text = original.to_toml();
+            assert_eq!(text.contains("[terminal]"), original.terminal.is_some());
+
+            let parsed = AppTheme::parse(&text).expect("the file loads");
+
+            assert_eq!(parsed.spec(), original);
+            assert_eq!(original.validate().expect("valid").spec(), original);
+        }
+        for builtin in ThemeCatalog::builtin().themes() {
+            let spec = builtin.spec();
+            assert_eq!(
+                spec.validate().expect("valid").spec(),
+                spec,
+                "{}",
+                builtin.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_spec_with_a_bad_color_or_16_ansi_mismatch_is_rejected_with_the_loader_error() {
+        let mut bad_color = spec("sunset", None);
+        bad_color.palette.primary = "orange".to_owned();
+        assert!(matches!(
+            bad_color.validate(),
+            Err(ThemeError::InvalidColor { field: "primary", ref value }) if value == "orange"
+        ));
+
+        let mut few = sixteen_colors();
+        few.pop();
+        assert!(matches!(
+            spec("sunset", Some(few)).validate(),
+            Err(ThemeError::AnsiCount(15))
+        ));
+
+        let mut bad_ansi = sixteen_colors();
+        bad_ansi[3] = "#12".to_owned();
+        assert!(matches!(
+            spec("sunset", Some(bad_ansi)).validate(),
+            Err(ThemeError::InvalidColor {
+                field: "terminal.ansi",
+                ..
+            })
+        ));
+
+        assert!(matches!(
+            spec("Not An Id", None).validate(),
+            Err(ThemeError::InvalidId(_))
+        ));
+        let mut unnamed = spec("sunset", None);
+        unnamed.name = "  ".to_owned();
+        assert!(matches!(unnamed.validate(), Err(ThemeError::EmptyName)));
+    }
+
+    #[test]
+    fn custom_lists_user_files_and_reload_picks_up_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let themes = dir.path().join(USER_THEMES_DIR);
+        fs::create_dir_all(&themes).expect("mkdir");
+        fs::write(themes.join("a.toml"), theme_toml("dark", "#010203")).expect("write");
+        fs::write(themes.join("b.toml"), theme_toml("solar", "#040506")).expect("write");
+        let mut catalog = ThemeCatalog::load(dir.path());
+
+        let ids: Vec<_> = catalog.custom().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["dark", "solar"], "a replaced built-in counts too");
+        assert_eq!(
+            catalog.get("solar").and_then(|t| t.path.as_deref()),
+            Some(themes.join("b.toml").as_path())
+        );
+        assert!(catalog.get("light").is_some_and(|t| t.path.is_none()));
+        assert!(catalog.get("missing").is_none());
+
+        fs::remove_file(themes.join("b.toml")).expect("remove");
+        fs::write(themes.join("c.toml"), theme_toml("dusk", "#070809")).expect("write");
+        catalog.reload(dir.path());
+
+        let ids: Vec<_> = catalog.custom().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["dark", "dusk"]);
+    }
+
+    #[test]
+    fn a_loaded_custom_theme_wins_over_the_choice_and_anything_else_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let themes = dir.path().join(USER_THEMES_DIR);
+        fs::create_dir_all(&themes).expect("mkdir");
+        fs::write(themes.join("solar.toml"), theme_toml("solar", "#040506")).expect("write");
+        let catalog = ThemeCatalog::load(dir.path());
+        let id = |choice, custom| {
+            catalog
+                .resolve(choice, Mode::None, SystemContrast::Normal, custom)
+                .id
+                .as_str()
+        };
+
+        assert_eq!(id(ThemeChoice::Light, Some("solar")), "solar");
+        assert_eq!(id(ThemeChoice::Light, None), LIGHT_ID);
+        assert_eq!(id(ThemeChoice::Light, Some("gone")), LIGHT_ID);
+        assert_eq!(
+            id(ThemeChoice::Light, Some("dark")),
+            LIGHT_ID,
+            "a built-in is not custom"
+        );
     }
 
     fn profile(background: u8, foreground: u8, cursor: u8) -> ColorProfile {

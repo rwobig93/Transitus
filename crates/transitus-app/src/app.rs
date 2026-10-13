@@ -30,18 +30,31 @@
 //! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
 //! Everything window-related routes through [`Message::Windows`]. Session properties windows
 //! (the session editor, one per saved session) are not modal: their state lives in
-//! `session_editors` and their messages route through [`Message::SessionProperties`]. The
-//! settings are a window of their own too ([`App::open_settings`]), at most one at a time.
+//! `session_editors` and their messages route through [`Message::SessionProperties`]; the bulk
+//! properties windows of several sessions ([`App::open_bulk_properties`]) are the same, with
+//! `bulk_editors` and [`Message::BulkProperties`]. The
+//! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
+//! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
+//! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`)
+//! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`);
+//! [`App::update`] keeps each window and its state in step. All of them are dialog windows
+//! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
+//! for their kind.
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
-//! While any modal is open ([`App::modal_open`]: the profile editors, a session or an RDP
-//! prompt, a vault dialog) every workspace in every window holds no keyboard (see the
-//! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
-//! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
-//! re-derives this after every message, so no dialog has to remember to; closing the last
-//! modal hands the keyboard back to the focused tile's terminal. iced's modal backdrop stops
-//! mouse presses only, so this is what keeps keys typed into a dialog from a live session.
+//! While any modal is open ([`App::modal_open`]: the folder picker, a session or an RDP
+//! prompt, a vault dialog, a panel or mode-switch question popup, a multi-line paste review) every workspace in every window holds no keyboard (see the
+//! `workspace` module docs). A prompt or the vault unlock is drawn in one window only
+//! (`dialogs::home`); [`App::modal_in`] says whether a window draws a dialog, and the panel
+//! and chrome shortcuts (`panels`, `chrome_keys`) are not listened for while the main window
+//! does (a chrome chord already in flight is dropped too, in a window with a dialog).
+//! Tab traversal is app-wide while any modal is open, and the windows without a dialog hide
+//! their focusable widgets then, so Tab cannot leave the dialog for another window.
+//! [`App::update`] re-derives this after every message, so no dialog has to remember to;
+//! closing the last modal hands the keyboard back to the focused tile's terminal. iced's modal
+//! backdrop stops mouse presses only, so this is what keeps keys typed into a dialog from a
+//! live session.
 //!
 //! # Security
 //!
@@ -53,8 +66,8 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use iced::theme::Mode;
-use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Length, Size, Subscription, Task, system, window};
+use iced::widget::{column, space};
+use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
@@ -65,11 +78,14 @@ use transitus_vault::Vault;
 
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
+use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::folder_picker::{self, FolderPicker};
+use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
-use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
-use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys};
+use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
+use crate::dialogs::theme_editor::{self, ThemeEditors};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
@@ -81,6 +97,7 @@ use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
+use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::{SessionKey, saved_session_id};
 use crate::session::status_bar::BarAction;
@@ -89,14 +106,16 @@ use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, Vau
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
+use crate::theme_store::ThemeStore;
 use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::vnc::tab::VncTab;
+use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
-use crate::windows::{self, Lifecycle, WindowRequest, WindowRole};
+use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
 /// Every event the app reacts to. See the module docs for how to add a variant.
@@ -125,11 +144,15 @@ pub enum Message {
     SystemThemeMode(Mode),
     /// The session editor of a session properties window, and that window's close button.
     SessionProperties(window::Id, session_editor::Message),
+    /// The bulk editor of a bulk properties window, and that window's close button.
+    BulkProperties(window::Id, session_editor::Message),
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
-    /// The profile editors dialog (color, highlight, keepalive), opened from the toolbar.
+    /// The profile editors (color, highlight, keepalive, ...), a window opened from the toolbar.
     ProfileEditors(profile_editors::Message),
+    /// The custom theme editor, a window opened from the settings.
+    ThemeEditor(theme_editor::Message),
     /// The SFTP panels of connected sessions (one per session, see `sftp_panel`).
     Sftp(sftp_panel::Event),
     /// Terminal sessions (5-11): pump events, connect prompts and status bar actions.
@@ -158,14 +181,12 @@ pub enum Message {
     Chrome(Option<window::Id>, Chord),
     /// The toolbar's connect bar.
     ConnectBar(connect_bar::Message),
+    /// The review popup of a multi-line paste: its editor, checkbox and answer.
+    PasteReview(paste_review::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
-
-/// How big the settings window opens, and the smallest it can be made.
-const SETTINGS_WINDOW_SIZE: Size = Size::new(720.0, 640.0);
-const SETTINGS_WINDOW_MIN_SIZE: Size = Size::new(480.0, 360.0);
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -185,6 +206,8 @@ struct MovePicker {
 pub struct App {
     settings: SettingsModel,
     themes: ThemeCatalog,
+    /// Writes the user theme files; the catalog is reloaded after a change ([`App::reload_themes`]).
+    theme_store: ThemeStore,
     system_mode: Mode,
     /// The OS high-contrast setting; read only while `ThemeChoice::SystemHighContrast` is chosen.
     system_contrast: SystemContrast,
@@ -199,8 +222,12 @@ pub struct App {
     windows: WindowModes,
     /// The create/edit session editors, one per session properties window.
     session_editors: SessionEditors,
-    /// The profile editors dialog, a modal drawn over the whole window in `view`.
+    /// The bulk properties editors, one per bulk properties window.
+    bulk_editors: BulkEditors,
+    /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
+    /// The custom theme editor, drawn in its own window (`WindowRole::ThemeEditor`).
+    theme_editors: ThemeEditors,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -221,6 +248,8 @@ pub struct App {
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
     connect_bar: ConnectBar,
+    /// Multi-line pastes under review, one popup in the window of each tab.
+    paste_reviews: PasteReviews,
 }
 
 impl App {
@@ -229,7 +258,10 @@ impl App {
     pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
-        let (mut app, open) = Self::with_parts(settings, themes, vault.vault);
+        // Read before the main window opens, which reopens where it was.
+        let mut window_states = ChildWindows::default();
+        let window_notice = window_states.load(paths.config_dir());
+        let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
@@ -241,6 +273,9 @@ impl App {
         app.panels.load_persisted(paths.config_dir());
         app.connect_bar.set_width(app.panels.connect_width());
         app.windows.load_persisted(paths.config_dir());
+        if let Some(notice) = window_notice {
+            app.sessions.notify(notice);
+        }
         let panels_ready = app.panels.sync();
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         if let Some(bars) = app
@@ -255,6 +290,7 @@ impl App {
             bars.set_unlock(app.session_lock.unlock_hub());
         }
         app.session_editors.set_data_dir(paths.data_dir());
+        app.bulk_editors.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         if let Some(panel) = app
             .panels
@@ -318,15 +354,19 @@ impl App {
 
     /// Builds the app from already loaded parts, returning the task that opens the main window.
     fn with_parts(
-        settings: SettingsModel,
+        mut settings: SettingsModel,
         themes: ThemeCatalog,
         vault: Option<Vault>,
+        window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
+        settings.set_custom_themes(themes.custom_names());
+        let theme_store = ThemeStore::new(settings.config_dir());
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
         let (windows, open) = WindowModes::with_title_bar(
             settings.effective().window_mode,
             settings.effective().title_bar,
             escape_policy.clone(),
+            window_states,
         );
         let mut panels = Panels::default();
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
@@ -358,12 +398,15 @@ impl App {
             input_config,
             settings,
             themes,
+            theme_store,
             system_mode: Mode::None,
             system_contrast: SystemContrast::default(),
             session_lock,
             panels,
             session_editors: SessionEditors::default(),
+            bulk_editors: BulkEditors::default(),
             profile_editors: ProfileEditors::default(),
+            theme_editors: ThemeEditors::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
@@ -372,6 +415,7 @@ impl App {
             automation: Automation::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
+            paste_reviews: PasteReviews::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -386,7 +430,108 @@ impl App {
             self.settings.sync_updates(&self.updates);
             self.sync_settings_panels();
         }
-        Task::batch([task, self.sync_modal_keyboard()])
+        Task::batch([
+            task,
+            self.sync_credentials_window(),
+            self.sync_profiles_window(),
+            self.sync_theme_editor_window(),
+            self.sync_paste_reviews(),
+            self.sync_modal_keyboard(),
+        ])
+    }
+
+    /// Keeps the profile editors and their window together: the window closes once the editors
+    /// are, and a window that went away takes the editors with it. Either way bars or
+    /// assignments may have changed, so the button bar panel reads them again.
+    fn sync_profiles_window(&mut self) -> Task<Message> {
+        let close = match (self.profile_editors.is_open(), self.profiles_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.profile_editors.close();
+                Task::none()
+            }
+            _ => return Task::none(),
+        };
+        let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
+        Task::batch([close, reload])
+    }
+
+    /// Opens a review popup for each terminal that holds a multi-line paste and drops the ones
+    /// whose tab closed or whose paste ended; a paste held for a session that has ended is
+    /// dropped. Returns the task that focuses a popup just opened.
+    fn sync_paste_reviews(&mut self) -> Task<Message> {
+        let holds = |tab: &workspace::Tab| {
+            tab.content()
+                .terminal()
+                .is_some_and(|terminal| terminal.pending_paste().is_some())
+        };
+        let ended: Vec<TabId> = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter(|tab| holds(tab))
+            .map(workspace::Tab::id)
+            .filter(|tab| {
+                self.sessions
+                    .state(*tab)
+                    .is_some_and(ConnectionState::is_disconnected)
+            })
+            .collect();
+        for tab in ended {
+            if let Some(terminal) = self.windows.terminal_mut(tab) {
+                terminal.resolve_paste(None);
+            }
+        }
+        let pending = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| Some((tab.id(), tab.content().terminal()?.pending_paste()?)));
+        if self.paste_reviews.sync(pending) {
+            popup::focus(paste_review::SCOPE)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Carries out a review popup's message: the checkbox is the terminal input setting, the
+    /// answer goes to the terminal that holds the paste.
+    fn route_paste_review(&mut self, message: paste_review::Message) -> Task<Message> {
+        if let paste_review::Message::AskToggled(on) = message {
+            return self.route(Message::Settings(
+                settings_screen::Message::ConfirmMultilinePasteToggled(on),
+            ));
+        }
+        match self.paste_reviews.update(message) {
+            Some(Answer::Paste(tab, text)) => self.resolve_paste(tab, Some(text)),
+            Some(Answer::Cancel(tab)) => self.resolve_paste(tab, None),
+            None => {}
+        }
+        Task::none()
+    }
+
+    fn resolve_paste(&mut self, tab: TabId, text: Option<String>) {
+        if let Some(terminal) = self.windows.terminal_mut(tab) {
+            terminal.resolve_paste(text);
+        }
+    }
+
+    /// Keeps the credential manager and its window together: the window closes once the manager
+    /// is (a lock closes it from anywhere), and a window the OS closed takes the manager with
+    /// it.
+    fn sync_credentials_window(&mut self) -> Task<Message> {
+        match (
+            self.session_lock.is_manager_open(),
+            self.credentials_window(),
+        ) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.session_lock.close_manager();
+                self.refresh_editor_credentials();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
     }
 
     /// Tells the update service what is open now (15-6): any message may have opened or closed
@@ -437,8 +582,14 @@ impl App {
             Message::OpenSettings => return self.open_settings(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
+                let was_asking = self.settings.is_asking_theme_delete();
                 self.settings.update(message);
-                self.apply_settings_requests();
+                let question = if self.settings.is_asking_theme_delete() && !was_asking {
+                    popup::focus(settings_screen::THEME_DELETE_POPUP)
+                } else {
+                    Task::none()
+                };
+                let requests = Task::batch([self.apply_settings_requests(), question]);
                 if local_api {
                     self.sync_local_api();
                 }
@@ -471,16 +622,17 @@ impl App {
                                 .focus_window(main)
                                 .map(Message::Windows)
                                 .chain(window_modes::focus_question());
-                            Task::batch([changed, ask])
+                            Task::batch([requests, changed, ask])
                         }
-                        _ => changed,
+                        _ => Task::batch([requests, changed]),
                     };
                 }
                 // The open windows take a changed title bar setting at once.
-                return self
+                let title_bar = self
                     .windows
                     .set_title_bar(self.settings.effective().title_bar)
                     .map(Message::Windows);
+                return Task::batch([requests, title_bar]);
             }
             Message::SessionLock(session_lock::Message::Create) => {
                 return self.session_lock.open_setup().map(Message::VaultSetup);
@@ -520,12 +672,38 @@ impl App {
                 }
                 return task.map(Message::VaultManager);
             }
-            // The credential manager is a dialog of the main window; the editor stays open and
-            // gets the changed credentials when it closes (`refresh_editor_credentials`).
-            Message::SessionProperties(_, session_editor::Message::ManageCredentials) => {
-                let main = self.windows.main_window();
-                let focus = self.windows.focus_window(main).map(Message::Windows);
-                return Task::batch([focus, self.open_vault_manager()]);
+            // The credential manager has a window of its own; the editor stays open and gets the
+            // changed credentials when it closes (`refresh_editor_credentials`).
+            Message::SessionProperties(_, session_editor::Message::ManageCredentials)
+            | Message::BulkProperties(_, session_editor::Message::ManageCredentials) => {
+                return self.open_vault_manager();
+            }
+            // The credential manager's close button asks the manager first, like the editor's.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::Credentials) =>
+            {
+                return self.route(Message::VaultManager(vault_manager::Message::Close));
+            }
+            // So does the profile editors': it asks when the open profile has unsaved changes.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::Profiles) =>
+            {
+                return self.route(Message::ProfileEditors(profile_editors::Message::Close));
+            }
+            // And the bulk properties window's: it asks when a field was changed.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::BulkProperties) =>
+            {
+                return self.route(Message::BulkProperties(
+                    window,
+                    session_editor::Message::CloseRequested,
+                ));
+            }
+            // The theme editor's asks when it has unsaved edits.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::ThemeEditor) =>
+            {
+                return self.route(Message::ThemeEditor(theme_editor::Message::CloseRequested));
             }
             // With keyboard focus in the connect bar, the divider chord sizes the bar.
             Message::Panels(panels::Message::ResizeDivider(heading))
@@ -550,12 +728,22 @@ impl App {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
             }
-            // A properties window's own close button asks about unsaved changes first, as the OS
-            // close button does.
+            // A properties, credentials or profiles window's own close button asks about unsaved
+            // changes first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
                 window,
                 title_bar::Message::Close,
-            )) if self.windows.role(window) == Some(WindowRole::SessionProperties) => {
+            )) if matches!(
+                self.windows.role(window),
+                Some(
+                    WindowRole::SessionProperties
+                        | WindowRole::Credentials
+                        | WindowRole::Profiles
+                        | WindowRole::BulkProperties
+                        | WindowRole::ThemeEditor
+                )
+            ) =>
+            {
                 return self.route(Message::SessionProperties(
                     window,
                     session_editor::Message::CloseRequested,
@@ -588,30 +776,27 @@ impl App {
                 }
                 return task;
             }
-            Message::ProfileEditors(message) => {
-                let was_open = self.profile_editors.is_open();
-                if matches!(message, profile_editors::Message::Open(_)) {
-                    self.profile_editors
-                        .set_scripts(self.automation.script_names());
-                    self.profile_editors
-                        .set_credentials(self.session_lock.credential_names());
-                }
-                let task = self
-                    .profile_editors
-                    .update(message)
-                    .map(Message::ProfileEditors);
-                if was_open && !self.profile_editors.is_open() {
-                    // The dialog may have changed bars or assignments.
-                    let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
-                    return Task::batch([task, reload]);
+            Message::BulkProperties(window, message) => {
+                let updated = self.bulk_editors.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::BulkProperties(window, message));
+                if updated.closed && self.windows.role(window) == Some(WindowRole::BulkProperties) {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
                 }
                 return task;
             }
+            Message::ProfileEditors(message) => return self.route_profile_editors(message),
+            Message::ThemeEditor(message) => return self.route_theme_editor(message),
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
             }
-            Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
+            Message::Sftp(event) => {
+                let task = self.sftp.update(&mut self.panels, event);
+                return Task::batch([task, self.after_windows_changed()]);
+            }
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
                 let task = self.session_sftp.toggle(
                     tab,
@@ -638,7 +823,7 @@ impl App {
                 );
                 return self.session_effects(effects);
             }
-            Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::CommandPanel(message) => return self.route_command_panel(message),
             Message::ButtonBar(button_bar_panel::Message::EditBars) => {
                 return self.route(Message::ProfileEditors(profile_editors::Message::Open(
                     profile_editors::ProfileType::ButtonBar,
@@ -676,6 +861,7 @@ impl App {
                 return self.route_chord(window, chord);
             }
             Message::ConnectBar(message) => return self.route_connect_bar(message),
+            Message::PasteReview(message) => return self.route_paste_review(message),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -712,10 +898,11 @@ impl App {
     }
 
     /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
-    /// Dropped while a modal dialog is open (12-43): a chord already in flight when the dialog
-    /// opened must not act on what is behind it.
+    /// Dropped while a dialog covers `window` or the main window (12-43): a chord already in
+    /// flight when the dialog opened must not act on what is behind it.
     fn route_chord(&mut self, window: window::Id, chord: Chord) -> Task<Message> {
-        if self.modal_open()
+        if self.modal_in(window)
+            || self.modal_in(self.windows.main_window())
             || (chord.is_main_window_only() && window != self.windows.main_window())
         {
             return Task::none();
@@ -733,9 +920,9 @@ impl App {
                 let sessions = self.after_windows_changed();
                 Task::batch([shown, sessions])
             }
-            Chord::ProfileEditors => self.route(Message::ProfileEditors(
-                profile_editors::Message::Open(profile_editors::ProfileType::Color),
-            )),
+            Chord::ProfileEditors => {
+                self.route(Message::ProfileEditors(profile_editors::Message::Show))
+            }
             Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
             Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
             Chord::Sftp => chord
@@ -953,8 +1140,10 @@ impl App {
         }
     }
 
-    /// Carries out the panel changes the settings window recorded.
-    fn apply_settings_requests(&mut self) {
+    /// Carries out what the settings window recorded: panel changes, opening the theme editor
+    /// and deleting a theme. The task opens or focuses the editor window.
+    fn apply_settings_requests(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
         for request in self.settings.take_requests() {
             match request {
                 SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
@@ -966,8 +1155,13 @@ impl App {
                         panel.set_defaults(defaults);
                     }
                 }
+                SettingsRequest::OpenThemeEditor(id) => {
+                    tasks.push(self.open_theme_editor(id.as_deref()));
+                }
+                SettingsRequest::DeleteTheme(id) => self.delete_theme(&id),
             }
         }
+        Task::batch(tasks)
     }
 
     /// Shows the settings window what the panels use now (the send panel's own line ending
@@ -983,8 +1177,9 @@ impl App {
 
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
     /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
-    /// against what is open now.
-    fn route_command_panel(&mut self, message: command_panel::Message) {
+    /// against what is open now. The task focuses the confirmation popup when the message
+    /// opened it.
+    fn route_command_panel(&mut self, message: command_panel::Message) -> Task<Message> {
         self.refresh_command_panel();
         let groups_change = matches!(
             message,
@@ -994,11 +1189,17 @@ impl App {
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
         else {
-            return;
+            return Task::none();
         };
+        let was_asking = panel.is_asking();
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
         }
+        let focus = if panel.is_asking() && !was_asking {
+            CommandPanel::question_focus().map(Message::CommandPanel)
+        } else {
+            Task::none()
+        };
         self.mark_broadcast_members();
         if groups_change
             && let Some(bars) = self
@@ -1007,6 +1208,7 @@ impl App {
         {
             bars.refresh_groups();
         }
+        focus
     }
 
     /// Gives the send panel the session tabs that are open.
@@ -1143,6 +1345,11 @@ impl App {
                 tasks.push(self.tab_action(*tab, *action));
                 continue;
             }
+            // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
+            if let workspace::Event::ReconnectRequested { tab } = &event {
+                tasks.push(self.tab_action(*tab, TabAction::Reconnect));
+                continue;
+            }
             if let workspace::Event::TabClosed { tab, .. } = &event {
                 tasks.push(
                     self.session_sftp
@@ -1236,18 +1443,41 @@ impl App {
     /// is the main window's bar and the other windows get a slim one; every dialog of the window
     /// is inside the frame, so its buttons and resize zones stay usable.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let view = self.framed_view(window);
+        match self.windows.role(window) {
+            // While a dialog is open elsewhere Tab must not leave it for this window, so its
+            // focusable widgets (title bar included) are hidden from focus traversal.
+            Some(WindowRole::Main | WindowRole::Workspace) => {
+                focus::inert_when(view, self.modal_open() && !self.modal_in(window))
+            }
+            _ => view,
+        }
+    }
+
+    fn framed_view(&self, window: window::Id) -> Element<'_, Message> {
         let role = self.windows.role(window);
         let content = self.window_content(window);
+        // Alt chords stay out of every input; a remote monitor sends all its keys to the host.
+        fn guard(role: Option<WindowRole>, view: Element<'_, Message>) -> Element<'_, Message> {
+            if role == Some(WindowRole::RemoteMonitor) {
+                view
+            } else {
+                chord_guard(view)
+            }
+        }
         let Some(bar) = self.windows.title_bar(window) else {
-            return content;
+            return guard(role, content);
         };
         let height = role.map_or(title_bar::SLIM_HEIGHT, title_bar::bar_height);
         // The toolbar's own controls take presses unless a dialog covers them.
-        let drag_on_top = role != Some(WindowRole::Main) || self.modal_open();
-        bar.drag_on_top(drag_on_top)
-            .frame(content, height, move |message| {
-                Message::Windows(window_modes::Message::TitleBar(window, message))
-            })
+        let drag_on_top = role != Some(WindowRole::Main) || self.modal_in(window);
+        guard(
+            role,
+            bar.drag_on_top(drag_on_top)
+                .frame(content, height, move |message| {
+                    Message::Windows(window_modes::Message::TitleBar(window, message))
+                }),
+        )
     }
 
     /// What [`App::view`] draws inside the title bar's frame.
@@ -1262,15 +1492,11 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
+                let main = self.paste_review_overlay(window, main);
                 let main = self.updates.overlay(main, Message::Updates);
-                let main = self.rdp.overlay(main, Message::Rdp);
-                let main = self.sessions.overlay(main, Message::Session);
-                let main = self.session_lock.overlay_main(
-                    main,
-                    Message::VaultSetup,
-                    Message::VaultManager,
-                );
-                self.session_lock.overlay(main, Message::VaultUnlock)
+                let main = self.prompt_overlays(window, main);
+                let main = self.session_lock.overlay_main(main, Message::VaultSetup);
+                self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
                 let content = column![
@@ -1281,9 +1507,9 @@ impl App {
                     self.session_bar(window),
                 ]
                 .height(Length::Fill);
-                let content = self.rdp.overlay(content.into(), Message::Rdp);
-                let content = self.sessions.overlay(content, Message::Session);
-                self.session_lock.overlay(content, Message::VaultUnlock)
+                let content = self.paste_review_overlay(window, content.into());
+                let content = self.prompt_overlays(window, content);
+                self.unlock_overlay(window, content)
             }
             // 7-3: one monitor of a remote desktop, nothing else.
             Some(WindowRole::RemoteMonitor) => self
@@ -1299,17 +1525,83 @@ impl App {
                     .session_editors
                     .view(window, live_tabs)
                     .map(move |message| Message::SessionProperties(window, message));
-                column![slim, editor].height(Length::Fill).into()
+                ChildWindows::frame(slim, editor)
+            }
+            // The bulk editor's own keys keep Tab inside the window; it is empty while closing.
+            Some(WindowRole::BulkProperties) => {
+                let editor = self
+                    .bulk_editors
+                    .view(window)
+                    .map(move |message| Message::BulkProperties(window, message));
+                ChildWindows::frame(slim, editor)
             }
             // Tab stays inside the window's own content, not the main window's widgets.
             Some(WindowRole::Settings) => {
                 let settings = ModalKeys::new("settings")
                     .with_tab_traversal()
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
-                column![slim, settings].height(Length::Fill).into()
+                ChildWindows::frame(slim, settings)
+            }
+            // The manager's own keys keep Tab inside the window; it is empty while closing.
+            Some(WindowRole::Credentials) => {
+                let manager = self
+                    .session_lock
+                    .manager_view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::VaultManager));
+                ChildWindows::frame(slim, manager)
+            }
+            // Empty while closing; the editors' own keys keep Tab inside the window.
+            Some(WindowRole::Profiles) => {
+                let editors = self
+                    .profile_editors
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ProfileEditors));
+                ChildWindows::frame(slim, editors)
+            }
+            // Empty while closing; the editor's own keys keep Tab inside the window.
+            Some(WindowRole::ThemeEditor) => {
+                let editor = self
+                    .theme_editors
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ThemeEditor));
+                ChildWindows::frame(slim, editor)
             }
             // A window that is still opening or already closed.
             None => space().into(),
+        }
+    }
+
+    /// The session and RDP prompt dialogs over `base`, when their owner is in `window`.
+    fn prompt_overlays<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let base = match self.rdp.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.rdp.overlay(base, Message::Rdp)
+            }
+            _ => base,
+        };
+        match self.sessions.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.sessions.overlay(base, Message::Session)
+            }
+            _ => base,
+        }
+    }
+
+    /// The vault unlock dialog over `base`, when `window` is the one used last.
+    fn unlock_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self.session_lock.unlock_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.session_lock.overlay(base, Message::VaultUnlock)
+            }
+            _ => base,
         }
     }
 
@@ -1349,6 +1641,25 @@ impl App {
         slot.into()
     }
 
+    /// The paste review popup over `base`, in the window that holds the pasting tab only.
+    fn paste_review_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self.paste_review_in(window) {
+            Some(review) => {
+                let ask = self
+                    .settings
+                    .effective()
+                    .terminal_input
+                    .confirm_multiline_paste;
+                popup::over(base, review.popup(ask).map(Message::PasteReview))
+            }
+            None => base,
+        }
+    }
+
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let session_list = self.windows.mode() == WindowMode::SessionList;
         let content = if session_list {
@@ -1358,15 +1669,9 @@ impl App {
                 .main_workspace_view(theme)
                 .map(|view| view.map(Message::Windows))
         };
-        // Always two children, so the workspace keeps its widget state when the mode-switch
-        // question comes and goes.
-        let question: Element<'_, Message> = self
-            .windows
-            .confirmation_view()
-            .map_or_else(|| space().into(), |view| view.map(Message::Windows));
         let bar = self.session_bar(self.windows.main_window());
         let workspace = Some(
-            column![question, content.unwrap_or_else(|| space().into()), bar]
+            column![content.unwrap_or_else(|| space().into()), bar]
                 .height(Length::Fill)
                 .into(),
         );
@@ -1379,27 +1684,31 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        // The connect bar follows the Settings button and takes the room up to the profile
-        // editors (at most its width), in both modes.
-        let mut toolbar = row![
+        // The connect bar follows the Settings button and takes the room up to the right
+        // buttons (at most its width), in both modes.
+        let right = layout::button_group(
+            [profile_editors::toolbar().map(Message::ProfileEditors)]
+                .into_iter()
+                .chain(
+                    self.session_lock
+                        .toolbar()
+                        .map(|vault| vault.map(Message::SessionLock)),
+                ),
+        );
+        let toolbar = layout::toolbar_row(
             layout::toolbar(Message::OpenSettings),
             self.connect_bar
                 .view(Placement::Toolbar)
                 .map(Message::ConnectBar),
-            profile_editors::toolbar().map(Message::ProfileEditors),
-        ]
-        .width(Length::Fill)
-        .align_y(Alignment::Center);
-        if let Some(vault) = self.session_lock.toolbar() {
-            toolbar = toolbar.push(vault.map(Message::SessionLock));
-        }
+            right,
+        );
         // With the custom title bar the toolbar is the window's bar, so no row is added.
         let main = self.windows.main_window();
         let toolbar = match self.windows.title_bar(main) {
-            Some(bar) => bar.bar(toolbar.into(), move |message| {
+            Some(bar) => bar.bar(toolbar, move |message| {
                 Message::Windows(window_modes::Message::TitleBar(main, message))
             }),
-            None => toolbar.into(),
+            None => toolbar,
         };
         let mut slots = layout::Slots {
             toolbar: Some(toolbar),
@@ -1417,9 +1726,12 @@ impl App {
             self.panels.fill_slots(&mut slots, Message::Panels);
             layout::view(slots)
         };
-        // The profile editors are a modal over the main window (workspace windows have no
-        // toolbar, so they are never opened from them): when open they cover the whole window.
-        let base = self.profile_editors.overlay(base, Message::ProfileEditors);
+        // Questions of the window itself: a panel's (the session tree's delete) or the mode switch.
+        let base = self.panels.overlay_popup(base);
+        let base = match self.windows.confirmation_view() {
+            Some(popup) => popup::over(base, popup.map(Message::Windows)),
+            None => base,
+        };
         match &self.folder_picker {
             Some(open) => {
                 crate::dialogs::modal(base, open.picker.view().map(Message::FolderPicker))
@@ -1442,6 +1754,8 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         match self.windows.role(window) {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
+            Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
+            Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             _ => self.windows.title(window),
         }
     }
@@ -1472,7 +1786,7 @@ impl App {
     /// move focus to a panel behind a dialog.
     fn panels_subscription(&self) -> Subscription<Message> {
         let panels = windows::scoped(self.panels.subscription(), self.windows.main_window());
-        if self.modal_open() {
+        if self.modal_in(self.windows.main_window()) {
             panels.filter_map(|(_, message)| {
                 matches!(
                     message,
@@ -1486,24 +1800,54 @@ impl App {
     }
 
     /// The chrome chords of every window (Settings, Workspace, Profile editors, Reconnect,
-    /// Disconnect, SFTP), not listened for while a modal dialog is open.
+    /// Disconnect, SFTP), not listened for while a dialog covers the main window; a window with
+    /// a dialog of its own drops them in [`App::route_chord`].
     fn chrome_subscription(&self) -> Subscription<Message> {
-        if self.modal_open() {
+        if self.modal_in(self.windows.main_window()) {
             return Subscription::none();
         }
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the profile editors, the folder picker, a session or RDP
-    /// prompt, or a vault dialog (unlock, create, credential manager). Session properties windows
-    /// are not modal.
+    /// Whether a modal dialog is open in any window: the folder picker, a session or RDP
+    /// prompt, or a vault dialog (unlock, create). Session properties, credential manager and
+    /// profile editors windows are not modal.
     fn modal_open(&self) -> bool {
-        self.session_lock.is_dialog_open()
-            || self.profile_editors.is_open()
-            || self.folder_picker.is_some()
+        self.main_modal_open()
+            || self.session_lock.is_dialog_open()
+            || self.paste_reviews.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
+    }
+
+    /// Whether a dialog that always stays in the main window is open.
+    fn main_modal_open(&self) -> bool {
+        self.session_lock.is_setup_open()
+            || self.folder_picker.is_some()
+            || self.panels.has_popup()
+            || self.windows.pending_switch().is_some()
             || self.updates.is_modal()
+    }
+
+    /// Whether `window` draws a dialog.
+    fn modal_in(&self, window: window::Id) -> bool {
+        let prompts = [
+            self.sessions.dialog_owner(),
+            self.rdp.dialog_owner(),
+            self.session_lock.unlock_owner(),
+        ];
+        (window == self.windows.main_window() && self.main_modal_open())
+            || prompts
+                .into_iter()
+                .flatten()
+                .any(|owner| self.windows.window_for(owner) == window)
+            || self.paste_review_in(window).is_some()
+    }
+
+    /// The paste review of a tab in `window`.
+    fn paste_review_in(&self, window: window::Id) -> Option<&paste_review::PasteReview> {
+        let workspace = self.windows.workspace(window)?;
+        self.paste_reviews.find(|tab| workspace.contains_tab(tab))
     }
 
     /// Who receives the keyboard: decides whether Tab moves focus here or goes to the
@@ -1690,6 +2034,7 @@ impl App {
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
+            session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions),
             session_tree::Action::NewSession { folder } => {
                 self.open_properties_window(session_editor::Target::New(folder))
             }
@@ -1704,12 +2049,23 @@ impl App {
                 self.automation.publish_store_change(events);
                 let mut tasks = Vec::new();
                 for closed in deleted
-                    .into_iter()
-                    .flat_map(|session| self.session_editors.session_deleted(session))
+                    .iter()
+                    .flat_map(|&session| self.session_editors.session_deleted(session))
                 {
                     self.sessions
                         .notify(strings::session_properties_deleted(closed.name.as_deref()));
                     tasks.push(self.windows.close_window(closed.window));
+                }
+                for left in deleted
+                    .iter()
+                    .flat_map(|&session| self.bulk_editors.session_deleted(session))
+                {
+                    if let Some(name) = &left.name {
+                        self.sessions.notify(strings::bulk_session_gone(name));
+                    }
+                    if left.closed {
+                        tasks.push(self.windows.close_window(left.window));
+                    }
                 }
                 Task::batch(tasks).map(Message::Windows)
             }
@@ -1729,6 +2085,30 @@ impl App {
         }
     }
 
+    /// Opens the bulk properties window of the saved sessions `sessions`, or focuses the one
+    /// already open for exactly that selection.
+    fn open_bulk_properties(&mut self, sessions: &[SessionId]) -> Task<Message> {
+        // A window the OS closed behind the app's back must not keep its editor.
+        let windows = &self.windows;
+        self.bulk_editors
+            .retain_open(|window| windows.role(window) == Some(WindowRole::BulkProperties));
+        if let Some(window) = self.bulk_editors.window_for(sessions) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        let (credentials, policy, index) = self.session_editor_inputs();
+        self.bulk_editors
+            .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+        self.bulk_editors
+            .set_app_tab_title(self.settings.effective().tab_title.clone());
+        let (window, open) = self.open_child(ChildKind::BulkProperties);
+        let load = self
+            .bulk_editors
+            .open(window, sessions, credentials, policy, index)
+            .map(move |message| Message::BulkProperties(window, message));
+        // The editor's first focus request has to find the window's widgets.
+        open.chain(load)
+    }
+
     /// Opens a new session properties window with an editor for `target`.
     fn open_properties_window(&mut self, target: session_editor::Target) -> Task<Message> {
         let (credentials, policy, index) = self.session_editor_inputs();
@@ -1736,16 +2116,20 @@ impl App {
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
         self.session_editors
             .set_app_tab_title(self.settings.effective().tab_title.clone());
-        let (window, open) = self.windows.open_aux_window(
-            WindowRole::SessionProperties,
-            &SessionEditors::window_request(),
-        );
+        let (window, open) = self.open_child(ChildKind::SessionProperties);
         let load = self
             .session_editors
             .open(window, target, credentials, policy, index)
             .map(move |message| Message::SessionProperties(window, message));
         // The editor's first focus request has to find the window's widgets.
-        open.map(Message::Windows).chain(load)
+        open.chain(load)
+    }
+
+    /// Opens a dialog window of `kind`: centered over the main window at the size last used
+    /// for its kind (`child_window`). The only way dialog windows open.
+    fn open_child(&mut self, kind: ChildKind) -> (window::Id, Task<Message>) {
+        let (window, open) = self.windows.open_child(kind);
+        (window, open.map(Message::Windows))
     }
 
     /// The settings window, unless it is closing.
@@ -1766,9 +2150,7 @@ impl App {
         }
         self.settings.sync_updates(&self.updates);
         self.sync_settings_panels();
-        let request = WindowRequest::sized(SETTINGS_WINDOW_SIZE, SETTINGS_WINDOW_MIN_SIZE);
-        let (_, open) = self.windows.open_aux_window(WindowRole::Settings, &request);
-        open.map(Message::Windows)
+        self.open_child(ChildKind::Settings).1
     }
 
     /// Whether any window has a tab of the saved session `session` (terminal, RDP or VNC).
@@ -1784,19 +2166,190 @@ impl App {
             })
     }
 
-    /// Opens the credential manager, or first the unlock or "Create vault" dialog it needs.
+    /// The profile editors window, unless it is closing.
+    fn profiles_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Profiles).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Hands a message to the profile editors. Opening them opens their window, or focuses it
+    /// when it is already open; a type asked for then is a tab switch, which asks first when
+    /// the open profile has unsaved changes.
+    fn route_profile_editors(&mut self, message: profile_editors::Message) -> Task<Message> {
+        let opening = matches!(
+            message,
+            profile_editors::Message::Open(_) | profile_editors::Message::Show
+        );
+        if opening {
+            self.profile_editors
+                .set_scripts(self.automation.script_names());
+            self.profile_editors
+                .set_credentials(self.session_lock.credential_names());
+        }
+        let window = self.profiles_window();
+        let message = match message {
+            profile_editors::Message::Open(ty) if window.is_some() => {
+                profile_editors::Message::Switch(ty)
+            }
+            message => message,
+        };
+        let task = self
+            .profile_editors
+            .update(message)
+            .map(Message::ProfileEditors);
+        match (opening, window) {
+            (false, _) => task,
+            (true, Some(window)) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            (true, None) => self.open_child(ChildKind::Profiles).1.chain(task),
+        }
+    }
+
+    /// The theme editor window, unless it is closing.
+    fn theme_editor_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::ThemeEditor).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the theme editor on the custom theme `id`, or on a new theme that starts as a copy
+    /// of the theme in use. When the editor is already open its window comes forward instead; a
+    /// request for another theme then asks first if there are unsaved edits.
+    fn open_theme_editor(&mut self, id: Option<&str>) -> Task<Message> {
+        let subject = match id {
+            None => theme_editor::Subject::New {
+                base: self.active_theme().spec(),
+            },
+            Some(id) => match self
+                .themes
+                .get(id)
+                .and_then(|theme| Some((theme.spec(), theme.path.clone()?)))
+            {
+                Some((spec, path)) => theme_editor::Subject::Edit { spec, path },
+                None => return Task::none(),
+            },
+        };
+        let can_use = !self.settings.locked().theme;
+        let window = self.theme_editor_window();
+        let task = self
+            .theme_editors
+            .show(subject, can_use)
+            .map(Message::ThemeEditor);
+        match window {
+            Some(window) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            None => self.open_child(ChildKind::ThemeEditor).1.chain(task),
+        }
+    }
+
+    /// Hands a message to the theme editor. A theme it saved is loaded at once (the whole app
+    /// takes it if it is the one in use) and, when the user asked, selected.
+    fn route_theme_editor(&mut self, message: theme_editor::Message) -> Task<Message> {
+        let env = theme_editor::Env {
+            store: &self.theme_store,
+            catalog: &self.themes,
+        };
+        let update = self.theme_editors.update(message, &env);
+        let task = update.task.map(Message::ThemeEditor);
+        if let Some(saved) = update.saved {
+            self.reload_themes();
+            if saved.select {
+                self.settings
+                    .update(settings_screen::Message::CustomThemeSelected(saved.id));
+            }
+        }
+        task
+    }
+
+    /// Keeps the theme editor and its window together: the window closes once the editor is,
+    /// and a window that went away takes the editor with it.
+    fn sync_theme_editor_window(&mut self) -> Task<Message> {
+        match (self.theme_editors.is_open(), self.theme_editor_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.theme_editors.close();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Deletes the custom theme `id`: its file, the user's selection of it and an editor open
+    /// on it. A theme in use falls back to the chosen built-in.
+    fn delete_theme(&mut self, id: &str) {
+        let Some(path) = self.themes.get(id).and_then(|theme| theme.path.clone()) else {
+            return;
+        };
+        if let Err(error) = self.theme_store.delete(&path) {
+            self.sessions
+                .notify(strings::theme_delete_failed(&strings::theme_store_error(
+                    &error,
+                )));
+            return;
+        }
+        self.theme_editors.theme_deleted(id);
+        self.settings.forget_custom_theme(id);
+        self.reload_themes();
+    }
+
+    /// The credential manager window, unless it is closing.
+    fn credentials_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Credentials).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the credential manager window, or focuses it when it is already open. A locked
+    /// vault or none asks first (unlock or "Create vault", drawn on the main window, which comes
+    /// forward); the window opens once the vault is unlocked.
     fn open_vault_manager(&mut self) -> Task<Message> {
         match self.session_lock.open_manager() {
-            ManagerOpening::Manager(task) => task.map(Message::VaultManager),
-            ManagerOpening::Unlock(task) => task.map(Message::VaultUnlock),
-            ManagerOpening::Setup(task) => task.map(Message::VaultSetup),
+            ManagerOpening::Manager(task) => {
+                let task = task.map(Message::VaultManager);
+                match self.credentials_window() {
+                    Some(window) => self.windows.focus_window(window).map(Message::Windows),
+                    // The list's first focus request has to find the window's widgets.
+                    None => self.open_child(ChildKind::Credentials).1.chain(task),
+                }
+            }
+            ManagerOpening::Unlock(task) => self.on_main_window(task.map(Message::VaultUnlock)),
+            ManagerOpening::Setup(task) => self.on_main_window(task.map(Message::VaultSetup)),
         }
+    }
+
+    /// `task` after the main window has come forward.
+    fn on_main_window(&mut self, task: Task<Message>) -> Task<Message> {
+        let main = self.windows.main_window();
+        self.windows
+            .focus_window(main)
+            .map(Message::Windows)
+            .chain(task)
     }
 
     /// Gives every open session editor the vault's credentials again (they changed).
     fn refresh_editor_credentials(&mut self) {
         if !self.session_editors.is_empty() {
             self.session_editors
+                .set_credentials(&self.session_lock.credential_names());
+        }
+        if !self.bulk_editors.is_empty() {
+            self.bulk_editors
                 .set_credentials(&self.session_lock.credential_names());
         }
     }
@@ -1821,11 +2374,20 @@ impl App {
     }
 
     fn active_theme(&self) -> &theme::AppTheme {
+        let effective = self.settings.effective();
         self.themes.resolve(
-            self.settings.effective().theme,
+            effective.theme,
             self.system_mode,
             self.system_contrast,
+            effective.custom_theme.as_deref(),
         )
+    }
+
+    /// Loads the theme files again and hands the custom theme names to the settings screen. The
+    /// views read the active theme on every draw, so nothing else needs refreshing.
+    fn reload_themes(&mut self) {
+        self.themes.reload(self.settings.config_dir());
+        self.settings.set_custom_themes(self.themes.custom_names());
     }
 
     /// Re-reads the OS high-contrast setting if the chosen theme follows it.
@@ -1931,6 +2493,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
 #[cfg(test)]
 mod tests {
     use iced::Color;
+    use iced::widget::text_editor;
     use transitus_core::settings::{LockedFields, Osc52Policy, ThemeChoice};
 
     use super::*;
@@ -1943,7 +2506,21 @@ mod tests {
             locked,
             Vec::new(),
         );
-        App::with_parts(settings, ThemeCatalog::builtin(), None).0
+        let mut app = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        )
+        .0;
+        // The main workspace starts empty; most tests need a terminal that holds the keyboard.
+        let main = app.windows.main_window();
+        let terminal = crate::widgets::terminal::Terminal::interim(app.escape_policy.clone());
+        app.windows
+            .workspace_mut(main)
+            .expect("main workspace")
+            .open_terminal("Terminal 1", None, terminal);
+        app
     }
 
     fn background(app: &App) -> Color {
@@ -2013,6 +2590,7 @@ mod tests {
             ThemeChoice::SystemHighContrast,
             app.system_mode,
             SystemContrast::detect(),
+            None,
         );
         assert_eq!(app.active_theme().id, expected.id);
     }
@@ -2034,6 +2612,38 @@ mod tests {
         )));
 
         assert_eq!(background(&app), dark);
+    }
+
+    #[test]
+    fn a_selected_custom_theme_is_applied_and_deleting_it_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let spec = app.themes.get(theme::LIGHT_ID).expect("light").spec();
+        let custom = theme::ThemeSpec {
+            id: "sunset".to_owned(),
+            name: "Sunset".to_owned(),
+            ..spec
+        };
+        let path = app
+            .theme_store
+            .save(&custom, None, &app.themes)
+            .expect("save");
+        app.reload_themes();
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        assert_eq!(app.active_theme().id, "sunset");
+        assert_eq!(app.active_theme().name, "Sunset");
+
+        app.theme_store.delete(&path).expect("delete");
+        app.reload_themes();
+        assert_eq!(app.active_theme().id, theme::DARK_ID, "back to the choice");
+        assert_eq!(
+            app.settings.effective().custom_theme.as_deref(),
+            Some("sunset"),
+            "the stale id stays in the settings and is ignored"
+        );
     }
 
     #[test]
@@ -2067,7 +2677,12 @@ mod tests {
         let settings =
             SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
 
-        let (app, _) = App::with_parts(settings, ThemeCatalog::builtin(), None);
+        let (app, _) = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        );
 
         assert!(app.escape_policy.get().is_strict());
         let plain = tempfile::tempdir().expect("tempdir");
@@ -2113,6 +2728,365 @@ mod tests {
         let config = terminal_copy.get();
         assert!(config.copy_on_select && !config.alternate_scroll);
         assert!(config.confirm_multiline_paste);
+    }
+
+    /// What an input sink received, shared with the test.
+    #[derive(Clone, Default)]
+    struct Received(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl Received {
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    impl crate::widgets::terminal::InputSink for Received {
+        fn send(&mut self, bytes: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+        }
+    }
+
+    /// The main window's terminal tab, wired to the app's shared input settings and to a sink.
+    fn main_terminal(app: &mut App) -> (TabId, Received) {
+        let main = app.windows.main_window();
+        let tab = app
+            .windows
+            .workspace(main)
+            .and_then(|workspace| workspace.tabs().next())
+            .map(workspace::Tab::id)
+            .expect("the main terminal tab");
+        let received = Received::default();
+        let shared = app.input_config.clone();
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        terminal.share_input_config(shared);
+        terminal.set_input_sink(Box::new(received.clone()));
+        (tab, received)
+    }
+
+    /// Lets the app notice what the terminals hold, as after any message.
+    fn settle(app: &mut App) {
+        let _ = app.update(Message::Focus(FocusMove::Next));
+    }
+
+    /// Whether `window` draws the paste review popup (its Cancel button can take focus).
+    fn shows_paste_review(app: &App, window: window::Id) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ui.focus(popup::focus_id(paste_review::SCOPE));
+        ui.focused().is_some()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_popup_opens_only_in_the_window_that_owns_the_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(
+            window, main,
+            "Session list mode: the tab has its own window"
+        );
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+
+        settle(&mut app);
+
+        assert!(app.paste_reviews.is_open());
+        assert!(app.modal_open());
+        assert!(shows_paste_review(&app, window));
+        assert!(!shows_paste_review(&app, main), "not over the main window");
+    }
+
+    // ---- Dialogs in one window (20-15) ----
+
+    /// Whether `window` draws a dialog with one of the controls `ids` (the first control of the
+    /// dialog takes focus when it is asked to).
+    fn shows_dialog(app: &App, window: window::Id, ids: &[&'static str]) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ids.iter().any(|id| {
+            ui.focus(*id);
+            ui.focused().is_some()
+        })
+    }
+
+    const PROMPT_IDS: [&str; 1] = [crate::session::prompt::PROMPT_INPUT_ID];
+    const UNLOCK_IDS: [&str; 3] = [
+        vault_unlock::PASSWORD_ID,
+        vault_unlock::UNLOCK_ID,
+        vault_unlock::SKIP_ID,
+    ];
+
+    /// Switches to Session list mode and connects an SSH session to each of `hosts`, each in a
+    /// window of its own; the connections stay in `Connecting`.
+    fn session_windows(app: &mut App, hosts: [&str; 2]) -> [(TabId, window::Id); 2] {
+        pick_mode(app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        hosts.map(|host| {
+            let before: Vec<_> = app.sessions.tabs().collect();
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol: session_tree::QuickProtocol::Ssh,
+                    username: Some("alice".into()),
+                    host: host.into(),
+                    port: 22,
+                },
+            ));
+            let tab = app
+                .sessions
+                .tabs()
+                .find(|tab| !before.contains(tab))
+                .expect("a session tab opened");
+            (tab, app.windows.find_tab(tab).expect("its window"))
+        })
+    }
+
+    /// Puts a trusted-X11 question for `host` in the sessions' prompt queue.
+    async fn ask_trusted_x11(app: &mut App, host: &str) -> tokio::task::JoinHandle<bool> {
+        use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+
+        let (hub, mut rx) = crate::session::prompt::PromptHub::new();
+        let request = TrustedX11Request {
+            host: host.into(),
+            port: 22,
+            warning: "trusted",
+        };
+        let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&request).await });
+        let event = crate::session::test_support::bounded(rx.recv())
+            .await
+            .expect("the question");
+        let _ = app.update(Message::Session(session::Message::Hub(event)));
+        asking
+    }
+
+    fn focus_window(app: &mut App, window: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(window, window::Event::Focused),
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_is_drawn_in_the_window_of_the_tab_that_asked_and_nowhere_else() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        assert!(alpha != bravo && alpha != main && bravo != main);
+        let tab_in = |app: &App, window| {
+            let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+            ui.tab();
+            ui.focused_position().is_some()
+        };
+        assert!(tab_in(&app, main), "Tab reaches the main window's widgets");
+
+        let asking = ask_trusted_x11(&mut app, "bravo").await;
+
+        assert!(app.modal_open());
+        assert!(shows_dialog(&app, bravo, &PROMPT_IDS), "the asking window");
+        assert!(!shows_dialog(&app, alpha, &PROMPT_IDS), "another session");
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS), "the main window");
+        assert!(app.modal_in(bravo) && !app.modal_in(alpha) && !app.modal_in(main));
+        assert!(
+            !tab_in(&app, main) && !tab_in(&app, alpha),
+            "Tab does not leave the dialog for another window"
+        );
+        assert_eq!(
+            app.chrome_subscription().units(),
+            1,
+            "shortcuts stay on in the main window"
+        );
+        assert!(
+            app.route_chord(bravo, Chord::Settings).units() == 0,
+            "a chord in the window with the dialog is dropped"
+        );
+
+        let _ = app.update(Message::Session(session::Message::Prompt(
+            session::prompt::Message::TrustedX11(false),
+        )));
+        assert!(
+            !crate::session::test_support::bounded(asking)
+                .await
+                .expect("answered")
+        );
+        assert!(!app.modal_open());
+        for window in [main, alpha, bravo] {
+            assert!(!shows_dialog(&app, window, &PROMPT_IDS));
+            assert!(!app.modal_in(window));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_notice_goes_to_the_window_used_last_and_the_unlock_follows_the_same_rule() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        for window in [alpha, bravo, main, alpha] {
+            focus_window(&mut app, window);
+        }
+
+        app.sessions.notify("careful".into());
+
+        assert!(shows_dialog(&app, alpha, &PROMPT_IDS));
+        assert!(!shows_dialog(&app, bravo, &PROMPT_IDS));
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS));
+        let _ = app.update(Message::Session(session::Message::Prompt(
+            session::prompt::Message::Dismiss,
+        )));
+        assert!(!app.modal_open());
+
+        // The vault unlock, with the main window behind a focused session window.
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("master password".to_owned()),
+        )
+        .expect("kek");
+        let vault_dir = dir.path().join("vault");
+        app.session_lock = SessionLock::new(Some(Vault::create(&vault_dir, &kek).expect("vault")));
+        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app.session_lock.lock();
+        focus_window(&mut app, bravo);
+        let _ = manage(&mut app);
+
+        assert!(app.session_lock.is_dialog_open());
+        assert!(shows_dialog(&app, bravo, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, alpha, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, main, &UNLOCK_IDS));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_central_window_shows_every_dialog_without_session_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+
+        app.sessions.notify("careful".into());
+
+        assert!(shows_dialog(&app, main, &PROMPT_IDS));
+        assert!(app.modal_in(main));
+    }
+
+    #[test]
+    fn unchecking_the_box_saves_the_setting_and_updates_terminals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.paste_reviews.is_open());
+        assert!(app.input_config.get().confirm_multiline_paste);
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::AskToggled(
+            false,
+        )));
+
+        assert!(!app.input_config.get().confirm_multiline_paste);
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .terminal_input
+                .confirm_multiline_paste,
+            "saved to settings.toml"
+        );
+        assert!(app.paste_reviews.is_open(), "this paste is still waiting");
+        assert!(received.take().is_empty());
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
+        assert_eq!(received.take(), b"one\rtwo".to_vec());
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+
+        // Later pastes go straight out.
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("three\nfour");
+        assert_eq!(received.take(), b"three\rfour".to_vec());
+    }
+
+    #[test]
+    fn cancelling_and_editing_decide_what_the_terminal_sends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        let paste = |app: &mut App, text: &str| {
+            app.windows.terminal_mut(tab).expect("terminal").paste(text);
+            settle(app);
+        };
+
+        paste(&mut app, "one\ntwo");
+        let _ = app.update(Message::PasteReview(paste_review::Message::Cancel(tab)));
+        assert!(received.take().is_empty());
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+
+        paste(&mut app, "one\ntwo");
+        let select_all = text_editor::Action::SelectAll;
+        let typed = text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+            "ls\x1b\n".to_owned(),
+        )));
+        for action in [select_all, typed] {
+            let _ = app.update(Message::PasteReview(paste_review::Message::Edit(
+                tab, action,
+            )));
+        }
+        let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
+        assert_eq!(received.take(), b"ls\r".to_vec(), "the edit, sanitised");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_review_for_a_session_that_ended_is_dropped_and_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.paste_reviews.is_open());
+
+        app.sessions.disconnect(tab);
+        settle(&mut app);
+
+        assert!(!app.paste_reviews.is_open() && !app.modal_open());
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        assert!(terminal.pending_paste().is_none());
+    }
+
+    #[test]
+    fn closing_the_tab_drops_the_popup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let (tab, _received) = main_terminal(&mut app);
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.modal_open());
+        assert!(shows_paste_review(&app, main));
+
+        assert!(
+            app.windows
+                .workspace_mut(main)
+                .expect("workspace")
+                .close_tab(tab)
+        );
+        settle(&mut app);
+
+        assert!(!app.paste_reviews.is_open());
+        assert!(!app.modal_open());
+        assert!(!shows_paste_review(&app, main));
     }
 
     #[test]
@@ -2304,6 +3278,108 @@ mod tests {
         assert_ne!(reopened[0], first);
     }
 
+    /// Reports window `id` opened at `size` (and `position`), then resized to `resized` and
+    /// asked whether that is maximized, as iced would.
+    fn open_and_resize(
+        app: &mut App,
+        id: window::Id,
+        position: Option<iced::Point>,
+        size: iced::Size,
+        resized: iced::Size,
+    ) {
+        let events = [
+            windows::Message::Event(id, window::Event::Opened { position, size }),
+            windows::Message::Event(id, window::Event::Resized(resized)),
+            windows::Message::Maximized(id, false),
+        ];
+        for event in events {
+            let _ = app.update(Message::Windows(window_modes::Message::Window(event)));
+        }
+    }
+
+    fn close_window(app: &mut App, id: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(id, window::Event::Closed),
+        )));
+    }
+
+    #[test]
+    fn dialog_windows_open_over_the_main_window_at_the_size_last_used_for_their_kind() {
+        use iced::window::Position;
+        use iced::{Point, Size};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        assert_eq!(app.windows.load_window_states(dir.path()), None);
+        let main = app.windows.main_window();
+        open_and_resize(
+            &mut app,
+            main,
+            Some(Point::new(100.0, 100.0)),
+            Size::new(1200.0, 800.0),
+            Size::new(1400.0, 900.0),
+        );
+        let request = |app: &App, kind| app.windows.child_request(kind).settings().clone();
+
+        let _ = app.update(Message::OpenSettings);
+        let settings = settings_windows(&app)[0];
+        let opened_at = request(&app, ChildKind::Settings);
+        assert_eq!(opened_at.size, ChildKind::Settings.default_size());
+        assert!(
+            matches!(opened_at.position, Position::Specific(at) if at == Point::new(440.0, 230.0)),
+            "centered over the main window: {:?}",
+            opened_at.position
+        );
+        open_and_resize(
+            &mut app,
+            settings,
+            None,
+            opened_at.size,
+            Size::new(1000.0, 850.0),
+        );
+        close_window(&mut app, settings);
+
+        let reopened = request(&app, ChildKind::Settings);
+        assert_eq!(reopened.size, Size::new(1000.0, 850.0));
+        assert!(
+            matches!(reopened.position, Position::Specific(at) if at == Point::new(300.0, 125.0))
+        );
+        assert_eq!(
+            request(&app, ChildKind::SessionProperties).size,
+            ChildKind::SessionProperties.default_size(),
+            "another kind keeps its own size"
+        );
+
+        // Every properties window shares one size: the last one closed wins.
+        for _ in 0..2 {
+            let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        }
+        let properties = properties_windows(&app);
+        for (window, width) in properties.iter().zip([800.0, 900.0]) {
+            let size = ChildKind::SessionProperties.default_size();
+            open_and_resize(&mut app, *window, None, size, Size::new(width, 600.0));
+        }
+        for window in properties.iter().rev() {
+            close_window(&mut app, *window);
+        }
+        assert_eq!(
+            request(&app, ChildKind::SessionProperties).size,
+            Size::new(800.0, 600.0)
+        );
+        assert_eq!(
+            request(&app, ChildKind::Settings).size,
+            Size::new(1000.0, 850.0)
+        );
+
+        let mut next_run = app_in(&dir, LockedFields::default());
+        assert_eq!(next_run.windows.load_window_states(dir.path()), None);
+        assert_eq!(
+            request(&next_run, ChildKind::Settings).size,
+            Size::new(1000.0, 850.0),
+            "remembered across runs"
+        );
+    }
+
     #[test]
     fn the_settings_window_follows_a_line_ending_chosen_in_the_send_panel_while_it_is_open() {
         use transitus_core::broadcast::LineEnding;
@@ -2470,7 +3546,7 @@ mod tests {
         assert!(
             collect::<ControlName, Message>(app.view(main))
                 .iter()
-                .any(|control| control.name == strings::CONNECT_BAR_NAME),
+                .any(|control| control.name == strings::connect_bar_name()),
             "the toolbar is in the bar"
         );
 
@@ -2499,7 +3575,8 @@ mod tests {
     }
 
     #[test]
-    fn manage_credentials_opens_the_vault_dialog_in_the_main_window_and_keeps_the_editor() {
+    fn manage_credentials_without_a_vault_asks_to_create_one_in_the_main_window_and_keeps_the_editor()
+     {
         let dir = tempfile::tempdir().expect("tempdir");
         // Without a vault, the manager starts with the "Create vault" dialog.
         let without_vault = || {
@@ -2523,12 +3600,879 @@ mod tests {
 
         assert_eq!(
             task.units(),
-            toolbar + 1,
-            "what the toolbar button does, and the main window is focused"
+            toolbar,
+            "what the toolbar button does: the main window comes forward for the dialog"
         );
         assert!(app.session_lock.is_dialog_open());
+        assert!(
+            credentials_windows(&app).is_empty(),
+            "no window until a vault exists"
+        );
         assert!(app.session_editors.is_open(window));
         assert!(!closing(&app, window));
+    }
+
+    // ---- Credential manager window (20-17) ----
+
+    fn credentials_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Credentials)
+            .collect()
+    }
+
+    fn app_with_unlocked_vault(dir: &tempfile::TempDir) -> App {
+        let mut app = app_with_editors(dir);
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("master password".to_owned()),
+        )
+        .expect("kek");
+        let vault_dir = dir.path().join("vault");
+        let vault = Vault::create(&vault_dir, &kek).expect("create vault");
+        app.session_lock = SessionLock::new(Some(vault));
+        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app
+    }
+
+    fn manage(app: &mut App) -> Task<Message> {
+        app.update(Message::SessionLock(session_lock::Message::Manage))
+    }
+
+    fn title_bar_close(app: &mut App, window: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            window,
+            title_bar::Message::Close,
+        )));
+    }
+
+    #[test]
+    fn manage_credentials_opens_one_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+
+        let opened = manage(&mut app);
+        let windows = credentials_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.session_lock.is_manager_open());
+        assert_eq!(app.title(window), strings::credentials_window_title());
+        drop(app.view(window));
+        assert!(
+            !app.modal_open(),
+            "a window, not a modal over the main window"
+        );
+
+        let again = manage(&mut app);
+        assert_eq!(credentials_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn manage_credentials_from_a_session_editor_opens_the_window_and_leaves_the_editor_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let editor = properties_windows(&app)[0];
+
+        let _ = app.update(Message::SessionProperties(
+            editor,
+            session_editor::Message::ManageCredentials,
+        ));
+
+        assert_eq!(credentials_windows(&app).len(), 1);
+        assert!(app.session_lock.is_manager_open());
+        assert!(app.session_editors.is_open(editor));
+        assert!(!closing(&app, editor));
+        assert!(
+            !app.session_lock.is_dialog_open(),
+            "nothing opened over the main window"
+        );
+    }
+
+    #[test]
+    fn locking_the_vault_closes_the_credentials_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        assert!(!closing(&app, window));
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window));
+        assert_eq!(app.credentials_window(), None);
+    }
+
+    #[test]
+    fn the_credentials_windows_close_button_asks_before_losing_typed_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        for message in [
+            vault_manager::Message::New,
+            vault_manager::Message::Name("typed".to_owned()),
+        ] {
+            let _ = app.update(Message::VaultManager(message));
+        }
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.session_lock.is_manager_open());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::VaultManager(vault_manager::Message::Discard));
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window), "discarding closes the window");
+    }
+
+    #[test]
+    fn the_credentials_windows_close_button_closes_it_when_nothing_is_typed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+
+        title_bar_close(&mut app, window);
+
+        assert!(!app.session_lock.is_manager_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_credentials_window_the_os_closed_takes_the_manager_state_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = manage(&mut app);
+        let _ = app.update(Message::VaultManager(vault_manager::Message::New));
+        let window = credentials_windows(&app)[0];
+
+        close_window(&mut app, window);
+
+        assert!(credentials_windows(&app).is_empty());
+        assert!(!app.session_lock.is_manager_open(), "typed text is gone");
+        let _ = manage(&mut app);
+        assert_eq!(credentials_windows(&app).len(), 1, "a fresh window opens");
+        assert!(app.session_lock.is_manager_open());
+    }
+
+    #[test]
+    fn the_credentials_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::Credentials)
+                .settings()
+                .clone()
+        };
+        let _ = manage(&mut app);
+        let window = credentials_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::Credentials.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::Credentials.min_size()));
+        open_and_resize(&mut app, window, None, opened.size, Size::new(900.0, 700.0));
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(900.0, 700.0));
+        assert_eq!(
+            app.windows
+                .child_request(ChildKind::Settings)
+                .settings()
+                .size,
+            ChildKind::Settings.default_size(),
+            "another kind keeps its own size"
+        );
+    }
+
+    #[test]
+    fn manage_credentials_on_a_locked_vault_asks_to_unlock_before_any_window_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        app.session_lock.lock();
+        let _ = manage(&mut app);
+        assert!(
+            credentials_windows(&app).is_empty(),
+            "locked: the unlock dialog first"
+        );
+        assert!(app.session_lock.is_dialog_open());
+    }
+
+    // ---- Profile editors window (20-16b) ----
+
+    fn profiles_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Profiles)
+            .collect()
+    }
+
+    fn app_with_profiles(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        app
+    }
+
+    fn show_profiles() -> Message {
+        Message::ProfileEditors(profile_editors::Message::Show)
+    }
+
+    /// Starts a new color profile, which has unsaved changes.
+    fn start_color_profile(app: &mut App) {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::New,
+        )));
+    }
+
+    #[test]
+    fn the_profiles_button_opens_one_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+
+        let opened = app.update(show_profiles());
+        let windows = profiles_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.profile_editors.is_open());
+        assert_eq!(app.title(window), strings::profiles_window_title());
+        drop(app.view(window));
+        assert!(
+            !app.modal_open(),
+            "a window, not a modal over the main window"
+        );
+
+        let again = app.update(show_profiles());
+        assert_eq!(profiles_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn pressing_the_profiles_button_again_keeps_the_open_tab_and_unsaved_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+
+        let _ = app.update(show_profiles());
+        let _ = app.update(Message::Chrome(
+            Some(app.windows.main_window()),
+            Chord::ProfileEditors,
+        ));
+
+        assert_eq!(profiles_windows(&app).len(), 1);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        assert!(
+            app.profile_editors.is_open(),
+            "the new profile was kept, so closing asks"
+        );
+    }
+
+    #[test]
+    fn asking_for_a_type_while_the_window_is_open_switches_to_it_and_asks_when_dirty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+        let edit_bars = || Message::ButtonBar(button_bar_panel::Message::EditBars);
+
+        let _ = app.update(edit_bars());
+        assert_eq!(profiles_windows(&app).len(), 1, "still one window");
+        assert!(
+            app.profile_editors.is_asking(),
+            "unsaved changes ask before the tab switches"
+        );
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_asks_before_losing_unsaved_changes() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        start_color_profile(&mut app);
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.profile_editors.is_open());
+        assert!(app.profile_editors.is_asking());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::KeepEditing,
+        )));
+        assert!(
+            !closing(&app, window),
+            "keep editing leaves the window open"
+        );
+
+        title_bar_close(&mut app, window);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::Discard,
+        )));
+        assert!(!app.profile_editors.is_open());
+        assert!(closing(&app, window), "discarding closes the window");
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_closes_it_when_nothing_is_unsaved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+
+        title_bar_close(&mut app, window);
+
+        assert!(!app.profile_editors.is_open());
+        assert!(closing(&app, window));
+        assert_eq!(app.profiles_window(), None);
+    }
+
+    #[test]
+    fn the_profiles_windows_close_button_closes_it_after_a_save() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        start_color_profile(&mut app);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::Save,
+        )));
+
+        title_bar_close(&mut app, window);
+
+        assert!(closing(&app, window), "saved: nothing to ask");
+    }
+
+    #[test]
+    fn a_profiles_window_the_os_closed_takes_the_editors_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let _ = app.update(show_profiles());
+        start_color_profile(&mut app);
+        let window = profiles_windows(&app)[0];
+
+        close_window(&mut app, window);
+
+        assert!(profiles_windows(&app).is_empty());
+        assert!(!app.profile_editors.is_open(), "the open profile is gone");
+        let _ = app.update(show_profiles());
+        assert_eq!(profiles_windows(&app).len(), 1, "a fresh window opens");
+        assert!(app.profile_editors.is_open());
+    }
+
+    #[test]
+    fn the_profiles_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::Profiles)
+                .settings()
+                .clone()
+        };
+        let _ = app.update(show_profiles());
+        let window = profiles_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::Profiles.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::Profiles.min_size()));
+        open_and_resize(
+            &mut app,
+            window,
+            None,
+            opened.size,
+            Size::new(1100.0, 800.0),
+        );
+
+        title_bar_close(&mut app, window);
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(1100.0, 800.0));
+    }
+
+    #[test]
+    fn the_main_window_stays_usable_behind_the_profiles_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_profiles(&dir);
+        let main = app.windows.main_window();
+
+        let _ = app.update(show_profiles());
+
+        assert!(!app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        drop(app.view(main));
+        assert!(
+            !heard_chords(&app, main, "p").is_empty(),
+            "chords are still heard"
+        );
+    }
+
+    // ---- Bulk properties windows (20-11c) ----
+
+    fn bulk_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::BulkProperties)
+            .collect()
+    }
+
+    fn app_with_bulk(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.bulk_editors.set_data_dir(dir.path());
+        app
+    }
+
+    #[test]
+    fn bulk_edit_opens_one_window_per_selection_and_focuses_the_one_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let [first, second, third] = [(); 3].map(|()| SessionId::random());
+        assert!(bulk_windows(&app).is_empty());
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![first, second]));
+        let opened = bulk_windows(&app);
+        assert_eq!(opened.len(), 1);
+        let window = opened[0];
+        assert_eq!(
+            app.bulk_editors.window_for(&[second, first]),
+            Some(window),
+            "the same sessions in another order"
+        );
+        drop(app.view(window));
+        assert_eq!(app.title(window), strings::bulk_title(2));
+        assert!(
+            app.windows
+                .registry()
+                .role(window)
+                .is_some_and(WindowRole::has_title_bar)
+        );
+
+        let again = app.session_tree_action(session_tree::Action::BulkEdit(vec![second, first]));
+        assert_eq!(bulk_windows(&app), opened, "no second window");
+        assert_eq!(again.units(), 1, "the open one is focused");
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![first, third]));
+        assert_eq!(
+            bulk_windows(&app).len(),
+            2,
+            "another selection, another window"
+        );
+        assert!(
+            properties_windows(&app).is_empty(),
+            "a bulk window is not a properties window"
+        );
+    }
+
+    #[test]
+    fn a_bulk_windows_close_buttons_go_through_its_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+        let [title_bar, os_bar] = bulk_windows(&app)[..] else {
+            panic!("two windows");
+        };
+
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            title_bar,
+            title_bar::Message::Close,
+        )));
+        let _ = app.update(Message::SessionProperties(
+            os_bar,
+            session_editor::Message::CloseRequested,
+        ));
+
+        for window in [title_bar, os_bar] {
+            assert!(!app.bulk_editors.is_open(window), "the editor decided");
+            assert!(closing(&app, window), "nothing to lose: it closes");
+        }
+    }
+
+    #[test]
+    fn deleting_the_last_selected_session_closes_the_bulk_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let [deleted, kept, other] = [(); 3].map(|()| SessionId::random());
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![deleted, kept]));
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![other]));
+        let window = app.bulk_editors.window_for(&[deleted, kept]).expect("open");
+        let alone = app.bulk_editors.window_for(&[other]).expect("open");
+
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionDeleted { session: deleted },
+        ]));
+        assert!(app.bulk_editors.is_open(window), "one session is left");
+        assert!(!closing(&app, window));
+        assert_eq!(app.bulk_editors.window_for(&[kept]), Some(window));
+
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionDeleted { session: kept },
+        ]));
+        assert!(!app.bulk_editors.is_open(window));
+        assert!(closing(&app, window), "none are left");
+        assert!(
+            app.bulk_editors.is_open(alone),
+            "another selection is not touched"
+        );
+    }
+
+    #[test]
+    fn the_main_window_stays_usable_behind_a_bulk_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let main = app.windows.main_window();
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+
+        assert!(!app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        drop(app.view(main));
+    }
+
+    // ---- Theme editor window (20-24) ----
+
+    fn theme_editor_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::ThemeEditor)
+            .collect()
+    }
+
+    fn settings_message(message: settings_screen::Message) -> Message {
+        Message::Settings(message)
+    }
+
+    fn theme_message(edit: theme_editor::Edit) -> Message {
+        Message::ThemeEditor(theme_editor::Message::Edit(edit))
+    }
+
+    /// Saves a custom theme `id` that is the light theme in another name.
+    fn add_custom_theme(app: &mut App, id: &str, name: &str) {
+        let light = app.themes.get(theme::LIGHT_ID).expect("light").spec();
+        let custom = theme::ThemeSpec {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..light
+        };
+        app.theme_store
+            .save(&custom, None, &app.themes)
+            .expect("save");
+        app.reload_themes();
+    }
+
+    #[test]
+    fn the_new_custom_theme_button_opens_one_editor_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let new_theme = || settings_message(settings_screen::Message::NewCustomTheme);
+
+        let opened = app.update(new_theme());
+        let windows = theme_editor_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.theme_editors.is_open());
+        assert_eq!(
+            app.title(window),
+            strings::theme_editor_title("New theme", true)
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let again = app.update(new_theme());
+        assert_eq!(theme_editor_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+
+        // Asking for an existing theme while the new one is untouched replaces it.
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        assert_eq!(theme_editor_windows(&app), [window]);
+        assert_eq!(app.theme_editors.edited_id(), Some("sunset"));
+        assert_eq!(
+            app.title(window),
+            strings::theme_editor_title("Sunset", false)
+        );
+    }
+
+    #[test]
+    fn a_new_theme_starts_as_a_copy_of_the_theme_in_use() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        let active = app.active_theme().spec();
+
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+        let saved = app.themes.get("new-theme").expect("saved under its name");
+        assert_eq!(saved.spec().palette, active.palette);
+        assert_ne!(saved.id, active.id);
+    }
+
+    #[test]
+    fn closing_a_dirty_editor_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let _ = app.update(theme_message(theme_editor::Edit::Name(
+            "Changed".to_owned(),
+        )));
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.theme_editors.is_open() && app.theme_editors.is_asking());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::KeepEditing));
+        assert!(
+            !closing(&app, window),
+            "keep editing leaves the window open"
+        );
+
+        title_bar_close(&mut app, window);
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Discard));
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window), "discarding closes the window");
+        assert_eq!(app.theme_editor_window(), None);
+        assert!(app.themes.get("new-theme").is_none(), "nothing was saved");
+    }
+
+    #[test]
+    fn a_clean_editor_closes_at_once_and_a_window_the_os_closed_takes_the_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        title_bar_close(&mut app, window);
+        assert!(closing(&app, window));
+        assert!(!app.theme_editors.is_open());
+        close_window(&mut app, window);
+        assert!(theme_editor_windows(&app).is_empty());
+
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let _ = app.update(theme_message(theme_editor::Edit::Name(
+            "Changed".to_owned(),
+        )));
+        close_window(&mut app, window);
+        assert!(theme_editor_windows(&app).is_empty());
+        assert!(!app.theme_editors.is_open(), "the unsaved theme is gone");
+    }
+
+    #[test]
+    fn the_theme_editor_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::ThemeEditor)
+                .settings()
+                .clone()
+        };
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::ThemeEditor.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::ThemeEditor.min_size()));
+        open_and_resize(
+            &mut app,
+            window,
+            None,
+            opened.size,
+            Size::new(1000.0, 800.0),
+        );
+
+        title_bar_close(&mut app, window);
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(1000.0, 800.0));
+    }
+
+    #[test]
+    fn deleting_the_selected_theme_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        assert_eq!(app.active_theme().id, "sunset");
+        let file = dir.path().join("themes").join("sunset.toml");
+        assert!(file.exists());
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        assert!(file.exists(), "the question comes first");
+        assert!(app.settings.is_asking_theme_delete());
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeCancelled,
+        ));
+        assert!(file.exists(), "cancelling deletes nothing");
+        assert_eq!(app.active_theme().id, "sunset");
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(!file.exists());
+        assert_eq!(app.active_theme().id, theme::DARK_ID, "back to the choice");
+        assert_eq!(
+            app.settings.effective().custom_theme,
+            None,
+            "the stale id is cleared, so a later theme with the id is not picked"
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().custom_theme,
+            None,
+            "and so is the saved choice"
+        );
+        assert!(app.themes.get("sunset").is_none());
+        // A new theme that gets the same id is not selected by the old choice.
+        add_custom_theme(&mut app, "sunset", "Sunset again");
+        assert_eq!(app.active_theme().id, theme::DARK_ID);
+    }
+
+    #[test]
+    fn deleting_a_theme_closes_the_editor_open_on_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        let window = theme_editor_windows(&app)[0];
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_saved_theme_applies_at_once_when_it_is_the_active_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        let before = background(&app);
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        let window = theme_editor_windows(&app)[0];
+
+        let _ = app.update(theme_message(theme_editor::Edit::Hex(
+            theme_editor::Field::Palette(theme_editor::Key::Background),
+            "#123456".to_owned(),
+        )));
+        let _ = app.update(theme_message(theme_editor::Edit::Name("Dusk".to_owned())));
+        assert_eq!(background(&app), before, "nothing applies before Save");
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert_eq!(app.active_theme().id, "sunset");
+        assert_eq!(app.active_theme().name, "Dusk");
+        assert_ne!(background(&app), before);
+        assert_eq!(app.theme(window).palette().background, background(&app));
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_new_theme_is_selected_when_the_user_ticked_use_this_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let _ = app.update(theme_message(theme_editor::Edit::Name("Mine".to_owned())));
+        let _ = app.update(theme_message(theme_editor::Edit::UseToggled(true)));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert_eq!(app.active_theme().id, "mine");
+        assert_eq!(
+            app.settings.effective().custom_theme.as_deref(),
+            Some("mine")
+        );
+    }
+
+    #[test]
+    fn a_locked_theme_cannot_be_selected_from_the_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        };
+        let mut app = app_in(&dir, locked);
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let _ = app.update(theme_message(theme_editor::Edit::UseToggled(true)));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert!(app.themes.get("new-theme").is_some(), "it is still saved");
+        assert_eq!(app.settings.effective().custom_theme, None);
+    }
+
+    #[test]
+    fn the_editor_window_keeps_the_theme_in_use_whatever_is_typed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let before = app.theme(window).palette().background;
+
+        let _ = app.update(theme_message(theme_editor::Edit::Hex(
+            theme_editor::Field::Palette(theme_editor::Key::Background),
+            "#ffffff".to_owned(),
+        )));
+
+        assert_eq!(app.theme(window).palette().background, before);
+        drop(app.view(window));
     }
 
     #[test]
@@ -2669,11 +4613,11 @@ mod tests {
             "clicking back into the workspace returns Tab to the terminal"
         );
 
-        let _ = app.update(open_profile_editors());
+        open_modal(&mut app);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
         drop(app.view(main));
         drop(app.subscription());
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        close_modal(&mut app);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
 
         let _ = app.session_tree_action(session_tree::Action::Connect(
@@ -2687,11 +4631,17 @@ mod tests {
         );
     }
 
-    /// Opens a modal dialog of the main window: the profile editors.
-    fn open_profile_editors() -> Message {
-        Message::ProfileEditors(profile_editors::Message::Open(
-            profile_editors::ProfileType::Color,
-        ))
+    /// Opens a modal over the main window: the question before the window mode switches.
+    fn open_modal(app: &mut App) {
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::WindowModeSelected(WindowMode::SessionList),
+        ));
+        assert!(app.modal_open());
+    }
+
+    fn close_modal(app: &mut App) {
+        let _ = app.update(Message::Windows(window_modes::Message::CancelModeSwitch));
+        assert!(!app.modal_open());
     }
 
     #[test]
@@ -2747,9 +4697,10 @@ mod tests {
         let _ = app.update(Message::Chrome(Some(opened[0]), Chord::Settings));
         assert_eq!(settings_windows(&app), opened, "again from it: still one");
 
-        assert!(!app.profile_editors.is_open());
+        assert!(profiles_windows(&app).is_empty());
         let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
         assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+        assert_eq!(profiles_windows(&app).len(), 1, "in a window of their own");
     }
 
     #[test]
@@ -2825,8 +4776,7 @@ mod tests {
         let main = app.windows.main_window();
         assert!(!heard_chords(&app, main, "p").is_empty());
 
-        let _ = app.update(open_profile_editors());
-        assert!(app.modal_open());
+        open_modal(&mut app);
         assert!(heard_chords(&app, main, "p").is_empty(), "not listened for");
 
         // One that was already in flight when the dialog opened.
@@ -2836,7 +4786,7 @@ mod tests {
             "a dropped chord does nothing"
         );
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+        close_modal(&mut app);
         assert!(!heard_chords(&app, main, "p").is_empty(), "heard again");
     }
 
@@ -3065,6 +5015,60 @@ mod tests {
         connected(&mut app, active).await;
     }
 
+    /// Types Enter into the main window's view and hands the messages it publishes to the app.
+    fn press_enter(app: &mut App) {
+        let main = app.windows.main_window();
+        let messages = crate::dialogs::keys::harness::Ui::new(app.view(main))
+            .send(&[crate::workspace::test_support::enter()], None);
+        for message in messages {
+            let _ = app.update(message);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enter_in_an_ended_terminal_tab_reconnects_it_like_the_chord() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+
+        press_enter(&mut app);
+        assert!(
+            app.sessions.is_connected(tab),
+            "Enter on a live tab is typed"
+        );
+
+        app.sessions.disconnect(tab);
+        app.refresh_tab_status();
+        assert!(!app.sessions.is_connected(tab));
+
+        press_enter(&mut app);
+        connected(&mut app, tab).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_request_does_nothing_when_the_session_does_not_offer_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let main = app.windows.main_window();
+        // The tab claims to be down while its session is still connected.
+        app.windows
+            .workspace_mut(main)
+            .expect("main")
+            .set_tab_signals(|_| workspace::TabSignal {
+                connection: workspace::ConnState::Down,
+                prompting: false,
+            });
+        let tabs = app.sessions.tabs().count();
+
+        press_enter(&mut app);
+
+        assert!(app.sessions.is_connected(tab), "not reconnected or ended");
+        assert_eq!(app.sessions.tabs().count(), tabs);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn properties_opens_the_window_of_a_saved_tab_and_close_ends_any_tab() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3133,8 +5137,7 @@ mod tests {
         assert!(main_terminal_focused(&app));
         assert_eq!(heard(&app), (1, 1), "F6 and Ctrl+Shift+W are heard");
 
-        let _ = app.update(open_profile_editors());
-        assert!(app.profile_editors.is_open());
+        open_modal(&mut app);
         assert!(!main_terminal_focused(&app));
         assert!(
             app.windows
@@ -3149,8 +5152,7 @@ mod tests {
         )));
         assert_eq!(main_tabs(&app), tabs, "a shortcut in flight is dropped");
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
-        assert!(!app.profile_editors.is_open());
+        close_modal(&mut app);
         assert!(
             main_terminal_focused(&app),
             "closing hands the keyboard back without a click"
@@ -3192,10 +5194,12 @@ mod tests {
 
         pick_mode(&mut app, WindowMode::SessionList);
         assert_eq!(app.windows.pending_switch(), Some(WindowMode::SessionList));
+        assert!(app.modal_open(), "the question is a blocking popup");
         let _ = app.update(Message::OpenSettings);
         drop(app.view(app.windows.main_window()));
 
         let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert!(!app.modal_open());
         assert_eq!(app.windows.mode(), WindowMode::SessionList);
         assert_eq!(
             app.settings.effective().window_mode,
@@ -3492,7 +5496,7 @@ mod tests {
         let has_bar = |app: &App| {
             collect::<ControlName, Message>(app.view(main))
                 .iter()
-                .any(|name| name.name == strings::CONNECT_BAR_NAME)
+                .any(|name| name.name == strings::connect_bar_name())
         };
         assert!(has_bar(&app), "Central");
 
@@ -3594,6 +5598,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starting_a_name_edit_in_the_sftp_drawer_takes_the_keys_from_the_terminal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let id = key.panel_id();
+        let remote: std::sync::Arc<dyn transitus_ssh::sftp::RemoteFs> =
+            std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
+        let _ = app
+            .open_sftp_for_session(sftp_panel::OpenSpec {
+                key,
+                session_name: "prod".to_owned(),
+                remote,
+                queue: transitus_ssh::transfer::TransferQueue::current(),
+                protocol: transitus_ssh::transfer::TransferProtocol::Sftp,
+                local_start: Some(dir.path().to_owned()),
+            })
+            .expect("registers");
+        let keyboard = |app: &App| {
+            app.windows
+                .main_workspace()
+                .map(crate::workspace::Workspace::has_keyboard_focus)
+        };
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "the drawer is open");
+        assert_eq!(app.panels.dock().focus(), None, "opening it takes no focus");
+        assert_eq!(keyboard(&app), Some(true));
+
+        let click_workspace = |app: &mut App| {
+            let main = app.windows.main_window();
+            let pane = app
+                .windows
+                .main_workspace()
+                .expect("central")
+                .focused_pane();
+            let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+                main,
+                crate::workspace::Message::Focus(pane),
+            )));
+        };
+
+        for start in [
+            sftp_panel::Message::NewFolderStart(sftp_panel::Side::Remote),
+            sftp_panel::Message::RenameStart(sftp_panel::Side::Remote),
+            sftp_panel::Message::ChmodFocus,
+        ] {
+            click_workspace(&mut app);
+            let _ = app.panels.open_drawer(&id);
+            assert_eq!(keyboard(&app), Some(true), "keys are back before {start:?}");
+
+            let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(id.clone(), start)));
+
+            assert_eq!(app.panels.dock().focus(), Some(&id));
+            assert_eq!(keyboard(&app), Some(false));
+        }
+
+        click_workspace(&mut app);
+        assert_eq!(
+            keyboard(&app),
+            Some(true),
+            "a click in the workspace returns the keys"
+        );
+    }
+
+    #[tokio::test]
     async fn a_modal_dialog_loses_file_drops_and_ends_a_drag_in_flight() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -3609,6 +5676,7 @@ mod tests {
                     session_name: "router".to_owned(),
                     queue: transitus_ssh::transfer::TransferQueue::current(),
                     local_start: Some(dir.path().to_owned()),
+                    probe: None,
                 },
             )
             .expect("registers");
@@ -3637,8 +5705,7 @@ mod tests {
         assert!(dragging(&app));
         let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
         assert!(dragging(&app), "a properties window is no modal");
-        let _ = app.update(open_profile_editors());
-        assert!(app.modal_open());
+        open_modal(&mut app);
         assert!(!dragging(&app), "a drag started before the dialog ends");
 
         let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(
@@ -3649,8 +5716,7 @@ mod tests {
         drop_file(&mut app);
         assert_eq!(notice(&app), quiet, "a drop under the dialog is lost");
 
-        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
-        assert!(!app.modal_open());
+        close_modal(&mut app);
         drop_file(&mut app);
         assert_ne!(notice(&app), quiet, "closing the dialog restores drops");
     }
@@ -3735,6 +5801,49 @@ mod tests {
         drop(app.view(app.windows.main_window()));
     }
 
+    #[test]
+    fn a_send_that_needs_confirming_opens_a_popup_and_focuses_its_cancel_button() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        app.panels
+            .host_mut::<CommandPanel>(&id)
+            .expect("registered")
+            .open(dir.path(), &dir.path().join("data"));
+        for host in ["one", "two"] {
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol: session_tree::QuickProtocol::Telnet,
+                    username: None,
+                    host: host.into(),
+                    port: 23,
+                },
+            ));
+        }
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::SendThresholdEdited("1".to_owned()),
+        ));
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::SendThresholdSubmitted,
+        ));
+        let mut route = |message| app.update(Message::CommandPanel(message));
+        let _ = route(command_panel::Message::TargetChosen(
+            command_panel::TargetChoice::Window,
+        ));
+        let _ = route(command_panel::Message::InputChanged(command_panel::Typed(
+            "show".to_owned(),
+        )));
+        assert!(!app.panels.has_popup());
+
+        let task = app.update(Message::CommandPanel(command_panel::Message::Send));
+
+        assert!(app.panels.has_popup(), "the question is a popup");
+        assert_eq!(task.units(), 1, "its safe button takes focus");
+        let task = app.update(Message::CommandPanel(command_panel::Message::Cancel));
+        assert!(!app.panels.has_popup());
+        assert_eq!(task.units(), 0);
+    }
+
     // ---- Settings rows owned by the panels ----
 
     #[test]
@@ -3817,7 +5926,13 @@ mod tests {
         };
         let settings =
             SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
-        let mut app = App::with_parts(settings, ThemeCatalog::builtin(), None).0;
+        let mut app = App::with_parts(
+            settings,
+            ThemeCatalog::builtin(),
+            None,
+            ChildWindows::default(),
+        )
+        .0;
         let _ = app
             .automation
             .open(dir.path(), locked, None, &mut app.panels);

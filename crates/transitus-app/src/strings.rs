@@ -25,6 +25,7 @@ use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
+use crate::chrome_keys::Chord;
 use crate::dialogs::profile_editors::ProfileType;
 use crate::dialogs::profile_editors::button_bar::{ButtonProblem, MAX_LABEL_CHARS, MAX_TEXT_BYTES};
 use crate::dialogs::profile_editors::color::Slot as ColorSlot;
@@ -39,6 +40,7 @@ use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
     EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
+use crate::dialogs::theme_editor::Key as ThemeKey;
 use crate::dialogs::vault_manager::EntryChoice;
 use crate::dialogs::vault_manager::Uses;
 use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
@@ -50,6 +52,7 @@ use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::session::spec::SpecError;
 use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
+use crate::theme_store::ThemeStoreError;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
 use transitus_ssh::forward::ForwardKind as RunningForward;
 use transitus_ssh::prompt::PromptKind;
@@ -82,6 +85,14 @@ pub const SETTINGS_TITLE: &str = "Settings";
 /// The title of the settings window.
 pub fn settings_window_title() -> String {
     format!("{SETTINGS_TITLE} - {APP_NAME}")
+}
+
+// Remembered window sizes
+pub const WINDOW_SIZES_FROM_BACKUP: &str =
+    "The saved window sizes were damaged; an earlier copy was restored";
+
+pub fn window_sizes_unreadable(reason: &str) -> String {
+    format!("The saved window sizes could not be read, using defaults: {reason}")
 }
 
 pub const SECTION_APPEARANCE: &str = "Appearance";
@@ -165,12 +176,111 @@ pub fn theme_error(error: &ThemeError) -> String {
     }
 }
 
+pub fn theme_store_error(error: &ThemeStoreError) -> String {
+    match error {
+        ThemeStoreError::Invalid(error) => theme_error(error),
+        ThemeStoreError::IdInUse(id) => format!("the id `{id}` is already used by another theme"),
+        ThemeStoreError::OutsideThemesDir(path) => {
+            format!(
+                "{} is not a theme file in the themes folder",
+                path.display()
+            )
+        }
+        ThemeStoreError::Write(err) => format!("the file could not be written ({err})"),
+        ThemeStoreError::Io(err) => format!("the themes folder could not be changed ({err})"),
+    }
+}
+
+/// A custom theme in the Theme list and on the Theme row.
+pub fn custom_theme_option(name: &str) -> String {
+    format!("{name} (custom)")
+}
+
+// Custom themes: the settings card and the theme editor (20-24)
+pub const BUTTON_NEW_CUSTOM_THEME: &str = "New custom theme";
+pub const BUTTON_THEME_USE: &str = "Use";
+pub const BUTTON_THEME_EDIT: &str = "Edit";
+pub const BUTTON_THEME_DELETE: &str = "Delete";
+pub const THEME_ALREADY_IN_USE: &str = "This theme is already in use";
+pub const THEME_IN_USE: &str = "In use";
+pub const THEME_NEW_NAME: &str = "New theme";
+pub const THEME_DELETE_TITLE: &str = "Delete theme";
+
+pub fn theme_delete_prompt(name: &str) -> String {
+    format!("Delete the theme \"{name}\"? Its file is removed.")
+}
+
+pub fn theme_delete_failed(reason: &str) -> String {
+    format!("The theme was not deleted: {reason}")
+}
+
+/// The title of the theme editor window.
+pub fn theme_editor_title(name: &str, is_new: bool) -> String {
+    if is_new {
+        format!("New custom theme - {APP_NAME}")
+    } else {
+        format!("Edit theme {name} - {APP_NAME}")
+    }
+}
+
+pub const THEME_EDITOR_DETAILS: &str = "Theme";
+pub const THEME_EDITOR_NAME_PLACEHOLDER: &str = "Theme name";
+pub const THEME_EDITOR_NAME_BLANK: &str = "Enter a name";
+pub const THEME_EDITOR_COLORS: &str = "Colors";
+pub const THEME_EDITOR_ANSI: &str = "Terminal colors";
+pub const THEME_EDITOR_ANSI_TOGGLE: &str = "Set the 16 ANSI colors";
+pub const THEME_EDITOR_ANSI_HINT: &str = "Off keeps the usual xterm colors in the terminal";
+pub const THEME_EDITOR_USE_THIS: &str = "Use this theme after saving";
+pub const THEME_EDITOR_PREVIEW: &str = "Preview";
+pub const THEME_EDITOR_SWITCH_PROMPT: &str = "Discard changes and open the other theme?";
+pub const THEME_CONTRAST_NOTE: &str = "This is advice only, the theme can still be saved";
+
+pub fn theme_editor_id(id: &str) -> String {
+    format!("Id: {id} (cannot be changed)")
+}
+
+pub const fn theme_key_label(key: ThemeKey) -> &'static str {
+    match key {
+        ThemeKey::Background => "Background",
+        ThemeKey::Text => "Text",
+        ThemeKey::Primary => "Primary",
+        ThemeKey::Success => "Success",
+        ThemeKey::Warning => "Warning",
+        ThemeKey::Danger => "Danger",
+    }
+}
+
+pub fn theme_invalid_field(label: &str) -> String {
+    format!("{} is not a color (use #rrggbb)", label.trim())
+}
+
+pub fn theme_not_saved(reason: &str) -> String {
+    format!("The theme was not saved: {reason}")
+}
+
+pub fn theme_contrast_advice(count: usize) -> String {
+    let pairs = if count == 1 { "pair" } else { "pairs" };
+    format!("{count} {pairs} below the recommended contrast")
+}
+
+pub const THEME_SAMPLE_TITLE: &str = "Sample";
+pub const THEME_SAMPLE_BODY: &str = "Body text";
+pub const THEME_SAMPLE_SECONDARY: &str = "Secondary text";
+pub const THEME_SAMPLE_SUCCESS: &str = "Success";
+pub const THEME_SAMPLE_WARNING: &str = "Warning";
+pub const THEME_SAMPLE_DANGER: &str = "Danger";
+pub const THEME_SAMPLE_SELECTED: &str = "Selected row";
+pub const THEME_SAMPLE_PRIMARY: &str = "Primary";
+pub const THEME_SAMPLE_SECONDARY_BUTTON: &str = "Secondary";
+pub const THEME_SAMPLE_TAB_ACTIVE: &str = "Active tab";
+pub const THEME_SAMPLE_TAB: &str = "Tab";
+
 // Settings - updates (15-8)
 pub const SECTION_UPDATES: &str = "Updates";
 pub const LABEL_UPDATE_STATE: &str = "Status";
 pub const LABEL_UPDATE_VERSION: &str = "Version";
 pub const LABEL_UPDATE_CHECKS: &str = "Background checks";
-pub const UPDATE_CHECKS_ENABLE: &str = "Look for updates by itself";
+pub const UPDATE_CHECKS_ENABLE: &str = "Automatically check for updates";
 pub const LABEL_UPDATE_INSTALL_TYPE: &str = "Install type";
 pub const LABEL_UPDATE_MODE: &str = "Update mode";
 pub const LABEL_UPDATE_WINDOW_START: &str = "Install window starts";
@@ -344,8 +454,6 @@ pub const SFTP_COLUMN_NAME: &str = "Name";
 pub const SFTP_COLUMN_SIZE: &str = "Size";
 pub const SFTP_COLUMN_PERMISSIONS: &str = "Permissions";
 pub const SFTP_COLUMN_MODIFIED: &str = "Modified (UTC)";
-pub const SFTP_UPLOAD: &str = "Upload >";
-pub const SFTP_DOWNLOAD: &str = "< Download";
 pub const SFTP_LOADING: &str = "Loading...";
 pub const SFTP_EMPTY_FOLDER: &str = "This folder is empty";
 pub const SFTP_MARK_FOLDER: &str = "[+]";
@@ -357,10 +465,8 @@ pub const SFTP_PERMISSIONS_UNKNOWN: &str = "-";
 pub const SFTP_CHMOD_LABEL: &str = "Permissions (octal)";
 pub const SFTP_CHMOD_PLACEHOLDER: &str = "644";
 pub const SFTP_CHMOD_APPLY: &str = "Apply";
-pub const SFTP_CONFLICT_LABEL: &str = "If a file exists";
 pub const SFTP_QUEUE_HEADING: &str = "Transfers";
-pub const SFTP_QUEUE_EMPTY: &str =
-    "No transfers yet. Drag files between the panes, or drop files from your file manager.";
+pub const SFTP_QUEUE_EMPTY: &str = "No transfers yet. Right-click a file and choose Upload or Download, press F5, drag files between the panes, or drop files from your file manager.";
 pub const SFTP_CLEAR_FINISHED: &str = "Clear finished";
 pub const SFTP_CANCEL: &str = "Cancel";
 pub const SFTP_RETRY: &str = "Retry";
@@ -414,16 +520,6 @@ pub fn sftp_chmod_done(name: &str, octal: &str) -> String {
 
 pub fn sftp_chmod_failed(reason: &str) -> String {
     format!("Cannot change the permissions: {reason}")
-}
-
-pub const fn sftp_conflict_label(policy: transitus_ssh::transfer::ConflictPolicy) -> &'static str {
-    use transitus_ssh::transfer::ConflictPolicy;
-    match policy {
-        ConflictPolicy::Fail => "Stop with an error",
-        ConflictPolicy::Skip => "Skip the file",
-        ConflictPolicy::Overwrite => "Replace it",
-        ConflictPolicy::Resume => "Resume or replace",
-    }
 }
 
 pub const fn sftp_direction_label(
@@ -516,6 +612,7 @@ pub fn sftp_rename_failed(reason: &str) -> String {
 
 // --- SFTP panel: delete (17-64) ---
 pub const SFTP_DELETE: &str = "Delete";
+pub const SFTP_DELETE_TITLE: &str = "Confirm delete";
 
 pub fn sftp_delete_checking(name: &str) -> String {
     format!("Checking {name}...")
@@ -559,6 +656,47 @@ pub fn sftp_delete_stopped(name: &str, removed: usize, total: usize, reason: &st
 
 pub fn sftp_delete_failed(reason: &str) -> String {
     format!("Cannot delete: {reason}")
+}
+
+// --- SFTP panel: the name already exists (20-35) ---
+pub const SFTP_CONFLICT_TITLE: &str = "Name already exists";
+pub const SFTP_CONFLICT_REPLACE: &str = "Replace";
+pub const SFTP_CONFLICT_RENAME: &str = "Rename";
+pub const SFTP_CONFLICT_CANCEL: &str = "Cancel";
+pub const SFTP_CONFLICT_REPLACE_ALL: &str = "Replace all";
+pub const SFTP_CONFLICT_RENAME_ALL: &str = "Rename all";
+pub const SFTP_CONFLICT_CANCEL_ALL: &str = "Cancel all";
+pub const SFTP_CONFLICT_FOLDER_HINT: &str =
+    "Replace merges into the folder: files with the same name are replaced, other files stay";
+pub const SFTP_DOWNLOAD_CANCELLED: &str = "Download cancelled";
+pub const SFTP_UPLOAD_CANCELLED: &str = "Upload cancelled";
+
+pub fn sftp_conflict_body(
+    direction: transitus_ssh::transfer::TransferDirection,
+    name: &str,
+) -> String {
+    use transitus_ssh::transfer::TransferDirection;
+    match direction {
+        TransferDirection::Download => format!("{name} already exists in this folder"),
+        TransferDirection::Upload => {
+            format!("{name} already exists on the server in this folder")
+        }
+    }
+}
+
+pub fn sftp_conflict_count(conflicts: usize, total: usize) -> String {
+    format!("{conflicts} of {total} items already exist")
+}
+
+pub fn sftp_conflict_skipped(count: usize) -> String {
+    match count {
+        1 => "1 existing item skipped".to_owned(),
+        n => format!("{n} existing items skipped"),
+    }
+}
+
+pub fn sftp_conflict_no_free_name(name: &str) -> String {
+    format!("No free name for {name}, it was skipped")
 }
 
 // --- SFTP panel: servers with SCP but no SFTP, typed paths (17-78) ---
@@ -611,17 +749,17 @@ pub const TREE_CLEAR_SEARCH: &str = "Clear";
 pub const TREE_NAME_PLACEHOLDER: &str = "Name";
 pub const TREE_RENAME_OK: &str = "OK";
 pub const TREE_RENAME_CANCEL: &str = "Cancel";
-pub const TREE_EXPANDED: &str = "v";
-pub const TREE_COLLAPSED: &str = ">";
 pub const TREE_LOADING: &str = "Loading sessions...";
 pub const TREE_EMPTY: &str = "No sessions yet. Create a session or folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
-pub const TREE_DROP_TOP_LEVEL: &str = "Drop here for the top level";
+pub const TREE_DROP_ROOT: &str = "Drop here for / (Root)";
 pub const TREE_DROP_ACCEPT: &str = " (move here)";
 pub const TREE_DROP_REFUSE: &str = " (not allowed)";
 pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
-pub const TREE_DELETE_CANCEL: &str = "Cancel";
+pub const TREE_DELETE_TITLE: &str = "Confirm delete";
+/// The safe answer of a confirmation popup.
+pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
@@ -647,6 +785,9 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
         MenuCommand::Duplicate => "Duplicate",
         MenuCommand::Rename => "Rename",
         MenuCommand::Delete => "Delete...",
+        MenuCommand::ConnectSelected => "Connect to selected",
+        MenuCommand::BulkProperties => "Bulk properties...",
+        MenuCommand::DeleteSelected => "Delete selected...",
         MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
         MenuCommand::PanelNewSession => "New session...",
         MenuCommand::PanelExpandAll => TREE_EXPAND_ALL,
@@ -662,14 +803,15 @@ pub const TREE_MENU_DELETE_KEYS: &str = "Delete";
 /// The keys that do the same in the row list, shown right aligned in the menu.
 pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
     match command {
-        MenuCommand::Connect => Some(TREE_MENU_CONNECT_KEYS),
+        MenuCommand::Connect | MenuCommand::ConnectSelected => Some(TREE_MENU_CONNECT_KEYS),
         MenuCommand::Rename => Some(TREE_MENU_RENAME_KEYS),
-        MenuCommand::Delete => Some(TREE_MENU_DELETE_KEYS),
+        MenuCommand::Delete | MenuCommand::DeleteSelected => Some(TREE_MENU_DELETE_KEYS),
         MenuCommand::Copy => Some(TREE_MENU_COPY_KEYS),
         MenuCommand::Paste => Some(TREE_MENU_PASTE_KEYS),
         MenuCommand::MoveUp => Some(TREE_MENU_MOVE_UP_KEYS),
         MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
         MenuCommand::Edit
+        | MenuCommand::BulkProperties
         | MenuCommand::NewFolder
         | MenuCommand::NewSession
         | MenuCommand::MoveToFolder
@@ -690,9 +832,12 @@ pub const TREE_MENU_MOVE_UP_KEYS: &str = "Alt+Up";
 pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
 /// Why Paste is disabled.
 pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
+/// Why Connect to selected and Bulk properties are disabled when only folders are selected.
+pub const TREE_MENU_NO_SESSION_SELECTED: &str = "No session is selected";
 
 // Move to folder picker (19-7)
-pub const FOLDER_PICKER_TOP_LEVEL: &str = "Top level";
+/// The root, where a session or folder sits outside any folder.
+pub const FOLDER_ROOT: &str = "/ (Root)";
 pub const FOLDER_PICKER_FILTER_PLACEHOLDER: &str = "Filter folders";
 pub const FOLDER_PICKER_NO_MATCHES: &str = "No folder matches";
 pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
@@ -704,6 +849,18 @@ pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
 pub const TREE_DROP_ABOVE: &str = " (insert above)";
 /// Said after a row's label while a drag is over its lower edge.
 pub const TREE_DROP_BELOW: &str = " (insert below)";
+
+/// The path of a folder from the names above it, root first: `/Lab/Core`. A folder name may
+/// itself contain `/`, so the path is for display only.
+pub fn folder_path<'a>(names_root_first: impl IntoIterator<Item = &'a str>) -> String {
+    names_root_first
+        .into_iter()
+        .fold(String::new(), |mut path, name| {
+            path.push('/');
+            path.push_str(name);
+            path
+        })
+}
 
 /// The question the move picker asks: `Move "alpha" to` or `Move 3 items to`. `name` is set when
 /// exactly one node moves.
@@ -840,6 +997,37 @@ pub const fn terminal_paste_note(bracketed: bool) -> &'static str {
     }
 }
 
+// --- Paste review popup ---
+pub const PASTE_REVIEW_ASK: &str = "Ask before pasting text with line breaks";
+pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Terminal input";
+pub const PASTE_REVIEW_REMOVE_INVISIBLE: &str = "Remove them";
+pub const PASTE_REVIEW_EDIT_HINT: &str = "You can edit the text before it is sent.";
+
+/// Title of the paste review: the edited text may no longer end with a line break.
+pub fn paste_review_title(lines: usize, has_break: bool) -> String {
+    if has_break {
+        terminal_paste_title(lines)
+    } else {
+        "Paste 1 line?".to_owned()
+    }
+}
+
+/// The warning about characters the editor shows raw.
+pub fn paste_review_invisible(count: usize) -> String {
+    format!(
+        "Contains {}",
+        count_noun(count, "invisible or direction-control character")
+    )
+}
+
+/// Shown instead of the editor for a paste too big to edit.
+pub fn paste_review_read_only(limit_bytes: usize) -> String {
+    format!(
+        "Too large to edit (over {} KiB): the start is shown and the whole text is pasted as it is.",
+        limit_bytes / 1024
+    )
+}
+
 /// Which clipboards an OSC 52 write would change, and how much text it carries.
 pub fn terminal_clipboard_targets(standard: bool, primary: bool, chars: usize) -> String {
     let targets = match (standard, primary) {
@@ -900,7 +1088,6 @@ pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
 pub const TAB_CLOSE_GLYPH: &str = "x";
 pub const TAB_CLOSE_HINT: &str = "Close tab";
-pub const TAB_NEW_GLYPH: &str = "+";
 pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
@@ -973,6 +1160,7 @@ pub const EDITOR_CLOSE: &str = "Close";
 pub const EDITOR_SAVE: &str = "Save";
 pub const EDITOR_CANCEL: &str = "Cancel";
 pub const EDITOR_DISCARD_PROMPT: &str = "Discard your changes?";
+pub const EDITOR_DISCARD_TITLE: &str = "Unsaved changes";
 pub const EDITOR_DISCARD: &str = "Discard";
 pub const EDITOR_KEEP_EDITING: &str = "Keep editing";
 pub const EDITOR_FIX_ERRORS: &str = "Fix the marked fields before saving";
@@ -1004,7 +1192,6 @@ pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
-pub const EDITOR_FOLDER_TOP_LEVEL: &str = "Top level";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -1136,6 +1323,58 @@ pub fn editor_error(error: &EditorError) -> String {
     }
 }
 
+// Session editor: bulk properties
+/// Shown in a field the bulk edit leaves as each session has it.
+pub const BULK_UNCHANGED: &str = "<unchanged>";
+
+pub fn bulk_title(count: usize) -> String {
+    format!("Properties of {}", count_noun(count, "session"))
+}
+
+pub const BULK_INTRO: &str = "Only the fields you change are saved, in every selected session. A field left as <unchanged> keeps each session's own value.";
+pub const BULK_PROTOCOL_NOTE: &str =
+    "Protocol options appear when all selected sessions use the same protocol";
+/// Starts a field that is edited as a whole (the port forwards, the display choice): it turns
+/// the field from `<unchanged>` into a value to type.
+pub const BULK_CHANGE: &str = "Change";
+/// Puts a changed field back to `<unchanged>`.
+pub const BULK_RESET: &str = "Reset";
+pub const BULK_NOT_SAVED: &str = "These sessions were not saved:";
+
+/// One session the bulk save could not write, and why.
+pub fn bulk_failed_line(name: &str, error: &EditorError) -> String {
+    format!("{name}: {}", editor_error(error))
+}
+
+/// Shown when a selected session was deleted while the window was open.
+pub fn bulk_session_gone(name: &str) -> String {
+    format!("\"{name}\" was deleted and left the selection")
+}
+
+/// What a bulk save did; `failed` is the number not saved and the first reason. Each session is
+/// written on its own, so the ones saved keep the change when another fails.
+pub fn bulk_result(
+    saved: usize,
+    unchanged: usize,
+    failed: Option<(usize, &EditorError)>,
+) -> String {
+    let mut parts = vec![format!("Saved {}", count_noun(saved, "session"))];
+    if unchanged > 0 {
+        parts.push(format!(
+            "{} already had these values",
+            count_noun(unchanged, "session")
+        ));
+    }
+    if let Some((count, first)) = failed {
+        parts.push(format!(
+            "{} not saved: {}. The sessions saved keep the change",
+            count_noun(count, "session"),
+            editor_error(first)
+        ));
+    }
+    parts.join(". ")
+}
+
 // Session editor: jump host filter
 pub const EDITOR_JUMP_FILTER_PLACEHOLDER: &str = "Filter by name or host";
 
@@ -1181,7 +1420,6 @@ pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
 // Session editor: forwarding (17-71)
 pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
 pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
-pub const EDITOR_LABEL_AGENT_FORWARDING: &str = "Agent forwarding";
 pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
 pub const EDITOR_LABEL_X11_SCREEN: &str = "X11 screen";
 pub const EDITOR_LABEL_X11_DISPLAY: &str = "X server";
@@ -1259,10 +1497,8 @@ pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
 
 // Session editor: algorithms, Kerberos delegation and file transfer (17-73)
-pub const EDITOR_LABEL_SSH_ALGORITHMS: &str = "Custom algorithms";
 pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
 pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
-pub const EDITOR_LABEL_SSH_DELEGATION: &str = "Kerberos delegation";
 pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
 pub const EDITOR_SSH_DELEGATION_NOTE: &str =
     "Lets the server use your Kerberos ticket; enable only for hosts you trust";
@@ -1436,8 +1672,8 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
     )
 }
 
+pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
-pub const WINDOW_MODE_SWITCH_CANCEL: &str = "Cancel";
 
 /// The title of a window holding its own tabs: its active tab's title, if it has one.
 pub fn secondary_window_title(active_tab: Option<&str>) -> String {
@@ -1450,6 +1686,12 @@ pub fn secondary_window_title(active_tab: Option<&str>) -> String {
 // --- Profile editors (4-9) ---
 pub const PROFILES_TOOLBAR: &str = "Profiles";
 pub const PROFILES_TITLE: &str = "Profiles";
+
+/// The title of the profile editors window.
+pub fn profiles_window_title() -> String {
+    format!("{PROFILES_TITLE} - {APP_NAME}")
+}
+
 pub const PROFILES_STORE_UNAVAILABLE: &str = "The profile store is not available";
 pub const PROFILES_LIST_EMPTY: &str = "No profiles yet";
 pub const PROFILES_NEW: &str = "New profile";
@@ -1460,6 +1702,7 @@ pub const PROFILES_DISCARD_PROMPT: &str = "Discard your changes?";
 pub const PROFILES_SET_DEFAULT: &str = "Set as default";
 pub const PROFILES_CLEAR_DEFAULT: &str = "Remove default";
 pub const PROFILES_DELETE: &str = "Delete";
+pub const PROFILES_DELETE_TITLE: &str = "Delete profile";
 pub const PROFILES_DUPLICATE: &str = "Duplicate";
 pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
@@ -1852,6 +2095,7 @@ pub fn ssh_legacy_banner(listed: usize) -> String {
 pub const STATUS_SEPARATOR: &str = "  |  ";
 pub const SESSION_RECONNECT: &str = "Reconnect";
 pub const SESSION_DISCONNECT: &str = "Disconnect";
+pub const SESSION_ENTER_RECONNECT: &str = "Press Enter to reconnect";
 pub const SESSION_NOT_AVAILABLE: &str = "Connecting is not available in this window";
 pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runtime";
 pub const SESSION_SFTP_OPEN: &str = "Open SFTP";
@@ -2263,6 +2507,7 @@ pub const COMMAND_NOT_MEMBER_MARK: &str = " ";
 pub const COMMAND_NO_TABS: &str = "No session tabs are open";
 pub const COMMAND_NO_TARGETS: &str = "No session to send to";
 pub const COMMAND_CONFIRM: &str = "Send";
+pub const COMMAND_CONFIRM_TITLE: &str = "Confirm send";
 pub const COMMAND_CANCEL: &str = "Cancel";
 pub const COMMAND_GROUP_NEEDS_NAME: &str = "Give the group a name first";
 pub const COMMAND_GROUP_NEEDS_SAVED: &str =
@@ -2478,6 +2723,7 @@ pub fn bar_too_many_buttons(limit: usize) -> String {
 pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
 pub const BUTTON_BARS_SEND: &str = "Send";
 pub const BUTTON_BARS_CANCEL: &str = "Cancel";
+pub const BUTTON_BARS_CONFIRM_HEADING: &str = "Confirm send";
 pub const BUTTON_BARS_EXPORTED: &str = "The bar was copied to the clipboard";
 pub const BUTTON_BARS_NO_SESSION: &str = "The active tab is not a connected session";
 pub const BUTTON_BARS_SEND_FAILED: &str = "The session did not accept the input";
@@ -2933,7 +3179,6 @@ pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to 
 pub const EDITOR_RDP_DRIVE_WARNING_READ_ONLY: &str = "The server, and anyone signed in to it, \
      can read every file in this folder and its subfolders while the session is connected. \
      Share only a folder made for this.";
-pub const EDITOR_RDP_DRIVE_ACCESS: &str = "Folder access";
 pub const EDITOR_RDP_DRIVE_READ_ONLY: &str = "Read-only (the server cannot change files)";
 
 pub const fn editor_rdp_drive_access(read_only: bool) -> &'static str {
@@ -3238,6 +3483,12 @@ pub fn vault_setup_failed(failure: &SetupFailure) -> String {
 }
 
 pub const VAULT_MANAGER_TITLE: &str = "Credentials";
+
+/// The title of the credential manager window.
+pub fn credentials_window_title() -> String {
+    format!("{VAULT_MANAGER_TITLE} - {APP_NAME}")
+}
+
 pub const VAULT_MANAGER_EMPTY: &str = "The vault holds no credentials yet";
 pub const VAULT_MANAGER_NEW: &str = "New";
 pub const VAULT_MANAGER_EDIT: &str = "Edit";
@@ -3359,11 +3610,19 @@ pub fn vault_delete_question(name: &str, uses: &Uses) -> String {
     question
 }
 
+/// "Never", or the time in the largest whole unit: days, hours, else minutes.
 pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
+    const HOUR: u32 = 60;
+    const DAY: u32 = 24 * HOUR;
+    let unit = |count: u32, name: &str| match count {
+        1 => format!("1 {name}"),
+        count => format!("{count} {name}s"),
+    };
     match minutes {
         None => "Never".to_owned(),
-        Some(1) => "1 minute".to_owned(),
-        Some(minutes) => format!("{minutes} minutes"),
+        Some(minutes) if minutes >= DAY && minutes % DAY == 0 => unit(minutes / DAY, "day"),
+        Some(minutes) if minutes >= HOUR && minutes % HOUR == 0 => unit(minutes / HOUR, "hour"),
+        Some(minutes) => unit(minutes, "minute"),
     }
 }
 
@@ -3411,7 +3670,17 @@ pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 // Connect bar (18-18)
 pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
 pub const CONNECT_BAR_GO: &str = "Connect";
-pub const CONNECT_BAR_NAME: &str = "Connect bar (Ctrl+Shift+Q)";
+/// The accessible name of the connect bar; names the chord that focuses it.
+pub fn connect_bar_name() -> String {
+    format!("Connect bar ({})", Chord::ConnectBar.label())
+}
+/// The hover tip of the connect field.
+pub fn connect_bar_field_tip() -> String {
+    format!(
+        "Focus this field from anywhere: {}",
+        Chord::ConnectBar.label()
+    )
+}
 pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
 pub const CONNECT_BAR_TILE_HEADING: &str =
     "Open a saved session or connect to a host. Esc closes this";
@@ -3482,14 +3751,9 @@ pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> 
     }
 }
 
-pub const TITLE_BAR_MINIMIZE_GLYPH: &str = "─";
 pub const TITLE_BAR_MINIMIZE_HINT: &str = "Minimize";
-pub const TITLE_BAR_MAXIMIZE_GLYPH: &str = "□";
 pub const TITLE_BAR_MAXIMIZE_HINT: &str = "Maximize";
-/// Two overlapping boxes: a maximized window shows this instead of the single box.
-pub const TITLE_BAR_RESTORE_GLYPH: &str = "❐";
 pub const TITLE_BAR_RESTORE_HINT: &str = "Restore";
-pub const TITLE_BAR_CLOSE_GLYPH: &str = "✕";
 pub const TITLE_BAR_CLOSE_HINT: &str = "Close";
 
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
@@ -3789,6 +4053,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_idle_lock_label_uses_the_largest_whole_unit() {
+        let label = |minutes| vault_idle_lock_label(Some(minutes));
+        assert_eq!(vault_idle_lock_label(None), "Never");
+        assert_eq!(label(1), "1 minute");
+        assert_eq!(label(5), "5 minutes");
+        assert_eq!(label(59), "59 minutes");
+        assert_eq!(label(60), "1 hour");
+        assert_eq!(label(90), "90 minutes");
+        assert_eq!(label(120), "2 hours");
+        assert_eq!(label(720), "12 hours");
+        assert_eq!(label(1_440), "1 day");
+        assert_eq!(label(1_500), "25 hours");
+        assert_eq!(label(1_501), "1501 minutes");
+        assert_eq!(label(2_880), "2 days");
+        assert_eq!(label(10_080), "7 days");
+    }
+
+    #[test]
+    fn the_connect_bar_texts_name_the_chord() {
+        assert_eq!(connect_bar_name(), "Connect bar (Alt+R)");
+        assert_eq!(
+            connect_bar_field_tip(),
+            "Focus this field from anywhere: Alt+R"
+        );
+    }
+
+    #[test]
+    fn a_folder_path_starts_at_the_root_and_joins_names_with_slashes() {
+        assert_eq!(folder_path(["Lab"]), "/Lab");
+        assert_eq!(folder_path(["Lab", "Core", "Rack 1"]), "/Lab/Core/Rack 1");
+        assert_eq!(
+            folder_path(["a/b", "c"]),
+            "/a/b/c",
+            "a name keeps its slash"
+        );
+    }
+
+    #[test]
     fn enum_labels_are_non_empty_and_distinct() {
         let themes = ThemeChoice::ALL;
         let policies = [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny];
@@ -3827,6 +4129,17 @@ mod tests {
             &ThemeError::DuplicateId("solar".to_owned()),
         );
         assert!(text.contains("broken.toml") && text.contains("solar"));
+    }
+
+    #[test]
+    fn theme_store_errors_name_the_problem_and_the_offending_value() {
+        let text = theme_store_error(&ThemeStoreError::IdInUse("solar".to_owned()));
+        assert!(text.contains("solar"));
+        let text = theme_store_error(&ThemeStoreError::OutsideThemesDir("a/b.toml".into()));
+        assert!(text.contains("b.toml"));
+        let text = theme_store_error(&ThemeStoreError::Invalid(ThemeError::EmptyName));
+        assert_eq!(text, theme_error(&ThemeError::EmptyName));
+        assert_eq!(custom_theme_option("Sunset"), "Sunset (custom)");
     }
 
     #[test]

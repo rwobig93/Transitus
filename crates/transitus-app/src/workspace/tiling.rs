@@ -16,13 +16,13 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{Row, column, container, mouse_area, responsive, row, space, stack, text};
-use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
+use iced::widget::{column, container, mouse_area, responsive, space, stack, text};
+use iced::{Alignment, Border, Color, Element, Length, Size, Theme, border};
 
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_menu::TabMenu;
-use super::tab_scroll::{CONTROLS_SPACING, CONTROLS_WIDTH};
+use super::tab_scroll::CLOSE_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::theme::Derived;
 use crate::widgets::connect_bar::{ConnectBar, Placement};
@@ -350,12 +350,16 @@ const MIN_TILE_SIZE: f32 = 80.0;
 /// the non-color cue of focus, 12-52).
 const BORDER_WIDTH: f32 = 1.0;
 const FOCUSED_BORDER_WIDTH: f32 = 2.0;
+/// Space between a tile's border and its body, so a body that paints its whole area (a terminal)
+/// leaves the border visible. The same for every tile, so focus never resizes a body.
+const BODY_INSET: f32 = FOCUSED_BORDER_WIDTH;
 const RESIZE_LEEWAY: f32 = 6.0;
 
 /// Draws the tiles: a tab bar and controls per tile, the active tab's content as the body, and
 /// while a tab is dragged a drop layer over every body.
 pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Message> {
     let focus = tiling.focus();
+    let closable = tiling.len() > 1;
     PaneGrid::new(&tiling.grid, |pane, tile, _| {
         let focused = pane == focus;
         let hover = ctx.drag.and_then(TabDrag::hover);
@@ -370,11 +374,14 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
                 .filter(|(renaming, _)| *renaming == pane)
                 .map(|(_, buffer)| buffer),
             menu: ctx.menu,
+            closable,
         };
-        let title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
-            .controls(controls(pane))
+        let mut title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
             .padding(2)
             .style(move |theme: &Theme| title_bar_style(theme, focused));
+        if closable {
+            title_bar = title_bar.controls(controls(pane)).always_show_controls();
+        }
 
         let zone = match hover {
             Some(DropTarget::Zone { tile, zone }) if tile == pane => Some(zone),
@@ -392,8 +399,8 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     .into()
 }
 
-/// The tile body: the active tab's content under the drop layer. Always two layers, so the
-/// content keeps its widget state when a drag starts or ends.
+/// The tile body: the active tab's content under the drop layer, inset from the tile border.
+/// Always two layers, so the content keeps its widget state when a drag starts or ends.
 fn body<'a>(
     pane: Pane,
     tile: &'a Tile,
@@ -410,7 +417,11 @@ fn body<'a>(
     } else {
         space().into()
     };
-    stack![content, layer].into()
+    inset(stack![content, layer].into())
+}
+
+fn inset(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content).padding(BODY_INSET).into()
 }
 
 /// The connect prompt filling a tile, near its top so the match list has room below it.
@@ -488,30 +499,18 @@ fn zone_highlight<'a>(zone: DropZone, size: Size) -> Element<'a, Message> {
     .into()
 }
 
-/// The tile controls, right aligned in the [`CONTROLS_WIDTH`] the tab bar leaves free. Split,
-/// maximize and rename are reached by their chords, the label and a tab dropped on a tile edge.
+/// The close-tile button, right aligned in the [`CLOSE_WIDTH`] the tab bar leaves free; drawn only
+/// while there is more than one tile. Split, maximize and rename are reached by their chords,
+/// the label and a tab dropped on a tile edge.
 fn controls<'a>(pane: Pane) -> Element<'a, Message> {
-    container(controls_row(pane))
-        .width(CONTROLS_WIDTH)
-        .align_x(Horizontal::Right)
-        .into()
-}
-
-fn controls_row<'a>(pane: Pane) -> Row<'a, Message> {
-    row![
-        icon_button(
-            strings::TAB_NEW_GLYPH,
-            strings::TAB_NEW_HINT,
-            Some(Message::NewTab(pane))
-        ),
-        icon_button(
-            strings::TILE_CLOSE_GLYPH,
-            strings::TILE_CLOSE_HINT,
-            Some(Message::CloseTile(pane)),
-        ),
-    ]
-    .spacing(CONTROLS_SPACING)
-    .align_y(Alignment::Center)
+    container(icon_button(
+        strings::TILE_CLOSE_GLYPH,
+        strings::TILE_CLOSE_HINT,
+        Some(Message::CloseTile(pane)),
+    ))
+    .width(CLOSE_WIDTH)
+    .align_x(Horizontal::Right)
+    .into()
 }
 
 fn icon_button<'a>(
@@ -532,14 +531,23 @@ fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
     } else {
         Derived::panel_fill(theme)
     };
+    // The fill covers the tile's top edge, so the title bar draws the border there itself.
     container::Style {
         text_color: Some(theme.palette().text),
         background: Some(fill.into()),
+        border: tile_border(theme, focused, border::top(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
+    container::Style {
+        border: tile_border(theme, focused, border::radius(style::RADIUS_SM)),
+        ..container::Style::default()
+    }
+}
+
+fn tile_border(theme: &Theme, focused: bool, radius: border::Radius) -> Border {
     let (color, width) = if focused {
         (
             theme.extended_palette().primary.strong.color,
@@ -548,13 +556,10 @@ fn content_style(theme: &Theme, focused: bool) -> container::Style {
     } else {
         (Derived::border(theme), BORDER_WIDTH)
     };
-    container::Style {
-        border: Border {
-            color,
-            width,
-            radius: style::RADIUS_SM.into(),
-        },
-        ..container::Style::default()
+    Border {
+        color,
+        width,
+        radius,
     }
 }
 
@@ -576,6 +581,7 @@ mod tests {
     use super::super::content::{Content, LiveTracker};
     use super::*;
     use crate::panels::focus_probe::Probe;
+    use crate::widgets::icon::Icon;
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {
         Tab::new(
@@ -1041,14 +1047,41 @@ mod tests {
         drop(view(&tiling, &ctx(None, None)));
     }
 
-    /// The `(glyph, name)` of every control of a tile's title bar, in order.
-    fn control_names() -> Vec<(String, String)> {
+    fn plain_ctx<'a>() -> GridContext<'a> {
+        GridContext {
+            theme: TerminalTheme::default(),
+            drag: None,
+            renaming: None,
+            prompt: None,
+            menu: None,
+        }
+    }
+
+    /// A tiling of `tiles` tiles, the last one holding `titles`.
+    fn tiles_with(tracker: &LiveTracker, tiles: usize, titles: &[&str]) -> Tiling {
+        let mut tiling = Tiling::new();
+        let mut last = tiling.focus();
+        for _ in 1..tiles {
+            last = tiling.split(last, Axis::Vertical).expect("split");
+        }
+        for title in titles {
+            tiling
+                .tile_mut(last)
+                .expect("tile")
+                .push(tab(tracker, title));
+        }
+        tiling
+    }
+
+    /// The `(glyph, name)` of every control of the title bars of `tiling`, in order, but the
+    /// close buttons of the tabs.
+    fn control_names(tiling: &Tiling) -> Vec<(String, String)> {
         use crate::widgets::annotated::probe::collect;
         use crate::widgets::named_button::ControlName;
 
-        let pane = Tiling::new().focus();
-        collect::<ControlName, Message>(controls(pane))
+        collect::<ControlName, Message>(view(tiling, &plain_ctx()))
             .into_iter()
+            .filter(|control| control.name != strings::TAB_CLOSE_HINT)
             .map(|control| (control.glyph, control.name))
             .collect()
     }
@@ -1057,19 +1090,45 @@ mod tests {
         (glyph.to_owned(), name.to_owned())
     }
 
+    fn new_tab_pair() -> (String, String) {
+        pair(&Icon::Plus.glyph().to_string(), strings::TAB_NEW_HINT)
+    }
+
     #[test]
     fn every_tile_control_carries_a_name_that_is_not_its_glyph() {
+        let tracker = LiveTracker::default();
+        let tiling = tiles_with(&tracker, 2, &["a"]);
+        let names = control_names(&tiling);
+
         assert_eq!(
-            control_names(),
+            names,
             [
-                pair(strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
                 pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
+                new_tab_pair(),
+                pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
+                new_tab_pair(),
             ],
-            "the tile controls are the new tab button and close tile only"
+            "each tile has the close tile button (its controls are visited first) and the new tab button"
         );
-        for (glyph, name) in control_names() {
+        for (glyph, name) in names {
             assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
         }
+    }
+
+    #[test]
+    fn a_single_tile_has_no_close_button() {
+        let tracker = LiveTracker::default();
+        let one = control_names(&tiles_with(&tracker, 1, &["a"]));
+        let two = control_names(&tiles_with(&tracker, 2, &["a"]));
+        let closes = |names: &[(String, String)]| {
+            names
+                .iter()
+                .filter(|(_, name)| name == strings::TILE_CLOSE_HINT)
+                .count()
+        };
+
+        assert_eq!(one, [new_tab_pair()], "the new tab button stays");
+        assert_eq!(closes(&two), 2);
     }
 
     /// What an operation over a built view reads: the controls span and the tab strip edge.
@@ -1110,52 +1169,120 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_tile_controls_fit_the_space_the_tab_bar_leaves_for_them() {
-        let pane = Tiling::new().focus();
-        let mut probe = Probe::new(controls_row(pane).into());
+    fn edges_of(view: Element<'_, Message>) -> Edges {
+        let mut probe = Probe::new(view);
         let mut edges = Edges::default();
-
         probe.operate(&mut edges);
+        edges
+    }
 
-        let first = edges.focusable.first().expect("controls").0;
-        let last = edges.focusable.last().expect("controls").1;
-        assert_eq!(edges.focusable.len(), 2);
+    #[test]
+    fn the_new_tab_button_is_the_larger_first_control_of_the_bar() {
+        let tracker = LiveTracker::default();
+        let pane = Tiling::new().focus();
+        let mut labelled = tiles_with(&tracker, 1, &["a", "b", "c"]);
+        labelled.tile_mut(pane).expect("tile").set_label("build");
+        let plain = tiles_with(&tracker, 1, &["a", "b", "c"]);
+        let bar = |tiling: &Tiling, renaming| {
+            let ctx = BarContext {
+                dragging: false,
+                hover_slot: None,
+                renaming,
+                menu: None,
+                closable: true,
+            };
+            edges_of(tab_bar(pane, tiling.tile(pane).expect("tile"), &ctx))
+        };
+
+        for edges in [
+            bar(&plain, None),
+            bar(&labelled, None),
+            bar(&plain, Some("x")),
+        ] {
+            let (start, end) = edges.focusable[0];
+            let leftmost = edges
+                .focusable
+                .iter()
+                .map(|edge| edge.0)
+                .fold(f32::MAX, f32::min);
+            assert_eq!(start, leftmost, "nothing is left of the new tab button");
+            assert!(end - start > 24.0, "wider than before: {} px", end - start);
+        }
+    }
+
+    #[test]
+    fn the_close_button_fits_the_space_the_tab_bar_leaves_for_it() {
+        let pane = Tiling::new().focus();
+        let edges = edges_of(controls(pane));
+
+        assert_eq!(edges.focusable.len(), 1);
+        let (first, last) = edges.focusable[0];
         assert!(
-            last - first <= CONTROLS_WIDTH,
-            "{} of {CONTROLS_WIDTH} px",
+            last - first <= CLOSE_WIDTH,
+            "{} of {CLOSE_WIDTH} px",
             last - first
         );
     }
 
-    #[test]
-    fn a_crowded_tab_strip_ends_before_the_tile_controls() {
+    fn crowded_edges(tiles: usize) -> Edges {
         let tracker = LiveTracker::default();
         let titles: Vec<String> = (0..40).map(|n| format!("session {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
-        let tiling = tiling_with(&tracker, &titles);
-        let ctx = GridContext {
-            theme: TerminalTheme::default(),
-            drag: None,
-            renaming: None,
-            prompt: None,
-            menu: None,
-        };
-        let mut probe = Probe::new(view(&tiling, &ctx));
-        let mut edges = Edges::default();
+        let tiling = tiles_with(&tracker, tiles, &titles);
+        edges_of(view(&tiling, &plain_ctx()))
+    }
 
-        probe.operate(&mut edges);
-
+    #[test]
+    fn a_crowded_tab_strip_ends_before_the_close_button_of_its_tile() {
+        let edges = crowded_edges(2);
         let strip_end = edges.strip_end.expect("the tab strip scrolls");
         let controls_end = edges
             .focusable
             .iter()
             .map(|edge| edge.1)
             .fold(0.0, f32::max);
+
         assert!(
-            strip_end + CONTROLS_WIDTH <= controls_end,
-            "strip ends at {strip_end}, controls at {controls_end}"
+            strip_end + CLOSE_WIDTH <= controls_end,
+            "strip ends at {strip_end}, close button at {controls_end}"
         );
+    }
+
+    #[test]
+    fn a_crowded_tab_strip_of_a_single_tile_keeps_no_room_for_a_close_button() {
+        let strip_end = crowded_edges(1).strip_end.expect("the tab strip scrolls");
+
+        assert!(
+            strip_end > 900.0 - CLOSE_WIDTH,
+            "the strip ends at {strip_end}, past where a close button would start"
+        );
+    }
+
+    #[test]
+    fn the_close_button_is_drawn_without_the_pointer_over_its_tile() {
+        use crate::panels::row_cues::paint::render;
+
+        let tracker = LiveTracker::default();
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        let size = iced::Size::new(600, 200);
+        let ink_at_right = |tiles| {
+            let tiling = tiles_with(&tracker, tiles, &["a"]);
+            let image = render(
+                view(&tiling, &plain_ctx()),
+                &theme,
+                size,
+                theme.palette().background,
+            );
+            let fill = image.rgb(size.width - 40, 8);
+            let from = size.width - CLOSE_WIDTH as u32;
+            (8..24)
+                .flat_map(|y| (from..size.width - 4).map(move |x| (x, y)))
+                .filter(|&(x, y)| image.rgb(x, y) != fill)
+                .count()
+        };
+
+        assert!(ink_at_right(2) > 0, "the close button is drawn");
+        assert_eq!(ink_at_right(1), 0, "a single tile draws none");
     }
 
     #[test]
@@ -1202,6 +1329,138 @@ mod tests {
                 app_theme.id
             );
             assert!(focused.width > idle.width, "{}", app_theme.id);
+        }
+    }
+
+    #[derive(Default)]
+    struct Containers(Vec<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for Containers {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+
+        fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+            self.0.push(bounds);
+        }
+    }
+
+    #[test]
+    fn the_body_of_a_tile_is_inset_from_the_tile_border() {
+        let tracker = LiveTracker::default();
+        let tiling = tiles_with(&tracker, 1, &["a"]);
+        let pane = tiling.focus();
+        let tile = tiling.tile(pane).expect("tile");
+        let mut probe = Probe::new(body(pane, tile, &plain_ctx(), None));
+        let mut found = Containers::default();
+        probe.operate(&mut found);
+
+        // The first container is the inset, the second the placeholder content inside it.
+        let (outer, inner) = (found.0[0], found.0[1]);
+        assert_eq!(inner.x - outer.x, FOCUSED_BORDER_WIDTH);
+        assert_eq!(inner.y - outer.y, FOCUSED_BORDER_WIDTH);
+        assert_eq!(outer.width - inner.width, 2.0 * FOCUSED_BORDER_WIDTH);
+        assert_eq!(outer.height - inner.height, 2.0 * FOCUSED_BORDER_WIDTH);
+    }
+
+    #[test]
+    fn a_body_painting_its_whole_area_leaves_the_border_of_side_by_side_tiles_visible() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+        use iced::widget::row;
+
+        let opaque = Color::from_rgb(1.0, 0.0, 0.0);
+        let size = iced::Size::new(104, 40);
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let tile = || {
+                container(inset(
+                    container(space())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(opaque.into()),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|theme: &Theme| content_style(theme, false))
+            };
+            let page = theme.palette().background;
+            let image = render(
+                row![tile(), tile()].spacing(SPACING).into(),
+                &theme,
+                size,
+                page,
+            );
+            let border = rgb8(Derived::border(&theme));
+            let y = size.height / 2;
+
+            // Tiles span x 0..50 and 54..104; the border is the outermost pixel of each.
+            for edge in [49, 54] {
+                assert_eq!(image.rgb(edge, y), border, "{}: x {edge}", app_theme.id);
+            }
+            for gap in [48, 55] {
+                assert_eq!(image.rgb(gap, y), rgb8(page), "{}: x {gap}", app_theme.id);
+            }
+            assert_eq!(image.rgb(47, y), rgb8(opaque), "{}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_title_bar_draws_the_tile_border_over_its_fill_on_the_top_edge() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+
+        let tracker = LiveTracker::default();
+        let mut tiling = tiles_with(&tracker, 1, &["a"]);
+        let top = tiling.focus();
+        let bottom = tiling.split(top, Axis::Horizontal).expect("split");
+        tiling
+            .tile_mut(bottom)
+            .expect("tile")
+            .push(tab(&tracker, "b"));
+        let size = iced::Size::new(300, 200);
+        // The tiles split the height less the spacing; the focused one is the lower.
+        let lower_top = (size.height - SPACING as u32) / 2 + SPACING as u32;
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let image = render(
+                view(&tiling, &plain_ctx()),
+                &theme,
+                size,
+                theme.palette().background,
+            );
+
+            assert_eq!(
+                image.rgb(150, 0),
+                rgb8(Derived::border(&theme)),
+                "{}: idle top edge",
+                app_theme.id
+            );
+            assert_eq!(
+                image.rgb(150, lower_top),
+                rgb8(theme.extended_palette().primary.strong.color),
+                "{}: focused top edge",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_title_bar_border_matches_the_tile_border() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            for focused in [false, true] {
+                let bar = title_bar_style(&theme, focused).border;
+                let tile = content_style(&theme, focused).border;
+
+                assert_eq!(bar.color, tile.color, "{}", app_theme.id);
+                assert_eq!(bar.width, tile.width, "{}", app_theme.id);
+            }
         }
     }
 

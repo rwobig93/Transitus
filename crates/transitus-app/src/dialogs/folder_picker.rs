@@ -1,8 +1,8 @@
-//! The folder picker: a modal list of "Top level" and every folder by path, to choose where
+//! The folder picker: a modal list of "/ (Root)" and every folder by path, to choose where
 //! something moves to. It knows nothing of what moves; the host builds it from the folders it
 //! offers and acts on the [`Outcome`].
 //!
-//! - one row per place, the top level first, then the folders in the order given; the place the
+//! - one row per place, the root first, then the folders in the order given; the place the
 //!   items already are in is shown but cannot be picked
 //! - a filter field appears when there are more than [`FILTER_FROM`] folders
 //! - a click or Enter on a row picks it; the Move button (or Enter with nothing focused) chooses
@@ -36,7 +36,7 @@ const TITLE_SIZE: f32 = 18.0;
 #[derive(Clone, Debug)]
 pub enum Message {
     Filter(String),
-    /// A place was picked: `None` is the top level.
+    /// A place was picked: `None` is the root.
     Pick(Option<FolderId>),
     /// The Move button, or Enter with a place picked.
     Confirm,
@@ -49,7 +49,7 @@ pub enum Message {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Open,
-    /// The place to move to: `None` is the top level.
+    /// The place to move to: `None` is the root.
     Chosen(Option<FolderId>),
     Cancelled,
 }
@@ -71,15 +71,15 @@ pub struct FolderPicker {
 }
 
 impl FolderPicker {
-    /// A picker asking `subject` (for example `Move "alpha" to`) over the top level and
+    /// A picker asking `subject` (for example `Move "alpha" to`) over the root and
     /// `folders` (id and path), in that order. `here` is the place everything is in already, if
-    /// they share one (`Some(None)` is the top level).
+    /// they share one (`Some(None)` is the root).
     pub fn new(
         subject: &str,
         folders: &[(FolderId, String)],
         here: Option<Option<FolderId>>,
     ) -> Self {
-        let top = std::iter::once((None, strings::FOLDER_PICKER_TOP_LEVEL.to_owned()));
+        let top = std::iter::once((None, strings::FOLDER_ROOT.to_owned()));
         let choices = top
             .chain(folders.iter().map(|(id, path)| (Some(*id), path.clone())))
             .map(|(folder, label)| Choice {
@@ -223,12 +223,12 @@ mod tests {
     }
 
     #[test]
-    fn the_top_level_comes_first_then_every_folder_by_path() {
-        let list = folders(&["Lab", "Lab / Core", "Other"]);
+    fn the_root_comes_first_then_every_folder_by_path() {
+        let list = folders(&["/Lab", "/Lab/Core", "/Other"]);
 
         let picker = FolderPicker::new("Move", &list, None);
 
-        assert_eq!(labels(&picker), ["Top level", "Lab", "Lab / Core", "Other"]);
+        assert_eq!(labels(&picker), ["/ (Root)", "/Lab", "/Lab/Core", "/Other"]);
         assert!(!picker.shows_filter(), "a short list needs no filter");
     }
 
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn the_top_level_can_be_chosen() {
+    fn the_root_can_be_chosen() {
         let mut picker = FolderPicker::new("Move", &folders(&["Lab"]), None);
         let _ = picker.update(Message::Pick(None));
 
@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn the_top_level_is_the_current_location_when_the_items_are_there() {
+    fn the_root_is_the_current_location_when_the_items_are_there() {
         let picker = FolderPicker::new("Move", &folders(&["Lab"]), Some(None));
 
         assert!(picker.choices[0].here);
@@ -279,13 +279,13 @@ mod tests {
 
     #[test]
     fn a_long_list_gets_a_filter_that_keeps_matching_paths() {
-        let names: Vec<String> = (0..16).map(|i| format!("Site {i:02} / Rack")).collect();
+        let names: Vec<String> = (0..16).map(|i| format!("/Site {i:02}/Rack")).collect();
         let list = folders(&names.iter().map(String::as_str).collect::<Vec<_>>());
         let mut picker = FolderPicker::new("Move", &list, None);
         assert!(picker.shows_filter());
 
         let _ = picker.update(Message::Filter(" site 07".to_owned()));
-        assert_eq!(labels(&picker), ["Site 07 / Rack"]);
+        assert_eq!(labels(&picker), ["/Site 07/Rack"]);
 
         let _ = picker.update(Message::Filter("nothing like it".to_owned()));
         assert!(labels(&picker).is_empty());

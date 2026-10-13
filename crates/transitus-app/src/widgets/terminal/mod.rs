@@ -28,9 +28,10 @@
 //! messages: keys and mouse encoded per the host's modes (`input`), IME preedit and commit
 //! (`ime`), copy and paste (`clipboard`). A context menu (`menu`) wraps the layer: a right press
 //! opens it unless the host tracks the mouse (then Shift+right press does), and so does the Menu
-//! key. Confirmations (multi-line paste, OSC 52 writes the
-//! policy wants confirmed, OSC 8 links) and the progress of a large paste are drawn over the
-//! terminal and answered through the same messages.
+//! key. Confirmations (OSC 52 writes the policy wants confirmed, OSC 8 links) and the progress
+//! of a large paste are drawn over the terminal and answered through the same messages. A
+//! multi-line paste is held as the pending paste instead ([`Terminal::pending_paste`]): the app
+//! reviews it in a popup over the window and answers with [`Terminal::resolve_paste`].
 //!
 //! # Frame flow
 //!
@@ -86,9 +87,9 @@ use crate::style;
 use crate::widgets::context_menu::context_menu;
 use cell_pipeline::{PackedOverlay, TerminalPrimitive};
 use clipboard::{
-    ClipboardKind, PasteJob, PasteRefusal, PendingWrite, PreparedPaste, Prompt, Prompts,
-    osc52_kinds,
+    ClipboardKind, PasteJob, PasteRefusal, PendingWrite, Prompt, Prompts, osc52_kinds,
 };
+pub use clipboard::{PREVIEW_LINES, PreparedPaste, count_invisible, preview, remove_invisible};
 use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
 pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
@@ -231,6 +232,11 @@ impl Message {
     /// take focus away from wherever it was (a panel).
     pub fn is_focus_request(&self) -> bool {
         matches!(self.kind, Kind::Focus(true))
+    }
+
+    /// Whether this is the Enter key on its own (no Alt or Ctrl, not part of a paste).
+    pub fn is_plain_enter(&self) -> bool {
+        matches!(&self.kind, Kind::Input(bytes) if bytes == b"\r" || bytes == b"\r\n")
     }
 }
 
@@ -449,6 +455,8 @@ pub struct Terminal {
     /// Input typed while a paste is being sent.
     queued_input: Vec<u8>,
     prompts: Prompts,
+    /// A multi-line paste waiting for the host app's review ([`Terminal::pending_paste`]).
+    paste_review: Option<PreparedPaste>,
     /// Clipboard writes for the widget to perform (it holds the clipboard).
     clipboard_out: RefCell<Vec<PendingWrite>>,
     /// The menu asked for a paste: the widget reads the clipboard on its next update.
@@ -523,6 +531,7 @@ impl Terminal {
             modal: false,
             queued_input: Vec::new(),
             prompts: Prompts::default(),
+            paste_review: None,
             clipboard_out: RefCell::new(Vec::new()),
             paste_wanted: Cell::new(false),
             menu: TerminalMenu::new(),
@@ -1215,7 +1224,8 @@ impl Terminal {
     }
 
     /// Starts a paste of `text` as the user's paste gesture would: sanitised, bracketed when the
-    /// host asked for it, confirmed first when it has a line break (see [`InputConfig`]).
+    /// host asked for it, held for review first when it has a line break (see [`InputConfig`]
+    /// and [`Terminal::pending_paste`]).
     pub fn paste(&mut self, text: &str) {
         match PreparedPaste::new(text, self.parser.modes().bracketed_paste) {
             Err(PasteRefusal::Empty) => {}
@@ -1223,7 +1233,34 @@ impl Terminal {
                 self.push_prompt(Prompt::PasteTooLarge { bytes });
             }
             Ok(paste) if paste.is_multiline() && self.input_config().confirm_multiline_paste => {
-                self.push_prompt(Prompt::Paste(paste));
+                if self.paste_review.is_some() {
+                    tracing::info!("paste ignored: another is waiting for review");
+                } else {
+                    self.paste_review = Some(paste);
+                }
+            }
+            Ok(paste) => self.start_paste(paste),
+        }
+    }
+
+    /// The multi-line paste waiting for the user's review: nothing is sent until
+    /// [`Terminal::resolve_paste`]. The host app shows it in a popup over the window.
+    pub fn pending_paste(&self) -> Option<&PreparedPaste> {
+        self.paste_review.as_ref()
+    }
+
+    /// Ends the review: `None` drops the paste, `Some(text)` sends `text` (the pasted text, as
+    /// edited), sanitised again like a fresh paste and wrapped for the host's bracketed-paste
+    /// mode as it is now.
+    pub fn resolve_paste(&mut self, text: Option<String>) {
+        let reviewed = self.paste_review.take();
+        let (Some(_), Some(text)) = (reviewed, text) else {
+            return;
+        };
+        match PreparedPaste::new(&text, self.parser.modes().bracketed_paste) {
+            Err(PasteRefusal::Empty) => {}
+            Err(PasteRefusal::TooLarge { bytes }) => {
+                self.push_prompt(Prompt::PasteTooLarge { bytes });
             }
             Ok(paste) => self.start_paste(paste),
         }
@@ -1271,7 +1308,6 @@ impl Terminal {
             return;
         }
         match prompt {
-            Prompt::Paste(paste) => self.start_paste(paste),
             Prompt::ClipboardWrite { kinds, text, .. } => {
                 for kind in kinds {
                     self.queue_clipboard(kind, text.clone());
@@ -2943,43 +2979,139 @@ mod tests {
         assert_eq!(terminal.selection_text(), None);
     }
 
+    const REVIEWED: &str = "echo a\necho b\x1b[201~; rm -rf ~\n";
+
     #[test]
-    fn a_multiline_bracketed_paste_is_confirmed_then_sent_wrapped() {
+    fn a_multiline_paste_waits_for_review_and_sends_nothing() {
         let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
         terminal.feed(b"\x1b[?2004h");
-        send(
-            &mut terminal,
-            Kind::Paste("echo a\necho b\x1b[201~; rm -rf ~\n".to_owned()),
-        );
+        send(&mut terminal, Kind::Paste(REVIEWED.to_owned()));
+
+        assert!(sink.take().is_empty(), "nothing is sent before the review");
+        let paste = terminal.pending_paste().expect("waiting for review");
+        assert!(paste.is_bracketed());
+        assert_eq!(paste.lines(), 2);
         assert!(
-            sink.take().is_empty(),
-            "nothing is sent before the user accepts"
+            terminal.prompt().is_none(),
+            "the app asks, not the terminal"
         );
-        match terminal.prompt() {
-            Some(Prompt::Paste(paste)) => {
-                assert!(paste.is_bracketed());
-                assert_eq!(paste.lines(), 2);
-            }
-            other => panic!("expected a paste confirmation, got {other:?}"),
-        }
-        drop(terminal.view(TerminalTheme::default()));
-        send(&mut terminal, Kind::Prompt(true));
+
+        // One review at a time: a second paste does not replace the first.
+        send(&mut terminal, Kind::Paste("other\nlines".to_owned()));
+        assert_eq!(
+            terminal.pending_paste().map(PreparedPaste::text),
+            Some("echo a\recho b[201~; rm -rf ~\r")
+        );
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn resolving_with_the_original_text_sends_exactly_what_was_pasted() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?2004h");
+        send(&mut terminal, Kind::Paste(REVIEWED.to_owned()));
+        let original = terminal
+            .pending_paste()
+            .map(|paste| paste.text().to_owned());
+
+        terminal.resolve_paste(original);
+
         assert_eq!(
             sink.take(),
             b"\x1b[200~echo a\recho b[201~; rm -rf ~\r\x1b[201~".to_vec()
         );
-        assert!(terminal.prompt().is_none());
+        assert!(terminal.pending_paste().is_none());
+    }
 
-        // Declined: nothing at all.
+    #[test]
+    fn resolving_with_edited_text_sends_the_edit_sanitised() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?2004h");
+        send(&mut terminal, Kind::Paste("one\ntwo\n".to_owned()));
+
+        terminal.resolve_paste(Some("ls\r\n\x1b[201~echo\t\u{7}ok\x1b".to_owned()));
+
+        assert_eq!(
+            sink.take(),
+            b"\x1b[200~ls\r[201~echo\tok\x1b[201~".to_vec(),
+            "line breaks are CR, ESC and controls are gone, the markers are ours"
+        );
+
         send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
-        send(&mut terminal, Kind::Prompt(false));
+        terminal.resolve_paste(Some(String::new()));
+        assert!(sink.take().is_empty(), "an emptied edit sends nothing");
+        assert!(terminal.pending_paste().is_none());
+    }
+
+    #[test]
+    fn an_edit_over_the_size_limit_is_refused_with_a_notice() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+
+        terminal.resolve_paste(Some("x".repeat(clipboard::MAX_PASTE_BYTES + 1)));
+
         assert!(sink.take().is_empty());
+        assert!(matches!(
+            terminal.prompt(),
+            Some(Prompt::PasteTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn resolving_none_sends_nothing() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+
+        terminal.resolve_paste(None);
+
+        assert!(sink.take().is_empty());
+        assert!(terminal.pending_paste().is_none());
+        terminal.resolve_paste(Some("late".to_owned()));
+        assert!(sink.take().is_empty(), "nothing is waiting any more");
+    }
+
+    #[test]
+    fn a_single_line_paste_and_a_disabled_setting_send_at_once() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
 
         // A single line goes straight out; without DECSET 2004 it is not wrapped.
-        terminal.feed(b"\x1b[?2004l");
         send(&mut terminal, Kind::Paste("uname -a".to_owned()));
         assert_eq!(sink.take(), b"uname -a".to_vec());
-        assert!(terminal.prompt().is_none());
+        assert!(terminal.pending_paste().is_none());
+
+        terminal.set_input_config(InputConfig {
+            confirm_multiline_paste: false,
+            ..InputConfig::default()
+        });
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+        assert_eq!(sink.take(), b"one\rtwo".to_vec());
+        assert!(terminal.pending_paste().is_none());
+    }
+
+    #[test]
+    fn a_review_resolved_after_bracketed_mode_changed_uses_the_mode_now() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?2004h");
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+        assert!(
+            terminal
+                .pending_paste()
+                .is_some_and(PreparedPaste::is_bracketed)
+        );
+
+        terminal.feed(b"\x1b[?2004l");
+        terminal.resolve_paste(Some("one\ntwo".to_owned()));
+        assert_eq!(sink.take(), b"one\rtwo".to_vec(), "not wrapped any more");
+
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+        assert!(
+            terminal
+                .pending_paste()
+                .is_some_and(|paste| !paste.is_bracketed())
+        );
+        terminal.feed(b"\x1b[?2004h");
+        terminal.resolve_paste(Some("one\ntwo".to_owned()));
+        assert_eq!(sink.take(), b"\x1b[200~one\rtwo\x1b[201~".to_vec());
     }
 
     #[test]
@@ -3579,8 +3711,11 @@ mod tests {
         assert!(sink.take().is_empty(), "alternate scroll switched off");
 
         terminal.paste("a\nb");
-        assert!(terminal.prompt().is_some(), "several lines ask first");
-        terminal.answer_prompt(false);
+        assert!(
+            terminal.pending_paste().is_some(),
+            "several lines ask first"
+        );
+        terminal.resolve_paste(None);
         assert!(sink.take().is_empty());
         shared.set(InputConfig {
             confirm_multiline_paste: false,
@@ -3588,7 +3723,7 @@ mod tests {
         });
         terminal.paste("a\nb");
         assert!(
-            terminal.prompt().is_none(),
+            terminal.pending_paste().is_none(),
             "no question once it is switched off"
         );
         assert_eq!(sink.take(), b"a\rb".to_vec());
@@ -3771,7 +3906,7 @@ mod tests {
 
         let policy = SharedEscapePolicy::new(EscapePolicy::default());
         let mut workspace = Workspace::new(policy.clone());
-        let a = workspace.active_tab().expect("a terminal tab").id();
+        let a = workspace.open_terminal("a", None, Terminal::interim(policy.clone()));
         let b = workspace.open_terminal("b", None, Terminal::interim(policy));
         let _ = workspace.update(workspace::Message::Action(Action::PreviousTab));
         let terminal = workspace.terminal_mut(a).expect("terminal a");

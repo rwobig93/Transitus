@@ -348,6 +348,13 @@ impl SessionForm {
         self.general.protocol
     }
 
+    /// Both drafts, for a bulk edit that copies fields over from another form. This skips the
+    /// lock check of [`SessionForm::edit`]; [`SessionForm::apply_to`] still writes no locked
+    /// field.
+    pub(super) fn drafts_mut(&mut self) -> (&mut GeneralForm, &mut ProtocolForms) {
+        (&mut self.general, &mut self.protocols)
+    }
+
     /// Whether anything differs from what the form was opened with.
     pub fn is_dirty(&self) -> bool {
         self.general != self.initial.0 || self.protocols != self.initial.1

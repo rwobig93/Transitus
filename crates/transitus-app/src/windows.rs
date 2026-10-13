@@ -10,7 +10,9 @@
 //! # For other items
 //!
 //! 1. Add a [`WindowRole`] variant for your windows and its arm in `WindowModes::view`,
-//!    `title` and `window_closed` (the compiler lists every place).
+//!    `title` and `window_closed` (the compiler lists every place). A dialog window also
+//!    gets a `child_window::ChildKind`, which opens it over the main window at its remembered
+//!    size.
 //! 2. Open with [`WindowRegistry::open`] and a [`WindowRequest`], for example
 //!    [`WindowRequest::borderless_fullscreen_at`] with a point on the target monitor. Keep your
 //!    per-window state in your own map keyed by `window::Id`, and drop it when `window_closed`
@@ -21,12 +23,16 @@
 //! # What iced 0.14 provides (and what it does not)
 //!
 //! - Opening, closing and focusing windows (`window::open`, `close`, `gain_focus`), per-window
-//!   `Opened`, `Closed`, `Focused`, `Unfocused` and `Rescaled` events, a scale-factor query
-//!   and the size of the monitor a window is on (`window::monitor_size`).
+//!   `Opened`, `Closed`, `Focused`, `Unfocused`, `Rescaled`, `Resized` and `Moved` events
+//!   (logical sizes and positions, kept in [`WindowInfo`]; Wayland reports no position), a
+//!   scale-factor query and the size of the monitor a window is on (`window::monitor_size`).
 //! - No monitor enumeration (no list of monitors, positions or per-monitor scale): `monitors`
 //!   asks the platform directly (7-3; no window handle needed).
-//! - No maximize event: the registry asks `window::is_maximized` after each `Resized` of a
-//!   window with a title bar ([`WindowInfo::maximized`]), which the app's own title bar needs.
+//! - No maximize event: the registry asks `window::is_maximized` after each `Opened`,
+//!   `Resized` and `Moved` of a window with a title bar ([`WindowInfo::maximized`]), which the
+//!   app's own title bar needs. Only the bounds seen while the answer is "not maximized" (and
+//!   the window is not minimized) become [`WindowInfo::restored`], so maximizing never replaces
+//!   the bounds to remember.
 //! - No hook into the native window's messages: Snap Layouts on the app's own maximize button
 //!   subclass the window on Windows ([`WindowRegistry::snap_layouts`], `snap_layouts`).
 //! - No z-order query and no "which window is focused" query: focus is known only from
@@ -54,8 +60,10 @@ use iced::window::{self, Position};
 use iced::{Point, Size, Subscription, Task, event};
 use transitus_core::settings::TitleBarStyle;
 
+use crate::child_window::ChildKind;
 use crate::snap_layouts::{HitArea, Hookup};
 use crate::title_bar;
+use crate::window_state::{Geometry, Placement};
 
 /// A subscription message and the window whose event produced it. `None` marks a message that
 /// belongs to no single window (a timer) or that any window may deliver (the pointer release
@@ -104,16 +112,38 @@ pub enum WindowRole {
     /// The settings, in a window of its own; at most one is open. The OS or the title bar
     /// closes it directly.
     Settings,
+    /// The credential manager, in a window of its own; at most one is open. Its close button
+    /// asks the app first.
+    Credentials,
+    /// The profile editors, in a window of their own; at most one is open. Its close button
+    /// asks the app first.
+    Profiles,
+    /// The properties of several saved sessions at once, in a window of its own; its close
+    /// button asks the app first.
+    BulkProperties,
+    /// The custom theme editor, in a window of its own; at most one is open. Its close button
+    /// asks the app first.
+    ThemeEditor,
 }
 
 impl WindowRole {
     /// Whether the app draws this window's title bar when the style is
     /// [`TitleBarStyle::Custom`]; remote monitor windows never have one.
     pub fn has_title_bar(self) -> bool {
-        matches!(
-            self,
-            Self::Main | Self::Workspace | Self::SessionProperties | Self::Settings
-        )
+        matches!(self, Self::Main | Self::Workspace) || self.child_kind().is_some()
+    }
+
+    /// The dialog window kind this role is for (see `child_window`).
+    pub fn child_kind(self) -> Option<ChildKind> {
+        match self {
+            Self::SessionProperties => Some(ChildKind::SessionProperties),
+            Self::Settings => Some(ChildKind::Settings),
+            Self::Credentials => Some(ChildKind::Credentials),
+            Self::Profiles => Some(ChildKind::Profiles),
+            Self::BulkProperties => Some(ChildKind::BulkProperties),
+            Self::ThemeEditor => Some(ChildKind::ThemeEditor),
+            Self::Main | Self::Workspace | Self::RemoteMonitor => None,
+        }
     }
 }
 
@@ -138,17 +168,49 @@ pub struct WindowInfo {
     pub monitor_size: Option<Size>,
     /// Maximized, as last asked after a resize (iced reports no maximize event).
     pub maximized: bool,
+    /// Logical position of the top-left corner, as last reported; `None` where the platform
+    /// reports none (Wayland).
+    pub position: Option<Point>,
+    /// Logical size, as last reported (zero while minimized on Windows).
+    pub size: Option<Size>,
+    /// The latest bounds the window had while neither maximized nor minimized: the size and
+    /// position to remember. `None` until the window is confirmed to be in its normal state.
+    pub restored: Option<Geometry>,
     /// Focus clock value when the window last gained focus; 0 if it never had focus.
     last_focused: u64,
 }
 
+impl WindowInfo {
+    /// Where the window is and how big, as last reported; `None` until a size is.
+    fn bounds(&self) -> Option<Geometry> {
+        Some(Geometry {
+            size: self.size?,
+            position: self.position,
+            maximized: self.maximized,
+            scale: self.scale_factor,
+        })
+    }
+
+    /// The restored bounds, measured with the scale the window has now.
+    fn restored_geometry(&self) -> Option<Geometry> {
+        self.restored.map(|restored| Geometry {
+            maximized: self.maximized,
+            scale: self.scale_factor,
+            ..restored
+        })
+    }
+}
+
 /// A window that closed: what it was for and which window should get focus now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClosedWindow {
     pub id: window::Id,
     pub role: WindowRole,
     /// The window to focus because the closed one had focus (see the module docs).
     pub refocus: Option<window::Id>,
+    /// Its restored bounds with its maximized state; `None` when the window was never
+    /// confirmed in its normal state (see [`WindowInfo::restored`]).
+    pub restored: Option<Geometry>,
 }
 
 /// The Linux window class (X11 class and Wayland app id); the launcher entry's `StartupWMClass`
@@ -190,6 +252,23 @@ impl WindowRequest {
     /// Ignored on Wayland.
     pub fn at(mut self, position: Point) -> Self {
         self.settings.position = Position::Specific(position);
+        self
+    }
+
+    /// A window that opens as `placement` says (see [`Geometry::resolve`]), unable to shrink
+    /// below `min_size`. Without a position the OS places it.
+    pub fn restored(placement: Placement, min_size: Size) -> Self {
+        let mut request = Self::sized(placement.size, min_size);
+        request.settings.maximized = placement.maximized;
+        match placement.position {
+            Some(position) => request.at(position),
+            None => request,
+        }
+    }
+
+    /// Centers the window on the monitor the OS opens it on.
+    pub fn centered(mut self) -> Self {
+        self.settings.position = Position::Centered;
         self
     }
 
@@ -344,9 +423,14 @@ impl WindowRegistry {
         self.info(id).is_some_and(|info| info.maximized)
     }
 
+    /// Records the answer to the maximized query that follows a resize or a move. Only the
+    /// bounds the window has while not maximized (and not minimized) become its restored ones.
     pub fn set_maximized(&mut self, id: window::Id, maximized: bool) {
         if let Some(info) = self.windows.get_mut(&id) {
             info.maximized = maximized;
+            if !maximized && let Some(normal) = info.bounds().filter(|bounds| !bounds.minimized()) {
+                info.restored = Some(normal);
+            }
         }
     }
 
@@ -360,6 +444,9 @@ impl WindowRegistry {
                 scale_factor: None,
                 monitor_size: None,
                 maximized: false,
+                position: None,
+                size: None,
+                restored: None,
                 last_focused: 0,
             },
         );
@@ -429,6 +516,17 @@ impl WindowRegistry {
         self.info(id)?.monitor_size
     }
 
+    /// Where window `id` is and how big it is now; `None` until a size is reported.
+    pub fn geometry(&self, id: window::Id) -> Option<Geometry> {
+        self.info(id)?.bounds()
+    }
+
+    /// The bounds window `id` restores to with its maximized state, for remembering across
+    /// runs; `None` until it was confirmed in its normal state.
+    pub fn restored_geometry(&self, id: window::Id) -> Option<Geometry> {
+        self.info(id)?.restored_geometry()
+    }
+
     /// The window that has focus, as last reported; `None` while another application has it.
     pub fn focused(&self) -> Option<window::Id> {
         self.focused
@@ -456,6 +554,44 @@ impl WindowRegistry {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Records the size of `id`; true when the window has a title bar, whose maximized state
+    /// then needs asking (see [`Self::set_maximized`]).
+    pub fn resized(&mut self, id: window::Id, size: Size) -> bool {
+        match self.windows.get_mut(&id) {
+            Some(info) => {
+                info.size = Some(size);
+                info.role.has_title_bar()
+            }
+            None => false,
+        }
+    }
+
+    /// Records the position of `id`; true when the window has a title bar (see
+    /// [`Self::resized`]).
+    pub fn moved(&mut self, id: window::Id, position: Option<Point>) -> bool {
+        match self.windows.get_mut(&id) {
+            Some(info) => {
+                info.position = position;
+                info.role.has_title_bar()
+            }
+            None => false,
+        }
+    }
+
+    /// The maximized query that settles whether the bounds just reported are the window's normal
+    /// ones; nothing when `ask` is false.
+    fn ask_maximized<M: Send + 'static>(
+        id: window::Id,
+        ask: bool,
+        wrap: fn(Message) -> M,
+    ) -> Task<M> {
+        if ask {
+            window::is_maximized(id).map(move |maximized| wrap(Message::Maximized(id, maximized)))
+        } else {
+            Task::none()
         }
     }
 
@@ -498,6 +634,7 @@ impl WindowRegistry {
             id,
             role: info.role,
             refocus,
+            restored: info.restored_geometry(),
         })
     }
 
@@ -540,12 +677,15 @@ impl WindowRegistry {
     ) -> Update<M> {
         let mut closed = None;
         let task = match message {
-            Message::Event(id, window::Event::Opened { .. }) => {
+            Message::Event(id, window::Event::Opened { position, size }) => {
                 self.opened(id);
+                self.moved(id, position);
+                let titled = self.resized(id, size);
                 Task::batch([
                     window::scale_factor(id)
                         .map(move |scale| wrap(Message::ScaleFactor(id, scale))),
                     window::monitor_size(id).map(move |size| wrap(Message::MonitorSize(id, size))),
+                    Self::ask_maximized(id, titled, wrap),
                 ])
             }
             Message::Event(id, window::Event::Rescaled(scale))
@@ -561,11 +701,11 @@ impl WindowRegistry {
                 self.set_monitor_size(id, size);
                 Task::none()
             }
-            Message::Event(id, window::Event::Resized(_))
-                if self.role(id).is_some_and(WindowRole::has_title_bar) =>
-            {
-                window::is_maximized(id)
-                    .map(move |maximized| wrap(Message::Maximized(id, maximized)))
+            Message::Event(id, window::Event::Resized(size)) => {
+                Self::ask_maximized(id, self.resized(id, size), wrap)
+            }
+            Message::Event(id, window::Event::Moved(position)) => {
+                Self::ask_maximized(id, self.moved(id, Some(position)), wrap)
             }
             Message::Maximized(id, maximized) => {
                 self.set_maximized(id, maximized);
@@ -605,7 +745,8 @@ fn lifecycle_event(event: iced::Event, _status: event::Status, id: window::Id) -
             | window::Event::Focused
             | window::Event::Unfocused
             | window::Event::Rescaled(_)
-            | window::Event::Resized(_)),
+            | window::Event::Resized(_)
+            | window::Event::Moved(_)),
         ) => Some(Message::Event(id, event)),
         _ => None,
     }
@@ -954,8 +1095,160 @@ mod tests {
                 status,
                 id
             )
-            .is_none()
+            .is_some(),
+            "dialogs open over the main window's position"
         );
+        assert!(lifecycle_event(window_event(window::Event::CloseRequested), status, id).is_none());
+    }
+
+    #[test]
+    fn opening_and_moving_keep_the_windows_position_and_size() {
+        let mut registry = WindowRegistry::default();
+        let id = window::Id::unique();
+        registry.insert(id, WindowRole::Main);
+        assert_eq!(registry.geometry(id), None, "nothing reported yet");
+
+        let _ = event(
+            &mut registry,
+            id,
+            window::Event::Opened {
+                position: Some(Point::new(10.0, 20.0)),
+                size: Size::new(800.0, 600.0),
+            },
+        );
+        let _ = event(
+            &mut registry,
+            id,
+            window::Event::Moved(Point::new(-1500.0, 40.0)),
+        );
+        let _ = event(
+            &mut registry,
+            id,
+            window::Event::Resized(Size::new(900.0, 700.0)),
+        );
+
+        assert_eq!(
+            registry.geometry(id),
+            Some(Geometry {
+                size: Size::new(900.0, 700.0),
+                position: Some(Point::new(-1500.0, 40.0)),
+                maximized: false,
+                scale: None,
+            })
+        );
+        assert_eq!(registry.geometry(window::Id::unique()), None);
+    }
+
+    fn restored(registry: &WindowRegistry, id: window::Id) -> Option<Geometry> {
+        registry.info(id).and_then(|info| info.restored)
+    }
+
+    /// Reports a move and a resize, then the answer to the maximized query they trigger.
+    fn settle(
+        registry: &mut WindowRegistry,
+        id: window::Id,
+        bounds: (Point, Size),
+        maximized: bool,
+    ) {
+        let _ = event(registry, id, window::Event::Moved(bounds.0));
+        let _ = event(registry, id, window::Event::Resized(bounds.1));
+        let _ = registry.update(Message::Maximized(id, maximized), std::convert::identity);
+    }
+
+    #[test]
+    fn only_bounds_confirmed_not_maximized_become_the_restored_bounds() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        let id = ids[0];
+        let normal = (Point::new(120.0, 80.0), Size::new(900.0, 700.0));
+        let expected = Geometry {
+            size: normal.1,
+            position: Some(normal.0),
+            maximized: false,
+            scale: None,
+        };
+        let maximized = (Point::new(-8.0, -8.0), Size::new(1936.0, 1048.0));
+
+        settle(&mut registry, id, normal, false);
+        assert_eq!(restored(&registry, id), Some(expected));
+
+        settle(&mut registry, id, maximized, true);
+        assert_eq!(
+            restored(&registry, id),
+            Some(expected),
+            "the maximized rectangle is not remembered"
+        );
+
+        let minimized = (Point::new(-32_000.0, -32_000.0), Size::ZERO);
+        settle(&mut registry, id, minimized, false);
+        assert_eq!(
+            restored(&registry, id),
+            Some(expected),
+            "nor a minimized one"
+        );
+
+        let parked_with_old_size = (Point::new(-32_000.0, -32_000.0), normal.1);
+        settle(&mut registry, id, parked_with_old_size, false);
+        assert_eq!(
+            restored(&registry, id),
+            Some(expected),
+            "the parked corner alone is enough to ignore it"
+        );
+
+        let moved = (Point::new(300.0, 200.0), Size::new(1000.0, 800.0));
+        settle(&mut registry, id, moved, false);
+        assert_eq!(
+            restored(&registry, id).map(|g| (g.position, g.size)),
+            Some((Some(moved.0), moved.1)),
+            "a move or resize in the normal state replaces them"
+        );
+
+        settle(&mut registry, id, maximized, true);
+        let closed = event(&mut registry, id, window::Event::Closed).closed;
+        assert_eq!(
+            closed.and_then(|c| c.restored),
+            Some(Geometry {
+                size: moved.1,
+                position: Some(moved.0),
+                maximized: true,
+                scale: None,
+            }),
+            "closed while maximized: the bounds it restores to"
+        );
+    }
+
+    #[test]
+    fn a_move_asks_whether_the_window_is_maximized_and_the_restored_bounds_carry_the_scale() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::RemoteMonitor]);
+        assert!(registry.moved(ids[0], Some(Point::ORIGIN)), "titled");
+        assert!(!registry.moved(ids[1], Some(Point::ORIGIN)), "no title bar");
+        assert!(!registry.moved(window::Id::unique(), None), "unknown");
+
+        assert!(registry.set_scale_factor(ids[0], 1.5));
+        settle(
+            &mut registry,
+            ids[0],
+            (Point::new(10.0, 20.0), Size::new(800.0, 600.0)),
+            false,
+        );
+        assert_eq!(
+            registry.restored_geometry(ids[0]).and_then(|g| g.scale),
+            Some(1.5)
+        );
+    }
+
+    #[test]
+    fn a_window_never_resized_closes_with_no_restored_size() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Settings]);
+        let _ = event(
+            &mut registry,
+            ids[0],
+            window::Event::Opened {
+                position: None,
+                size: Size::new(720.0, 640.0),
+            },
+        );
+        let closed = event(&mut registry, ids[0], window::Event::Closed).closed;
+        assert_eq!(closed.map(|c| c.restored), Some(None));
     }
 
     #[test]
@@ -1011,6 +1304,10 @@ mod tests {
             WindowRole::Workspace,
             WindowRole::SessionProperties,
             WindowRole::Settings,
+            WindowRole::Credentials,
+            WindowRole::Profiles,
+            WindowRole::BulkProperties,
+            WindowRole::ThemeEditor,
         ];
         for role in titled {
             assert!(

@@ -84,6 +84,41 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// The title bar across the top of a card: the primary-tinted fill with the body text, rounded
+/// to sit inside the card outline.
+pub fn card_title(theme: &Theme) -> container::Style {
+    let pair = Derived::section_title(theme);
+    container::Style {
+        text_color: Some(pair.text),
+        background: fill(pair.color),
+        border: Border {
+            radius: border::top(RADIUS_MD - BORDER),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The 1 px line under a card title bar, in the border color, so the bar still reads where its
+/// fill is close to the page.
+pub fn card_divider(theme: &Theme) -> container::Style {
+    container::Style {
+        background: fill(Derived::border(theme)),
+        ..container::Style::default()
+    }
+}
+
+/// One setting row of a form: the raised fill and outline on the page, so neighbouring rows
+/// read as separate blocks.
+pub fn form_row(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::raised_fill(theme)),
+        border: outline(theme, RADIUS_SM),
+        ..container::Style::default()
+    }
+}
+
 /// A button in its disabled look: the fixed disabled colors, since a custom style bypasses
 /// iced's alpha halving of a disabled button. It has no border of its own: the key widgets
 /// draw a dashed outline on its edge, which a solid border would fill in.
@@ -169,6 +204,22 @@ pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background,
         text_color: text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A window caption button: the body text color at rest, so it stays visible, and the hover fill
+/// while the pointer is over it.
+pub fn button_caption(theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Active => None,
+        button::Status::Hovered | button::Status::Pressed => fill(Derived::hover_fill(theme)),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: theme.palette().text,
         border: border::rounded(RADIUS_SM),
         ..button::Style::default()
     }
@@ -268,6 +319,32 @@ pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {
     }
 }
 
+/// A [`tab`] on a button: the active tab filled, an inactive one taking the hover fill while the
+/// pointer is over it.
+pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let tab = tab(theme, active, hovered);
+    button::Style {
+        background: tab.background,
+        text_color: tab.text_color.unwrap_or(theme.palette().text),
+        border: tab.border,
+        ..button::Style::default()
+    }
+}
+
+/// The pane under a tab strip: an outline with square top corners, whose top edge is the rule
+/// under the tabs.
+pub fn tab_pane(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        border: Border {
+            radius: border::bottom(RADIUS_MD),
+            ..outline(theme, 0.0)
+        },
+        ..container::Style::default()
+    }
+}
+
 /// A scrollable area with the [`scrollbar`] look.
 pub fn scroll<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
@@ -355,6 +432,7 @@ mod tests {
             for (name, style, radius) in [
                 ("panel", panel(&theme), RADIUS_MD),
                 ("card", card(&theme), RADIUS_MD),
+                ("form row", form_row(&theme), RADIUS_SM),
                 ("chip", chip(&theme), RADIUS_SM),
             ] {
                 assert_eq!(style.border.width, BORDER, "{id} {name}");
@@ -455,6 +533,28 @@ mod tests {
                 let ratio = style.text_color.relative_contrast(fill);
                 assert!(ratio >= floor::TEXT, "{id} {state}: {ratio:.2}");
             }
+        }
+    }
+
+    #[test]
+    fn the_caption_button_shows_the_body_text_at_rest() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            let at_rest = button_caption(&theme, button::Status::Active);
+            assert!(at_rest.background.is_none(), "{id}");
+            assert_eq!(at_rest.text_color, theme.palette().text, "{id}");
+            let ratio = at_rest
+                .text_color
+                .relative_contrast(Derived::panel_fill(&theme));
+            assert!(ratio >= floor::TEXT, "{id}: {ratio:.2}");
+
+            let hovered = button_caption(&theme, button::Status::Hovered);
+            assert_eq!(
+                color_of(hovered.background),
+                Derived::hover_fill(&theme),
+                "{id}"
+            );
         }
     }
 

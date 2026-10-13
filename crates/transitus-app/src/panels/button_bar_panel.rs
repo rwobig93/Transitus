@@ -87,6 +87,7 @@ use zeroize::Zeroizing;
 use super::command_panel::{OpenTabs, PREFS_FILE};
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
+use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::session_lock::UnlockHub;
@@ -104,6 +105,10 @@ const PANEL_ID: &str = "button-bars";
 const PICKER_ID: widget::Id = widget::Id::new("button-bars-picker");
 /// Import, the always-enabled button that takes that focus while there is no bar to pick.
 const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
+/// The kind of the popup that asks for the values of a button's prompts.
+const PROMPT_POPUP: &str = "button-bars-prompt";
+/// The kind of the popup that confirms a send to a group.
+const CONFIRM_POPUP: &str = "button-bars-confirm";
 /// Rotating backups kept per bar, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
 /// Rotating backups of the broadcast stores opened for reading.
@@ -876,6 +881,7 @@ impl ButtonBarPanel {
                         pending.prompts.clear();
                         pending.values.clear();
                         self.pending = Some(pending);
+                        return self.question_focus();
                     } else {
                         return self.deliver(pending.send, sink);
                     }
@@ -965,7 +971,21 @@ impl ButtonBarPanel {
             send,
             confirm,
         });
-        Task::none()
+        self.question_focus()
+    }
+
+    /// Focuses what the open question starts on: the first field of the prompts, or Cancel of
+    /// the confirmation, so a stray Enter sends nothing.
+    fn question_focus(&self) -> Task<Message> {
+        match &self.pending {
+            Some(pending) if pending.prompts.is_empty() => popup::focus(CONFIRM_POPUP),
+            Some(_) => widget::operation::focus(Self::prompt_field_id(0)),
+            None => Task::none(),
+        }
+    }
+
+    fn prompt_field_id(index: usize) -> widget::Id {
+        widget::Id::from(format!("button-bars-prompt-{index}"))
     }
 
     /// Runs the button `index` of bar `bar` against `tab` for the automation API. The task
@@ -1278,13 +1298,9 @@ impl ButtonBarPanel {
                 .style(style::card),
             );
         }
-        body = match (&self.pending, self.shown()) {
-            (Some(pending), _) if pending.prompts.is_empty() => {
-                body.push(Self::confirm_form(pending))
-            }
-            (Some(pending), _) => body.push(Self::prompt_form(pending)),
-            (None, Some(bar)) => body.push(self.buttons(bar)),
-            (None, None) => body.push(text(strings::BUTTON_BARS_EMPTY).size(TEXT_SIZE)),
+        body = match self.shown() {
+            Some(bar) => body.push(self.buttons(bar)),
+            None => body.push(text(strings::BUTTON_BARS_EMPTY).size(TEXT_SIZE)),
         };
         body.width(Length::Fill).height(Length::Fill).into()
     }
@@ -1368,45 +1384,58 @@ impl ButtonBarPanel {
             .into()
     }
 
-    fn confirm_form(pending: &Pending) -> Element<'_, Message> {
-        column![
-            text(strings::button_bars_confirm_title(
+    /// The question a send waits on, as a popup: the values of the button's prompts, then, for a
+    /// group send, the confirmation of how many sessions it reaches.
+    fn question(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.pending.as_ref()?;
+        let cancel = PopupButton::new(strings::BUTTON_BARS_CANCEL, Message::PromptCancelled).safe();
+        Some(if pending.prompts.is_empty() {
+            Popup::new(
+                CONFIRM_POPUP,
+                strings::BUTTON_BARS_CONFIRM_HEADING,
+                Message::PromptCancelled,
+            )
+            .text(strings::button_bars_confirm_title(
                 &pending.button,
                 pending.send.plans.len(),
-                pending.send.vnc()
+                pending.send.vnc(),
             ))
-            .size(TEXT_SIZE),
-            row![
-                small_button(strings::BUTTON_BARS_SEND, Some(Message::Confirmed)),
-                small_button(strings::BUTTON_BARS_CANCEL, Some(Message::PromptCancelled)),
-            ]
-            .spacing(GAP),
-        ]
-        .spacing(GAP)
-        .into()
+            .button(cancel)
+            .button(PopupButton::new(
+                strings::BUTTON_BARS_SEND,
+                Message::Confirmed,
+            ))
+        } else {
+            Popup::new(
+                PROMPT_POPUP,
+                strings::button_bars_prompt_title(&pending.button),
+                Message::PromptCancelled,
+            )
+            .body(Self::prompt_fields(pending))
+            .focus_on(Self::prompt_field_id(0))
+            .button(cancel)
+            .button(PopupButton::new(
+                strings::BUTTON_BARS_SEND,
+                Message::PromptSubmitted,
+            ))
+        })
     }
 
-    fn prompt_form(pending: &Pending) -> Element<'_, Message> {
-        let mut form =
-            column![text(strings::button_bars_prompt_title(&pending.button)).size(TEXT_SIZE)]
-                .spacing(GAP);
+    fn prompt_fields(pending: &Pending) -> Element<'_, Message> {
+        let mut fields = column![].spacing(GAP);
         for (index, (prompt, value)) in pending.prompts.iter().zip(&pending.values).enumerate() {
-            form = form.push(text(prompt.label.as_str()).size(TEXT_SIZE)).push(
-                style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, value)
-                    .on_input(move |value| Message::PromptEdited(index, value))
-                    .on_submit(Message::PromptSubmitted)
-                    .size(TEXT_SIZE)
-                    .padding(3.0),
-            );
+            fields = fields
+                .push(text(prompt.label.as_str()).size(TEXT_SIZE))
+                .push(
+                    style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, value)
+                        .id(Self::prompt_field_id(index))
+                        .on_input(move |value| Message::PromptEdited(index, value))
+                        .on_submit(Message::PromptSubmitted)
+                        .size(TEXT_SIZE)
+                        .padding(3.0),
+                );
         }
-        form.push(
-            row![
-                small_button(strings::BUTTON_BARS_SEND, Some(Message::PromptSubmitted)),
-                small_button(strings::BUTTON_BARS_CANCEL, Some(Message::PromptCancelled)),
-            ]
-            .spacing(GAP),
-        )
-        .into()
+        fields.into()
     }
 }
 
@@ -1451,6 +1480,11 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
+        self.question()
+            .map(|popup| popup.map(crate::app::Message::ButtonBar).view())
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
@@ -2665,6 +2699,8 @@ mod tests {
 
     #[test]
     fn a_group_prompt_is_asked_once_and_confirmed_before_it_reaches_every_session() {
+        use crate::panels::focus_probe::{Probe, named};
+
         let dir = tempfile::tempdir().expect("tempdir");
         set_threshold(&dir, 1);
         let ids = [SessionId::random(), SessionId::random()];
@@ -2683,14 +2719,66 @@ mod tests {
         let _ = panel.update(Message::Pressed(0), &sink);
         assert_eq!(panel.pending.as_ref().map(|p| p.prompts.len()), Some(1));
         let _ = panel.update(Message::PromptEdited(0, "42".into()), &sink);
-        let _ = panel.update(Message::PromptSubmitted, &sink);
+        let to_confirm = panel.update(Message::PromptSubmitted, &sink);
         assert!(sink.written().is_empty(), "the count is still to confirm");
         let pending = panel.pending.as_ref().expect("asks to confirm");
         assert!(pending.prompts.is_empty() && pending.values.is_empty());
+        // The confirmation is a popup of its own kind, started on its safe Cancel.
+        let mut probe = Probe::new(panel.question().expect("asks").view());
+        assert_eq!(probe.apply(to_confirm), 1);
+        assert_eq!(probe.focused(), Some(named(popup::focus_id(CONFIRM_POPUP))));
+        drop(probe);
         let _ = panel.update(Message::Confirmed, &sink);
 
         assert_eq!(sink.written_to(TabId::test(1)), b"vlan 42 10.0.0.1");
         assert_eq!(sink.written_to(TabId::test(2)), b"vlan 42 10.0.0.2");
+    }
+
+    #[test]
+    fn the_prompts_are_a_popup_that_starts_on_the_first_field() {
+        use iced::keyboard::key::Named;
+
+        use crate::dialogs::keys::harness::{Ui, press};
+        use crate::panels::focus_probe::{Probe, named};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(
+            &dir,
+            vec![bar("Net", &[("V", send("{prompt:Id} {prompt:Vlan}"))])],
+        );
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+        let stops = |panel: &ButtonBarPanel| Ui::new(panel.content()).focusables().len();
+        let before = stops(&panel);
+
+        let focus = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            stops(&panel),
+            before,
+            "the panel's buttons stay as they were"
+        );
+        let mut probe = Probe::new(panel.question().expect("asks").view());
+        assert_eq!(probe.apply(focus), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named(ButtonBarPanel::prompt_field_id(0)))
+        );
+        drop(probe);
+
+        let mut ui = Ui::new(panel.question().expect("asks").view());
+        ui.focus(ButtonBarPanel::prompt_field_id(0));
+        let sent = ui.tap(Named::Enter);
+        assert!(
+            matches!(sent.as_slice(), [Message::PromptSubmitted]),
+            "Enter in a field submits: {sent:?}"
+        );
+        let sent = ui.send(&[press(Named::Escape, false)], None);
+        assert!(
+            matches!(sent.as_slice(), [Message::PromptCancelled]),
+            "{sent:?}"
+        );
+        assert_eq!(ui.focusables().len(), 4, "two fields, Cancel and Send");
     }
 
     #[test]

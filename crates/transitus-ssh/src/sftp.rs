@@ -11,8 +11,9 @@
 //! - [`FsTransferBackend`] moves one file per [`TransferJob`](crate::transfer::TransferJob)
 //!   through any [`RemoteFs`]: temporary file plus rename, so an interrupted or cancelled
 //!   transfer never leaves a partial file under the real name.
-//! - [`plan_upload`] and [`plan_download`] turn a picked file or directory into the list of file
-//!   jobs. Names from the server are untrusted there: see [`crate::transfer::paths`].
+//! - [`plan_upload`] and [`plan_download`] (with [`plan_upload_to`] and [`plan_download_to`] for a
+//!   renamed target) turn a picked file or directory into the list of file jobs. Names from the
+//!   server are untrusted there: see [`crate::transfer::paths`].
 //!
 //! Wiring a session into a queue is one call, [`SftpSession::register_transfers`].
 //!
@@ -50,7 +51,8 @@ pub use backend::FsTransferBackend;
 pub use memory::MemoryFs;
 pub use plan::{
     DeleteError, DeleteLimits, DeletePlan, DeleteReport, MAX_PLAN_DEPTH, MAX_PLAN_ENTRIES,
-    PlanSkip, TransferPlan, plan_delete, plan_download, plan_upload,
+    PlanSkip, TransferPlan, plan_delete, plan_download, plan_download_to, plan_upload,
+    plan_upload_to,
 };
 
 /// How long one SFTP request may take before the session gives up on it.

@@ -13,15 +13,20 @@
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
 //! - this file is the thin shell: [`SessionEditor`] owns one editor, loads its data without
 //!   blocking the window and draws it to fill its window; [`SessionEditors`] holds one editor
-//!   per properties window (`WindowRole::SessionProperties`).
+//!   per properties window (`WindowRole::SessionProperties`);
+//! - [`bulk`] is the model of one edit applied to several sessions (a scratch form plus the
+//!   fields touched), [`bulk_state`] the loaded bulk window and [`bulk_editor`] its shell:
+//!   [`BulkEditors`] holds one per bulk properties window (`WindowRole::BulkProperties`). The
+//!   bulk window reuses the tab views: `fields::FieldView::bulk` makes a row read
+//!   `<unchanged>` until touched, and hides rows the whole selection does not have.
 //!
 //! # How the app uses it
 //!
 //! The editor is not modal: each one has its own OS window, and the main window, workspaces
 //! and other windows keep working meanwhile. A saved session has at most one window (asking
 //! again focuses it, see [`SessionEditors::window_for`]); every "New session" opens another.
-//! The app opens the window (`WindowModes::open_aux_window` with
-//! [`SessionEditors::window_request`]), then [`SessionEditors::open_edit`] or
+//! The app opens the window (a `child_window::ChildKind::SessionProperties` dialog window,
+//! whose close button asks the app first), then [`SessionEditors::open_edit`] or
 //! [`SessionEditors::open_new`]; the editor's messages come back through
 //! `Message::SessionProperties(window, ..)`, and when [`SessionEditors::update`] reports the
 //! editor closed the app closes the window. The OS close button only requests a close
@@ -46,6 +51,9 @@
 //! vault, and "Manage credentials..." asks the app for the credential manager),
 //! the profile editors (4-9), and deep per-protocol validation (the protocol crates).
 
+mod bulk;
+mod bulk_editor;
+mod bulk_state;
 mod fields;
 mod form;
 mod general;
@@ -66,7 +74,7 @@ use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Size, Subscription, Task, window};
+use iced::{Element, Length, Subscription, Task, window};
 use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
 
@@ -75,15 +83,16 @@ use self::form::{Edit, SessionForm};
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
+use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
-use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
-use crate::windows::WindowRequest;
+use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
+pub use self::bulk_editor::BulkEditors;
 #[cfg(test)]
 pub use self::form::FieldId;
 pub use self::form::{ErrorKind, FieldPolicy};
@@ -92,10 +101,10 @@ pub use self::proxy_hop::JumpKind;
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::{EditorError, SessionInfo};
 
-/// The size a properties window opens at, and the smallest it can be made.
-const WINDOW_SIZE: Size = Size::new(720.0, 640.0);
-const WINDOW_MIN_SIZE: Size = Size::new(560.0, 420.0);
 const PADDING: f32 = 16.0;
+
+/// The kind of the discard question popup.
+const DISCARD_POPUP: &str = "session-editor-discard";
 
 /// The focus ids of one editor's controls. A focus operation reaches every open window, so each
 /// editor numbers its own and focusing one window's name field leaves the others alone.
@@ -105,13 +114,12 @@ pub struct EditorIds {
     name: Id,
     /// The Close button of a dialog that failed to load: its only control, focused on open.
     close: Id,
-    /// "Keep editing" of the discard question: focused when the question appears, and Enter's
-    /// answer to it.
-    keep: Id,
     /// Save, focused again once the discard question is answered with "keep editing".
     save: Id,
     /// "Manage credentials..." under the credential picker.
     manage_credentials: Id,
+    /// The selected tab, focused when a window without a name field (bulk properties) opens.
+    tab: Id,
 }
 
 impl EditorIds {
@@ -120,9 +128,9 @@ impl EditorIds {
         Self {
             name: id("name"),
             close: id("close"),
-            keep: id("keep-editing"),
             save: id("save"),
             manage_credentials: id("manage-credentials"),
+            tab: id("tab"),
         }
     }
 
@@ -131,9 +139,9 @@ impl EditorIds {
         [
             &self.name,
             &self.close,
-            &self.keep,
             &self.save,
             &self.manage_credentials,
+            &self.tab,
         ]
     }
 }
@@ -182,6 +190,15 @@ pub enum Message {
     Discard,
     /// Answer "no" to the discard question.
     KeepEditing,
+    /// Bulk properties: the field goes back to `<unchanged>`.
+    Reset(form::FieldId),
+    /// Bulk properties: start changing a field that is edited as a whole.
+    Touch(form::FieldId),
+    /// The data for the bulk window opened as `generation` was read.
+    BulkLoaded {
+        generation: u64,
+        result: Arc<Result<store::BulkData, EditorError>>,
+    },
     /// The window's OS close button: closes like Cancel, but while the discard question is
     /// showing it keeps asking.
     CloseRequested,
@@ -431,14 +448,14 @@ impl SessionEditor {
             (DialogState::Ready(state), Message::CloseRequested)
                 if state.is_confirming_discard() =>
             {
-                focus = iced::widget::operation::focus(self.ids.keep.clone());
+                focus = popup::focus(DISCARD_POPUP);
                 false
             }
             (DialogState::Ready(state), Message::Cancel | Message::CloseRequested) => {
                 let outcome = state.request_cancel();
                 if outcome == CancelOutcome::Confirm {
                     // The question's safe answer takes focus; Discard needs a deliberate move.
-                    focus = iced::widget::operation::focus(self.ids.keep.clone());
+                    focus = popup::focus(DISCARD_POPUP);
                 }
                 outcome == CancelOutcome::Close
             }
@@ -557,11 +574,6 @@ impl SessionEditors {
     /// on.
     pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
         self.app_tab_title = tab_title;
-    }
-
-    /// How a properties window opens: its size, and a close button that asks the app first.
-    pub fn window_request() -> WindowRequest {
-        WindowRequest::sized(WINDOW_SIZE, WINDOW_MIN_SIZE).asking_before_close()
     }
 
     /// The OS close button of every properties window (only they ask before closing).
@@ -783,27 +795,23 @@ fn ready_view<'a>(
     ids: &EditorIds,
     live_tabs: bool,
 ) -> Element<'a, Message> {
-    let tabs = row(state.tabs().map(|tab| {
-        let label = match tab {
-            Tab::General => strings::EDITOR_TAB_GENERAL,
-            Tab::Protocol(kind) => strings::protocol_kind_label(kind),
-        };
-        let selected = tab == state.tab();
-        let button = key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
-            .on_press(Message::Tab(tab))
-            .style(if selected {
-                style::button_primary
-            } else {
-                style::button_secondary
-            });
-        underlined(button, selected)
-    }))
-    .spacing(6);
+    let tabs = tab_strip(
+        state.tabs().map(|tab| {
+            let label = match tab {
+                Tab::General => strings::EDITOR_TAB_GENERAL,
+                Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+            };
+            (tab, label.to_owned())
+        }),
+        state.tab(),
+        Message::Tab,
+    );
 
     let errors = state.errors();
     let fields = FieldView {
         form: state.form(),
         errors: &errors,
+        bulk: None,
     };
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
@@ -811,6 +819,7 @@ fn ready_view<'a>(
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
+    let body = tab_pane(tabs, body);
 
     let mut notes = column![].spacing(style::SPACE_XS);
     if live_tabs {
@@ -827,38 +836,39 @@ fn ready_view<'a>(
         notes = notes.push(text(reason.to_owned()).style(text::danger));
     }
 
-    let buttons: Element<'_, Message> = if state.is_confirming_discard() {
-        row![
-            text(strings::EDITOR_DISCARD_PROMPT),
-            space::horizontal(),
-            key_button(text(strings::EDITOR_KEEP_EDITING))
-                .id(ids.keep.clone())
-                .on_press(Message::KeepEditing)
-                .style(style::button_primary),
-            key_button(text(strings::EDITOR_DISCARD))
-                .on_press(Message::Discard)
-                .style(style::button_danger),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
-    } else {
-        row![
-            space::horizontal(),
-            key_button(text(strings::EDITOR_CANCEL))
-                .on_press(Message::Cancel)
-                .style(style::button_secondary),
-            key_button(text(strings::EDITOR_SAVE))
-                .id(ids.save.clone())
-                .on_press(Message::Save)
-                .style(style::button_primary),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
-    };
-    column![tabs, body, notes, buttons]
+    let buttons = row![
+        space::horizontal(),
+        key_button(text(strings::EDITOR_CANCEL))
+            .on_press(Message::Cancel)
+            .style(style::button_secondary),
+        key_button(text(strings::EDITOR_SAVE))
+            .id(ids.save.clone())
+            .on_press(Message::Save)
+            .style(style::button_primary),
+    ]
+    .spacing(style::SPACE_SM);
+    let form = column![body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
-        .into()
+        .into();
+    if state.is_confirming_discard() {
+        popup::over(form, discard_question())
+    } else {
+        form
+    }
+}
+
+/// The discard question, over the form. "Keep editing" is its safe answer: focused first and
+/// what Enter and Escape do.
+fn discard_question() -> Popup<'static, Message> {
+    Popup::new(
+        DISCARD_POPUP,
+        strings::EDITOR_DISCARD_TITLE,
+        Message::KeepEditing,
+    )
+    .text(strings::EDITOR_DISCARD_PROMPT)
+    .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, Message::KeepEditing).safe())
+    .button(PopupButton::new(strings::EDITOR_DISCARD, Message::Discard).danger())
 }
 
 #[cfg(test)]
@@ -1195,10 +1205,10 @@ mod tests {
             // Focused on "keep editing", Enter presses it; the discard button is one Tab on and
             // only a press on it discards.
             let mut ui = view(&editor);
-            ui.focus(editor.ids.keep.clone());
+            ui.focus(popup::focus_id(DISCARD_POPUP));
             assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
             let mut ui = view(&editor);
-            ui.focus(editor.ids.keep.clone());
+            ui.focus(popup::focus_id(DISCARD_POPUP));
             ui.tab();
             assert_eq!(names(&ui.tap(Named::Enter)), ["Discard"]);
         }
@@ -1769,15 +1779,6 @@ mod tests {
 
     fn ready(editors: &SessionEditors, window: window::Id) -> Option<&EditorState> {
         editors.editor(window).and_then(SessionEditor::state)
-    }
-
-    #[test]
-    fn a_properties_window_opens_large_enough_and_asks_before_closing() {
-        let request = SessionEditors::window_request();
-        let settings = request.settings();
-        assert_eq!(settings.size, WINDOW_SIZE);
-        assert_eq!(settings.min_size, Some(WINDOW_MIN_SIZE));
-        assert!(!settings.exit_on_close_request);
     }
 
     #[test]

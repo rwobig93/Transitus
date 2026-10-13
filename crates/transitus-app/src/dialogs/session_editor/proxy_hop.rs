@@ -10,12 +10,11 @@ use iced::widget::column;
 use transitus_core::model::{CredentialRef, ProxyRef, ProxyRefError, SocksVersion};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP};
 use super::form::{Edit, ErrorKind, FieldId, FormError};
 use super::general::{credential_options, host_error};
 use super::store::EditorContext;
 use crate::strings;
-use crate::style;
 
 /// Where an HTTP proxy listens unless told otherwise.
 const DEFAULT_HTTP_PORT: u16 = 8080;
@@ -225,7 +224,8 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_PROXY_HOST,
             draft.host.clone(),
             move || {
-                style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &host)
+                fields
+                    .input(FieldId::ProxyHost, strings::EDITOR_PLACEHOLDER_HOST, &host)
                     .on_input(move |v| proxy_edit(ProxyEdit::Host(v)))
                     .into()
             },
@@ -235,13 +235,14 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_PROXY_PORT,
             draft.port.clone(),
             move || {
-                style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &port)
+                fields
+                    .input(FieldId::ProxyPort, strings::EDITOR_PLACEHOLDER_PORT, &port)
                     .on_input(move |v| proxy_edit(ProxyEdit::Port(v)))
                     .into()
             },
         ),
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if let Some(version) = version {
         let versions: Vec<Choice<SocksVersion>> =
             [SocksVersion::V5, SocksVersion::V4a, SocksVersion::V4]
@@ -256,7 +257,7 @@ pub fn view<'a>(
             strings::EDITOR_LABEL_SOCKS_VERSION,
             strings::socks_version_label(version).to_owned(),
             move || {
-                choice_list(versions, Some(&version), move |v| {
+                fields.choice(FieldId::ProxyVersion, versions, Some(&version), move |v| {
                     proxy_edit(ProxyEdit::Version(v))
                 })
             },
@@ -267,7 +268,12 @@ pub fn view<'a>(
         strings::EDITOR_LABEL_PROXY_USER,
         draft.username.clone(),
         move || {
-            style::text_field(strings::EDITOR_PLACEHOLDER_PROXY_USER, &user)
+            fields
+                .input(
+                    FieldId::ProxyUser,
+                    strings::EDITOR_PLACEHOLDER_PROXY_USER,
+                    &user,
+                )
                 .on_input(move |v| proxy_edit(ProxyEdit::User(v)))
                 .into()
         },
@@ -277,9 +283,12 @@ pub fn view<'a>(
         strings::EDITOR_LABEL_PROXY_CREDENTIAL,
         shown_credential,
         move || {
-            choice_list(credentials, Some(&current_credential), move |v| {
-                proxy_edit(ProxyEdit::Credential(v))
-            })
+            fields.choice(
+                FieldId::ProxyCredential,
+                credentials,
+                Some(&current_credential),
+                move |v| proxy_edit(ProxyEdit::Credential(v)),
+            )
         },
     ))
     .into()

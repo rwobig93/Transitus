@@ -9,13 +9,14 @@
 
 mod app;
 mod automation;
+mod child_window;
 mod chrome_keys;
 mod console;
-#[cfg(test)]
 mod contrast;
 mod dialogs;
 mod keyboard_layout;
 mod layout;
+mod local_time;
 mod monitor_windows;
 mod monitors;
 mod os_contrast;
@@ -30,11 +31,13 @@ mod snap_layouts;
 mod strings;
 mod style;
 mod theme;
+mod theme_store;
 mod title_bar;
 mod updates;
 mod vnc;
 mod widgets;
 mod window_modes;
+mod window_state;
 mod windows;
 mod workspace;
 

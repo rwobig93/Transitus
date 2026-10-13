@@ -21,10 +21,10 @@ use transitus_ssh::scp::wire::RemoteShell;
 use transitus_ssh::scp::{
     ScpBackend, ScpOptions, SinkLimits, TransferSetupError, prepare_transfers,
 };
-use transitus_ssh::sftp::SftpError;
+use transitus_ssh::sftp::{EntryKind, SftpError};
 use transitus_ssh::transfer::{
-    ConflictPolicy, TransferJob, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
-    TransferState,
+    ConflictPolicy, DestinationProbe, TransferJob, TransferOptions, TransferProtocol,
+    TransferQueue, TransferRequest, TransferState,
 };
 
 /// Deterministic, incompressible-ish bytes.
@@ -904,6 +904,47 @@ async fn a_missing_remote_file_is_uploaded_under_every_policy() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_destination_probe_tells_a_file_a_folder_and_nothing_apart() {
+    let f = Fixture::start().await;
+    std::fs::write(f.remote_file("/srv/file.txt"), b"x").unwrap();
+    std::fs::create_dir(f.remote_file("/srv/dir")).unwrap();
+    let backend = ScpBackend::over_client(&f.client, ScpOptions::default()).unwrap();
+
+    let file = bounded(backend.probe_destination("/srv/file.txt")).await;
+    let dir = bounded(backend.probe_destination("/srv/dir")).await;
+    let missing = bounded(backend.probe_destination("/srv/nothing")).await;
+
+    assert_eq!(file.unwrap(), Some(EntryKind::File));
+    assert_eq!(dir.unwrap(), Some(EntryKind::Dir));
+    assert_eq!(missing.unwrap(), None);
+    assert!(
+        std::fs::read_dir(f.remote_file("/srv")).unwrap().count() == 2,
+        "a look changes nothing on the server"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_the_server_cannot_answer_is_an_error_not_a_missing_file() {
+    let f = Fixture::start_with(
+        |server| server.hostile_source("\u{1}scp: /srv/x.txt: Permission denied\n"),
+        ScpOptions::default(),
+    )
+    .await;
+    let backend = ScpBackend::over_client(&f.client, ScpOptions::default()).unwrap();
+
+    let outcome = bounded(backend.probe_destination("/srv/x.txt")).await;
+
+    let reason = outcome
+        .expect_err("an unanswered look is not an absence")
+        .to_string();
+    assert!(
+        reason.contains("cannot check whether `/srv/x.txt` exists"),
+        "{reason}"
+    );
+    assert!(reason.contains("Permission denied"), "{reason}");
+}
+
 /// Downloads `/srv/top` from a server that answers `scp -f` with `stream`.
 async fn hostile_download(stream: &[u8]) -> (Fixture, TransferJob) {
     let bytes = stream.to_vec();
@@ -1374,7 +1415,7 @@ async fn sftp_mode_uses_sftp_when_the_server_has_it() {
     let setup = f.prepare(TransferMode::Sftp).await.unwrap();
 
     assert_eq!(setup.protocol, TransferProtocol::Sftp);
-    assert!(!setup.fell_back && setup.sftp.is_some());
+    assert!(!setup.fell_back && setup.sftp.is_some() && setup.scp.is_none());
     assert!(
         f.queue
             .enqueue(TransferRequest::upload(TransferProtocol::Scp, "a", "/b"))
@@ -1390,7 +1431,7 @@ async fn scp_mode_never_touches_the_sftp_subsystem() {
     let setup = f.prepare(TransferMode::Scp).await.unwrap();
 
     assert_eq!(setup.protocol, TransferProtocol::Scp);
-    assert!(!setup.fell_back && setup.sftp.is_none());
+    assert!(!setup.fell_back && setup.sftp.is_none() && setup.scp.is_some());
     assert!(
         f.server.log_with("subsystem:").is_empty(),
         "{:?}",

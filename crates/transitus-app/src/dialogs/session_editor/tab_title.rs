@@ -12,12 +12,11 @@ use transitus_core::model::{Session, TabTitle, TabTitleMode};
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list, note};
+use super::fields::{Choice, FieldView, ROW_GAP};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use crate::strings;
-use crate::style;
 
 /// One edit of the tab text choice.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,11 +106,26 @@ pub fn mode_options(kind: ProtocolKind, app: &TabTitle) -> Vec<Choice<TabTitleMo
         .collect()
 }
 
+/// The modes every one of `kinds` can pick: what a bulk edit of mixed protocols offers.
+pub fn shared_mode_options(kinds: &[ProtocolKind], app: &TabTitle) -> Vec<Choice<TabTitleMode>> {
+    let mut options = kinds
+        .first()
+        .map_or_else(Vec::new, |&kind| mode_options(kind, app));
+    options.retain(|option| {
+        kinds
+            .iter()
+            .all(|&kind| TabTitleForm::modes(kind).contains(&option.value))
+    });
+    options
+}
+
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
     let form = &fields.form.general().tab_title;
-    let kind = fields.form.kind();
     let mode = form.choice().mode;
-    let options = mode_options(kind, &context.app_tab_title);
+    let options = match fields.bulk {
+        Some(bulk) => shared_mode_options(bulk.kinds(), &context.app_tab_title),
+        None => mode_options(fields.form.kind(), &context.app_tab_title),
+    };
     let shown = options
         .iter()
         .find(|choice| choice.value == mode)
@@ -123,28 +137,30 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             FieldId::TabTitle,
             strings::EDITOR_LABEL_TAB_TITLE,
             shown,
-            move || choice_list(options, Some(&mode), |value| {
+            move || fields.choice(FieldId::TabTitle, options, Some(&mode), |value| {
                 Message::Edit(Edit::TabTitle(TabTitleEdit::Mode(value)))
             }),
         ),
     ]
-    .spacing(10);
-    if mode == TabTitleMode::Template {
+    .spacing(ROW_GAP);
+    if mode == TabTitleMode::Template && !fields.unchanged(FieldId::TabTitle) {
         let template = form.choice().template.clone();
-        group = group
-            .push(fields.row(
-                FieldId::TabTitleTemplate,
-                strings::EDITOR_LABEL_TAB_TITLE_TEMPLATE,
-                template.clone(),
-                move || {
-                    style::text_field(strings::TAB_TITLE_TEMPLATE_PLACEHOLDER, &template)
-                        .on_input(|value| {
-                            Message::Edit(Edit::TabTitle(TabTitleEdit::Template(value)))
-                        })
-                        .into()
-                },
-            ))
-            .push(note(strings::TAB_TITLE_TEMPLATE_HELP));
+        group = group.push(fields.noted_row(
+            FieldId::TabTitleTemplate,
+            strings::EDITOR_LABEL_TAB_TITLE_TEMPLATE,
+            template.clone(),
+            &[strings::TAB_TITLE_TEMPLATE_HELP],
+            move || {
+                fields
+                    .input(
+                        FieldId::TabTitleTemplate,
+                        strings::TAB_TITLE_TEMPLATE_PLACEHOLDER,
+                        &template,
+                    )
+                    .on_input(|value| Message::Edit(Edit::TabTitle(TabTitleEdit::Template(value))))
+                    .into()
+            },
+        ));
         if let Some(error) = form.template_error()
             && !form.choice().template.trim().is_empty()
         {
@@ -450,6 +466,7 @@ mod tests {
         let fields = FieldView {
             form,
             errors: &errors,
+            bulk: None,
         };
         Ui::new(view(&fields, &EditorContext::default()))
             .focusables()
@@ -491,6 +508,7 @@ mod tests {
                 let fields = FieldView {
                     form: &form,
                     errors: &[],
+                    bulk: None,
                 };
                 Ui::new(crate::dialogs::session_editor::general::view(
                     &fields,

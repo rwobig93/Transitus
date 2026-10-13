@@ -54,7 +54,9 @@ pub struct ControlName {
 }
 
 /// The tip element: the name in a bordered box.
-fn tip_element<'a, Message: 'a, Renderer>(name: &str) -> Element<'a, Message, Theme, Renderer>
+pub(super) fn tip_element<'a, Message: 'a, Renderer>(
+    name: &str,
+) -> Element<'a, Message, Theme, Renderer>
 where
     Renderer: advanced_text::Renderer + 'a,
 {
@@ -718,7 +720,6 @@ mod tests {
     #[test]
     fn a_name_is_never_the_glyph_itself() {
         let pairs = [
-            (strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
             (strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
             (strings::TAB_CLOSE_GLYPH, strings::TAB_CLOSE_HINT),
         ];

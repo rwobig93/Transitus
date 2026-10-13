@@ -1,0 +1,482 @@
+use iced::keyboard::key::Named;
+
+use super::form::{ANSI_COUNT, sample_spec};
+use super::*;
+use crate::dialogs::keys::harness::{Ui, press};
+
+const PRIMARY: Field = Field::Palette(Key::Primary);
+const BACKGROUND: Field = Field::Palette(Key::Background);
+const TEXT: Field = Field::Palette(Key::Text);
+const DANGER: Field = Field::Palette(Key::Danger);
+
+/// A config folder with a theme store and the catalog loaded from it.
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: ThemeStore,
+    catalog: ThemeCatalog,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Self {
+            store: ThemeStore::new(dir.path()),
+            catalog: ThemeCatalog::load(dir.path()),
+            dir,
+        }
+    }
+
+    fn env(&self) -> Env<'_> {
+        Env {
+            store: &self.store,
+            catalog: &self.catalog,
+        }
+    }
+
+    fn themes_dir(&self) -> PathBuf {
+        ThemeCatalog::user_dir(self.dir.path())
+    }
+
+    fn reload(&mut self) {
+        self.catalog.reload(self.dir.path());
+    }
+}
+
+fn new_theme() -> Subject {
+    Subject::New {
+        base: sample_spec("base", "Base"),
+    }
+}
+
+fn open(subject: Subject) -> ThemeEditors {
+    let mut editors = ThemeEditors::default();
+    let _ = editors.show(subject, true);
+    editors
+}
+
+fn edit(editors: &mut ThemeEditors, fx: &Fixture, edit: Edit) {
+    let _ = editors.update(Message::Edit(edit), &fx.env());
+}
+
+fn type_in(editors: &mut ThemeEditors, fx: &Fixture, field: Field, text: &str) {
+    edit(editors, fx, Edit::Hex(field, text.to_owned()));
+}
+
+fn editor(editors: &ThemeEditors) -> &ThemeEditor {
+    editors.editor.as_ref().expect("an open editor")
+}
+
+/// A saved copy of `spec` in the fixture's themes folder.
+fn stored(fx: &mut Fixture, spec: &ThemeSpec) -> PathBuf {
+    let path = fx.store.save(spec, None, &fx.catalog).expect("save");
+    fx.reload();
+    path
+}
+
+fn names(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| format!("{message:?}"))
+        .collect()
+}
+
+#[test]
+fn saving_a_new_theme_writes_a_loadable_file() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+    edit(&mut editors, &fx, Edit::Name("Sunset Glow".to_owned()));
+    type_in(&mut editors, &fx, PRIMARY, "#112233");
+
+    let update = editors.update(Message::Save, &fx.env());
+
+    assert_eq!(
+        update.saved,
+        Some(Saved {
+            id: "sunset-glow".to_owned(),
+            select: false
+        })
+    );
+    assert!(!editors.is_open());
+    let loaded = ThemeCatalog::load(fx.dir.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let theme = loaded.get("sunset-glow").expect("the file loads");
+    assert_eq!(theme.name, "Sunset Glow");
+    assert_eq!(theme.spec().palette.primary, "#112233");
+    assert_eq!(theme.spec().palette.background, "#102030");
+    assert_eq!(theme.spec().terminal, None);
+    assert_eq!(loaded.custom().count(), 1);
+}
+
+#[test]
+fn saving_an_edit_keeps_id_and_file() {
+    let mut fx = Fixture::new();
+    std::fs::create_dir_all(fx.themes_dir()).expect("mkdir");
+    let hand_made = fx.themes_dir().join("my-colors.toml");
+    std::fs::write(&hand_made, sample_spec("sunset", "Sunset").to_toml()).expect("write");
+    fx.reload();
+    let spec = fx.catalog.get("sunset").expect("loaded").spec();
+    let mut editors = open(Subject::Edit {
+        spec,
+        path: hand_made.clone(),
+    });
+    edit(&mut editors, &fx, Edit::Name("Sunrise".to_owned()));
+    edit(&mut editors, &fx, Edit::AnsiToggled(true));
+
+    let update = editors.update(Message::Save, &fx.env());
+
+    assert_eq!(
+        update.saved,
+        Some(Saved {
+            id: "sunset".to_owned(),
+            select: false
+        })
+    );
+    assert!(
+        !fx.themes_dir().join("sunset.toml").exists(),
+        "no second file"
+    );
+    let loaded = ThemeCatalog::load(fx.dir.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let theme = loaded.get("sunset").expect("kept");
+    assert_eq!(theme.name, "Sunrise");
+    assert_eq!(theme.path.as_deref(), Some(hand_made.as_path()));
+    assert_eq!(theme.spec().terminal.expect("table").ansi.len(), ANSI_COUNT);
+    assert_eq!(loaded.custom().count(), 1);
+}
+
+#[test]
+fn a_new_theme_is_selected_only_when_asked_and_allowed() {
+    let fx = Fixture::new();
+    let save_with = |tick: bool, can_use: bool| {
+        let mut editors = ThemeEditors::default();
+        let _ = editors.show(new_theme(), can_use);
+        edit(&mut editors, &fx, Edit::UseToggled(tick));
+        let saved = editors.update(Message::Save, &fx.env()).saved;
+        // The next save needs a free id.
+        std::fs::remove_dir_all(fx.themes_dir()).ok();
+        saved.expect("saved").select
+    };
+
+    assert!(save_with(true, true));
+    assert!(!save_with(false, true));
+    assert!(!save_with(true, false), "a locked theme cannot be selected");
+}
+
+#[test]
+fn invalid_input_never_reaches_disk() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+    type_in(&mut editors, &fx, BACKGROUND, "not a color");
+    edit(&mut editors, &fx, Edit::Name(" ".to_owned()));
+
+    let update = editors.update(Message::Save, &fx.env());
+
+    assert_eq!(update.saved, None);
+    assert!(editors.is_open(), "the editor stays for a fix");
+    assert_eq!(editor(&editors).errors.len(), 2);
+    assert!(!fx.themes_dir().exists(), "nothing was written");
+
+    edit(&mut editors, &fx, Edit::Name("Fixed".to_owned()));
+    assert!(
+        editor(&editors).errors.is_empty(),
+        "an edit clears the old reasons"
+    );
+}
+
+#[test]
+fn a_store_failure_stays_in_the_editor() {
+    let mut fx = Fixture::new();
+    let other = sample_spec("taken", "Taken");
+    stored(&mut fx, &other);
+    let mut editors = open(Subject::Edit {
+        spec: other.clone(),
+        path: fx.themes_dir().join("taken.toml"),
+    });
+    // The catalog the editor saves against no longer knows the theme, as after an outside
+    // edit: saving would now clash with a file it cannot see.
+    let stale = ThemeCatalog::builtin();
+    std::fs::remove_file(fx.themes_dir().join("taken.toml")).expect("remove");
+    let outside = fx.themes_dir().join("elsewhere.toml");
+    std::fs::write(&outside, "keep").expect("write");
+    editors.editor.as_mut().expect("open").path = Some(fx.dir.path().join("settings.toml"));
+
+    let update = editors.update(
+        Message::Save,
+        &Env {
+            store: &fx.store,
+            catalog: &stale,
+        },
+    );
+
+    assert_eq!(update.saved, None);
+    assert!(editors.is_open());
+    assert_eq!(editor(&editors).errors.len(), 1);
+    assert!(editor(&editors).errors[0].starts_with("The theme was not saved"));
+}
+
+#[test]
+fn a_low_contrast_draft_reports_failures_but_still_saves() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+    assert!(
+        editor(&editors).preview.advice.is_empty(),
+        "the sample theme is readable: {:?}",
+        editor(&editors).preview.advice
+    );
+
+    type_in(&mut editors, &fx, TEXT, "#132333");
+
+    let advice = &editor(&editors).preview.advice;
+    assert!(
+        advice.iter().any(|line| line.starts_with("body text")),
+        "{advice:?}"
+    );
+    let update = editors.update(Message::Save, &fx.env());
+    assert!(update.saved.is_some(), "advice never blocks a save");
+    assert!(ThemeCatalog::load(fx.dir.path()).get("new-theme").is_some());
+}
+
+#[test]
+fn a_high_contrast_draft_is_checked_against_the_high_contrast_floors() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+    // Red is 5.3:1 on black: enough for a normal theme, short of the 7:1 of a high contrast one.
+    type_in(&mut editors, &fx, DANGER, "#ff0000");
+    type_in(&mut editors, &fx, BACKGROUND, "#101010");
+    type_in(&mut editors, &fx, TEXT, "#e0e0e0");
+    let normal = editor(&editors).preview.advice.clone();
+    assert!(
+        !normal.iter().any(|line| line.starts_with("danger text")),
+        "{normal:?}"
+    );
+
+    type_in(&mut editors, &fx, BACKGROUND, "#000000");
+    type_in(&mut editors, &fx, TEXT, "#ffffff");
+
+    let high = &editor(&editors).preview.advice;
+    assert!(
+        high.iter().any(|line| line.starts_with("danger text")),
+        "{high:?}"
+    );
+}
+
+#[test]
+fn the_terminal_colors_are_advised_on_only_when_switched_on() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+    edit(&mut editors, &fx, Edit::AnsiToggled(true));
+    // Black on a near black page.
+    type_in(&mut editors, &fx, Field::Ansi(0), "#101010");
+
+    let advice = &editor(&editors).preview.advice;
+    assert!(
+        advice.iter().any(|line| line.starts_with("ansi 0:")),
+        "{advice:?}"
+    );
+
+    edit(&mut editors, &fx, Edit::AnsiToggled(false));
+    let advice = &editor(&editors).preview.advice;
+    assert!(
+        !advice.iter().any(|line| line.starts_with("ansi")),
+        "{advice:?}"
+    );
+}
+
+#[test]
+fn a_request_for_another_theme_asks_only_when_there_are_unsaved_edits() {
+    let fx = Fixture::new();
+    let first = || Subject::Edit {
+        spec: sample_spec("first", "First"),
+        path: fx.themes_dir().join("first.toml"),
+    };
+    let second = || Subject::Edit {
+        spec: sample_spec("second", "Second"),
+        path: fx.themes_dir().join("second.toml"),
+    };
+    let mut editors = open(first());
+
+    let _ = editors.show(first(), true);
+    assert_eq!(
+        editors.edited_id(),
+        Some("first"),
+        "the same theme changes nothing"
+    );
+    assert!(!editors.is_asking());
+
+    let _ = editors.show(second(), true);
+    assert_eq!(
+        editors.edited_id(),
+        Some("second"),
+        "a clean editor is simply replaced"
+    );
+
+    edit(&mut editors, &fx, Edit::Name("Changed".to_owned()));
+    let _ = editors.show(new_theme(), true);
+    assert!(editors.is_asking());
+    assert_eq!(editors.edited_id(), Some("second"), "still the old one");
+    assert_eq!(editor(&editors).form.name(), "Changed");
+
+    let _ = editors.update(Message::KeepEditing, &fx.env());
+    assert!(!editors.is_asking());
+    assert_eq!(editor(&editors).form.name(), "Changed", "nothing was lost");
+
+    let _ = editors.show(new_theme(), true);
+    let _ = editors.update(Message::Discard, &fx.env());
+    assert!(editors.is_open());
+    assert_eq!(editors.edited_id(), None, "the new theme replaced it");
+    assert_eq!(editor(&editors).form.name(), strings::THEME_NEW_NAME);
+}
+
+#[test]
+fn closing_a_dirty_editor_asks_first() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+
+    let _ = editors.update(Message::CloseRequested, &fx.env());
+    assert!(!editors.is_open(), "a clean editor closes at once");
+
+    let mut editors = open(new_theme());
+    edit(&mut editors, &fx, Edit::Name("Changed".to_owned()));
+    for close in [Message::Cancel, Message::CloseRequested] {
+        let _ = editors.update(close, &fx.env());
+        assert!(editors.is_open());
+        assert!(editors.is_asking());
+    }
+    let _ = editors.update(Message::KeepEditing, &fx.env());
+    assert!(editors.is_open() && !editors.is_asking());
+
+    let _ = editors.update(Message::Discard, &fx.env());
+    assert!(
+        editors.is_open(),
+        "Discard without a question discards nothing"
+    );
+
+    let _ = editors.update(Message::Cancel, &fx.env());
+    let _ = editors.update(Message::Discard, &fx.env());
+    assert!(!editors.is_open());
+}
+
+#[test]
+fn a_deleted_theme_closes_only_its_own_editor() {
+    let mut editors = open(Subject::Edit {
+        spec: sample_spec("first", "First"),
+        path: PathBuf::from("first.toml"),
+    });
+
+    editors.theme_deleted("second");
+    assert!(editors.is_open());
+
+    editors.theme_deleted("first");
+    assert!(!editors.is_open());
+}
+
+#[test]
+fn the_editor_view_builds_for_a_new_and_an_existing_theme() {
+    let fx = Fixture::new();
+    let existing = Subject::Edit {
+        spec: sample_spec("sunset", "Sunset"),
+        path: fx.themes_dir().join("sunset.toml"),
+    };
+    for subject in [new_theme(), existing] {
+        let mut editors = open(subject);
+        drop(Ui::new(editors.view().expect("a view")));
+
+        edit(&mut editors, &fx, Edit::AnsiToggled(true));
+        type_in(&mut editors, &fx, Field::Ansi(4), "zz");
+        type_in(&mut editors, &fx, PRIMARY, "#12");
+        let _ = editors.update(Message::Save, &fx.env());
+        drop(Ui::new(editors.view().expect("still open with errors")));
+        edit(&mut editors, &fx, Edit::Name("Changed".to_owned()));
+        let _ = editors.update(Message::Cancel, &fx.env());
+        drop(Ui::new(editors.view().expect("asking")));
+    }
+}
+
+#[test]
+fn tab_reaches_every_control_in_order() {
+    let fx = Fixture::new();
+    let existing = Subject::Edit {
+        spec: sample_spec("sunset", "Sunset"),
+        path: fx.themes_dir().join("sunset.toml"),
+    };
+    // Name, six colors, the ANSI switch, the "use" box of a new theme, Cancel and Save.
+    let mut new = open(new_theme());
+    // No "use" box on a stored theme.
+    let mut stored = open(existing);
+    let mut with_ansi = open(new_theme());
+    edit(&mut with_ansi, &fx, Edit::AnsiToggled(true));
+
+    for (editors, controls) in [
+        (&mut new, 1 + 6 + 1 + 1 + 2),
+        (&mut stored, 1 + 6 + 1 + 2),
+        (&mut with_ansi, 1 + 6 + 1 + ANSI_COUNT + 1 + 2),
+    ] {
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        let focusables = ui.focusables();
+        assert_eq!(focusables.len(), controls, "every control takes focus");
+        assert_eq!(focusables[0].0, Some(Ui::<Message>::named(NAME_ID)));
+        assert_eq!(
+            focusables[controls - 1].0,
+            Some(Ui::<Message>::named(SAVE_ID))
+        );
+
+        ui.focus(Id::new(NAME_ID));
+        for position in 0..controls {
+            assert_eq!(ui.focused_position(), Some(position), "Tab step {position}");
+            if position + 1 < controls {
+                ui.tab();
+            }
+        }
+        assert_eq!(ui.focused(), Some(Ui::<Message>::named(SAVE_ID)));
+        ui.shift_tab();
+        assert_eq!(ui.focused_position(), Some(controls - 2));
+    }
+}
+
+#[test]
+fn escape_cancels_and_enter_saves() {
+    let fx = Fixture::new();
+    let mut editors = open(new_theme());
+
+    {
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        assert_eq!(
+            names(&ui.send(&[press(Named::Escape, false)], None)),
+            ["Cancel"]
+        );
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Save"]);
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        ui.focus(Id::new(NAME_ID));
+        assert_eq!(
+            names(&ui.send(&[press(Named::Escape, false)], None)),
+            ["Cancel"],
+            "Escape backs out from inside a field"
+        );
+    }
+
+    // With edits, Cancel asks; then both keys keep editing and nothing discards.
+    edit(&mut editors, &fx, Edit::Name("Changed".to_owned()));
+    let _ = editors.update(Message::Cancel, &fx.env());
+    assert!(editors.is_asking());
+    {
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        assert_eq!(
+            names(&ui.send(&[press(Named::Escape, false)], None)),
+            ["KeepEditing"]
+        );
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        ui.focus(popup::focus_id(QUESTION_POPUP));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
+        let mut ui = Ui::new(editors.view().expect("a view"));
+        ui.focus(popup::focus_id(QUESTION_POPUP));
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Discard"]);
+    }
+    assert!(
+        editors.is_open(),
+        "none of that closed or discarded anything"
+    );
+}

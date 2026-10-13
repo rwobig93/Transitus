@@ -31,6 +31,7 @@ use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
 use crate::session_lock::CredentialName;
+use crate::strings;
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -39,7 +40,7 @@ const MAX_BACKUPS: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderInfo {
     pub id: FolderId,
-    /// The names from the top level down, for example `Lab / Core`.
+    /// The path from the root, for example `/Lab/Core`.
     pub path: String,
 }
 
@@ -186,6 +187,23 @@ impl fmt::Debug for EditorData {
     }
 }
 
+/// What opening the bulk window loads: the pickers' choices and the selected sessions as stored
+/// now.
+#[derive(Clone)]
+pub struct BulkData {
+    pub context: EditorContext,
+    pub sessions: Vec<Session>,
+}
+
+impl fmt::Debug for BulkData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BulkData")
+            .field("context", &self.context)
+            .field("sessions", &self.sessions.len())
+            .finish()
+    }
+}
+
 /// Why loading or saving failed.
 #[derive(Debug)]
 pub enum EditorError {
@@ -309,6 +327,29 @@ impl EditorStore {
         })
     }
 
+    /// Reads what the pickers offer and the sessions `ids` as stored now. A session that cannot
+    /// be read is left out; with none left the selection is gone.
+    pub fn load_bulk(
+        &self,
+        ids: &[SessionId],
+        index: Option<Vec<SessionInfo>>,
+    ) -> Result<BulkData, EditorError> {
+        let mut sessions = Vec::with_capacity(ids.len());
+        for &id in ids {
+            match self.sessions.load(id) {
+                Ok(loaded) => sessions.push(loaded.into_value()),
+                Err(err) => tracing::warn!(error = %err, "a selected session could not be read"),
+            }
+        }
+        if sessions.is_empty() {
+            return Err(EditorError::Gone);
+        }
+        Ok(BulkData {
+            context: self.load_data(None, index)?.context,
+            sessions,
+        })
+    }
+
     /// Every readable session as the jump host picker needs it; a file that cannot be read is
     /// left out.
     fn read_session_infos(&self) -> Result<Vec<SessionInfo>, EditorError> {
@@ -353,6 +394,40 @@ impl EditorStore {
         self.sessions.save(&session)?;
         Ok(session)
     }
+
+    /// Saves a bulk edit into every session of `form` as stored now. Every session is checked
+    /// before any is written, so an invalid value writes nothing (`Err` holds the problems).
+    /// Then each session that changed is written on its own (atomic, with a backup); a session
+    /// that is gone, changed protocol or failed to write is reported in the result's `failed`,
+    /// and the others stay saved: nothing is rolled back.
+    pub fn save_bulk(
+        &self,
+        form: &super::bulk::BulkForm,
+    ) -> Result<super::bulk::BulkResult, Vec<FormError>> {
+        let mut result = super::bulk::BulkResult::default();
+        let mut stored = Vec::new();
+        for (id, kind) in form.targets() {
+            match self.sessions.load(id) {
+                Ok(loaded) if ProtocolKind::of(&loaded.value().protocol) == kind => {
+                    stored.push(loaded.into_value());
+                }
+                Ok(_) => result.failed.push((id, EditorError::ProtocolChanged)),
+                Err(err) => result.failed.push((id, err.into())),
+            }
+        }
+        let edited = form.prepare_all(&stored, self)?;
+        for (before, session) in stored.iter().zip(edited) {
+            if session == *before {
+                result.unchanged.push(session.id);
+            } else {
+                match self.sessions.save(&session) {
+                    Ok(()) => result.saved.push(session.id),
+                    Err(err) => result.failed.push((session.id, err.into())),
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// The live store, for the checks a save repeats.
@@ -393,7 +468,7 @@ fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
             names.reverse();
             FolderInfo {
                 id: folder.id,
-                path: names.join(" / "),
+                path: strings::folder_path(names),
             }
         })
         .collect();
@@ -478,7 +553,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_paths_run_from_the_top_level_down_and_sort() {
+    fn folder_paths_run_from_the_root_down_and_sort() {
         let lab = folder("Lab", None);
         let core = folder("Core", Some(lab.id));
         let cloud = folder("Cloud", None);
@@ -492,7 +567,7 @@ mod tests {
             .iter()
             .map(|f| f.path.as_str())
             .collect();
-        assert_eq!(paths, ["Cloud", "Lab", "Lab / Core"]);
+        assert_eq!(paths, ["/Cloud", "/Lab", "/Lab/Core"]);
     }
 
     #[test]

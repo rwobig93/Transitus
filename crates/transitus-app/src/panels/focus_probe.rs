@@ -17,6 +17,8 @@ use iced_runtime::user_interface::{Cache, UserInterface};
 
 use super::{Message, PanelHost, Panels, Slot};
 
+const WINDOW: Size = Size::new(900.0, 700.0);
+
 /// A built panel view and the renderer it was built with.
 pub struct Probe<'a, M> {
     ui: UserInterface<'a, M, Theme, iced::Renderer>,
@@ -54,12 +56,15 @@ fn renderer() -> iced::Renderer {
 impl<'a, M: 'a> Probe<'a, M> {
     pub fn new(view: Element<'a, M, Theme, iced::Renderer>) -> Self {
         let mut renderer = renderer();
-        let ui = UserInterface::build(
-            view,
-            Size::new(900.0, 700.0),
-            Cache::default(),
-            &mut renderer,
-        );
+        let ui = UserInterface::build(view, WINDOW, Cache::default(), &mut renderer);
+        Self { ui, renderer }
+    }
+
+    /// The same window drawing `view` next, with the widget state kept the way the iced
+    /// runtime keeps it between two views.
+    pub fn rebuilt(self, view: Element<'a, M, Theme, iced::Renderer>) -> Self {
+        let Self { ui, mut renderer } = self;
+        let ui = UserInterface::build(view, WINDOW, ui.into_cache(), &mut renderer);
         Self { ui, renderer }
     }
 
@@ -199,9 +204,9 @@ pub fn named(id: impl Into<Id>) -> String {
     format!("{:?}", id.into())
 }
 
-/// Registers `panel` in `slot` (a bottom panel opened as the drawer, so F6 reaches it), moves
-/// keyboard focus to it (F6) and then back to the workspace, running the tasks the framework
-/// returns against the panel's real view. Returns the widget that had focus after each step.
+/// Registers `panel` in `slot` (a bottom panel opened as the drawer), moves keyboard focus to it
+/// (F6) and then back to the workspace, running the tasks the framework returns against the
+/// panel's real view. Returns the widget that had focus after each step.
 pub fn focus_round_trip<M, H>(panel: H, slot: Slot) -> (Option<String>, Option<String>)
 where
     M: Send + 'static,

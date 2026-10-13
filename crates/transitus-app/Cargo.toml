@@ -69,6 +69,8 @@ assets = [
 ]
 
 [dependencies]
+# The Last check time in the local zone (settings_screen); same spec as transitus-update.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # Terminal glyph shaping (+ swash rasterization via its default `swash` feature). Pinned to the
 # 0.15 line iced 0.14 already uses so the tree carries one cosmic-text/fontdb/swash; crates.io
 # latest is 0.19.0 (checked 2026-09-28) - move with the iced migration.

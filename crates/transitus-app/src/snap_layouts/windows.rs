@@ -19,13 +19,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetMessagePos, GetWindowLongW, HTCLIENT, HTMAXBUTTON, IsZoomed,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK,
-    WM_NCMBUTTONDOWN, WM_NCMBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDBLCLK,
-    WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WS_MAXIMIZEBOX,
+    PostMessageW, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN,
+    WM_NCMBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN,
+    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
 };
 
-use super::{HitArea, LeaveFilter};
+use super::{HitArea, LeaveFilter, MaximizeClick, NcClick};
 
 /// Names this subclass among others on the same window.
 const SUBCLASS_ID: usize = 1;
@@ -34,6 +34,7 @@ const SUBCLASS_ID: usize = 1;
 struct Subclass {
     area: HitArea,
     leave: LeaveFilter,
+    click: MaximizeClick,
 }
 
 thread_local! {
@@ -83,6 +84,7 @@ pub fn attach(window: &dyn Window, area: HitArea) {
             Subclass {
                 area,
                 leave: LeaveFilter::default(),
+                click: MaximizeClick::default(),
             },
         )
     });
@@ -167,6 +169,19 @@ extern "system" fn subclass(
             remove(hwnd);
             forward(hwnd, message, wparam, lparam)
         }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP => {
+            let zoomed = is_zoomed(hwnd);
+            match with(hwnd, |subclass| {
+                subclass.click.handle(message, wparam, zoomed)
+            }) {
+                Some(NcClick::Swallow) => 0,
+                Some(NcClick::SysCommand(command)) => {
+                    post_system_command(hwnd, command);
+                    0
+                }
+                Some(NcClick::Pass) | None => forward(hwnd, message, wparam, lparam),
+            }
+        }
         _ => match client_button(message) {
             // Never to the default procedure, which would draw and track a classic button.
             Some(client) if on_button => {
@@ -178,12 +193,10 @@ extern "system" fn subclass(
     }
 }
 
-/// The client-area message winit handles for a non-client button message; a double click is a
-/// press, as winit's window class asks for no double clicks.
+/// The client-area message winit handles for a non-client right or middle button message; a
+/// double click is a press, as winit's window class asks for no double clicks.
 fn client_button(message: u32) -> Option<u32> {
     match message {
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => Some(WM_LBUTTONDOWN),
-        WM_NCLBUTTONUP => Some(WM_LBUTTONUP),
         WM_NCRBUTTONDOWN | WM_NCRBUTTONDBLCLK => Some(WM_RBUTTONDOWN),
         WM_NCRBUTTONUP => Some(WM_RBUTTONUP),
         WM_NCMBUTTONDOWN | WM_NCMBUTTONDBLCLK => Some(WM_MBUTTONDOWN),
@@ -229,6 +242,13 @@ fn forward(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT 
     // SAFETY: called from the subclass procedure with its own window; the parameters are plain
     // values (a forwarded message carries the same kind of `lparam` as its original).
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// Sends `hwnd` the system `command` after the message being handled, as the OS caption buttons
+/// do, so the default procedure maximizes or restores it.
+fn post_system_command(hwnd: HWND, command: u32) {
+    // SAFETY: takes a window handle and plain values; an invalid handle only fails the call.
+    unsafe { PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0) };
 }
 
 /// Asks for a leave message when the pointer leaves the client area, or with `TME_NONCLIENT`
@@ -293,9 +313,6 @@ mod tests {
     #[test]
     fn button_messages_become_their_client_kind() {
         let pairs = [
-            (WM_NCLBUTTONDOWN, WM_LBUTTONDOWN),
-            (WM_NCLBUTTONDBLCLK, WM_LBUTTONDOWN),
-            (WM_NCLBUTTONUP, WM_LBUTTONUP),
             (WM_NCRBUTTONDOWN, WM_RBUTTONDOWN),
             (WM_NCRBUTTONDBLCLK, WM_RBUTTONDOWN),
             (WM_NCRBUTTONUP, WM_RBUTTONUP),
@@ -306,9 +323,25 @@ mod tests {
         for (non_client, client) in pairs {
             assert_eq!(client_button(non_client), Some(client), "{non_client:#x}");
         }
-        for other in [WM_NCMOUSEMOVE, WM_NCHITTEST, WM_MOUSEMOVE, WM_LBUTTONDOWN] {
+        // The left button is the window's own (`MaximizeClick`), never replayed to winit.
+        let left = [WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONUP];
+        for other in left
+            .into_iter()
+            .chain([WM_NCMOUSEMOVE, WM_NCHITTEST, WM_MOUSEMOVE])
+        {
             assert_eq!(client_button(other), None, "{other:#x}");
         }
+    }
+
+    #[test]
+    fn the_click_decision_uses_the_win32_values() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SC_MAXIMIZE, SC_RESTORE};
+        assert_eq!(super::super::WM_NCLBUTTONDOWN, WM_NCLBUTTONDOWN);
+        assert_eq!(super::super::WM_NCLBUTTONUP, WM_NCLBUTTONUP);
+        assert_eq!(super::super::WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDBLCLK);
+        assert_eq!(super::super::HTMAXBUTTON, HTMAXBUTTON as usize);
+        assert_eq!(super::super::SC_MAXIMIZE, SC_MAXIMIZE);
+        assert_eq!(super::super::SC_RESTORE, SC_RESTORE);
     }
 
     #[test]

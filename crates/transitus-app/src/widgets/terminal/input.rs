@@ -2312,9 +2312,12 @@ mod tests {
                 }
             }
         }
-        // Seven workspace letters in two cases, six chrome letters in two cases, two Tab chords,
+        // Seven workspace and six chrome letters in two cases, Alt+R in two cases, two Tab chords,
         // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
-        assert!(reserved >= 13 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
+        assert!(
+            reserved >= 13 * 2 + 2 + 2 + 4 + 4 + 3 + 2,
+            "{reserved} chords"
+        );
     }
 
     #[test]
@@ -2333,6 +2336,8 @@ mod tests {
             })
             .collect();
         chords.extend([
+            (character("r"), Modifiers::ALT),
+            (character("R"), Modifiers::ALT),
             (keyboard::Key::Named(Named::Tab), Modifiers::CTRL),
             (keyboard::Key::Named(Named::Tab), ICED_CTRL_SHIFT),
             (keyboard::Key::Named(Named::F6), Modifiers::empty()),
@@ -2390,6 +2395,14 @@ mod tests {
         sends(character("d"), Modifiers::CTRL, b"\x04");
         sends(character("t"), Modifiers::CTRL, b"\x14");
         // Chords that only look like the reserved ones.
+        sends(
+            character("r"),
+            Modifiers::CTRL | Modifiers::ALT,
+            b"\x1b\x12",
+        );
+        sends(character("r"), Modifiers::ALT | Modifiers::SHIFT, b"\x1br");
+        sends(character("q"), ICED_CTRL_SHIFT, b"\x11");
+        sends(character("q"), Modifiers::ALT, b"\x1bq");
         sends(
             keyboard::Key::Named(Named::F6),
             Modifiers::CTRL,
@@ -3502,20 +3515,15 @@ mod prompt_key_tests {
     }
 
     #[test]
-    fn a_multiline_paste_is_accepted_by_the_chord_only() {
+    fn a_second_prompt_is_accepted_by_the_chord_only() {
         let mut window = Window::with_clipboard_prompt();
         window.shown(long_ago());
         assert_eq!(
             window.pass(&[escape()]),
             [false],
-            "the OSC 52 write is declined"
+            "the first OSC 52 write is declined"
         );
-        let paste = Message {
-            id: window.terminal.id,
-            kind: Kind::Paste("echo one\necho two\n".to_owned()),
-        };
-        let _ = window.terminal.update(paste);
-        assert!(matches!(window.terminal.prompt(), Some(Prompt::Paste(_))));
+        window.remote_write();
         window.shown(long_ago());
         for modifiers in [
             Modifiers::empty(),
@@ -3887,7 +3895,6 @@ mod menu_tests {
     use transitus_term::reply::NullReply;
     use transitus_term::security_gate::EscapePolicy;
 
-    use super::super::clipboard::Prompt;
     use super::super::{Kind, Message, Terminal, TerminalConfig, TerminalTheme};
     use super::modal_tests::renderer;
     use super::{InputSink, keyboard};
@@ -4072,7 +4079,7 @@ mod menu_tests {
     }
 
     #[test]
-    fn paste_in_the_menu_reads_the_clipboard_and_confirms_a_multi_line_paste() {
+    fn paste_in_the_menu_reads_the_clipboard_and_holds_a_multi_line_paste_for_review() {
         let mut window = Window::new();
         let at = window.at(1, 3);
         window.pass(&[right_press()], at);
@@ -4101,8 +4108,8 @@ mod menu_tests {
             "{published:?}"
         );
         assert!(
-            matches!(window.terminal.prompt(), Some(Prompt::Paste(_))),
-            "a multi-line paste is confirmed first"
+            window.terminal.pending_paste().is_some(),
+            "a multi-line paste is reviewed first"
         );
         assert!(
             window.sent.take().is_empty(),

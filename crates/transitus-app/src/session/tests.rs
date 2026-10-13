@@ -38,6 +38,7 @@ use super::transports::{
 };
 use super::{Message, Sessions};
 use crate::app;
+use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::panels::sftp_panel::{
     Message as PanelMessage, SftpHost, SftpKey, SftpPanel, Side, run_effect,
@@ -652,6 +653,55 @@ async fn a_host_prompt_marks_the_tab_still_connecting_to_that_host_until_it_is_a
     h.prompt(super::prompt::Message::TrustedX11(false));
     assert!(!bounded(asking).await.expect("answered"));
     assert!(h.sessions.tabs_waiting().is_empty(), "answered");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_prompt_is_for_the_oldest_tab_connecting_to_that_host_and_a_notice_for_nobody() {
+    use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    assert_eq!(h.sessions.dialog_owner(), None, "nothing is shown");
+    let first = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2222).with_username("alice"),
+    );
+    let other_port = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2223).with_username("alice"),
+    );
+    let second = connect(
+        &mut h,
+        quick(QuickProtocol::Ssh, 2222).with_username("alice"),
+    );
+    assert!(first < second);
+
+    let (hub, mut rx) = PromptHub::new();
+    let ask = |port| TrustedX11Request {
+        host: "127.0.0.1".into(),
+        port,
+        warning: "trusted",
+    };
+    let (on_2222, on_2223) = (ask(2222), ask(2223));
+    let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&on_2222).await });
+    h.hub(bounded(rx.recv()).await.expect("the question"));
+    assert_eq!(h.sessions.dialog_owner(), Some(DialogOwner::Tab(first)));
+
+    h.prompt(super::prompt::Message::TrustedX11(false));
+    assert!(!bounded(asking).await.expect("answered"));
+    assert_eq!(h.sessions.dialog_owner(), None, "answered");
+
+    let (hub, mut rx) = PromptHub::new();
+    let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&on_2223).await });
+    h.hub(bounded(rx.recv()).await.expect("the question"));
+    assert_eq!(
+        h.sessions.dialog_owner(),
+        Some(DialogOwner::Tab(other_port))
+    );
+    h.prompt(super::prompt::Message::TrustedX11(false));
+    let _ = bounded(asking).await;
+
+    h.sessions.notify("careful".into());
+    assert_eq!(h.sessions.dialog_owner(), Some(DialogOwner::Recent));
 }
 
 /// Saves a Telnet session with a proxy of its own (as a hand-edited, imported or scripted file

@@ -18,8 +18,8 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 
 - Take it: click into the desktop, or move to its tile with Alt+Shift+Arrow keys and press Ctrl+Shift+K
 - Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released
-- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Q, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
-- The remote side still sees the Ctrl and Shift key presses of a shortcut, but not the letter
+- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Alt+R, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
+- The remote side still sees the Ctrl, Shift and Alt key presses of a shortcut, but not the letter. After Alt+R the remote application may react to the Alt key alone, for example by highlighting its menu bar
 - AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
 - The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
 
@@ -39,16 +39,16 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
-| Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
+| Read-only (the server cannot change files) | Off | On lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
-The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The connect dialog's user name starts with the username of the session's vault credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
 
 ### When the connection fails
 
 Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
 
-- **Retry** opens the connect dialog with your user name filled in and uses the vault password
+- **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; after a refused sign-in it opens the connect dialog and asks for the password
 - **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
 
 While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Tab moves between the buttons and Enter or Space presses the focused one

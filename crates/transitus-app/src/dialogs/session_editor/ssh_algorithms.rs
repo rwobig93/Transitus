@@ -17,11 +17,10 @@ use transitus_ssh::algorithms::{AlgorithmCatalog, AlgorithmKind, ProfileIssue};
 use transitus_ssh::profile::AlgorithmProfile;
 
 use super::Message;
-use super::fields::{FieldView, note};
+use super::fields::{FieldView, ROW_GAP, check_block, framed};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::strings;
-use crate::widgets::key_check::key_check;
 
 /// The lists the group edits, in display order; compression is a switch.
 const LISTS: [AlgorithmKind; 4] = [
@@ -256,46 +255,47 @@ pub fn view<'a>(
     form: &'a AlgorithmsForm,
     start: InlineAlgorithms,
 ) -> Element<'a, Message> {
-    let custom = form.is_custom();
-    let mut content = column![fields.row(
+    let custom = form.is_custom() && !fields.unchanged(FieldId::SshAlgorithms);
+    let notes: &[&'static str] = if custom {
+        &[strings::EDITOR_SSH_CUSTOM_NOTE]
+    } else {
+        &[]
+    };
+    let mut content = column![fields.toggle_row(
         FieldId::SshAlgorithms,
-        strings::EDITOR_LABEL_SSH_ALGORITHMS,
+        strings::EDITOR_SSH_CUSTOM_CHECK,
+        notes,
         strings::on_off_label(custom).to_owned(),
-        move || {
-            key_check(custom)
-                .label(strings::EDITOR_SSH_CUSTOM_CHECK)
-                .on_toggle(move |on| {
-                    message(AlgorithmsEdit::Custom {
-                        on,
-                        start: start.clone(),
-                    })
-                })
-                .into()
-        },
+        custom,
+        Some(move |on| {
+            message(AlgorithmsEdit::Custom {
+                on,
+                start: start.clone(),
+            })
+        }),
     )]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if !custom {
         return content.into();
     }
     let issues = form.issues();
-    content = content.push(note(strings::EDITOR_SSH_CUSTOM_NOTE));
     for (kind, list) in form.lists() {
         content = content.push(list_view(kind, list, &issues));
     }
     let (compression, allow_legacy) = (form.compression, form.allow_legacy);
     content = content
-        .push(
-            key_check(compression)
-                .label(strings::SSH_COMPRESSION)
-                .on_toggle(|on| message(AlgorithmsEdit::Compression(on))),
-        )
-        .push(note(strings::SSH_COMPRESSION_NOTE))
-        .push(
-            key_check(allow_legacy)
-                .label(strings::SSH_ALLOW_LEGACY)
-                .on_toggle(|on| message(AlgorithmsEdit::AllowLegacy(on))),
-        )
-        .push(note(strings::SSH_ALLOW_LEGACY_NOTE));
+        .push(check_block(
+            strings::SSH_COMPRESSION,
+            &[strings::SSH_COMPRESSION_NOTE],
+            compression,
+            |on| message(AlgorithmsEdit::Compression(on)),
+        ))
+        .push(check_block(
+            strings::SSH_ALLOW_LEGACY,
+            &[strings::SSH_ALLOW_LEGACY_NOTE],
+            allow_legacy,
+            |on| message(AlgorithmsEdit::AllowLegacy(on)),
+        ));
     if allow_legacy {
         content = content
             .push(text(strings::ssh_legacy_banner(form.legacy_listed())).style(text::warning));
@@ -322,7 +322,7 @@ fn list_view<'a>(
                 .style(text::danger),
         );
     }
-    cell.into()
+    framed(cell)
 }
 
 #[cfg(test)]
@@ -649,6 +649,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         Ui::new(view(&fields, form, InlineAlgorithms::default()))
             .focusables()
@@ -666,6 +667,7 @@ mod tests {
             let fields = FieldView {
                 form: &session_form,
                 errors: &[],
+                bulk: None,
             };
             let mut ui = Ui::new(view(&fields, &form, InlineAlgorithms::default()));
             let mut seen = Vec::new();

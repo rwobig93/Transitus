@@ -244,15 +244,7 @@ pub fn list_local(path: &str) -> Result<Listing, String> {
         let Ok(file_type) = item.file_type() else {
             continue;
         };
-        let kind = if file_type.is_symlink() {
-            EntryKind::Symlink
-        } else if file_type.is_dir() {
-            EntryKind::Dir
-        } else if file_type.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Other
-        };
+        let kind = local_kind(file_type);
         let meta = item.metadata().ok();
         entries.push(FileEntry {
             name,
@@ -269,6 +261,19 @@ pub fn list_local(path: &str) -> Result<Listing, String> {
         path: absolute.to_string_lossy().into_owned(),
         entries: sorted(entries),
     })
+}
+
+/// What a local entry is; a link is reported as a link, never followed.
+pub fn local_kind(file_type: std::fs::FileType) -> EntryKind {
+    if file_type.is_symlink() {
+        EntryKind::Symlink
+    } else if file_type.is_dir() {
+        EntryKind::Dir
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    }
 }
 
 /// The permission bits on Unix. Windows has no such bits; the read-only attribute is the only

@@ -29,14 +29,17 @@ pub enum Icon {
     ChevronsUp,
     Plus,
     Folder,
+    FolderOpen,
     Copy,
     Trash,
     Close,
+    Minus,
+    Square,
 }
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -44,9 +47,12 @@ impl Icon {
         Self::ChevronsUp,
         Self::Plus,
         Self::Folder,
+        Self::FolderOpen,
         Self::Copy,
         Self::Trash,
         Self::Close,
+        Self::Minus,
+        Self::Square,
     ];
 
     /// The icon's codepoint in the bundled font.
@@ -60,9 +66,12 @@ impl Icon {
             Self::ChevronsUp => '\u{e074}',
             Self::Plus => '\u{e13d}',
             Self::Folder => '\u{e0d7}',
+            Self::FolderOpen => '\u{e247}',
             Self::Copy => '\u{e09e}',
             Self::Trash => '\u{e18e}',
             Self::Close => '\u{e1b2}',
+            Self::Minus => '\u{e11c}',
+            Self::Square => '\u{e167}',
         }
     }
 

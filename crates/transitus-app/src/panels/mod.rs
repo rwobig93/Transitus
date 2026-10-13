@@ -52,27 +52,34 @@
 //!   resized by the same divider as the docked area. Hover is mouse-only: F6 and Escape do
 //!   everything it does.
 //! - Bottom panels are tabs in a strip along the bottom that is always shown, titles included.
-//!   Clicking a tab opens that panel as the one *drawer* above the strip and focuses it;
-//!   clicking another tab switches the drawer, and clicking the open tab (or the drawer's
-//!   close button) closes it. The open tab is marked by a leading marker and a bar, not only
-//!   by its color. The drawer's height is resized like a slot and remembered.
-//! - Pin, collapse, the open drawer, slot visibility and sizes are saved to the config
-//!   directory (see [`state`]) and restored at startup; a missing or corrupt file means the
-//!   defaults.
+//!   They have no pin and are never docked: the open one, the *drawer*, floats over the
+//!   workspace above the strip like an unpinned left overlay and never resizes it. It opens
+//!   when the pointer reaches its tab (without focus, and the drawer follows the pointer to
+//!   another tab), or when its tab is clicked (with focus), and closes by the same rules as
+//!   the left overlay: the pointer leaving a drawer it opened, Escape, a click outside, focus
+//!   moving on, a second click on its tab or its close button. A press inside it, F6 or a
+//!   click on its tab makes it stay. A drawer opened from code ([`Panels::open_drawer`]) has no
+//!   focus and stays until one of those. The open tab is marked by a leading marker and a bar,
+//!   not only by its color. The drawer's height is resized like a slot and remembered.
+//! - Pin, collapse, slot visibility and sizes are saved to the config directory (see [`state`])
+//!   and restored at startup; a missing or corrupt file means the defaults. An open overlay,
+//!   the drawer included, is not saved.
 //!
 //! # Shortcuts
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Alt+Left, Ctrl+Alt+Down | Show or hide the left slot or the bottom drawer (the bottom strip stays) |
-//! | F6, Shift+F6 | Move focus to the next or previous panel (the session tree, then the open drawer), and out to the workspace |
+//! | Ctrl+Alt+Left | Show or hide the left slot (its strip stays) |
+//! | Ctrl+Alt+Down | Close the open bottom drawer, or open and focus the one last used |
+//! | F6, Shift+F6 | Move focus to the next or previous panel (the session tree, then each bottom panel, which opens as the drawer), and out to the workspace |
 //! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
 //! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's left slot: it grows towards the right and shrinks towards the left |
 //! | Ctrl+Alt+Shift+Up, Down | The same for the focused drawer: Up grows it, Down shrinks it |
-//! | Escape | Close the auto-hide overlay; in the drawer, return focus to the workspace and leave the drawer open |
+//! | Escape | Close the overlay, the bottom drawer included, and return focus to the workspace |
 //!
 //! A resize step is [`RESIZE_STEP`] logical pixels, clamped like a drag, and acts on the slot of
-//! the panel F6 focused (a panel that is only an overlay has no divider). The chords of the
+//! the panel F6 focused (a left panel that is only an overlay has no divider; the drawer has).
+//! The chords of the
 //! toolbar and status bar (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
 //! are in `chrome_keys`.
 
@@ -226,6 +233,14 @@ pub trait PanelHost<M: 'static>: Any {
     /// The panel content, already mapped to the app message.
     fn view(&self) -> Element<'_, M>;
 
+    /// A question the panel is waiting on, drawn as a blocking popup over the whole window
+    /// instead of inside the panel (see [`Panels::overlay_popup`]). The panel keeps the pending
+    /// state and returns the popup while it is open; it focuses the popup itself with
+    /// [`popup::focus`](crate::dialogs::popup::focus) when it opens.
+    fn popup(&self) -> Option<Element<'_, M>> {
+        None
+    }
+
     /// The panel became visible or hidden. Hidden means neither docked nor shown as the
     /// overlay, so a hidden panel can pause work that only feeds its own view.
     fn visibility_changed(&mut self, _visible: bool) -> Task<M> {
@@ -321,6 +336,9 @@ pub struct Panels<M: Send + 'static> {
     /// What the hooks last reported, so `sync` only sends changes.
     notified_visible: BTreeSet<PanelId>,
     notified_focus: Option<PanelId>,
+    /// The panel that just took focus from a pointer press or an edit: one of its controls
+    /// already holds the cursor, so `sync` sends it no focus hook and unfocuses nothing.
+    claimed_focus: Option<PanelId>,
 }
 
 impl<M: Send + 'static> Default for Panels<M> {
@@ -333,6 +351,7 @@ impl<M: Send + 'static> Default for Panels<M> {
             notice: None,
             notified_visible: BTreeSet::new(),
             notified_focus: None,
+            claimed_focus: None,
         }
     }
 }
@@ -416,6 +435,20 @@ impl<M: Send + 'static> Panels<M> {
         host.downcast_mut()
     }
 
+    /// Draws the first popup a panel is asking for centred over `base`, which it dims and makes
+    /// inert; `base` itself when no panel asks anything.
+    pub fn overlay_popup<'a>(&'a self, base: Element<'a, M>) -> Element<'a, M> {
+        match self.hosts.iter().find_map(|host| host.popup()) {
+            Some(popup) => crate::dialogs::modal(base, popup),
+            None => base,
+        }
+    }
+
+    /// Whether a panel is asking a question in a popup, which makes the window modal.
+    pub fn has_popup(&self) -> bool {
+        self.hosts.iter().any(|host| host.popup().is_some())
+    }
+
     /// Shows or hides the titles beside the icons of the left edge tabs and saves the
     /// choice (12-56). The saved layout file can also set it (`edge_labels`).
     pub fn set_edge_labels(&mut self, on: bool) {
@@ -455,7 +488,7 @@ impl<M: Send + 'static> Panels<M> {
                     self.dock.hover_close();
                 }
             }
-            Message::PanelPressed(id) => self.dock.set_focus(Some(&id)),
+            Message::PanelPressed(id) => self.claim_focus(&id),
             Message::FocusNext => self.dock.cycle_focus(false),
             Message::FocusPrevious => self.dock.cycle_focus(true),
             Message::ResizeStarted(slot) => self.dock.begin_resize(slot),
@@ -468,12 +501,12 @@ impl<M: Send + 'static> Panels<M> {
                 self.dock.end_resize();
             }
             Message::ResizeDivider(heading) => {
-                // The slot of the panel with keyboard focus, when that panel is docked: the
-                // keyboard has no pointer to say which divider it means.
+                // The slot of the panel with keyboard focus, when that panel is docked or the
+                // open drawer: the keyboard has no pointer to say which divider it means.
                 let slot = self
                     .dock
                     .focus()
-                    .filter(|id| self.dock.is_docked(id))
+                    .filter(|id| self.dock.is_docked(id) || self.dock.drawer() == Some(id))
                     .and_then(|id| self.dock.slot_of(id));
                 if let Some(slot) = slot
                     && let Some(sign) = slot.resize_sign(heading)
@@ -510,6 +543,7 @@ impl<M: Send + 'static> Panels<M> {
         self.sync_pins();
         let visible = self.dock.visible_panels();
         let focus = self.dock.focus().cloned();
+        let claimed = self.claimed_focus.take();
         let mut events: Vec<(PanelId, Event)> = Vec::new();
 
         events.extend(
@@ -530,7 +564,12 @@ impl<M: Send + 'static> Panels<M> {
                 .map(|id| (id.clone(), Event::Visible(true))),
         );
         if self.notified_focus != focus {
-            events.extend(focus.clone().map(|id| (id, Event::Focused(true))));
+            events.extend(
+                focus
+                    .clone()
+                    .filter(|id| claimed.as_ref() != Some(id))
+                    .map(|id| (id, Event::Focused(true))),
+            );
         }
         self.notified_visible = visible;
         self.notified_focus = focus;
@@ -553,17 +592,41 @@ impl<M: Send + 'static> Panels<M> {
         }
         // The old panel's widgets are unfocused before the new panel's focus lands: run side by
         // side the two could finish the other way round and leave nothing focused.
-        let unfocus = if lost { unfocus_all() } else { Task::none() };
+        let unfocus = if lost && claimed.is_none() {
+            unfocus_all()
+        } else {
+            Task::none()
+        };
         hooks.push(unfocus.chain(Task::batch(gained)));
         Task::batch(hooks)
     }
 
-    /// Opens the bottom panel `id` as the drawer without moving keyboard focus, for example
-    /// when a session's SFTP panel opens; does nothing for a panel of another slot.
+    /// Opens the bottom panel `id` as the drawer overlay without moving keyboard focus, for
+    /// example when a session's SFTP panel opens; it stays until it is dismissed or focus moves
+    /// to another panel. Does nothing for a panel of another slot.
     pub fn open_drawer(&mut self, id: &PanelId) -> Task<M> {
         self.dock.open_drawer(id);
         self.persist();
         self.sync()
+    }
+
+    /// Gives the keys to the visible panel `id` because something in it is being used (a name
+    /// field was opened): the panel's control already holds the cursor, so unlike F6 the panel
+    /// is not asked to place one. Does nothing for a panel that is not shown.
+    pub fn take_focus(&mut self, id: &PanelId) -> Task<M> {
+        if self.dock.visible_panels().contains(id) {
+            self.claim_focus(id);
+        }
+        self.persist();
+        self.sync()
+    }
+
+    /// Focuses `id` for the pointer or an edit and has the next `sync` leave the cursor alone.
+    fn claim_focus(&mut self, id: &PanelId) {
+        if self.dock.focus() != Some(id) {
+            self.claimed_focus = Some(id.clone());
+        }
+        self.dock.set_focus(Some(id));
     }
 
     /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
@@ -1074,42 +1137,127 @@ mod tests {
         );
         assert_eq!(log(&panels, "b"), vec!["visible=true", "focus=true"]);
 
-        // Focus leaving keeps the drawer, so only the focus hook fires.
+        // Focus leaving closes the drawer too: it is an overlay.
         let _ = panels.focus_workspace();
         assert_eq!(
             log(&panels, "b"),
-            vec!["visible=true", "focus=true", "focus=false"]
+            vec!["visible=true", "focus=true", "visible=false", "focus=false"]
         );
 
+        let _ = panels.update(Message::TabClicked(id("b")));
         let _ = panels.update(Message::CloseDrawer);
         let _ = panels.sync();
-        assert_eq!(
-            log(&panels, "b"),
-            vec!["visible=true", "focus=true", "focus=false", "visible=false"]
-        );
+        assert_eq!(log(&panels, "b").len(), 8, "opened and closed again");
         assert_eq!(log(&panels, "a").len(), 4, "a heard nothing more");
     }
 
     #[test]
-    fn escape_from_the_drawer_returns_focus_to_the_workspace_and_leaves_it_open() {
+    fn hovering_a_drawer_tab_opens_it_without_focus_and_leaving_it_closes_it() {
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
-        let _ = panels.update(Message::TabClicked(id("cmd")));
+
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().focus(), None, "hover never takes the keys");
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+
+        let _ = panels.update(Message::OverlayLeft);
+
+        assert_eq!(panels.dock().drawer(), None);
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true", "visible=false"]);
+    }
+
+    #[test]
+    fn a_press_inside_the_drawer_keeps_it_when_the_pointer_leaves_and_escape_closes_it() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+
+        let _ = panels.update(Message::PanelPressed(id("cmd")));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(panels.dock().focus(), Some(&id("cmd")));
 
         let escape = press(Key::Named(Named::Escape), Modifiers::empty());
         let dismiss = shortcut(&escape, event::Status::Ignored).expect("escape");
         let _ = panels.update(dismiss);
 
+        assert_eq!(panels.dock().drawer(), None, "Escape closes the drawer");
         assert_eq!(panels.dock().focus(), None);
-        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(
             log(&panels, "cmd"),
-            vec!["visible=true", "focus=true", "focus=false"]
+            vec!["visible=true", "visible=false", "focus=false"]
         );
     }
 
     #[test]
-    fn open_drawer_shows_a_bottom_panel_without_taking_focus_and_saves_it() {
+    fn a_press_takes_focus_without_the_focus_hook_so_the_pressed_field_keeps_the_cursor() {
+        use super::focus_probe::{Probe, named};
+
+        let mut panels = Panels::<()>::default();
+        for name in ["a", "b"] {
+            panels
+                .register(Field::new(name), Slot::Left)
+                .expect("register");
+        }
+        let first = panels.update(Message::FocusNext);
+        let pressed = panels.update(Message::PanelPressed(id("b")));
+        let again = panels.update(Message::PanelPressed(id("b")));
+        let fields = |name| panels.host::<Field>(&id(name)).expect("field").view();
+        let mut probe = Probe::new(iced::widget::column![fields("a"), fields("b")].into());
+
+        assert_eq!(probe.apply(first), 1);
+        assert_eq!(probe.focused(), Some(named("a")));
+
+        assert_eq!(panels.dock().focus(), Some(&id("b")));
+        assert_eq!(
+            probe.apply(pressed),
+            0,
+            "no hook, no unfocus of the pressed field"
+        );
+        assert_eq!(
+            probe.focused(),
+            Some(named("a")),
+            "the press moved no cursor"
+        );
+        assert_eq!(probe.apply(again), 0);
+    }
+
+    #[test]
+    fn taking_focus_by_message_moves_the_keys_to_a_visible_panel_without_the_focus_hook() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+        assert_eq!(panels.dock().focus(), None);
+
+        let _ = panels.take_focus(&id("cmd"));
+
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "it stays open");
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+
+        let _ = panels.focus_workspace();
+        let _ = panels.take_focus(&id("cmd"));
+        assert_eq!(
+            panels.dock().focus(),
+            None,
+            "a closed drawer is not a panel in use"
+        );
+        assert_eq!(panels.dock().drawer(), None);
+    }
+
+    #[test]
+    fn a_click_on_the_backdrop_closes_a_drawer_opened_by_code() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "leaving keeps it");
+
+        let _ = panels.update(Message::DismissOverlay);
+
+        assert_eq!(panels.dock().drawer(), None);
+    }
+
+    #[test]
+    fn open_drawer_shows_a_bottom_panel_without_taking_focus_and_does_not_save_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         panels.load_persisted(dir.path());
@@ -1119,9 +1267,38 @@ mod tests {
         assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(panels.dock().focus(), None);
         assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+        assert_eq!(
+            panels.dock().plan(Slot::Bottom).extent(),
+            dock::STRIP_THICKNESS,
+            "the workspace keeps its height"
+        );
+        // Any saved change writes the file while the drawer is open.
+        let _ = panels.update(Message::ResizeStarted(Slot::Bottom));
+        let _ = panels.update(Message::PointerMoved(Point::new(0.0, 500.0)));
+        let _ = panels.update(Message::PointerMoved(Point::new(0.0, 470.0)));
+        let _ = panels.update(Message::ResizeEnded);
+        let text = std::fs::read_to_string(dir.path().join("panel-layout.toml")).expect("saved");
+        assert!(!text.contains("drawer"), "{text}");
         let mut restarted = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         restarted.load_persisted(dir.path());
-        assert_eq!(restarted.dock().drawer(), Some(&id("cmd")), "remembered");
+        assert_eq!(restarted.dock().drawer(), None, "not restored");
+        assert_eq!(
+            restarted.dock().plan(Slot::Bottom).size,
+            size_of(&panels, Slot::Bottom),
+            "the height is"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_resizes_the_open_drawer() {
+        let mut panels = panels_with(&[("cmd", Slot::Bottom)]);
+        let start = size_of(&panels, Slot::Bottom);
+        let _ = panels.update(Message::ResizeDivider(Heading::Up));
+        assert_eq!(size_of(&panels, Slot::Bottom), start, "no drawer open");
+
+        let _ = panels.update(Message::TabClicked(id("cmd")));
+        let _ = panels.update(Message::ResizeDivider(Heading::Up));
+        assert_eq!(size_of(&panels, Slot::Bottom), start + RESIZE_STEP);
     }
 
     /// What F6 does to the real panels: each one it lands on gets a task that really focuses a
@@ -1165,24 +1342,29 @@ mod tests {
             (focus, probe.focused())
         };
 
-        // Each tab opens its panel as the drawer with the focus on its first control; F6 then
-        // leaves for the workspace and Shift+F6 comes back into the drawer.
-        for panel in [
+        // Each tab opens its panel as the drawer with the focus on its first control.
+        let order = [
             CommandPanel::panel_id(),
             ButtonBarPanel::panel_id(),
             ScriptsPanel::panel_id(),
-        ] {
+        ];
+        for panel in &order {
             let task = panels.update(Message::TabClicked(panel.clone()));
             let (focus, control) = focused_control(&panels, task);
-            assert_eq!(focus, panel);
+            assert_eq!(&focus, panel);
             assert_eq!(control, Some(expected(&focus)), "tab onto {focus}");
+        }
 
-            let _ = panels.update(Message::FocusNext);
-            assert_eq!(panels.dock().focus(), None);
-
+        // F6 leaves the last one for the workspace, which closes the drawer, and Shift+F6 walks
+        // back through the panels, opening each as the drawer.
+        let _ = panels.update(Message::FocusNext);
+        assert_eq!(panels.dock().focus(), None);
+        assert_eq!(panels.dock().drawer(), None);
+        for panel in order.iter().rev() {
             let task = panels.update(Message::FocusPrevious);
             let (focus, control) = focused_control(&panels, task);
-            assert_eq!(focus, panel);
+            assert_eq!(&focus, panel);
+            assert_eq!(panels.dock().drawer(), Some(panel));
             assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
         }
     }
@@ -1205,8 +1387,11 @@ mod tests {
 
         let bottom = shortcut(&slot_shortcut(Named::ArrowDown), event::Status::Ignored)
             .expect("ctrl+alt+down is a shortcut");
+        let _ = panels.update(bottom.clone());
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "opens the drawer");
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
         let _ = panels.update(bottom);
-        assert!(!panels.dock().is_slot_visible(Slot::Bottom));
+        assert_eq!(panels.dock().drawer(), None, "and closes it again");
 
         assert!(
             shortcut(&slot_shortcut(Named::ArrowRight), event::Status::Ignored).is_none(),
@@ -1670,15 +1855,14 @@ mod tests {
             assert!(restored.notice().is_none());
         }
         assert_eq!(second.dock().layout(), first.dock().layout());
-        assert_eq!(second.dock().drawer(), Some(&id("cmd")));
-        // Loading drops a drawer whose panel is not registered yet, as with a closed session's
-        // SFTP panel; the app registers its panels before loading.
+        assert_eq!(first.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(
+            second.dock().drawer(),
+            None,
+            "an open drawer is not restored"
+        );
         assert_eq!(third.dock().drawer(), None);
-        let without_drawer = PanelLayout {
-            drawer: None,
-            ..first.dock().layout().clone()
-        };
-        assert_eq!(third.dock().layout(), &without_drawer);
+        assert_eq!(third.dock().layout(), first.dock().layout());
     }
 
     #[test]
@@ -1763,6 +1947,67 @@ mod tests {
         assert_eq!(slots.extents.left, panels.dock().plan(Slot::Left).extent());
         assert_eq!(slots.extents.bottom, layout::Extents::default().bottom);
         assert!(slots.overlay.is_none());
+    }
+
+    /// A panel that asks a question while `asking` is set.
+    struct Asker {
+        asking: bool,
+    }
+
+    impl PanelHost<()> for Asker {
+        fn id(&self) -> PanelId {
+            PanelId::new("asker")
+        }
+        fn title(&self) -> &str {
+            "asker"
+        }
+        fn icon(&self) -> &str {
+            "A"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Left]
+        }
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+        fn popup(&self) -> Option<Element<'_, ()>> {
+            self.asking.then(|| {
+                crate::dialogs::popup::Popup::confirm("asker", "Title", "Sure?", "Yes", (), ())
+                    .view()
+            })
+        }
+    }
+
+    #[test]
+    fn a_panel_question_blocks_the_window_under_it() {
+        use crate::dialogs::keys::harness::Ui;
+        use crate::widgets::key_button::key_button;
+
+        let base = || -> Element<'static, ()> {
+            iced::widget::column![key_button(iced::widget::text("Base")).on_press(())].into()
+        };
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(Asker { asking: false }, Slot::Left)
+            .expect("register");
+        assert!(!panels.has_popup());
+        assert_eq!(
+            Ui::new(panels.overlay_popup(base())).focusables().len(),
+            1,
+            "without a question the base is as it was"
+        );
+
+        panels
+            .host_mut::<Asker>(&id("asker"))
+            .expect("asker")
+            .asking = true;
+
+        assert!(panels.has_popup());
+        assert_eq!(
+            Ui::new(panels.overlay_popup(base())).focusables().len(),
+            2,
+            "only Cancel and Yes are reachable, the base button is not"
+        );
     }
 
     #[test]

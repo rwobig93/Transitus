@@ -222,6 +222,18 @@ pub fn check_local_target(path: &Path) -> Result<(), PathError> {
     Ok(())
 }
 
+/// `name` with `(n)` before its last extension: `a.txt` gives `a (2).txt` and `archive.tar.gz`
+/// gives `archive.tar (2).gz`. A name with no extension, or only a leading dot, gets the number
+/// at the end (`.bashrc (2)`).
+pub fn numbered_name(name: &str, n: u32) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => {
+            format!("{} ({n}){}", &name[..dot], &name[dot..])
+        }
+        _ => format!("{name} ({n})"),
+    }
+}
+
 /// `1.5 MiB` style size for the UI.
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -244,6 +256,21 @@ pub fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_name_puts_the_number_before_the_last_extension() {
+        for (name, n, want) in [
+            ("a.txt", 2, "a (2).txt"),
+            ("a.txt", 3, "a (3).txt"),
+            ("archive.tar.gz", 2, "archive.tar (2).gz"),
+            (".bashrc", 2, ".bashrc (2)"),
+            ("README", 2, "README (2)"),
+            ("trailing.", 2, "trailing. (2)"),
+            ("dir.d", 12, "dir (12).d"),
+        ] {
+            assert_eq!(numbered_name(name, n), want, "{name}");
+        }
+    }
 
     #[test]
     fn plain_names_pass_unchanged() {

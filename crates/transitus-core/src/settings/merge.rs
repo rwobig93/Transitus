@@ -17,7 +17,7 @@ use super::user_settings::{
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 
 /// The range the vault idle lock is clamped to, in minutes.
-const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 240);
+const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
@@ -50,6 +50,9 @@ pub struct SshAlgorithmPolicy {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveSettings {
     pub theme: ThemeChoice,
+    /// Id of the custom theme the user picked; `None` when unset or when an admin policy locks
+    /// the theme.
+    pub custom_theme: Option<String>,
     pub window_mode: WindowMode,
     /// Who draws the window title bars; only the user sets it.
     pub title_bar: TitleBarStyle,
@@ -86,7 +89,7 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
-    /// Minutes without user input before the vault locks, the user's value clamped to 1-240;
+    /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days);
     /// `None` never locks on idle. No admin policy sets it.
     pub vault_idle_lock_minutes: Option<u32>,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
@@ -169,6 +172,11 @@ pub fn resolve_settings(
         user.map(|u| &u.theme),
         &default.theme,
     );
+    let custom_theme = if theme_locked {
+        None
+    } else {
+        user.unwrap_or(default).custom_theme.clone()
+    };
     let (window_mode, window_mode_locked) = resolve_field(
         policy.window_mode.as_ref(),
         user.map(|u| &u.window_mode),
@@ -270,6 +278,7 @@ pub fn resolve_settings(
     (
         EffectiveSettings {
             theme,
+            custom_theme,
             window_mode,
             title_bar: user.unwrap_or(default).title_bar,
             update_mode,
@@ -336,6 +345,7 @@ mod tests {
     fn conflicting_user_settings() -> UserSettings {
         UserSettings {
             theme: ThemeChoice::Light,
+            custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Notify,
@@ -367,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_240_minutes() {
+    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_10080_minutes() {
         let policy = AdminPolicy::default();
         let default = UserSettings::default();
         let resolve = |minutes| {
@@ -382,7 +392,10 @@ mod tests {
 
         assert_eq!(resolve(Some(30)), Some(30));
         assert_eq!(resolve(None), None, "never stays never");
-        assert_eq!(resolve(Some(999)), Some(240));
+        assert_eq!(resolve(Some(999)), Some(999));
+        assert_eq!(resolve(Some(10_080)), Some(10_080));
+        assert_eq!(resolve(Some(20_000)), Some(10_080));
+        assert_eq!(resolve(Some(u32::MAX)), Some(10_080));
         assert_eq!(resolve(Some(1)), Some(1));
         assert_eq!(resolve(Some(240)), Some(240));
         assert_eq!(
@@ -413,6 +426,28 @@ mod tests {
         assert!(locked.theme);
         assert_eq!(effective.osc52_policy, Osc52Policy::Deny);
         assert!(locked.osc52_policy);
+    }
+
+    #[test]
+    fn a_locked_theme_drops_the_custom_theme_and_an_unlocked_one_keeps_it() {
+        let user = UserSettings {
+            custom_theme: Some("sunset".to_owned()),
+            ..conflicting_user_settings()
+        };
+        let default = UserSettings::default();
+        let locked_policy = AdminPolicy {
+            theme: Some(ThemeChoice::Dark),
+            ..AdminPolicy::default()
+        };
+
+        let (locked, flags) = resolve_settings(&locked_policy, Some(&user), &default);
+        let (open, _) = resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+        let (unset, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+
+        assert!(flags.theme);
+        assert_eq!(locked.custom_theme, None);
+        assert_eq!(open.custom_theme.as_deref(), Some("sunset"));
+        assert_eq!(unset.custom_theme, None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. Each section of the window has a colored title bar with the section name centered in it
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
@@ -21,11 +21,11 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Local automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
 | Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
-| Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
+| Ask before pasting several lines | On, Off | On | Under **Terminal input**. Pasting text with a line break opens a popup where you can edit the text and choose Paste or Cancel. The popup has the same switch as a checkbox, which takes effect at once. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
 | Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
 | Show in tab | Session name, Session name and host title, Host title, Template | Session name and host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Titles on panel tabs** |
 | Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Show in tab** is **Template**. Type the template and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
-| Lock after inactivity | Never, 5, 15, 30 or 60 minutes | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 240 minutes and shown as it is |
+| Lock after inactivity | Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 10080 minutes (7 days) and shown as it is |
 | Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Line ending of sent lines | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
 | Ask before sending to more than | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
@@ -51,7 +51,22 @@ Transitus ships a dark theme (neutral near-black with grey text and one blue acc
 | Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system) |
 | Other systems | Not detected | Always behaves like Follow system |
 
-Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`:
+#### Create, edit and delete a custom theme
+
+The **Custom themes** section lists every custom theme with **Use**, **Edit** and **Delete** buttons, and has a **New custom theme** button. Both **New custom theme** and **Edit** open the theme editor in a window of its own over the settings; only one editor is open at a time, and pressing a button again brings that window forward
+
+- **Theme** holds the name, which is also what the **Theme** list shows. A theme you edit shows its id (the name its selection is remembered by); the id never changes, so renaming a theme keeps it selected
+- **Colors** are the six palette colors, each a `#rrggbb` text field with a swatch of the color in force. Text that is not a color is marked **Not a color** and keeps the last good color in the preview until fixed. Every other color of the interface is derived from these six
+- **Terminal colors** is off by default, which keeps the usual xterm colors in the terminal. Switch on **Set the 16 ANSI colors** to edit all 16, starting from the xterm colors
+- **Preview** draws a sample section, buttons, text in each color, a selected row and two tabs in the theme you are editing, and a terminal with the 16 colors. The editor window itself keeps the theme in use, so half-typed colors never make it unreadable
+- Under the preview, **N pairs below the recommended contrast** lists the color pairs of the draft that are weaker than the contrast the built-in themes keep (stricter ones for a theme whose text and background are far enough apart to count as high contrast). This is advice only: the theme can still be saved
+- A new theme starts as a copy of the theme in use, called **New theme**. Tick **Use this theme after saving** to select it as soon as it is saved (not offered when an administrator locks the theme)
+
+**Save** is blocked only by a blank name or a text that is not a color; everything the editor reports at once is listed above the buttons. **Cancel**, Escape and the window's close button ask first when there are unsaved changes, with **Keep editing** as the answer Enter gives. Asking for another theme while the editor holds unsaved changes asks whether to discard them. A saved theme is written to the `themes` folder and applies at once, to the whole interface when it is the theme in use
+
+**Use** selects the theme (disabled while it is in use, or when an administrator locks the theme). **Delete** asks first and removes the file; deleting the theme in use returns to the built-in choice and clears the remembered selection
+
+Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`. The editor writes them, and you can write them by hand:
 
 ```toml
 id = "solar"
@@ -66,7 +81,7 @@ warning = "#e0a030"
 danger = "#f0616d"
 ```
 
-Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers the built-in themes. The font is the bundled JetBrains Mono
+Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is added to the **Theme** list as `name (custom)`, after the built-in choices. Picking it uses that theme in place of the built-in choice, and it is remembered across restarts as `custom_theme = "id"` in `settings.toml`; picking a built-in choice clears it. If the theme file is removed or fails to load, Transitus quietly uses the built-in choice again. When an administrator locks the theme by [policy](../admin/policy-reference.md), the locked theme is used and a custom theme is ignored. Files are read at startup, so a hand-edited theme file needs a restart. The font is the bundled JetBrains Mono
 
 ### Updates
 
@@ -75,13 +90,13 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Row | Choices | Default | Notes |
 | --- | --- | --- | --- |
 | Version | The running version | | Shown for information |
-| Background checks | On, Off (**Look for updates by itself**) | On | Stored as `update_checks` in `settings.toml`. Off stops the schedule only, **Check now** still works |
+| Background checks | On, Off (**Automatically check for updates**) | On | Stored as `update_checks` in `settings.toml`. Off stops the schedule only, **Check now** still works |
 | Install type | Per-user MSI install, Per-machine MSI install, Portable, AppImage, Debian package, Not updatable | | Detected, not a choice |
 | Update mode | Notify only, Automatic: install in a daily window | Notify only | Disabled while background checks are off |
 | Install window starts, ends | Times in 30 minute steps | 02:00 and 04:00 | Shown only in Automatic mode |
 | Install window days | Seven boxes, Mon to Sun | Every day | Shown only in Automatic mode. At least one day must stay ticked. A window that runs past midnight belongs to the day it starts on |
 | Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
-| Last check | The time (UTC) and the result, or **Never checked** | | Shown for information |
+| Last check | The time (your local time) and the result, or **Never checked** | | Shown for information |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
 
 With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on

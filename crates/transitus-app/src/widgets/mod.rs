@@ -1,6 +1,8 @@
 //! Reusable custom widgets. Each widget lives in its own module, declared with one line here.
 
 pub mod annotated;
+pub mod chord_guard;
+pub mod color_field;
 pub mod connect_bar;
 pub mod context_menu;
 pub mod focus_ops;
@@ -13,5 +15,8 @@ pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
 pub mod remote_display;
+pub mod section_card;
 pub mod selection_cue;
+pub mod tab_strip;
 pub mod terminal;
+pub mod tri_state;

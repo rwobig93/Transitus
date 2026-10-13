@@ -34,6 +34,7 @@ use zeroize::Zeroizing;
 use super::RdpTarget;
 use super::monitor_picker::{self, MonitorPicker};
 use crate::dialogs::ModalKeys;
+use crate::dialogs::home::DialogOwner;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
@@ -231,6 +232,17 @@ impl PromptQueue {
             Pending::Account { request, .. } => request.tab,
             Pending::Trust { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
             Pending::Notice(_) => None,
+        })
+    }
+
+    /// Who the dialog on screen is for; `None` while no dialog is shown.
+    pub fn front_owner(&self) -> Option<DialogOwner> {
+        Some(match self.items.front()? {
+            Pending::Account { request, .. } => {
+                request.tab.map_or(DialogOwner::Recent, DialogOwner::Tab)
+            }
+            Pending::Trust { ask } => DialogOwner::Tab(ask.tab),
+            Pending::Notice(_) => DialogOwner::Recent,
         })
     }
 

@@ -201,6 +201,17 @@ impl SavedLayout {
         count(&self.root)
     }
 
+    /// Tiles that hold at least one tab; a restore drops the others.
+    fn populated_tile_count(&self) -> usize {
+        fn count(node: &SavedNode) -> usize {
+            match node {
+                SavedNode::Split { a, b, .. } => count(a) + count(b),
+                SavedNode::Tile(tile) => usize::from(!tile.tabs.is_empty()),
+            }
+        }
+        count(&self.root)
+    }
+
     pub fn tab_count(&self) -> usize {
         fn count(node: &SavedNode) -> usize {
             match node {
@@ -212,8 +223,8 @@ impl SavedLayout {
     }
 
     /// True when restoring would give the user something a fresh start does not: more than one
-    /// tab or tile, a label, or a tab bound to a session. A single unbound tab is what every
-    /// launch starts with, so offering to restore it would only be noise.
+    /// tab or tile that holds tabs, a label, or a tab bound to a session. A single unbound tab
+    /// and empty tiles are not worth offering, since a restore drops the empty tiles.
     pub fn is_worth_restoring(&self) -> bool {
         fn special(node: &SavedNode) -> bool {
             match node {
@@ -223,7 +234,7 @@ impl SavedLayout {
                 }
             }
         }
-        self.tile_count() > 1 || self.tab_count() > 1 || special(&self.root)
+        self.populated_tile_count() > 1 || self.tab_count() > 1 || special(&self.root)
     }
 
     /// Builds a tiling with this layout. `make_tab` creates the tab for each saved one (a new
@@ -730,6 +741,28 @@ mod tests {
         assert!(labelled.is_worth_restoring());
 
         assert!(sample().is_worth_restoring());
-        assert!(layout(chain(1)).is_worth_restoring());
+        assert!(
+            layout(SavedNode::Split {
+                axis: SavedAxis::Vertical,
+                ratio: 0.5,
+                a: Box::new(tile(vec![saved_tab("a", "terminal", None)])),
+                b: Box::new(tile(vec![saved_tab("b", "terminal", None)])),
+            })
+            .is_worth_restoring()
+        );
+    }
+
+    #[test]
+    fn empty_tiles_alone_are_not_worth_offering() {
+        assert!(!layout(chain(1)).is_worth_restoring());
+        assert!(!layout(chain(3)).is_worth_restoring());
+
+        let one_tab_and_an_empty_tile = layout(SavedNode::Split {
+            axis: SavedAxis::Vertical,
+            ratio: 0.5,
+            a: Box::new(tile(vec![saved_tab("Terminal 1", "terminal", None)])),
+            b: Box::new(tile(vec![])),
+        });
+        assert!(!one_tab_and_an_empty_tile.is_worth_restoring());
     }
 }

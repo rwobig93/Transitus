@@ -22,6 +22,7 @@
 //! | [`Action::Edit`], [`Action::NewSession`] | 4-8, the session editor dialog |
 //! | [`Action::Connect`], [`Action::QuickConnect`] | 5-11, terminal session integration |
 //! | [`Action::ChooseFolder`] | the folder picker dialog, which answers with [`Message::MoveTo`] |
+//! | [`Action::BulkEdit`] | the bulk properties window for the selected sessions |
 //!
 //! Multi-select connect emits one [`Action::Connect`] per selected session, in display order.
 //! Saving a session through the store needs no message back to the panel: the store watcher
@@ -49,7 +50,7 @@
 //!   The row under the pointer is split by the pointer's height (see
 //!   [`model::DropTarget::in_row`]): the middle of a folder moves into it, the top or bottom of
 //!   any row places the node above or below it, among that row's siblings, with a line along
-//!   the edge. A "top level" strip appears below the list once the pointer leaves the pressed
+//!   the edge. A "/ (Root)" strip appears below the list once the pointer leaves the pressed
 //!   row. The pressed node moves, or every selected row in display order when it is one of
 //!   several, keeping their relative order. Alt+Up and Alt+Down (see
 //!   [`model::TreeModel::move_within_parent`]) still swap with a neighbour.
@@ -72,7 +73,8 @@
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
 //!   offset. Every header, delete and notice button is a `key_button`, so Tab reaches
 //!   them and Enter or Space presses them. The context menu keeps focus on the list and
-//!   highlights its first command; the delete prompt moves focus to its Cancel button (never to
+//!   highlights its first command; the delete question is a blocking popup over the window
+//!   ([`PanelHost::popup`], see `dialogs::popup`) that moves focus to its Cancel button (never to
 //!   Delete); Escape closes them and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
 //!   the same [`model::TreeModel::resolve_move`] rules as a drop.
 //!
@@ -109,6 +111,7 @@ use self::model::{
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
 use super::{PanelHost, PanelId, Slot};
+use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
@@ -131,8 +134,8 @@ const RENAME_ID: widget::Id = widget::Id::new("session-tree-rename");
 const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
 /// The row list as a keyboard stop.
 const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
-/// The Cancel button of the delete prompt, focused when it opens: Enter must not delete.
-const DELETE_CANCEL_ID: widget::Id = widget::Id::new("session-tree-delete-cancel");
+/// The kind of the delete popup; its Cancel button is focused when it opens: Enter must not delete.
+const DELETE_POPUP: &str = "session-tree-delete";
 
 /// How often the store's directories are checked for outside changes.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -141,7 +144,8 @@ const TICK: Duration = Duration::from_millis(250);
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
-const ARROW_WIDTH: f32 = 16.0;
+/// The cell before a row's name: a folder's icon, blank on a session so the names line up.
+const ICON_WIDTH: f32 = 20.0;
 const OVERSCAN_ROWS: usize = 8;
 /// Assumed until the first scroll event reports the real height.
 const DEFAULT_VIEWPORT_HEIGHT: f32 = 1000.0;
@@ -167,6 +171,8 @@ pub enum Action {
     /// Ask where these nodes should move to, in the folder picker; it answers with
     /// [`Message::MoveTo`].
     ChooseFolder(MoveRequest),
+    /// Edit these saved sessions together (bulk properties), in display order.
+    BulkEdit(Vec<SessionId>),
     /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
@@ -224,6 +230,12 @@ pub enum MenuCommand {
     Duplicate,
     Rename,
     Delete,
+    /// Connects the selected sessions; folders in the selection are ignored.
+    ConnectSelected,
+    /// Edits the selected sessions together; folders in the selection are ignored.
+    BulkProperties,
+    /// Deletes every selected row.
+    DeleteSelected,
     /// The panel menu's commands act on the whole tree and create at the top level.
     PanelNewFolder,
     PanelNewSession,
@@ -231,45 +243,77 @@ pub enum MenuCommand {
     PanelCollapseAll,
 }
 
+/// Commands shown together; a separator line sits between two groups.
+type Group = &'static [MenuCommand];
+
 impl MenuCommand {
-    /// The commands offered for a node, in menu order.
-    const fn for_node(node: NodeId) -> &'static [MenuCommand] {
+    /// The commands offered for a node, in menu order, split into groups.
+    const fn for_node(node: NodeId) -> &'static [Group] {
         match node {
             NodeId::Session(_) => &[
-                Self::Connect,
-                Self::Edit,
-                Self::Copy,
-                Self::Duplicate,
-                Self::MoveToFolder,
-                Self::MoveUp,
-                Self::MoveDown,
-                Self::Rename,
-                Self::Delete,
+                &[Self::Connect, Self::Rename, Self::Edit],
+                &[
+                    Self::Copy,
+                    Self::Duplicate,
+                    Self::MoveUp,
+                    Self::MoveDown,
+                    Self::MoveToFolder,
+                ],
+                &[Self::Delete],
             ],
             NodeId::Folder(_) => &[
-                Self::NewSession,
-                Self::NewFolder,
-                Self::Paste,
-                Self::Rename,
-                Self::ExpandSubtree,
-                Self::CollapseSubtree,
-                Self::MoveUp,
-                Self::MoveDown,
-                Self::Duplicate,
-                Self::Delete,
+                &[Self::NewSession, Self::NewFolder, Self::Rename],
+                &[
+                    Self::Copy,
+                    Self::Paste,
+                    Self::CollapseSubtree,
+                    Self::ExpandSubtree,
+                    Self::MoveUp,
+                    Self::MoveDown,
+                    Self::MoveToFolder,
+                ],
+                &[Self::Delete],
             ],
         }
     }
 
-    /// The commands of the menu on empty space, in menu order.
-    const fn for_panel() -> &'static [MenuCommand] {
+    /// The commands offered inside a selection of several rows, in menu order, split into groups.
+    const fn for_selection() -> &'static [Group] {
         &[
+            &[Self::ConnectSelected, Self::BulkProperties],
+            &[Self::MoveToFolder],
+            &[Self::DeleteSelected],
+        ]
+    }
+
+    /// The commands of the menu on empty space, in menu order, split into groups.
+    const fn for_panel() -> &'static [Group] {
+        &[&[
             Self::PanelNewFolder,
             Self::PanelNewSession,
             Self::Paste,
             Self::PanelExpandAll,
             Self::PanelCollapseAll,
-        ]
+        ]]
+    }
+
+    /// Every command of `groups` in menu order.
+    #[cfg(test)]
+    fn flatten(groups: &[Group]) -> impl Iterator<Item = MenuCommand> + '_ {
+        groups.iter().flat_map(|group| group.iter().copied())
+    }
+
+    /// Joins the entries of each group with one separator between neighbouring non-empty groups,
+    /// never leading, trailing or doubled.
+    fn separated<M>(groups: impl IntoIterator<Item = Vec<MenuEntry<M>>>) -> Vec<MenuEntry<M>> {
+        let mut entries = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            entries.extend(group);
+        }
+        entries
     }
 }
 
@@ -1385,14 +1429,31 @@ impl SessionTree {
                 self.model.collapse_subtree(id);
                 Self::refocus_tree(Outcome::task(self.refresh_rows()))
             }
-            (MenuCommand::Duplicate, node) => Self::refocus_tree(self.duplicate(node)),
+            (MenuCommand::Duplicate, NodeId::Session(_)) => {
+                Self::refocus_tree(self.duplicate(node))
+            }
             (MenuCommand::Rename, node) => match self.model.name_of(node).map(str::to_owned) {
                 Some(name) => Outcome::task(self.begin_rename(node, name)),
                 None => Outcome::none(),
             },
-            (MenuCommand::Delete, node) => Outcome::task(self.request_delete(node)),
+            (MenuCommand::Delete | MenuCommand::DeleteSelected, node) => {
+                Outcome::task(self.request_delete(node))
+            }
+            (MenuCommand::ConnectSelected, _) => Outcome::actions(
+                self.selection
+                    .sessions(&self.rows)
+                    .into_iter()
+                    .map(Action::Connect)
+                    .collect(),
+            ),
+            (MenuCommand::BulkProperties, _) => {
+                Outcome::actions(vec![Action::BulkEdit(self.selection.sessions(&self.rows))])
+            }
             // A command the node's menu never offers.
-            (MenuCommand::Connect | MenuCommand::Edit, NodeId::Folder(_))
+            (
+                MenuCommand::Connect | MenuCommand::Edit | MenuCommand::Duplicate,
+                NodeId::Folder(_),
+            )
             | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_))
             | (MenuCommand::ExpandSubtree | MenuCommand::CollapseSubtree, NodeId::Session(_))
             | (
@@ -1448,7 +1509,12 @@ impl SessionTree {
             vec![node]
         };
         self.delete = Some(PendingDelete { nodes });
-        widget::operation::focus(DELETE_CANCEL_ID)
+        popup::focus(DELETE_POPUP)
+    }
+
+    /// Whether `node` is inside a selection of several rows, which gets its own menu.
+    fn is_multi(&self, node: NodeId) -> bool {
+        self.selection.len() > 1 && self.selection.contains(node)
     }
 
     /// Opens the menu of `node` at `at` in its row, or below the row.
@@ -1469,9 +1535,6 @@ impl SessionTree {
         body = body.push(self.with_panel_menu(self.tree_view()));
         if self.shows_top_level_drop() {
             body = body.push(self.top_level_drop());
-        }
-        if let Some(pending) = &self.delete {
-            body = body.push(self.delete_bar(pending));
         }
         if let Some(notice) = &self.notice {
             body = body.push(self.notice_bar(notice));
@@ -1543,7 +1606,12 @@ impl SessionTree {
                 Some(at) => state.open_at(at),
                 None => state.open_on_content(),
             }
-            entries = self.menu_entries(MenuCommand::for_node(node), Some(node));
+            let groups = if self.is_multi(node) {
+                MenuCommand::for_selection()
+            } else {
+                MenuCommand::for_node(node)
+            };
+            entries = self.menu_entries(groups, Some(node));
         }
         context_menu(line, entries, &state)
             .on_open(move |at| Message::OpenMenuAt(node, at))
@@ -1568,32 +1636,36 @@ impl SessionTree {
             .into()
     }
 
-    /// The menu items of `commands`. `node` is the row the menu belongs to, none for the panel
-    /// menu.
-    fn menu_entries(
-        &self,
-        commands: &[MenuCommand],
-        node: Option<NodeId>,
-    ) -> Vec<MenuEntry<Message>> {
-        commands
-            .iter()
-            .map(|command| {
-                let mut item =
-                    MenuItem::new(strings::menu_label(*command), Message::Menu(*command));
-                if let Some(keys) = strings::menu_shortcut(*command) {
-                    item = item.shortcut(keys);
-                }
-                let item = match command {
-                    MenuCommand::Paste if self.clip.is_none() => item
-                        .enabled(false)
-                        .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
-                    MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
-                    MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
-                    _ => item,
-                };
-                item.into()
-            })
-            .collect()
+    /// The menu entries of `groups`, separated by lines. `node` is the row the menu belongs to,
+    /// none for the panel menu.
+    fn menu_entries(&self, groups: &[Group], node: Option<NodeId>) -> Vec<MenuEntry<Message>> {
+        MenuCommand::separated(groups.iter().map(|group| {
+            group
+                .iter()
+                .map(|command| self.menu_item(*command, node).into())
+                .collect()
+        }))
+    }
+
+    fn menu_item(&self, command: MenuCommand, node: Option<NodeId>) -> MenuItem<Message> {
+        let mut item = MenuItem::new(strings::menu_label(command), Message::Menu(command));
+        if let Some(keys) = strings::menu_shortcut(command) {
+            item = item.shortcut(keys);
+        }
+        match command {
+            MenuCommand::Paste if self.clip.is_none() => item
+                .enabled(false)
+                .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
+            MenuCommand::ConnectSelected | MenuCommand::BulkProperties
+                if self.selection.sessions(&self.rows).is_empty() =>
+            {
+                item.enabled(false)
+                    .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED)
+            }
+            MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
+            MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
+            _ => item,
+        }
     }
 
     fn can_move(&self, node: Option<NodeId>, direction: Direction) -> bool {
@@ -1683,21 +1755,21 @@ impl SessionTree {
         }
 
         let selected = self.selection.contains(node);
-        let arrow: Element<'_, Message> = match node {
-            NodeId::Folder(id) if line.has_children => button(
-                text(if line.expanded {
-                    strings::TREE_EXPANDED
+        let marker: Element<'_, Message> = match node {
+            NodeId::Folder(id) => {
+                let icon = folder_icon(line.expanded).view(TEXT_SIZE);
+                if line.has_children {
+                    button(icon)
+                        .padding(0.0)
+                        .width(ICON_WIDTH)
+                        .style(style::button_ghost)
+                        .on_press(Message::ToggleFolder(id))
+                        .into()
                 } else {
-                    strings::TREE_COLLAPSED
-                })
-                .size(TEXT_SIZE),
-            )
-            .padding(0.0)
-            .width(ARROW_WIDTH)
-            .style(style::button_ghost)
-            .on_press(Message::ToggleFolder(id))
-            .into(),
-            _ => space::horizontal().width(ARROW_WIDTH).into(),
+                    container(icon).width(ICON_WIDTH).into()
+                }
+            }
+            NodeId::Session(_) => space::horizontal().width(ICON_WIDTH).into(),
         };
         let label: Element<'_, Message> = match node {
             NodeId::Folder(id) => {
@@ -1771,7 +1843,7 @@ impl SessionTree {
         };
         // A selected row also carries a bar at its left edge, not only the fill.
         let line_box = container(
-            row![row_cues::selection_bar(selected), indent, arrow, label]
+            row![row_cues::selection_bar(selected), indent, marker, label]
                 .height(Length::Fill)
                 .align_y(Alignment::Center),
         )
@@ -1829,7 +1901,7 @@ impl SessionTree {
         mouse_area(
             container(
                 row![
-                    text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE),
+                    text(strings::TREE_DROP_ROOT).size(SMALL_TEXT_SIZE),
                     text(row_cues::drop_label(hint).unwrap_or_default()).size(SMALL_TEXT_SIZE),
                 ]
                 .align_y(Alignment::Center),
@@ -1845,36 +1917,22 @@ impl SessionTree {
         .into()
     }
 
-    fn delete_bar<'a>(&'a self, pending: &PendingDelete) -> Element<'a, Message> {
+    /// The delete question, while one is pending.
+    fn delete_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.delete.as_ref()?;
         let plan = self.model.delete_plan(&pending.nodes);
         let name = match pending.nodes.as_slice() {
             [only] => self.model.name_of(*only),
             _ => None,
         };
-        container(
-            column![
-                text(strings::delete_prompt(
-                    name,
-                    plan.folders.len(),
-                    plan.sessions.len()
-                ))
-                .size(TEXT_SIZE),
-                row![
-                    small_button(strings::TREE_DELETE_CONFIRM, Some(Message::DeleteConfirm)),
-                    small_button_with_id(
-                        strings::TREE_DELETE_CANCEL,
-                        Some(Message::DeleteCancel),
-                        DELETE_CANCEL_ID
-                    ),
-                ]
-                .spacing(GAP),
-            ]
-            .spacing(GAP),
-        )
-        .padding(GAP)
-        .width(Length::Fill)
-        .style(container::danger)
-        .into()
+        Some(Popup::confirm(
+            DELETE_POPUP,
+            strings::TREE_DELETE_TITLE,
+            strings::delete_prompt(name, plan.folders.len(), plan.sessions.len()),
+            strings::TREE_DELETE_CONFIRM,
+            Message::DeleteConfirm,
+            Message::DeleteCancel,
+        ))
     }
 
     fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
@@ -1899,15 +1957,6 @@ fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Messa
     small_key_button(label, on_press).into()
 }
 
-/// [`small_button`] with a widget id, for the buttons a key press moves focus to.
-fn small_button_with_id<'a>(
-    label: &str,
-    on_press: Option<Message>,
-    id: widget::Id,
-) -> Element<'a, Message> {
-    small_key_button(label, on_press).id(id).into()
-}
-
 fn small_key_button<'a>(
     label: &str,
     on_press: Option<Message>,
@@ -1916,6 +1965,15 @@ fn small_key_button<'a>(
         .padding([2.0, 6.0])
         .style(style::button_secondary)
         .on_press_maybe(on_press)
+}
+
+/// The icon of a folder row: open while its children show, closed otherwise.
+const fn folder_icon(expanded: bool) -> Icon {
+    if expanded {
+        Icon::FolderOpen
+    } else {
+        Icon::Folder
+    }
 }
 
 /// The look of a row: selected, or highlighted as an accepted or refused drop target.
@@ -2026,6 +2084,11 @@ impl PanelHost<crate::app::Message> for SessionTree {
         })
     }
 
+    fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
+        self.delete_popup()
+            .map(|popup| popup.map(crate::app::Message::SessionTree).view())
+    }
+
     fn owns_pin(&self) -> bool {
         true
     }
@@ -2105,6 +2168,63 @@ mod tests {
     use super::test_support::{folder, session};
     use super::*;
     use crate::panels::Panels;
+
+    fn folder_row_icons(model: &TreeModel) -> Vec<Icon> {
+        model
+            .rows()
+            .iter()
+            .filter(|row| matches!(row.node, NodeId::Folder(_)))
+            .map(|row| folder_icon(row.expanded))
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_row_shows_an_open_folder_only_while_expanded() {
+        let lab = folder("Lab", None);
+        let empty = folder("Empty", None);
+        let (lab_id, empty_id) = (lab.id, empty.id);
+        let mut model = TreeModel::default();
+        model.replace_all(
+            vec![lab.clone(), empty],
+            vec![session("alpha", lab.id, "10.0.0.1", &[])],
+        );
+        let icons = |model: &TreeModel| {
+            model
+                .rows()
+                .iter()
+                .filter_map(|row| match row.node {
+                    NodeId::Folder(id) => Some((id, folder_icon(row.expanded))),
+                    NodeId::Session(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            icons(&model),
+            [(empty_id, Icon::Folder), (lab_id, Icon::FolderOpen)]
+        );
+        model.toggle_collapsed(lab_id);
+        assert_eq!(
+            icons(&model),
+            [(empty_id, Icon::Folder), (lab_id, Icon::Folder)]
+        );
+    }
+
+    #[test]
+    fn a_filtered_tree_shows_open_folders_on_the_way_to_a_match() {
+        let lab = folder("Lab", None);
+        let mut model = TreeModel::default();
+        model.replace_all(
+            vec![lab.clone()],
+            vec![session("alpha", lab.id, "10.0.0.1", &[])],
+        );
+        model.toggle_collapsed(lab.id);
+        assert_eq!(folder_row_icons(&model), [Icon::Folder]);
+
+        model.set_filter("alpha");
+
+        assert_eq!(folder_row_icons(&model), [Icon::FolderOpen]);
+    }
 
     #[test]
     fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
@@ -2322,19 +2442,40 @@ mod tests {
     }
 
     #[test]
-    fn duplicating_a_folder_copies_its_subtree() {
-        let (lab, core, a, b) = lab_fixture();
-        let mut h = Harness::new(&[lab.clone(), core], &[a, b]);
+    fn copying_a_folder_into_another_copies_its_subtree() {
+        let (mut h, lab, _, other, ..) = move_fixture();
 
-        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
-        let _ = h.send(Message::Menu(MenuCommand::Duplicate));
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::Copy);
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
 
         let stored = h.stored();
-        assert_eq!(stored.folders.len(), 4);
+        assert_eq!(stored.folders.len(), 5);
         assert_eq!(stored.sessions.len(), 4);
         let ids: HashSet<_> = stored.sessions.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), 4, "every copied session has its own id");
-        assert!(h.names().contains(&"Lab (copy)".to_owned()));
+        let copy = stored
+            .folders
+            .iter()
+            .find(|f| f.id != lab.id && f.name == "Lab")
+            .expect("the copied folder");
+        assert_eq!(copy.parent, Some(other.id));
+        assert!(
+            stored
+                .folders
+                .iter()
+                .any(|f| f.name == "Core" && f.parent == Some(copy.id)),
+            "its subfolder is copied with it"
+        );
+    }
+
+    #[test]
+    fn a_folder_cannot_be_duplicated_from_its_menu() {
+        let (mut h, lab, ..) = move_fixture();
+
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::Duplicate);
+
+        assert_eq!(h.stored().folders.len(), 3, "nothing is copied");
+        assert_eq!(h.stored().sessions.len(), 2);
     }
 
     #[test]
@@ -3548,6 +3689,9 @@ mod tests {
             MenuCommand::PanelNewSession,
             MenuCommand::PanelExpandAll,
             MenuCommand::PanelCollapseAll,
+            MenuCommand::ConnectSelected,
+            MenuCommand::BulkProperties,
+            MenuCommand::DeleteSelected,
         ];
         let labels: HashSet<&str> = all.iter().map(|c| strings::menu_label(*c)).collect();
         assert_eq!(labels.len(), all.len());
@@ -3556,8 +3700,12 @@ mod tests {
             NodeId::Folder(FolderId::random()),
             NodeId::Session(SessionId::random()),
         ] {
-            assert!(MenuCommand::for_node(node).contains(&MenuCommand::Delete));
-            assert!(MenuCommand::for_node(node).contains(&MenuCommand::Rename));
+            assert!(
+                MenuCommand::flatten(MenuCommand::for_node(node)).any(|c| c == MenuCommand::Delete)
+            );
+            assert!(
+                MenuCommand::flatten(MenuCommand::for_node(node)).any(|c| c == MenuCommand::Rename)
+            );
         }
     }
 
@@ -3945,10 +4093,13 @@ mod tests {
 
     #[test]
     fn delete_asks_first_focuses_cancel_and_deletes_only_on_confirmation() {
+        use crate::dialogs::keys::harness::Ui;
+
         let (mut h, _, _, _, a, b) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         step(&mut h, Step::Down, Reach::Extend);
 
+        let controls_before = Probe::new(h.tree.content()).focusable_count();
         let outcome = key(&mut h, TreeKey::Delete);
 
         assert_eq!(
@@ -3958,10 +4109,35 @@ mod tests {
         );
         assert_eq!(h.stored().sessions.len(), 2, "nothing is deleted yet");
         assert_eq!(
-            focus_after(&h, outcome.task),
-            Some(named(DELETE_CANCEL_ID)),
+            Probe::new(h.tree.content()).focusable_count(),
+            controls_before,
+            "the question is not drawn inside the panel"
+        );
+        let panel_popup = PanelHost::popup(&h.tree);
+        assert!(
+            panel_popup.is_some(),
+            "the panel hands the popup to the app"
+        );
+        drop(panel_popup);
+
+        let mut probe = Probe::new(h.tree.delete_popup().expect("asking").view());
+        assert!(
+            probe.apply(outcome.task) > 0,
+            "the task is a focus operation"
+        );
+        assert_eq!(
+            probe.focused(),
+            Some(named(popup::focus_id(DELETE_POPUP))),
             "focus lands on Cancel, so Enter cannot delete"
         );
+        let mut ui = Ui::new(h.tree.delete_popup().expect("asking").view());
+        ui.focus(popup::focus_id(DELETE_POPUP));
+        assert_eq!(
+            format!("{:?}", ui.tap(iced::keyboard::key::Named::Enter)),
+            "[DeleteCancel]"
+        );
+        assert_eq!(h.stored().sessions.len(), 2, "Enter did not delete");
+        drop((probe, ui));
 
         let outcome = h.tree.update(Message::DeleteConfirm);
         assert!(h.stored().sessions.is_empty(), "confirmed");
@@ -4045,26 +4221,236 @@ mod tests {
 
     const SESSION_MENU: [&str; 9] = [
         "Connect",
+        "Rename",
         "Properties...",
         "Copy",
         "Duplicate",
-        "Move to folder...",
         "Move up",
         "Move down",
-        "Rename",
+        "Move to folder...",
         "Delete...",
     ];
 
-    const FOLDER_MENU: [&str; 10] = [
+    /// One character per entry: `i` for an item, `-` for a separator.
+    fn entry_shape<M>(entries: &[MenuEntry<M>]) -> String {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item(_) => 'i',
+                MenuEntry::Separator => '-',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_session_menu_has_a_separator_between_its_three_groups_only() {
+        let (h, _, _, _, a, _) = move_fixture();
+        let node = node_of(&a);
+
+        let entries = h.tree.menu_entries(MenuCommand::for_node(node), Some(node));
+
+        assert_eq!(entry_shape(&entries), "iii-iiiii-i");
+    }
+
+    #[test]
+    fn the_folder_menu_has_a_separator_between_its_three_groups_only() {
+        let (h, lab, ..) = move_fixture();
+        let folder = NodeId::Folder(lab.id);
+
+        let entries = h
+            .tree
+            .menu_entries(MenuCommand::for_node(folder), Some(folder));
+
+        assert_eq!(entry_shape(&entries), "iii-iiiiiii-i");
+        assert!(
+            !MenuCommand::flatten(MenuCommand::for_node(folder))
+                .any(|command| command == MenuCommand::Duplicate)
+        );
+    }
+
+    #[test]
+    fn the_panel_menu_has_no_separator() {
+        let (h, ..) = move_fixture();
+
+        let entries = h.tree.menu_entries(MenuCommand::for_panel(), None);
+
+        assert_eq!(entry_shape(&entries), "i".repeat(PANEL_MENU.len()));
+    }
+
+    #[test]
+    fn separators_are_never_leading_trailing_or_doubled() {
+        let group = |count: usize| -> Vec<MenuEntry<()>> {
+            (0..count).map(|_| MenuItem::new("x", ()).into()).collect()
+        };
+
+        let entries = MenuCommand::separated([group(0), group(2), group(0), group(1), group(0)]);
+
+        assert_eq!(entry_shape(&entries), "ii-i");
+        assert!(MenuCommand::separated([group(0), group(0)]).is_empty());
+    }
+
+    const SELECTION_MENU: [&str; 4] = [
+        "Connect to selected",
+        "Bulk properties...",
+        "Move to folder...",
+        "Delete selected...",
+    ];
+
+    /// Clicks the first node, then Ctrl+clicks the others: they are the selection.
+    fn ctrl_select(h: &mut Harness, nodes: &[NodeId]) {
+        let _ = h.send(Message::Pressed(nodes[0]));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        for node in &nodes[1..] {
+            let _ = h.send(Message::Pressed(*node));
+        }
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+    }
+
+    #[test]
+    fn a_right_click_inside_a_ctrl_selection_opens_the_grouped_selection_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = h.send(Message::OpenMenuAt(node_of(&a), Point::new(4.0, 4.0)));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+        let entries = h
+            .tree
+            .menu_entries(MenuCommand::for_selection(), Some(node_of(&a)));
+        assert_eq!(entry_shape(&entries), "ii-i-i");
+        assert_eq!(selected(&h), ["alpha", "bravo"], "the selection is kept");
+    }
+
+    #[test]
+    fn a_right_click_inside_a_shift_selection_opens_the_grouped_selection_menu() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::SHIFT));
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = h.send(Message::ModifiersChanged(Modifiers::default()));
+        assert_eq!(h.tree.selection.len(), 5);
+
+        let _ = h.send(Message::OpenMenuAt(
+            NodeId::Folder(lab.id),
+            Point::new(4.0, 4.0),
+        ));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+    }
+
+    #[test]
+    fn a_single_row_selection_gets_the_normal_menu() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        assert_eq!(menu_labels(&h), SESSION_MENU);
+    }
+
+    #[test]
+    fn a_right_click_outside_the_selection_selects_only_that_row_and_shows_the_normal_menu() {
+        let (mut h, _, _, other, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = h.send(Message::OpenMenuAt(
+            NodeId::Folder(other.id),
+            Point::new(4.0, 4.0),
+        ));
+
+        assert_eq!(selected(&h), ["Other"]);
+        assert_eq!(menu_labels(&h), FOLDER_MENU);
+    }
+
+    #[test]
+    fn the_menu_key_inside_a_multi_selection_opens_the_selection_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+
+        let _ = key(&mut h, TreeKey::Menu);
+
+        assert_eq!(h.tree.row_menu(), Some(node_of(&b)));
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+    }
+
+    #[test]
+    fn connect_to_selected_connects_the_selected_sessions_in_display_order() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&b), NodeId::Folder(lab.id), node_of(&a)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::ConnectSelected);
+
+        assert_eq!(actions, vec![Action::Connect(a.id), Action::Connect(b.id)]);
+    }
+
+    #[test]
+    fn bulk_properties_asks_for_the_selected_sessions_in_display_order() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&b), NodeId::Folder(lab.id), node_of(&a)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::BulkProperties);
+
+        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+    }
+
+    #[test]
+    fn move_to_folder_in_the_selection_menu_covers_every_selected_row() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id), node_of(&b)]);
+
+        let request = request_of(choose(&mut h, node_of(&a), MenuCommand::MoveToFolder));
+
+        assert_eq!(request.subject(), "Move 3 items to");
+    }
+
+    #[test]
+    fn delete_selected_asks_about_every_selected_row() {
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id), node_of(&b)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::DeleteSelected);
+
+        assert!(actions.is_empty());
+        let pending = h.tree.delete.as_ref().expect("a delete question");
+        assert_eq!(pending.nodes.len(), 3);
+        assert_eq!(h.stored().sessions.len(), 2, "asking deletes nothing");
+        assert!(h.tree.delete_popup().is_some());
+    }
+
+    #[test]
+    fn a_selection_of_only_folders_cannot_connect_or_bulk_edit() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+        ctrl_select(&mut h, &[NodeId::Folder(lab.id), NodeId::Folder(other.id)]);
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+
+        assert_eq!(menu_labels(&h), SELECTION_MENU);
+        assert!(!enabled(&h, "Connect to selected"));
+        assert!(!enabled(&h, "Bulk properties..."));
+        assert!(enabled(&h, "Move to folder..."));
+        assert!(enabled(&h, "Delete selected..."));
+    }
+
+    #[test]
+    fn a_selection_with_a_session_can_connect_and_bulk_edit() {
+        let (mut h, lab, _, _, a, _) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id)]);
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        assert!(enabled(&h, "Connect to selected"));
+        assert!(enabled(&h, "Bulk properties..."));
+    }
+
+    const FOLDER_MENU: [&str; 11] = [
         "New session here...",
         "New folder here",
-        "Paste",
         "Rename",
-        "Expand",
+        "Copy",
+        "Paste",
         "Collapse",
+        "Expand",
         "Move up",
         "Move down",
-        "Duplicate",
+        "Move to folder...",
         "Delete...",
     ];
 
@@ -4300,11 +4686,10 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
         // Down skips what cannot be chosen: alpha is the first of its siblings, so no Move up.
-        let offered: Vec<MenuCommand> = MenuCommand::for_node(node_of(&a))
-            .iter()
+        let offered: Vec<MenuCommand> = MenuCommand::flatten(MenuCommand::for_node(node_of(&a)))
             .zip(menu_items(&h))
             .filter(|(_, (_, on))| *on)
-            .map(|(command, _)| *command)
+            .map(|(command, _)| command)
             .collect();
         assert_eq!(offered.len(), SESSION_MENU.len() - 1);
         assert!(!offered.contains(&MenuCommand::MoveUp));
@@ -4883,9 +5268,9 @@ mod tests {
         assert_eq!(
             request.folders(),
             [
-                (lab.id, "Lab".to_owned()),
-                (core.id, "Lab / Core".to_owned()),
-                (other.id, "Other".to_owned()),
+                (lab.id, "/Lab".to_owned()),
+                (core.id, "/Lab/Core".to_owned()),
+                (other.id, "/Other".to_owned()),
             ]
         );
         assert_eq!(request.here(), Some(Some(core.id)));
@@ -4902,7 +5287,7 @@ mod tests {
             MenuCommand::MoveToFolder,
         ));
 
-        assert_eq!(request.folders(), [(other.id, "Other".to_owned())]);
+        assert_eq!(request.folders(), [(other.id, "/Other".to_owned())]);
         assert_eq!(request.here(), Some(None), "Lab is at the top level");
     }
 
@@ -5522,9 +5907,11 @@ mod tests {
         assert_eq!(tab_stops(h.tree.content()), 7);
         let _ = h.tree.update(Message::Cancel);
 
-        // The delete prompt adds Delete and Cancel.
+        // The delete question is a popup over the window: Cancel and Delete are its stops, the
+        // panel gains none.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 9);
+        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.delete_popup().expect("asking").view()), 2);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.

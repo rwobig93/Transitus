@@ -27,6 +27,7 @@ use transitus_ssh::transfer::paths::{
 use transitus_ssh::transfer::{TransferOptions, TransferProtocol, TransferRequest};
 
 use super::Planned;
+use super::action::{ActionItem, PlanItem};
 use crate::strings;
 
 /// Longest remote path accepted, in bytes (`PATH_MAX` on common systems).
@@ -64,35 +65,55 @@ impl RemotePath {
         }
     }
 
-    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The request that downloads this path into `local_dir`, saved under its last component
-    /// made safe for this computer. A path without a usable name (the root, `..`, a drive
-    /// letter) is refused with the reason.
-    pub fn download(
-        &self,
-        local_dir: &Path,
-        options: TransferOptions,
-    ) -> Result<TransferRequest, String> {
+    /// The item that downloads this path into `local_dir`, named by its last component made
+    /// safe for this computer. A path without a usable name (the root, `..`, a drive letter) is
+    /// refused with the reason. What the server holds there is not known.
+    pub fn download_item(&self, local_dir: &Path) -> Result<ActionItem, String> {
         if local_dir.as_os_str().is_empty() {
             return Err(strings::SFTP_TYPED_NO_LOCAL_FOLDER.to_owned());
         }
         let name =
             remote_file_name(&self.0).ok_or_else(|| strings::SFTP_TYPED_NO_NAME.to_owned())?;
-        let target = local_dir.join(sanitize_component(name).map_err(|err| err.to_string())?);
+        sanitize_component(name).map_err(|err| err.to_string())?;
+        Ok(ActionItem::download(name.to_owned(), self.0.clone(), None))
+    }
+
+    /// The request that downloads this path into `local_dir`, saved under `target_name` when the
+    /// user renamed it and otherwise under its last component made safe for this computer.
+    pub fn download(
+        &self,
+        local_dir: &Path,
+        target_name: Option<&str>,
+        options: TransferOptions,
+    ) -> Result<TransferRequest, String> {
+        let name = match target_name {
+            Some(name) => name.to_owned(),
+            None => {
+                let name = remote_file_name(&self.0)
+                    .ok_or_else(|| strings::SFTP_TYPED_NO_NAME.to_owned())?;
+                sanitize_component(name).map_err(|err| err.to_string())?
+            }
+        };
+        if local_dir.as_os_str().is_empty() {
+            return Err(strings::SFTP_TYPED_NO_LOCAL_FOLDER.to_owned());
+        }
         Ok(
-            TransferRequest::download(TransferProtocol::Scp, self.0.as_str(), target)
+            TransferRequest::download(TransferProtocol::Scp, self.0.as_str(), local_dir.join(name))
                 .with_options(options),
         )
     }
 
-    /// The requests that upload `items` into this folder, and what was left out.
-    pub async fn upload(&self, items: Vec<PathBuf>, options: TransferOptions) -> Planned {
+    /// The requests that upload `items` into this folder, each under its own name or the one the
+    /// user renamed it to, and what was left out.
+    pub async fn upload(&self, items: Vec<PlanItem<PathBuf>>) -> Planned {
         let mut planned = Planned::default();
-        for item in items {
+        for entry in items {
+            let options = entry.options();
+            let item = entry.source;
             let shown = display_safe(
                 &item
                     .file_name()
@@ -100,12 +121,21 @@ impl RemotePath {
                     .to_string_lossy(),
             );
             let inspect = {
-                let item = item.clone();
-                tokio::task::spawn_blocking(move || LocalItem::inspect(&item)).await
+                let (item, renamed) = (item.clone(), entry.target_name.clone());
+                tokio::task::spawn_blocking(move || {
+                    LocalItem::inspect(&item).and_then(|found| {
+                        if let Some(name) = &renamed {
+                            validate_name(name).map_err(|err| err.to_string())?;
+                        }
+                        Ok(found)
+                    })
+                })
+                .await
             };
             match inspect {
                 Ok(Ok(found)) => {
-                    let remote = remote_join(&self.0, &found.name);
+                    let name = entry.target_name.as_deref().unwrap_or(&found.name);
+                    let remote = remote_join(&self.0, name);
                     planned.requests.push(
                         TransferRequest::upload(TransferProtocol::Scp, item, remote)
                             .with_total(found.bytes)
@@ -225,6 +255,9 @@ impl TreeScan {
 
 #[cfg(test)]
 mod tests {
+    use transitus_ssh::transfer::ConflictPolicy;
+
+    use super::super::action::ItemSource;
     use super::*;
 
     fn path(text: &str) -> RemotePath {
@@ -272,22 +305,47 @@ mod tests {
     fn a_download_is_saved_under_the_sanitized_last_component() {
         let local = Path::new("downloads");
         let request = path("/srv/dir/report.txt")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(request.protocol, TransferProtocol::Scp);
         assert_eq!(request.remote_path, "/srv/dir/report.txt");
         assert_eq!(request.local_path, local.join("report.txt"));
 
         let folder = path("/srv/dir/")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(folder.local_path, local.join("dir"));
         assert_eq!(folder.remote_path, "/srv/dir/");
 
         let odd = path("/srv/ab:c*d")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(odd.local_path, local.join("ab_c_d"));
+    }
+
+    #[test]
+    fn a_renamed_download_is_saved_under_the_new_name_and_the_item_carries_the_old_one() {
+        let local = Path::new("downloads");
+        let remote = path("/srv/dir/report.txt");
+
+        let renamed = remote
+            .download(local, Some("report (2).txt"), TransferOptions::default())
+            .unwrap();
+        let item = remote.download_item(local).unwrap();
+
+        assert_eq!(renamed.local_path, local.join("report (2).txt"));
+        assert_eq!(renamed.remote_path, "/srv/dir/report.txt");
+        assert_eq!(item.name, "report.txt");
+        assert_eq!(item.dest_name.as_deref(), Some("report.txt"));
+        assert_eq!(
+            item.source,
+            ItemSource::Remote("/srv/dir/report.txt".to_owned())
+        );
+        assert_eq!(item.incoming, None, "the server's kind is not known");
+        for refused in ["/", "..", "/srv/nul"] {
+            assert!(path(refused).download_item(local).is_err(), "{refused}");
+        }
+        assert!(remote.download_item(Path::new("")).is_err());
     }
 
     #[test]
@@ -310,12 +368,12 @@ mod tests {
             "/srv/... ",
             "///",
         ] {
-            let outcome = path(text).download(local, TransferOptions::default());
+            let outcome = path(text).download(local, None, TransferOptions::default());
             assert!(outcome.is_err(), "{text:?} gave {outcome:?}");
         }
         assert!(
             path("/srv/f")
-                .download(Path::new(""), TransferOptions::default())
+                .download(Path::new(""), None, TransferOptions::default())
                 .is_err(),
             "no local folder"
         );
@@ -329,16 +387,69 @@ mod tests {
         dir
     }
 
+    /// Items that keep their own names and never overwrite.
+    fn plain(items: Vec<PathBuf>) -> Vec<PlanItem<PathBuf>> {
+        items
+            .into_iter()
+            .map(|source| PlanItem {
+                source,
+                target_name: None,
+                overwrite: false,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_renamed_or_replaced_upload_keeps_its_source_and_carries_the_answer() {
+        let dir = tree();
+        let renamed = PlanItem {
+            source: dir.path().join("t/a.txt"),
+            target_name: Some("a (2).txt".to_owned()),
+            overwrite: false,
+        };
+        let replaced = PlanItem {
+            source: dir.path().join("t"),
+            target_name: None,
+            overwrite: true,
+        };
+
+        let planned = path("/up").upload(vec![renamed, replaced]).await;
+
+        let [file, folder] = planned.requests.as_slice() else {
+            panic!("two requests: {:?} {:?}", planned.requests, planned.skipped);
+        };
+        assert_eq!(file.remote_path, "/up/a (2).txt");
+        assert_eq!(file.local_path, dir.path().join("t/a.txt"));
+        assert_eq!(file.options.conflict, ConflictPolicy::Fail);
+        assert_eq!(folder.remote_path, "/up/t");
+        assert_eq!(folder.options.conflict, ConflictPolicy::Overwrite);
+    }
+
+    #[tokio::test]
+    async fn a_rename_the_backend_would_refuse_is_left_out() {
+        let dir = tree();
+        let item = PlanItem {
+            source: dir.path().join("t/a.txt"),
+            target_name: Some("bad\nname".to_owned()),
+            overwrite: false,
+        };
+
+        let planned = path("/up").upload(vec![item]).await;
+
+        assert!(planned.requests.is_empty());
+        assert_eq!(planned.skipped.len(), 1);
+    }
+
     #[tokio::test]
     async fn a_file_and_a_folder_each_become_one_upload_request() {
         let dir = tree();
         let target = path("/up load");
 
         let planned = target
-            .upload(
-                vec![dir.path().join("t/a.txt"), dir.path().join("t")],
-                TransferOptions::default(),
-            )
+            .upload(plain(vec![
+                dir.path().join("t/a.txt"),
+                dir.path().join("t"),
+            ]))
             .await;
 
         assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
@@ -373,18 +484,14 @@ mod tests {
             std::fs::write(parent.join(format!("f{n}")), b"x").unwrap();
         }
 
-        let planned = path("/up")
-            .upload(vec![wide.clone()], TransferOptions::default())
-            .await;
+        let planned = path("/up").upload(plain(vec![wide.clone()])).await;
         let [request] = planned.requests.as_slice() else {
             panic!("sent whole: {:?}", planned.skipped);
         };
         assert_eq!(request.bytes_total, Some(MAX_TREE_ENTRIES as u64 - 1));
 
         std::fs::write(wide.join("one-more"), b"").unwrap();
-        let planned = path("/up")
-            .upload(vec![wide], TransferOptions::default())
-            .await;
+        let planned = path("/up").upload(plain(vec![wide])).await;
         assert!(planned.requests.is_empty(), "{:?}", planned.requests);
         assert!(planned.skipped[0].reason.contains("10000"));
     }
@@ -399,7 +506,7 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
 
         let planned = path("/up")
-            .upload(vec![dir.path().join("deep")], TransferOptions::default())
+            .upload(plain(vec![dir.path().join("deep")]))
             .await;
 
         assert!(planned.requests.is_empty(), "{:?}", planned.requests);
@@ -419,7 +526,7 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
 
         let planned = path("/up")
-            .upload(vec![dir.path().join("deep")], TransferOptions::default())
+            .upload(plain(vec![dir.path().join("deep")]))
             .await;
 
         assert_eq!(planned.requests.len(), 1, "{:?}", planned.skipped);
@@ -433,9 +540,7 @@ mod tests {
         // A bidirectional override is a legal file name on every platform and not a wire name.
         std::fs::write(named.join("a\u{202e}b"), b"").unwrap();
 
-        let planned = path("/up")
-            .upload(vec![named], TransferOptions::default())
-            .await;
+        let planned = path("/up").upload(plain(vec![named])).await;
 
         assert!(planned.requests.is_empty());
         assert_eq!(planned.skipped.len(), 1);
@@ -451,10 +556,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let planned = path("/up")
-            .upload(
-                vec![dir.path().join("gone.txt")],
-                TransferOptions::default(),
-            )
+            .upload(plain(vec![dir.path().join("gone.txt")]))
             .await;
 
         assert!(planned.requests.is_empty());
@@ -472,10 +574,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("top")).unwrap();
 
         let planned = path("/up")
-            .upload(
-                vec![dir.path().join("t"), dir.path().join("top")],
-                TransferOptions::default(),
-            )
+            .upload(plain(vec![dir.path().join("t"), dir.path().join("top")]))
             .await;
 
         let [request] = planned.requests.as_slice() else {

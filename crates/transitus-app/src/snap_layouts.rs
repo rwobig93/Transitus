@@ -7,9 +7,14 @@
 //! here) that answers `HTMAXBUTTON` over the [`MaximizeButton`].
 //!
 //! Windows then sends that area non-client mouse messages, which winit ignores. The subclass hands
-//! them to winit as client messages (moves, presses and releases at the same point), so the iced
-//! button hovers, presses, maximizes and restores as before, and holds back the client-area
-//! leave Windows reports when the pointer moves onto the button ([`LeaveFilter`]).
+//! the moves to winit as client moves at the same point, so the iced button hovers and shows its
+//! tooltip, and holds back the client-area leave Windows reports when the pointer moves onto the
+//! button ([`LeaveFilter`]). A left click there is the window's own: the subclass keeps the press
+//! from winit and iced and, on the release, sends the window the maximize or restore system
+//! command ([`MaximizeClick`]), as the OS caption button would. Handed to winit, the press
+//! captured the mouse, the capture's end ended the non-client leave tracking, and iced saw the
+//! release with the pointer already gone. Enter or Space on the focused button still go through
+//! iced.
 //!
 //! # Use
 //!
@@ -112,6 +117,51 @@ impl LeaveFilter {
     /// winit must now hear the leave it was spared.
     pub fn button_left(&mut self) -> bool {
         std::mem::take(&mut self.held)
+    }
+}
+
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const WM_NCLBUTTONUP: u32 = 0x00A2;
+const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
+const HTMAXBUTTON: usize = 9;
+const SC_MAXIMIZE: u32 = 0xF030;
+const SC_RESTORE: u32 = 0xF120;
+
+/// What the subclass does with a non-client left button message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NcClick {
+    /// Not the maximize button's: on to the window as before.
+    Pass,
+    /// Kept from the window: no winit, iced or classic button sees it.
+    Swallow,
+    /// Kept from the window, which is sent this `WM_SYSCOMMAND` command instead.
+    SysCommand(u32),
+}
+
+/// A left click on the maximize button: a press and a release both on it maximize or restore
+/// the window. A double click is a second press.
+#[derive(Debug, Default)]
+pub struct MaximizeClick {
+    pressed: bool,
+}
+
+impl MaximizeClick {
+    /// What to do with the non-client `message` at `hit_test` on a window that is `zoomed`.
+    pub fn handle(&mut self, message: u32, hit_test: usize, zoomed: bool) -> NcClick {
+        let on_button = hit_test == HTMAXBUTTON;
+        match message {
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if on_button => {
+                self.pressed = true;
+                NcClick::Swallow
+            }
+            WM_NCLBUTTONUP => match (on_button, std::mem::take(&mut self.pressed)) {
+                (true, true) if zoomed => NcClick::SysCommand(SC_RESTORE),
+                (true, true) => NcClick::SysCommand(SC_MAXIMIZE),
+                (true, false) => NcClick::Swallow,
+                (false, _) => NcClick::Pass,
+            },
+            _ => NcClick::Pass,
+        }
     }
 }
 
@@ -236,6 +286,71 @@ mod tests {
             !filter.button_left(),
             "the pointer is back, nothing to report"
         );
+    }
+
+    #[test]
+    fn a_click_on_the_maximize_button_maximizes_or_restores_the_window() {
+        for (zoomed, command) in [(false, SC_MAXIMIZE), (true, SC_RESTORE)] {
+            let mut click = MaximizeClick::default();
+            assert_eq!(
+                click.handle(WM_NCLBUTTONDOWN, HTMAXBUTTON, zoomed),
+                NcClick::Swallow
+            );
+            assert_eq!(
+                click.handle(WM_NCLBUTTONUP, HTMAXBUTTON, zoomed),
+                NcClick::SysCommand(command)
+            );
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_the_button_is_two_clicks() {
+        let mut click = MaximizeClick::default();
+        click.handle(WM_NCLBUTTONDOWN, HTMAXBUTTON, false);
+        click.handle(WM_NCLBUTTONUP, HTMAXBUTTON, false);
+        assert_eq!(
+            click.handle(WM_NCLBUTTONDBLCLK, HTMAXBUTTON, true),
+            NcClick::Swallow
+        );
+        assert_eq!(
+            click.handle(WM_NCLBUTTONUP, HTMAXBUTTON, true),
+            NcClick::SysCommand(SC_RESTORE)
+        );
+    }
+
+    #[test]
+    fn a_release_on_the_button_without_its_press_does_nothing() {
+        let mut click = MaximizeClick::default();
+        assert_eq!(
+            click.handle(WM_NCLBUTTONUP, HTMAXBUTTON, false),
+            NcClick::Swallow
+        );
+        click.handle(WM_NCLBUTTONDOWN, HTMAXBUTTON, false);
+        assert_eq!(
+            click.handle(WM_NCLBUTTONUP, 2, false),
+            NcClick::Pass,
+            "released off the button"
+        );
+        assert_eq!(
+            click.handle(WM_NCLBUTTONUP, HTMAXBUTTON, false),
+            NcClick::Swallow,
+            "that press is spent"
+        );
+    }
+
+    #[test]
+    fn other_parts_and_messages_pass() {
+        let mut click = MaximizeClick::default();
+        // HTCAPTION, HTMINBUTTON, HTCLOSE, HTTOP.
+        for hit_test in [2, 8, 20, 12] {
+            for message in [WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONUP] {
+                assert_eq!(click.handle(message, hit_test, false), NcClick::Pass);
+            }
+        }
+        // WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP.
+        for message in [0x00A0, 0x00A4, 0x00A5] {
+            assert_eq!(click.handle(message, HTMAXBUTTON, false), NcClick::Pass);
+        }
     }
 
     #[test]

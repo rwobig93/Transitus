@@ -13,7 +13,7 @@
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
 //! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
-//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F/Q |
+//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and Alt+R |
 //! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
 //! A chord added to one of those predicates is reserved with no further edit. A new family
@@ -35,7 +35,8 @@
 //! windows have no app to act on the chords and send them all but Ctrl+Alt+Enter.
 //!
 //! Chords that remote programs bind (tmux, vim: Ctrl+Tab, Ctrl+Shift+T) stay reserved on
-//! purpose; a user who needs them on the host has no way to type them there.
+//! purpose; a user who needs them on the host has no way to type them there. Alt+R is the one
+//! chord a terminal could have used (nano M-R, readline M-r) and stays reserved on purpose too.
 
 use iced::keyboard::{Key, Modifiers};
 
@@ -94,11 +95,13 @@ mod tests {
     fn the_known_chords_are_reserved() {
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfqk"
+        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfk"
             .chars()
             .map(|c| (Key::Character(c.to_string().as_str().into()), ctrl_shift))
             .collect();
         chords.extend([
+            (Key::Character("r".into()), Modifiers::ALT),
+            (Key::Character("R".into()), Modifiers::ALT),
             (Key::Named(Named::Tab), Modifiers::CTRL),
             (Key::Named(Named::Tab), ctrl_shift),
             (Key::Named(Named::F6), Modifiers::empty()),
@@ -119,6 +122,23 @@ mod tests {
         for (key, modifiers) in chords {
             assert!(
                 Reserved::of(&key, modifiers).is_some(),
+                "{key:?} with {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_connect_bar_chord_is_alt_r_alone() {
+        let chars = |s: &str| Key::Character(s.into());
+        for (key, modifiers) in [
+            (chars("r"), Modifiers::CTRL | Modifiers::ALT),
+            (chars("r"), Modifiers::ALT | Modifiers::SHIFT),
+            (chars("q"), Modifiers::CTRL | Modifiers::SHIFT),
+            (chars("q"), Modifiers::ALT),
+        ] {
+            assert_eq!(
+                Reserved::of(&key, modifiers),
+                None,
                 "{key:?} with {modifiers:?}"
             );
         }

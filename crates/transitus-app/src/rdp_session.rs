@@ -79,6 +79,7 @@ use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::dialogs;
+use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
@@ -312,6 +313,8 @@ pub enum Message {
     Trust(TrustAsk),
     /// The dialogs.
     Prompt(prompt::Message),
+    /// A connect whose credential needs no dialog.
+    Connect(Box<DirectConnect>),
     /// A button of the status bar.
     Bar(TabId, BarAction),
     /// A button of the tab body ([`RdpTab`]).
@@ -330,6 +333,15 @@ pub enum Message {
     },
     /// An offer of local clipboard text ended (7-4).
     ClipboardSent(Result<(), ClipboardError>),
+}
+
+/// A connect the vault credential answers completely (username, and password or smart card), so
+/// no account dialog is shown; the monitors are the run or saved choice.
+#[derive(Clone, Debug)]
+pub struct DirectConnect {
+    request: AccountRequest,
+    username: String,
+    monitors: Option<MonitorSetup>,
 }
 
 /// What the app has to run after an RDP call: the integration's own task and a task of the
@@ -529,6 +541,11 @@ impl RdpSessions {
         !self.prompts.is_empty()
     }
 
+    /// Who the dialog on screen is for.
+    pub fn dialog_owner(&self) -> Option<DialogOwner> {
+        self.prompts.front_owner()
+    }
+
     /// The tabs an account dialog or a certificate question waits on.
     pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
         self.prompts.tabs_waiting()
@@ -689,23 +706,33 @@ impl RdpSessions {
         let needs_password =
             !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
         let key = target.key.to_string();
-        let username = CredentialUsername::read(self.vault.as_deref(), target.credential)
-            .found()
-            .or_else(|| self.usernames.get(&key).cloned())
-            .or_else(|| target.key.quick_username().map(str::to_owned))
-            .unwrap_or_default();
+        let credential_username =
+            CredentialUsername::read(self.vault.as_deref(), target.credential).found();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
-        self.prompts.ask_account(
-            AccountRequest {
-                target,
-                tab,
-                needs_password,
-                card_sign_in,
-            },
-            username,
-            monitors,
-        );
+        let request = AccountRequest {
+            target,
+            tab,
+            needs_password,
+            card_sign_in,
+        };
+        // The credential answers everything the dialog would ask: connect without it.
+        if !force_password
+            && !needs_password
+            && let Some(username) = credential_username.clone()
+        {
+            let direct = DirectConnect {
+                request,
+                username,
+                monitors: monitors.setup(),
+            };
+            return Effects::task(Task::done(Message::Connect(Box::new(direct))));
+        }
+        let username = credential_username
+            .or_else(|| self.usernames.get(&key).cloned())
+            .or_else(|| request.target.key.quick_username().map(str::to_owned))
+            .unwrap_or_default();
+        self.prompts.ask_account(request, username, monitors);
         Effects::task(focus_input())
     }
 
@@ -1104,6 +1131,14 @@ impl RdpSessions {
                 self.prompts.ask_trust(ask);
                 Effects::task(focus_input())
             }
+            Message::Connect(direct) => {
+                let DirectConnect {
+                    request,
+                    username,
+                    monitors,
+                } = *direct;
+                self.open(request, username, None, monitors, windows)
+            }
             Message::Prompt(message) => match self.prompts.update(message) {
                 Outcome::Connect {
                     request,
@@ -1287,7 +1322,8 @@ impl RdpSessions {
             | workspace::Event::TabDraggedOut { .. }
             | workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)
-            | workspace::Event::TabAction { .. } => Effects::none(),
+            | workspace::Event::TabAction { .. }
+            | workspace::Event::ReconnectRequested { .. } => Effects::none(),
         }
     }
 
@@ -1409,7 +1445,8 @@ impl RdpSessions {
         })
     }
 
-    /// Draws the first pending dialog over `base`.
+    /// Draws the first pending dialog over `base`; the caller picks the window
+    /// ([`Self::dialog_owner`]).
     pub fn overlay<'a, M: 'a>(
         &'a self,
         base: Element<'a, M>,

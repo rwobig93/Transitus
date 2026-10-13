@@ -71,6 +71,5 @@ These parts exist in the code but are not available from the app yet, or are onl
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
 | RDP and VNC | VNC tabs are not restored with a saved layout, and RDP tabs are not reached by the send panel or button bars |
-| Settings | The theme choice offers only the built-in themes, and custom themes can only replace those by id |
 | Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

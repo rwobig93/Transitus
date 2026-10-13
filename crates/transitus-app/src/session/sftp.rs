@@ -41,7 +41,7 @@ use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
 use transitus_ssh::sftp::{SftpError, SftpSession};
-use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
+use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue};
 
 use super::Sessions;
 use super::status_bar::clean_remote_text;
@@ -76,6 +76,8 @@ pub struct Ready {
     queue: TransferQueue,
     /// What the queue's backend speaks: the session's transfer mode, as prepared.
     protocol: TransferProtocol,
+    /// Asks the server whether a path exists over SCP, for the panel that has no SFTP.
+    probe: Option<Arc<dyn DestinationProbe>>,
 }
 
 impl fmt::Debug for Ready {
@@ -149,6 +151,9 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
         sftp,
         queue,
         protocol: setup.protocol,
+        probe: setup
+            .scp
+            .map(|backend| backend as Arc<dyn DestinationProbe>),
     })
 }
 
@@ -272,6 +277,7 @@ impl SessionSftp {
                     session_name,
                     queue: ready.queue,
                     local_start: None,
+                    probe: ready.probe,
                 },
             ),
         };

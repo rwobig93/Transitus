@@ -2,7 +2,7 @@
 
 Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour and SSH algorithm choices across sessions
 
-A profile is a named, reusable set of options. Transitus has four kinds: color, highlight, keepalive and SSH algorithms. You create them in the **Profiles** dialog and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
+A profile is a named, reusable set of options. Transitus has four kinds: color, highlight, keepalive and SSH algorithms. You create them in the **Profiles** window and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
 
 ## Status
 
@@ -15,7 +15,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 
 ## Quickstart: make a keepalive profile the default
 
-1. Choose **Profiles** in the toolbar. The dialog has one tab per kind
+1. Choose **Profiles** in the toolbar. It opens in a window of its own (Ctrl+Shift+A also opens it) with one tab per kind, and the main window stays usable behind it. The window remembers its size
 2. Open the **Keepalive** tab and choose **New profile**
 3. Enter a name, tick **Protocol keepalive** and enter `30` seconds
 4. Choose **Save**, then **Set as default**

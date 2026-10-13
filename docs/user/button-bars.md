@@ -66,7 +66,7 @@ A quick connect session has no override, so it always shows the default bar. Ass
 
 ## Managing bars
 
-**Edit bars...** in the panel opens the **Button bar** tab of the profile editors dialog (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
+**Edit bars...** in the panel opens the **Button bar** tab of the profile editors window (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
 
 | Action | Effect |
 | --- | --- |

@@ -102,6 +102,45 @@ fn notes_are_scoped_to_commits_since_previous_tag() {
 }
 
 #[test]
+fn lines_are_sorted_by_scope_within_each_group_with_unscoped_last() {
+    let repo = init_repo();
+    let path = repo.path();
+    for message in [
+        "feat(zeta): z one",
+        "feat: bare b",
+        "feat(alpha): a one",
+        "feat(beta)!: breaking b",
+        "feat(alpha): a two",
+        "fix(core): c",
+        "fix: bare fix",
+        "fix(app): a fix",
+    ] {
+        commit(path, message);
+    }
+    annotated_tag(path, "v0.1.0");
+    let notes = release_notes(path, "v0.1.0");
+
+    let normalized = notes.replace("\r\n", "\n");
+    let (_, groups) = normalized.split_once("\n\n").expect("notes have a heading");
+    let expected = "\
+### Features
+
+- *(alpha)* A one
+- *(alpha)* A two
+- *(beta)* [**breaking**] Breaking b
+- *(zeta)* Z one
+- Bare b
+
+### Bug Fixes
+
+- *(app)* A fix
+- *(core)* C
+- Bare fix
+";
+    assert_eq!(groups, expected, "{notes}");
+}
+
+#[test]
 fn first_release_notes_cover_history_up_to_the_tag_only() {
     let repo = seeded_repo();
     let notes = release_notes(repo.path(), "v0.1.0");

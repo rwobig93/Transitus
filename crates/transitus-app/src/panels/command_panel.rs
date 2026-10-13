@@ -20,8 +20,8 @@
 //!   text input has no caret API), and text that cannot be read shows why and cannot be sent.
 //! - Each tab row shows whether the next send reaches it and has an exclude toggle that keeps it
 //!   out of any target until toggled back.
-//! - A send to more sessions than the confirmation threshold waits for an explicit confirm in
-//!   the panel. The threshold is in the panel's preferences file (`command-panel.toml`).
+//! - A send to more sessions than the confirmation threshold waits for an explicit confirm in a
+//!   popup over the window. The threshold is in the panel's preferences file (`command-panel.toml`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -39,6 +39,7 @@ use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
+use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::session::Sessions;
 use crate::strings;
 use crate::style;
@@ -57,6 +58,8 @@ pub(crate) const PREFS_FILE: &str = "command-panel.toml";
 const BACKUPS: usize = 3;
 /// The command input, the control that takes keyboard focus when the panel is focused (F6).
 const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
+/// The kind of the popup that confirms a send to many sessions.
+const CONFIRM_POPUP: &str = "command-send";
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
@@ -742,6 +745,32 @@ impl CommandPanel {
         choices
     }
 
+    /// Whether a send waits for the user's answer in the confirmation popup.
+    pub fn is_asking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The task that focuses the popup's Cancel button, for the app to run when it opens.
+    pub fn question_focus() -> Task<Message> {
+        popup::focus(CONFIRM_POPUP)
+    }
+
+    /// The confirmation of a send to many sessions: Cancel is the safe default, so a stray Enter
+    /// sends nothing.
+    fn confirm_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.pending.as_ref()?;
+        Some(
+            Popup::new(
+                CONFIRM_POPUP,
+                strings::COMMAND_CONFIRM_TITLE,
+                Message::Cancel,
+            )
+            .text(strings::command_confirm(pending.targets.len(), pending.vnc))
+            .button(PopupButton::new(strings::COMMAND_CANCEL, Message::Cancel).safe())
+            .button(PopupButton::new(strings::COMMAND_CONFIRM, Message::Confirm)),
+        )
+    }
+
     fn content(&self) -> Element<'_, Message> {
         let targets = self.targets();
         let mut options = row![
@@ -841,18 +870,6 @@ impl CommandPanel {
                     .size(SMALL_TEXT_SIZE)
                     .style(crate::theme::secondary_text),
             });
-        }
-        if let Some(pending) = &self.pending {
-            panel = panel.push(
-                row![
-                    text(strings::command_confirm(pending.targets.len(), pending.vnc))
-                        .size(TEXT_SIZE),
-                    small_button(strings::COMMAND_CONFIRM, Some(Message::Confirm)),
-                    small_button(strings::COMMAND_CANCEL, Some(Message::Cancel)),
-                ]
-                .spacing(GAP)
-                .align_y(Alignment::Center),
-            );
         }
         if let Some(notice) = &self.notice {
             panel = panel.push(
@@ -1012,6 +1029,11 @@ impl PanelHost<crate::app::Message> for CommandPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::CommandPanel)
+    }
+
+    fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
+        self.confirm_popup()
+            .map(|popup| popup.map(crate::app::Message::CommandPanel).view())
     }
 
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
@@ -1593,6 +1615,41 @@ mod tests {
             panel.update(Message::Send).is_some(),
             "3 targets is not above 3"
         );
+    }
+
+    #[test]
+    fn the_confirmation_is_a_popup_over_the_window_and_cancel_is_its_safe_default() {
+        use crate::dialogs::keys::harness::Ui;
+        use crate::panels::focus_probe::named;
+
+        let (mut panel, _tabs, _) = fake_tabs(3);
+        panel.prefs.confirm_threshold = 1;
+        typed(&mut panel, "reload");
+        let stops = |panel: &CommandPanel| Ui::new(panel.content()).focusables().len();
+        let before = stops(&panel);
+        assert!(panel.confirm_popup().is_none());
+
+        assert!(panel.update(Message::Send).is_none());
+        assert!(panel.is_asking());
+        assert_eq!(stops(&panel), before, "the panel grows no row");
+
+        let mut probe = Probe::new(panel.confirm_popup().expect("asks").view());
+        assert_eq!(probe.apply(CommandPanel::question_focus()), 1);
+        assert_eq!(probe.focused(), Some(named(popup::focus_id(CONFIRM_POPUP))));
+        drop(probe);
+
+        let mut ui = Ui::new(panel.confirm_popup().expect("asks").view());
+        ui.focus(popup::focus_id(CONFIRM_POPUP));
+        let sent = ui.tap(Named::Enter);
+        assert!(matches!(sent.as_slice(), [Message::Cancel]), "{sent:?}");
+        ui.tab();
+        let sent = ui.tap(Named::Enter);
+        assert!(matches!(sent.as_slice(), [Message::Confirm]), "{sent:?}");
+        let sent = ui.send(
+            &[crate::dialogs::keys::harness::press(Named::Escape, false)],
+            None,
+        );
+        assert!(matches!(sent.as_slice(), [Message::Cancel]), "{sent:?}");
     }
 
     #[test]

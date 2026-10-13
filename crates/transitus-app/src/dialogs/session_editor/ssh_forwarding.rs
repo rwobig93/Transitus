@@ -14,14 +14,13 @@ use iced::{Element, Length};
 use transitus_core::model::{PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_check::key_check;
 
 /// The most forwards one session may carry.
 pub const MAX_FORWARDS: usize = 32;
@@ -435,8 +434,8 @@ fn message(edit: ForwardingEdit) -> Message {
 pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
     let quiet = FieldView {
-        form: fields.form,
         errors: &[],
+        ..*fields
     };
     let forwards = quiet.row(
         FieldId::Forwarding,
@@ -446,26 +445,22 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Me
     );
 
     let agent = form.agent;
-    let agent_row = fields.row(
+    let agent_row = fields.toggle_row(
         FieldId::AgentForwarding,
-        strings::EDITOR_LABEL_AGENT_FORWARDING,
+        strings::EDITOR_AGENT_FORWARDING_CHECK,
+        &[strings::EDITOR_AGENT_FORWARDING_NOTE],
         strings::on_off_label(agent).to_owned(),
-        move || {
-            key_check(agent)
-                .label(strings::EDITOR_AGENT_FORWARDING_CHECK)
-                .on_toggle(|on| message(ForwardingEdit::Agent(on)))
-                .into()
-        },
+        agent,
+        Some(|on| message(ForwardingEdit::Agent(on))),
     );
 
     column![
         text(strings::EDITOR_GROUP_FORWARDING),
         forwards,
         agent_row,
-        note(strings::EDITOR_AGENT_FORWARDING_NOTE),
         x11_view(fields, &quiet, &form.x11),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 
@@ -567,20 +562,20 @@ fn forward_view<'a>(
             .spacing(8),
         );
     }
-    block = block.push(
-        key_check(draft.allow_non_loopback)
-            .label(strings::EDITOR_FORWARD_ALLOW_OTHERS)
-            .on_toggle(move |on| edit(RowEdit::AllowNonLoopback(on))),
-    );
+    block = block.push(check_line(
+        strings::EDITOR_FORWARD_ALLOW_OTHERS,
+        draft.allow_non_loopback,
+        move |on| edit(RowEdit::AllowNonLoopback(on)),
+    ));
     if draft.exposed() {
         block = block.push(text(strings::EDITOR_FORWARD_EXPOSED).style(text::danger));
     }
     if kind == ForwardKind::Dynamic {
-        block = block.push(
-            key_check(draft.socks_auth)
-                .label(strings::EDITOR_FORWARD_SOCKS_AUTH)
-                .on_toggle(move |on| edit(RowEdit::SocksAuth(on))),
-        );
+        block = block.push(check_line(
+            strings::EDITOR_FORWARD_SOCKS_AUTH,
+            draft.socks_auth,
+            move |on| edit(RowEdit::SocksAuth(on)),
+        ));
     }
     for problem in problems {
         block = block.push(
@@ -617,15 +612,17 @@ fn x11_view<'a>(
         FieldId::X11,
         strings::EDITOR_LABEL_X11,
         strings::x11_mode_label(mode).to_owned(),
-        move || choice_list(modes, Some(&mode), |value| message(
+        move || quiet.choice(FieldId::X11, modes, Some(&mode), |value| message(
             ForwardingEdit::X11Mode(value)
         )),
     )]
-    .spacing(10);
-    if let Some(warning) = x11.warning() {
+    .spacing(ROW_GAP);
+    let shown = !fields.unchanged(FieldId::X11);
+    if shown && let Some(warning) = x11.warning() {
         content = content.push(text(warning).style(text::danger));
     }
-    if mode != X11Mode::Off {
+    if shown && mode != X11Mode::Off {
+        let (fields, quiet) = (fields.dependent(), quiet.dependent());
         let (screen, display) = (x11.screen.clone(), x11.display.clone());
         content = content
             .push(fields.row(
@@ -638,17 +635,17 @@ fn x11_view<'a>(
                         .into()
                 },
             ))
-            .push(quiet.row(
+            .push(quiet.noted_row(
                 FieldId::X11,
                 strings::EDITOR_LABEL_X11_DISPLAY,
                 display.clone(),
+                &[strings::EDITOR_X11_DISPLAY_HINT],
                 move || {
                     style::text_field(strings::EDITOR_X11_DISPLAY_PLACEHOLDER, &display)
                         .on_input(|value| message(ForwardingEdit::X11Display(value)))
                         .into()
                 },
-            ))
-            .push(note(strings::EDITOR_X11_DISPLAY_HINT));
+            ));
     }
     content.into()
 }
@@ -1146,6 +1143,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let forwarding = ForwardingForm::from_options(&populated());
         let mut ui = Ui::new(view(&fields, &forwarding));
@@ -1166,6 +1164,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let forwarding = ForwardingForm::default();
 
@@ -1181,6 +1180,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let mut forwarding = ForwardingForm::default();
         for _ in 0..MAX_FORWARDS {

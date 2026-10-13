@@ -22,6 +22,9 @@
 //! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted |
 //! | Escape | [`Outcome::Closed`]: the host blurs the toolbar bar or closes the tile prompt |
 //!
+//! Alt+R (`chrome_keys::Chord::ConnectBar`) moves focus to the input from anywhere; hovering the
+//! input says so, except while the matches are drawn where the tip would go.
+//!
 //! Tab and Shift+Tab move between the picker, the input, Connect and the match rows wherever
 //! the host gives Tab to focus traversal. A highlighted row is marked by the selection marker and
 //! bold text, not by color alone, and an error starts with a mark.
@@ -52,7 +55,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::widget::tooltip::Position;
-use iced::widget::{self, Column, column, container, mouse_area, row, space, text};
+use iced::widget::{self, Column, column, container, mouse_area, row, space, text, tooltip};
 use iced::{
     Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme,
     Vector, alignment, event, font, mouse, window,
@@ -63,7 +66,7 @@ use super::annotated::annotate;
 use super::key_button::{is_pointer_press, key_button};
 use super::key_hook::{ArrowKey, has_focus, key_hook};
 use super::key_select::key_select;
-use super::named_button::{ControlName, with_reason};
+use super::named_button::{ControlName, tip_element, with_reason};
 use super::selection_cue;
 use crate::dialogs::session_editor::SessionInfo;
 use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
@@ -324,6 +327,8 @@ impl ConnectBar {
     }
 
     pub fn view(&self, placement: Placement) -> Element<'_, Message> {
+        let has_details = self.error.is_some() || !self.matches.is_empty();
+        let details_cover_tip = has_details && (placement == Placement::Tile || self.list_open);
         let input = key_hook(
             style::text_field(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
                 .id(self.input_id.clone())
@@ -335,6 +340,14 @@ impl ConnectBar {
             Message::Arrow,
         )
         .on_escape(|| Message::Escape);
+        // The tooltip wrapper stays when the matches cover its spot, so the input keeps its
+        // widget state and focus; only the tip goes empty.
+        let tip: Element<'_, Message> = if details_cover_tip {
+            space().into()
+        } else {
+            tip_element(&strings::connect_bar_field_tip())
+        };
+        let input = tooltip(input, tip, Position::Bottom);
         let controls = row![
             key_select(QuickProtocol::ALL, Some(self.protocol), Message::Protocol)
                 .text_size(TEXT_BASE),
@@ -348,7 +361,6 @@ impl ConnectBar {
         let details = self.details();
         match placement {
             Placement::Toolbar => {
-                let has_details = self.error.is_some() || !self.matches.is_empty();
                 let popup = (self.list_open && has_details).then(|| {
                     container(details)
                         .padding(SPACE_XS)
@@ -357,7 +369,7 @@ impl ConnectBar {
                         .into()
                 });
                 let frame = BarFrame {
-                    content: named(controls.width(Length::Fill), strings::CONNECT_BAR_NAME),
+                    content: named(controls.width(Length::Fill), &strings::connect_bar_name()),
                     popup,
                 };
                 let bar = row![Element::new(frame), resize_handle()].align_y(Alignment::Center);
@@ -368,7 +380,7 @@ impl ConnectBar {
             Placement::Tile => {
                 let body = column![
                     text(strings::CONNECT_BAR_TILE_HEADING).size(TEXT_BASE),
-                    named(controls, strings::CONNECT_BAR_NAME),
+                    named(controls, &strings::connect_bar_name()),
                     details,
                 ]
                 .spacing(SPACE_SM);
@@ -978,7 +990,7 @@ mod tests {
             .into_iter()
             .map(|name| name.name)
             .collect();
-        assert!(names.contains(&strings::CONNECT_BAR_NAME.to_owned()));
+        assert!(names.contains(&strings::connect_bar_name()));
         assert!(names.contains(&strings::CONNECT_BAR_LIST_NAME.to_owned()));
     }
 
@@ -1118,5 +1130,81 @@ mod tests {
         let mut reopened = Probe::new(bar.view(Placement::Toolbar));
         let picked = without_focus_reports(reopened.activate_each(Named::Enter).remove(3));
         assert!(matches!(picked.as_slice(), [Message::Pick(id)] if *id == first.id));
+    }
+
+    /// The pixels below the input that differ between the bar drawn with the pointer on its
+    /// input and drawn with the pointer away: where a tip under the input shows up.
+    fn tip_pixels(bar: &ConnectBar, placement: Placement) -> usize {
+        // A point in the input and the first row under it (the tile has a heading above).
+        let (input_y, below) = match placement {
+            Placement::Toolbar => (14.0, 44),
+            Placement::Tile => (38.0, 60),
+        };
+        use crate::panels::row_cues::paint::render_with_pointer;
+        use crate::theme::ThemeCatalog;
+
+        let catalog = ThemeCatalog::builtin();
+        let theme = catalog.themes().first().expect("a theme").iced();
+        let background = theme.palette().background;
+        let size = iced::Size::new(900, 300);
+        let draw = |pointer| {
+            render_with_pointer(bar.view(placement), &theme, size, 1.0, background, pointer)
+        };
+        let (hovered, idle) = (draw(Some(Point::new(300.0, input_y))), draw(None));
+        let height = hovered.rgba.len() as u32 / 4 / hovered.width;
+        (below..height)
+            .flat_map(|y| (0..hovered.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| hovered.rgb(x, y) != idle.rgb(x, y))
+            .count()
+    }
+
+    #[test]
+    fn hovering_the_input_shows_the_chord_unless_the_matches_cover_the_tip() {
+        let mut bare = ConnectBar::new(INPUT);
+        bare.set_width(600.0);
+        for placement in [Placement::Toolbar, Placement::Tile] {
+            assert!(
+                tip_pixels(&bare, placement) > 0,
+                "{placement:?}: the tip shows under a bare input"
+            );
+        }
+
+        let mut open = typed("web", vec![info("web", "a")]);
+        open.set_width(600.0);
+        assert_eq!(
+            tip_pixels(&open, Placement::Toolbar),
+            0,
+            "no tip over the floating match list"
+        );
+        assert_eq!(
+            tip_pixels(&open, Placement::Tile),
+            0,
+            "no tip over the matches in a tile"
+        );
+
+        let _ = open.update(Message::Dismiss);
+        assert!(
+            tip_pixels(&open, Placement::Toolbar) > 0,
+            "the tip is back once the list is closed"
+        );
+    }
+
+    #[test]
+    fn the_input_keeps_focus_when_the_match_list_opens() {
+        let mut closed = typed("web", vec![info("web", "a")]);
+        let _ = closed.update(Message::Dismiss);
+        let open = typed("web", vec![info("web", "a")]);
+
+        let focus = closed.focus::<()>();
+        let mut probe = Probe::new(closed.view(Placement::Toolbar));
+        assert_eq!(probe.apply(focus), 1);
+        assert_eq!(probe.focused(), Some(id_name(INPUT)));
+
+        let mut probe = probe.rebuilt(open.view(Placement::Toolbar));
+        assert_eq!(
+            probe.focused(),
+            Some(id_name(INPUT)),
+            "the input's widget state survives the popup"
+        );
     }
 }

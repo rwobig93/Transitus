@@ -330,6 +330,14 @@ pub enum Asker<'a> {
     Host { host: &'a str, port: Option<u16> },
 }
 
+/// Who the dialog on screen is for; see [`PromptQueue::front_owner`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontOwner<'a> {
+    Asked(Asker<'a>),
+    /// A notice, a changed host key, or a user name asked before its tab opens.
+    Unbound,
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         match self {
@@ -543,6 +551,12 @@ impl PromptQueue {
             .iter()
             .filter(|(_, item)| !item.is_stale())
             .filter_map(|(_, item)| item.asker())
+    }
+
+    /// Who the dialog on screen is for; `None` while no dialog is shown.
+    pub fn front_owner(&self) -> Option<FrontOwner<'_>> {
+        let (_, front) = self.items.front()?;
+        Some(front.asker().map_or(FrontOwner::Unbound, FrontOwner::Asked))
     }
 
     /// Drops prompts nobody waits for any more.

@@ -2,11 +2,11 @@
 
 Audience: end users who save connections and open them as terminal tabs
 
-A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the top level of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
 
 ## Quickstart: connect over SSH
 
-1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the top level
+1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the root
 2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
 3. Choose **Save**
 4. Double-click the session in the tree. A tab opens and asks for your user name
@@ -18,7 +18,7 @@ For a one-off connection without saving anything, use the [connect bar](#connect
 
 ## Connect bar
 
-The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP or VNC), one input and **Connect**. Press Ctrl+Shift+Q to jump to it from anywhere, also from a terminal
+The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP or VNC), one input and **Connect**. Press Alt+R to jump to it from anywhere, also from a terminal. Alt+R is not sent to the host, so a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it
 
 - Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
 - Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel
@@ -53,7 +53,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Field | Applies to | Notes |
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
-| Folder | all | **Top level** or a folder that exists |
+| Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
@@ -72,11 +72,24 @@ Tags exist on sessions and are searched by the tree, but the dialog has no field
 
 An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
 
+## Bulk properties
+
+Select several sessions, right-click inside the selection and choose **Bulk properties...** to change the same setting in all of them at once. The window is titled **Properties of N sessions** and has the same tabs and fields as a session's properties window, except **Name** and **Protocol**, which are never changed in bulk
+
+- Every field starts as `<unchanged>`: text fields are empty with that placeholder, pick lists read `<unchanged>` and on/off settings are a three-way box (a dash for unchanged, then on, then off; click or press Space to cycle). Only the fields you change are saved, to every selected session. A session keeps its own value for every field you leave as `<unchanged>`
+- A changed field shows what you entered and a **Reset** button that puts it back to `<unchanged>`. A setting made of several parts (the port forwards, the display choice) shows **Change** first, which starts replacing the whole setting in every session
+- Fields not every selected session has are not shown: with sessions of different protocols the **General** tab shows only what they all have (for example no host or port when a serial session is selected), the tab text offers only the modes all of them support, and the protocol's own tab appears only when all selected sessions use that one protocol
+- **Save** checks the values against every session first and writes nothing when one is refused. Each session is then saved on its own: if one cannot be saved, the window stays open and lists it, and the sessions that were saved keep the change. A session that already has the new values is left untouched
+- Making a read-only RDP shared folder writable asks you to accept the warning, as it does for a single session
+- **Cancel**, Esc or the window's close button asks before discarding when you changed a field. Enter saves
+- Asking again for the same set of sessions brings its window to the front. A session deleted while the window is open leaves the selection and a notice says so; the window closes when none are left
+- Locked fields (see above) are shown read-only as `<unchanged>` and are never changed
+
 ## Open, reconnect and close
 
 - Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
-- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu)
+- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu). In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 
@@ -176,9 +189,9 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-window). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-window). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is **Ask before pasting several lines** in Settings. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
-The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** asks for confirmation the same way the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
+The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** opens the same review as the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
@@ -224,7 +237,7 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | `{port}` | The port, empty for a serial session |
 | `{user}` | The user name the connection uses, empty when none is known |
 | `{protocol}` | `ssh`, `telnet`, `serial`, `rdp` or `vnc` |
-| `{folder}` | The name of the folder that holds the session, empty at the top level |
+| `{folder}` | The name of the folder that holds the session, empty at the root |
 | `{title}` | The title the remote host set |
 
 - Write `{{` and `}}` for a literal brace

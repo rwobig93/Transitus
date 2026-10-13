@@ -376,6 +376,10 @@ pub struct UserSettings {
     /// An unknown stored value loads as the default theme rather than failing the load.
     #[serde(deserialize_with = "lenient_theme")]
     pub theme: ThemeChoice,
+    /// Id of a custom theme to use instead of `theme`; ignored when the id is not loaded or an
+    /// administrator locks the theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_theme: Option<String>,
     pub window_mode: WindowMode,
     /// A file written before this setting existed loads with the app's own title bar.
     #[serde(default)]
@@ -459,6 +463,7 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::default(),
+            custom_theme: None,
             window_mode: WindowMode::default(),
             title_bar: TitleBarStyle::default(),
             update_mode: UpdateMode::default(),
@@ -746,6 +751,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_custom_theme_id_is_stored_only_when_set_and_an_old_file_loads_without_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store.save(&UserSettings::default()).expect("save");
+        let text = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+        assert!(!text.contains("custom_theme"), "{text}");
+        assert_eq!(store.load().expect("load").into_value().custom_theme, None);
+
+        store
+            .save(&UserSettings {
+                custom_theme: Some("sunset".to_owned()),
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let text = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+        assert!(text.contains("custom_theme = \"sunset\""), "{text}");
+        assert_eq!(
+            store.load().expect("load").into_value().custom_theme,
+            Some("sunset".to_owned())
+        );
+    }
+
     /// 15-8: background update checks are on by default.
     #[test]
     fn update_checks_are_on_by_default() {
@@ -963,6 +992,7 @@ mod tests {
     fn round_trips_through_json() {
         let original = UserSettings {
             theme: ThemeChoice::Light,
+            custom_theme: Some("sunset".to_owned()),
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Auto {
@@ -1023,6 +1053,7 @@ mod tests {
 
         let settings = UserSettings {
             theme: ThemeChoice::Light,
+            custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
             update_mode: UpdateMode::Auto {

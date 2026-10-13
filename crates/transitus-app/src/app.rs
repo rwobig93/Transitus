@@ -94,6 +94,7 @@ use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, Vau
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
+use crate::theme_store::ThemeStore;
 use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::vnc::tab::VncTab;
@@ -187,6 +188,9 @@ struct MovePicker {
 pub struct App {
     settings: SettingsModel,
     themes: ThemeCatalog,
+    /// Writes the user theme files; the catalog is reloaded after a change ([`App::reload_themes`]).
+    #[allow(dead_code, reason = "the theme editor saves and deletes through it")]
+    theme_store: ThemeStore,
     system_mode: Mode,
     /// The OS high-contrast setting; read only while `ThemeChoice::SystemHighContrast` is chosen.
     system_contrast: SystemContrast,
@@ -326,11 +330,13 @@ impl App {
 
     /// Builds the app from already loaded parts, returning the task that opens the main window.
     fn with_parts(
-        settings: SettingsModel,
+        mut settings: SettingsModel,
         themes: ThemeCatalog,
         vault: Option<Vault>,
         window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
+        settings.set_custom_themes(themes.custom_names());
+        let theme_store = ThemeStore::new(settings.config_dir());
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
         let (windows, open) = WindowModes::with_title_bar(
             settings.effective().window_mode,
@@ -368,6 +374,7 @@ impl App {
             input_config,
             settings,
             themes,
+            theme_store,
             system_mode: Mode::None,
             system_contrast: SystemContrast::default(),
             session_lock,
@@ -1921,11 +1928,21 @@ impl App {
     }
 
     fn active_theme(&self) -> &theme::AppTheme {
+        let effective = self.settings.effective();
         self.themes.resolve(
-            self.settings.effective().theme,
+            effective.theme,
             self.system_mode,
             self.system_contrast,
+            effective.custom_theme.as_deref(),
         )
+    }
+
+    /// Loads the theme files again and hands the custom theme names to the settings screen. The
+    /// views read the active theme on every draw, so nothing else needs refreshing.
+    #[allow(dead_code, reason = "the theme editor calls it after a save or delete")]
+    fn reload_themes(&mut self) {
+        self.themes.reload(self.settings.config_dir());
+        self.settings.set_custom_themes(self.themes.custom_names());
     }
 
     /// Re-reads the OS high-contrast setting if the chosen theme follows it.
@@ -2127,6 +2144,7 @@ mod tests {
             ThemeChoice::SystemHighContrast,
             app.system_mode,
             SystemContrast::detect(),
+            None,
         );
         assert_eq!(app.active_theme().id, expected.id);
     }
@@ -2148,6 +2166,38 @@ mod tests {
         )));
 
         assert_eq!(background(&app), dark);
+    }
+
+    #[test]
+    fn a_selected_custom_theme_is_applied_and_deleting_it_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let spec = app.themes.get(theme::LIGHT_ID).expect("light").spec();
+        let custom = theme::ThemeSpec {
+            id: "sunset".to_owned(),
+            name: "Sunset".to_owned(),
+            ..spec
+        };
+        let path = app
+            .theme_store
+            .save(&custom, None, &app.themes)
+            .expect("save");
+        app.reload_themes();
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        assert_eq!(app.active_theme().id, "sunset");
+        assert_eq!(app.active_theme().name, "Sunset");
+
+        app.theme_store.delete(&path).expect("delete");
+        app.reload_themes();
+        assert_eq!(app.active_theme().id, theme::DARK_ID, "back to the choice");
+        assert_eq!(
+            app.settings.effective().custom_theme.as_deref(),
+            Some("sunset"),
+            "the stale id stays in the settings and is ignored"
+        );
     }
 
     #[test]

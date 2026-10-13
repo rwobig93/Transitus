@@ -415,7 +415,10 @@ pub struct Row {
 /// A user change to one setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Edit {
+    /// A built-in choice; it also clears the custom theme.
     Theme(ThemeChoice),
+    /// A custom theme by id; the theme choice stays as the fallback.
+    CustomTheme(String),
     WindowMode(WindowMode),
     TitleBar(TitleBarStyle),
     Osc52(Osc52Policy),
@@ -438,7 +441,7 @@ enum Edit {
 impl Edit {
     fn row(&self) -> RowId {
         match self {
-            Edit::Theme(_) => RowId::Theme,
+            Edit::Theme(_) | Edit::CustomTheme(_) => RowId::Theme,
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::TitleBar(_) => RowId::TitleBar,
             Edit::Osc52(_) => RowId::Osc52Write,
@@ -460,7 +463,11 @@ impl Edit {
 
     fn apply_to(&self, user: &mut UserSettings) {
         match self {
-            Edit::Theme(theme) => user.theme = *theme,
+            Edit::Theme(theme) => {
+                user.theme = *theme;
+                user.custom_theme = None;
+            }
+            Edit::CustomTheme(id) => user.custom_theme = Some(id.clone()),
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::TitleBar(style) => user.title_bar = *style,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
@@ -485,6 +492,8 @@ impl Edit {
 #[derive(Clone, Debug)]
 pub enum Message {
     ThemeSelected(ThemeChoice),
+    /// A custom theme was picked, by id.
+    CustomThemeSelected(String),
     /// A window mode was picked. Not saved here: the app may first ask the user to confirm
     /// (see [`SettingsModel::take_window_mode_request`]).
     WindowModeSelected(WindowMode),
@@ -536,10 +545,37 @@ impl<T> std::fmt::Display for Choice<T> {
     }
 }
 
+/// An entry of the Theme list: a built-in choice or a loaded custom theme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ThemeOption {
+    Builtin(ThemeChoice),
+    Custom { id: String, name: String },
+}
+
+impl ThemeOption {
+    fn custom((id, name): &(String, String)) -> Self {
+        Self::Custom {
+            id: id.clone(),
+            name: name.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for ThemeOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ThemeOption::Builtin(choice) => f.write_str(strings::theme_choice_label(*choice)),
+            ThemeOption::Custom { name, .. } => f.write_str(&strings::custom_theme_option(name)),
+        }
+    }
+}
+
 /// State of the settings screen.
 pub struct SettingsModel {
     config_dir: PathBuf,
     effective: EffectiveSettings,
+    /// The loaded custom themes as (id, name), offered in the Theme list.
+    custom_themes: Vec<(String, String)>,
     locked: LockedFields,
     policy_issues: Vec<PolicyIssue>,
     /// Set when the settings could not be loaded; every field is then read-only, so a save
@@ -599,6 +635,7 @@ impl SettingsModel {
         Self {
             config_dir,
             effective,
+            custom_themes: Vec::new(),
             locked,
             policy_issues,
             load_error: None,
@@ -614,6 +651,42 @@ impl SettingsModel {
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
             requests: Vec::new(),
+        }
+    }
+
+    /// The directory the settings are loaded from and saved to.
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// Sets the custom themes (id, name) the Theme list offers; the app calls it whenever the
+    /// theme catalog is loaded.
+    pub fn set_custom_themes(&mut self, themes: Vec<(String, String)>) {
+        self.custom_themes = themes;
+    }
+
+    /// The custom theme in use: the one the effective settings name, when it is loaded.
+    fn selected_custom_theme(&self) -> Option<&(String, String)> {
+        let id = self.effective.custom_theme.as_deref()?;
+        self.custom_themes.iter().find(|(custom, _)| custom == id)
+    }
+
+    /// The Theme list: every built-in choice, then each loaded custom theme.
+    fn theme_options(&self) -> Vec<ThemeOption> {
+        let custom = self.custom_themes.iter().map(ThemeOption::custom);
+        ThemeChoice::ALL
+            .map(ThemeOption::Builtin)
+            .into_iter()
+            .chain(custom)
+            .collect()
+    }
+
+    /// The Theme list entry in use: the custom theme when one is selected and loaded, else the
+    /// chosen built-in.
+    fn selected_theme_option(&self) -> ThemeOption {
+        match self.selected_custom_theme() {
+            Some(theme) => ThemeOption::custom(theme),
+            None => ThemeOption::Builtin(self.effective.theme),
         }
     }
 
@@ -781,7 +854,10 @@ impl SettingsModel {
             row(
                 RowId::Theme,
                 strings::LABEL_THEME,
-                strings::theme_choice_label(self.effective.theme).to_owned(),
+                match self.selected_custom_theme() {
+                    Some((_, name)) => strings::custom_theme_option(name),
+                    None => strings::theme_choice_label(self.effective.theme).to_owned(),
+                },
                 note_for(self.row_state(RowId::Theme), strings::LOCKED_BY_POLICY),
             ),
             row(
@@ -1141,6 +1217,7 @@ impl SettingsModel {
     pub fn update(&mut self, message: Message) {
         let edit = match message {
             Message::ThemeSelected(theme) => Edit::Theme(theme),
+            Message::CustomThemeSelected(id) => Edit::CustomTheme(id),
             Message::WindowModeSelected(mode) => {
                 if self.is_editable(RowId::WindowMode) && mode != self.effective.window_mode {
                     self.window_mode_request = Some(mode);
@@ -1383,17 +1460,15 @@ impl SettingsModel {
     fn row_view<'a>(&'a self, row: &Row) -> Element<'a, Message> {
         let editable = row.state == RowState::Editable;
         let control: Element<'a, Message> = match (row.id, editable) {
-            (RowId::Theme, true) => {
-                let options = ThemeChoice::ALL.map(|value| Choice {
-                    value,
-                    label: strings::theme_choice_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.theme,
-                    label: strings::theme_choice_label(self.effective.theme),
-                };
-                key_select(options, Some(selected), |c| Message::ThemeSelected(c.value)).into()
-            }
+            (RowId::Theme, true) => key_select(
+                self.theme_options(),
+                Some(self.selected_theme_option()),
+                |option| match option {
+                    ThemeOption::Builtin(choice) => Message::ThemeSelected(choice),
+                    ThemeOption::Custom { id, .. } => Message::CustomThemeSelected(id),
+                },
+            )
+            .into(),
             (RowId::WindowMode, true) => {
                 let options = [WindowMode::Central, WindowMode::SessionList].map(|value| Choice {
                     value,
@@ -1959,6 +2034,103 @@ mod tests {
                 "{choice:?} reached the disk"
             );
         }
+    }
+
+    fn model_with_custom_theme() -> (SettingsModel, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model = SettingsModel::load(dir.path());
+        model.set_custom_themes(vec![("sunset".to_owned(), "Sunset".to_owned())]);
+        (model, dir)
+    }
+
+    #[test]
+    fn a_custom_theme_can_be_selected_and_survives_a_restart() {
+        let (mut model, dir) = model_with_custom_theme();
+        let offered: Vec<String> = model
+            .theme_options()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(offered.len(), ThemeChoice::ALL.len() + 1);
+        assert_eq!(offered.last().map(String::as_str), Some("Sunset (custom)"));
+
+        model.update(Message::ThemeSelected(ThemeChoice::Light));
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+
+        assert!(model.save_error.is_none());
+        assert_eq!(model.effective().custom_theme.as_deref(), Some("sunset"));
+        assert_eq!(
+            model.effective().theme,
+            ThemeChoice::Light,
+            "the fallback stays"
+        );
+        assert_eq!(find(&model, RowId::Theme).value, "Sunset (custom)");
+        assert_eq!(
+            model.selected_theme_option(),
+            ThemeOption::Custom {
+                id: "sunset".to_owned(),
+                name: "Sunset".to_owned()
+            }
+        );
+
+        let mut restarted = SettingsModel::load(dir.path());
+        restarted.set_custom_themes(vec![("sunset".to_owned(), "Sunset".to_owned())]);
+        assert_eq!(
+            restarted.effective().custom_theme.as_deref(),
+            Some("sunset")
+        );
+        assert_eq!(find(&restarted, RowId::Theme).value, "Sunset (custom)");
+        drop(restarted.view(&ThemeCatalog::builtin()));
+    }
+
+    #[test]
+    fn choosing_a_builtin_clears_the_custom_theme() {
+        let (mut model, dir) = model_with_custom_theme();
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+
+        model.update(Message::ThemeSelected(ThemeChoice::HighContrastDark));
+
+        assert_eq!(model.effective().custom_theme, None);
+        assert_eq!(model.effective().theme, ThemeChoice::HighContrastDark);
+        assert_eq!(find(&model, RowId::Theme).value, "High contrast dark");
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().custom_theme,
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_custom_theme_falls_back_to_the_chosen_builtin() {
+        let (mut model, dir) = model_with_custom_theme();
+        model.update(Message::ThemeSelected(ThemeChoice::Light));
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+
+        // The theme file is gone after a reload: the id stays saved but nothing offers it.
+        model.set_custom_themes(Vec::new());
+        assert_eq!(find(&model, RowId::Theme).value, "Light");
+        assert_eq!(
+            model.selected_theme_option(),
+            ThemeOption::Builtin(ThemeChoice::Light)
+        );
+        assert_eq!(model.theme_options().len(), ThemeChoice::ALL.len());
+        drop(model.view(&ThemeCatalog::builtin()));
+
+        let restarted = SettingsModel::load(dir.path());
+        assert_eq!(find(&restarted, RowId::Theme).value, "Light");
+    }
+
+    #[test]
+    fn a_locked_theme_ignores_a_custom_theme() {
+        let (mut model, _dir) = model_with(LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        });
+        model.set_custom_themes(vec![("sunset".to_owned(), "Sunset".to_owned())]);
+
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+
+        assert_eq!(model.effective().custom_theme, None);
+        assert_eq!(find(&model, RowId::Theme).value, "Dark");
     }
 
     #[test]

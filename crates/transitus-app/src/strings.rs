@@ -51,6 +51,7 @@ use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::session::spec::SpecError;
 use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
+use crate::theme_store::ThemeStoreError;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
 use transitus_ssh::forward::ForwardKind as RunningForward;
 use transitus_ssh::prompt::PromptKind;
@@ -172,6 +173,30 @@ pub fn theme_error(error: &ThemeError) -> String {
             format!("`[terminal] ansi` must list exactly 16 colors, not {count}")
         }
     }
+}
+
+#[allow(
+    dead_code,
+    reason = "the theme editor reports save and delete failures"
+)]
+pub fn theme_store_error(error: &ThemeStoreError) -> String {
+    match error {
+        ThemeStoreError::Invalid(error) => theme_error(error),
+        ThemeStoreError::IdInUse(id) => format!("the id `{id}` is already used by another theme"),
+        ThemeStoreError::OutsideThemesDir(path) => {
+            format!(
+                "{} is not a theme file in the themes folder",
+                path.display()
+            )
+        }
+        ThemeStoreError::Write(err) => format!("the file could not be written ({err})"),
+        ThemeStoreError::Io(err) => format!("the themes folder could not be changed ({err})"),
+    }
+}
+
+/// A custom theme in the Theme list and on the Theme row.
+pub fn custom_theme_option(name: &str) -> String {
+    format!("{name} (custom)")
 }
 
 // Settings - updates (15-8)
@@ -3936,6 +3961,17 @@ mod tests {
             &ThemeError::DuplicateId("solar".to_owned()),
         );
         assert!(text.contains("broken.toml") && text.contains("solar"));
+    }
+
+    #[test]
+    fn theme_store_errors_name_the_problem_and_the_offending_value() {
+        let text = theme_store_error(&ThemeStoreError::IdInUse("solar".to_owned()));
+        assert!(text.contains("solar"));
+        let text = theme_store_error(&ThemeStoreError::OutsideThemesDir("a/b.toml".into()));
+        assert!(text.contains("b.toml"));
+        let text = theme_store_error(&ThemeStoreError::Invalid(ThemeError::EmptyName));
+        assert_eq!(text, theme_error(&ThemeError::EmptyName));
+        assert_eq!(custom_theme_option("Sunset"), "Sunset (custom)");
     }
 
     #[test]

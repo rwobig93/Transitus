@@ -32,6 +32,7 @@ mod snap_layouts;
 mod strings;
 mod style;
 mod theme;
+mod theme_store;
 mod title_bar;
 mod updates;
 mod vnc;

@@ -76,7 +76,8 @@
 //! terminal keeps those keys until then. The workspace does not know whether a tab has a
 //! connection or a saved session: the host answers every update with
 //! [`Workspace::set_open_tab_menu`], and chosen items other than Close come back as
-//! [`Event::TabAction`] (Close closes the tab like its button).
+//! [`Event::TabAction`] (Close closes the tab like its button). Enter typed into the terminal of
+//! a tab whose session is down is not sent: it is reported as [`Event::ReconnectRequested`].
 //!
 //! # Persistence
 //!
@@ -204,6 +205,9 @@ pub enum Event {
     /// An item of a tab's menu was chosen: the host carries out `action` on that tab. Close is
     /// done by the workspace itself and never reported here.
     TabAction { tab: TabId, action: TabAction },
+    /// Enter was pressed in the terminal of a disconnected tab: the host reconnects it if the
+    /// session offers that. The key itself is not sent anywhere.
+    ReconnectRequested { tab: TabId },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -1112,6 +1116,10 @@ impl Workspace {
             return;
         };
         let tab_id = tab.id();
+        if message.is_plain_enter() && tab.connection() == ConnState::Down {
+            self.events.push(Event::ReconnectRequested { tab: tab_id });
+            return;
+        }
         let event = tab
             .content_mut()
             .terminal_mut()
@@ -3371,6 +3379,65 @@ mod tests {
         );
         type_into(&mut workspace, false, &[typed_x(), ime_commit("y")]);
         assert_eq!(sent.bytes(), b"xy");
+    }
+
+    fn typed_with_connection(connection: ConnState, keys: &[iced::Event]) -> (Vec<Event>, Vec<u8>) {
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        let sent = Sent::default();
+        workspace
+            .terminal_mut(tab)
+            .expect("terminal")
+            .set_input_sink(Box::new(sent.clone()));
+        workspace.set_tab_signals(|_| TabSignal {
+            connection,
+            prompting: false,
+        });
+        type_into(&mut workspace, false, keys);
+        (workspace.take_events(), sent.bytes())
+    }
+
+    #[test]
+    fn enter_in_a_disconnected_terminal_asks_to_reconnect_and_is_not_sent() {
+        let (events, sent) = typed_with_connection(ConnState::Down, &[enter()]);
+        assert!(
+            matches!(events.as_slice(), [Event::ReconnectRequested { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(
+            sent, b"",
+            "the Enter never reaches the dead session's queue"
+        );
+    }
+
+    #[test]
+    fn other_keys_in_a_disconnected_terminal_are_not_a_reconnect() {
+        let (events, _) = typed_with_connection(ConnState::Down, &[typed_x()]);
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn enter_in_a_live_or_connecting_terminal_reaches_the_host() {
+        for connection in [ConnState::Live, ConnState::Connecting, ConnState::Unknown] {
+            let (events, sent) = typed_with_connection(connection, &[enter()]);
+            assert!(events.is_empty(), "{connection:?}: {events:?}");
+            assert_eq!(sent, b"\r", "{connection:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_into_a_disconnected_terminal_is_not_a_reconnect() {
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        workspace.set_tab_signals(|_| TabSignal {
+            connection: ConnState::Down,
+            prompting: false,
+        });
+        workspace
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\r");
+        assert!(workspace.take_events().is_empty());
     }
 
     #[test]

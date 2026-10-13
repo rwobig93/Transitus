@@ -232,6 +232,9 @@ impl SessionStatus {
         if let Some(status) = self.exit_status {
             parts.push(strings::session_exit_status(status));
         }
+        if state.is_disconnected() {
+            parts.push(strings::SESSION_ENTER_RECONNECT.to_owned());
+        }
         parts.join(strings::STATUS_SEPARATOR)
     }
 }
@@ -467,6 +470,28 @@ mod tests {
             ConnectionState::Disconnected(super::super::connect::DisconnectReason::Closed),
         ] {
             assert!(!status.summary(&state).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_disconnected_summary_offers_enter_to_reconnect() {
+        let status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        let down = ConnectionState::Disconnected(super::super::connect::DisconnectReason::Closed);
+        assert!(
+            status
+                .summary(&down)
+                .contains(strings::SESSION_ENTER_RECONNECT)
+        );
+        for state in [
+            ConnectionState::Connecting,
+            ConnectionState::Connected,
+            ConnectionState::Reconnecting,
+        ] {
+            assert!(
+                !status
+                    .summary(&state)
+                    .contains(strings::SESSION_ENTER_RECONNECT)
+            );
         }
     }
 

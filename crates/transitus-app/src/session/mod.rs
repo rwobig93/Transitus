@@ -1341,7 +1341,8 @@ impl Sessions {
             // tree's requests.
             workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)
-            | workspace::Event::TabAction { .. } => Effects::none(),
+            | workspace::Event::TabAction { .. }
+            | workspace::Event::ReconnectRequested { .. } => Effects::none(),
         }
     }
 

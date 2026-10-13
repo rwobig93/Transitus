@@ -1316,7 +1316,8 @@ impl RdpSessions {
             | workspace::Event::TabDraggedOut { .. }
             | workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)
-            | workspace::Event::TabAction { .. } => Effects::none(),
+            | workspace::Event::TabAction { .. }
+            | workspace::Event::ReconnectRequested { .. } => Effects::none(),
         }
     }
 

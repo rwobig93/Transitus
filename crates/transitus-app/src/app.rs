@@ -1191,6 +1191,11 @@ impl App {
                 tasks.push(self.tab_action(*tab, *action));
                 continue;
             }
+            // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
+            if let workspace::Event::ReconnectRequested { tab } = &event {
+                tasks.push(self.tab_action(*tab, TabAction::Reconnect));
+                continue;
+            }
             if let workspace::Event::TabClosed { tab, .. } = &event {
                 tasks.push(
                     self.session_sftp
@@ -3481,6 +3486,60 @@ mod tests {
 
         let _ = app.update(Message::Chrome(Some(main), Chord::Reconnect));
         connected(&mut app, active).await;
+    }
+
+    /// Types Enter into the main window's view and hands the messages it publishes to the app.
+    fn press_enter(app: &mut App) {
+        let main = app.windows.main_window();
+        let messages = crate::dialogs::keys::harness::Ui::new(app.view(main))
+            .send(&[crate::workspace::test_support::enter()], None);
+        for message in messages {
+            let _ = app.update(message);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enter_in_an_ended_terminal_tab_reconnects_it_like_the_chord() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+
+        press_enter(&mut app);
+        assert!(
+            app.sessions.is_connected(tab),
+            "Enter on a live tab is typed"
+        );
+
+        app.sessions.disconnect(tab);
+        app.refresh_tab_status();
+        assert!(!app.sessions.is_connected(tab));
+
+        press_enter(&mut app);
+        connected(&mut app, tab).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_request_does_nothing_when_the_session_does_not_offer_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let main = app.windows.main_window();
+        // The tab claims to be down while its session is still connected.
+        app.windows
+            .workspace_mut(main)
+            .expect("main")
+            .set_tab_signals(|_| workspace::TabSignal {
+                connection: workspace::ConnState::Down,
+                prompting: false,
+            });
+        let tabs = app.sessions.tabs().count();
+
+        press_enter(&mut app);
+
+        assert!(app.sessions.is_connected(tab), "not reconnected or ended");
+        assert_eq!(app.sessions.tabs().count(), tabs);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -433,13 +433,22 @@ impl Tab {
         self.signal = signal;
     }
 
-    /// The tab's status mark, from its chrome's signal or the app's and its `changed` flag.
-    pub fn status(&self) -> TabStatus {
+    /// The tab's session signal: its chrome's own, else what the app reported.
+    fn current_signal(&self) -> TabSignal {
         self.chrome
             .as_ref()
             .and_then(|chrome| chrome.signal())
             .unwrap_or(self.signal)
-            .status(self.changed)
+    }
+
+    /// The tab's status mark, from its chrome's signal or the app's and its `changed` flag.
+    pub fn status(&self) -> TabStatus {
+        self.current_signal().status(self.changed)
+    }
+
+    /// How far the tab's session got, as last reported.
+    pub fn connection(&self) -> ConnState {
+        self.current_signal().connection
     }
 
     /// The session key this tab is bound to (opaque to the workspace), if any.

@@ -232,6 +232,11 @@ impl Message {
     pub fn is_focus_request(&self) -> bool {
         matches!(self.kind, Kind::Focus(true))
     }
+
+    /// Whether this is the Enter key on its own (no Alt or Ctrl, not part of a paste).
+    pub fn is_plain_enter(&self) -> bool {
+        matches!(&self.kind, Kind::Input(bytes) if bytes == b"\r" || bytes == b"\r\n")
+    }
 }
 
 #[derive(Clone)]

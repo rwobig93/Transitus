@@ -76,7 +76,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 - Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
-- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu)
+- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu). In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 

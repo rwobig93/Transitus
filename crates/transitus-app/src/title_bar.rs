@@ -228,6 +228,7 @@ impl TitleBar {
                 space::horizontal(),
                 space().width(CONTROLS_WIDTH)
             ]
+            .height(Length::Fill)
             .align_y(Alignment::Center),
         )
         .height(SLIM_HEIGHT)
@@ -449,6 +450,30 @@ mod tests {
 
     fn described(messages: &[Message]) -> String {
         format!("{messages:?}")
+    }
+
+    #[test]
+    fn the_slim_bars_icon_and_title_are_vertically_centered() {
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        // The bar's 1 px outline is not content, so measure inside it against the fill.
+        let (width, height) = (400, SLIM_HEIGHT as u32);
+        let image = crate::panels::row_cues::paint::render(
+            TitleBar::slim::<Message>("Settings".into()),
+            &theme,
+            iced::Size::new(width, height),
+            theme.palette().background,
+        );
+        let fill = image.rgb(width - 2, height / 2);
+        let rows: Vec<u32> = (1..height - 1)
+            .filter(|&y| (1..width - 1).any(|x| image.rgb(x, y) != fill))
+            .collect();
+        let top = *rows.first().expect("the icon and title are drawn");
+        let bottom = *rows.last().expect("the icon and title are drawn");
+        let (top_margin, bottom_margin) = (top - 1, height - 2 - bottom);
+        assert!(
+            top_margin.abs_diff(bottom_margin) <= 1,
+            "ink spans rows {top}..={bottom} of {height}"
+        );
     }
 
     #[test]

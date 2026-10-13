@@ -1241,6 +1241,26 @@ fn a_certificate_question_marks_only_its_own_tab_until_it_is_answered() {
 }
 
 #[test]
+fn a_dialog_is_for_the_tab_that_asked_and_a_notice_for_nobody() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    assert_eq!(rdp.dialog_owner(), None, "nothing is shown");
+    let asking = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let _other = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, _rx) = trust_ask(asking);
+
+    let _ = rdp.update(Message::Trust(ask), &mut windows);
+    assert_eq!(rdp.dialog_owner(), Some(DialogOwner::Tab(asking)));
+
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::Reject)),
+        &mut windows,
+    );
+    rdp.prompts.notice("careful".into());
+    assert_eq!(rdp.dialog_owner(), Some(DialogOwner::Recent));
+}
+
+#[test]
 fn a_frame_marks_a_background_rdp_tab_as_changed_and_not_the_one_in_view() {
     let mut rdp = RdpSessions::default();
     let mut windows = windows();

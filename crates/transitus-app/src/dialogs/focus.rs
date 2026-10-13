@@ -67,7 +67,7 @@ pub enum KeyboardOwner {
 /// Which windows' Tab key presses move focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusScope {
-    /// Every window (prompts are drawn in each of them).
+    /// Every window (a prompt is drawn in one of them; the others are [`inert_when`] meanwhile).
     AnyWindow,
     /// The main window only.
     MainWindow,
@@ -145,8 +145,23 @@ where
     Message: 'a,
     Renderer: iced::advanced::Renderer + 'a,
 {
+    inert_when(content, true)
+}
+
+/// [`inert`] while `hidden` is true, a plain pass-through otherwise. The wrapper is always
+/// there, so toggling `hidden` does not change the shape of the widget tree and drop the state
+/// (scroll offsets, focus) of what is inside.
+pub fn inert_when<'a, Message, Renderer>(
+    content: Element<'a, Message, Theme, Renderer>,
+    hidden: bool,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+{
     Element::new(Inert {
         content,
+        hide_focus: hidden,
         withhold_typing: false,
     })
 }
@@ -163,12 +178,14 @@ where
 {
     Element::new(Inert {
         content,
+        hide_focus: true,
         withhold_typing: true,
     })
 }
 
 struct Inert<'a, Message, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
+    hide_focus: bool,
     withhold_typing: bool,
 }
 
@@ -269,12 +286,17 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            &mut SkipFocus(operation),
-        );
+        let content = self.content.as_widget_mut();
+        if self.hide_focus {
+            content.operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut SkipFocus(operation),
+            );
+        } else {
+            content.operate(&mut tree.children[0], layout, renderer, operation);
+        }
     }
 
     fn update(
@@ -436,7 +458,7 @@ mod tests {
         assert_eq!(
             FocusKeys::scope(KeyboardOwner::Modal),
             Some(FocusScope::AnyWindow),
-            "prompts show in every window"
+            "a prompt can be in any window"
         );
         assert_eq!(
             FocusKeys::scope(KeyboardOwner::Panel),

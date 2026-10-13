@@ -85,7 +85,7 @@ use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
 use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
-use self::prompt::{Asker, HubEvent, Outcome, PromptHub, PromptQueue};
+use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
@@ -94,6 +94,7 @@ use self::transports::{
     SerialPorts, SystemConnector,
 };
 use crate::dialogs;
+use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::QuickConnect;
 use crate::session_lock::UnlockHub;
 use crate::strings;
@@ -427,22 +428,41 @@ impl Sessions {
                 Asker::Tab(tab) => {
                     waiting.insert(tab);
                 }
-                Asker::Host { host, port } => {
-                    waiting.extend(
-                        self.entries
-                            .iter()
-                            .filter(|(_, entry)| {
-                                matches!(
-                                    entry.connection.state(),
-                                    ConnectionState::Connecting | ConnectionState::Reconnecting
-                                ) && reaches(&entry.spec.target, host, port)
-                            })
-                            .map(|(tab, _)| *tab),
-                    );
-                }
+                Asker::Host { host, port } => waiting.extend(self.connecting_to(host, port)),
             }
         }
         waiting
+    }
+
+    /// The tabs still connecting to `host` (on `port`, when given), directly or through a jump
+    /// host, oldest first.
+    fn connecting_to<'a>(
+        &'a self,
+        host: &'a str,
+        port: Option<u16>,
+    ) -> impl Iterator<Item = TabId> + 'a {
+        self.entries
+            .iter()
+            .filter(move |(_, entry)| {
+                matches!(
+                    entry.connection.state(),
+                    ConnectionState::Connecting | ConnectionState::Reconnecting
+                ) && reaches(&entry.spec.target, host, port)
+            })
+            .map(|(tab, _)| *tab)
+    }
+
+    /// Who the prompt dialog on screen is for; a host prompt goes to the oldest tab still
+    /// connecting to that host.
+    pub fn dialog_owner(&self) -> Option<DialogOwner> {
+        Some(match self.prompts.front_owner()? {
+            FrontOwner::Asked(Asker::Tab(tab)) => DialogOwner::Tab(tab),
+            FrontOwner::Asked(Asker::Host { host, port }) => self
+                .connecting_to(host, port)
+                .next()
+                .map_or(DialogOwner::Recent, DialogOwner::Tab),
+            FrontOwner::Unbound => DialogOwner::Recent,
+        })
     }
 
     pub fn is_connected(&self, tab: TabId) -> bool {
@@ -1425,8 +1445,8 @@ impl Sessions {
         })
     }
 
-    /// Draws the first pending prompt over `base` (every window shows it, so it is seen
-    /// wherever the session is).
+    /// Draws the first pending prompt over `base`; the caller picks the window
+    /// ([`Self::dialog_owner`]).
     pub fn overlay<'a, M: 'a>(
         &'a self,
         base: Element<'a, M>,

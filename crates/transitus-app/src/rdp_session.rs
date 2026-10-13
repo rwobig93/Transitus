@@ -79,6 +79,7 @@ use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::dialogs;
+use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
@@ -538,6 +539,11 @@ impl RdpSessions {
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
+    }
+
+    /// Who the dialog on screen is for.
+    pub fn dialog_owner(&self) -> Option<DialogOwner> {
+        self.prompts.front_owner()
     }
 
     /// The tabs an account dialog or a certificate question waits on.
@@ -1439,7 +1445,8 @@ impl RdpSessions {
         })
     }
 
-    /// Draws the first pending dialog over `base`.
+    /// Draws the first pending dialog over `base`; the caller picks the window
+    /// ([`Self::dialog_owner`]).
     pub fn overlay<'a, M: 'a>(
         &'a self,
         base: Element<'a, M>,

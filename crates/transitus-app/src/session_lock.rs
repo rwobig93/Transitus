@@ -74,6 +74,7 @@ use transitus_core::storage::TypedStore;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
 
+use crate::dialogs::home::DialogOwner;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
@@ -717,6 +718,16 @@ impl SessionLock {
         self.dialog.is_open() || self.setup.is_open()
     }
 
+    /// Whether the "Create vault" dialog is open; it is drawn in the main window.
+    pub fn is_setup_open(&self) -> bool {
+        self.setup.is_open()
+    }
+
+    /// Who the unlock dialog is for while it is open: whoever used the app last.
+    pub fn unlock_owner(&self) -> Option<DialogOwner> {
+        self.dialog.is_open().then_some(DialogOwner::Recent)
+    }
+
     /// Closes the credential manager without a window to show it in: the window was closed
     /// behind the app's back.
     pub fn close_manager(&mut self) {
@@ -953,7 +964,8 @@ impl SessionLock {
         Some(row(buttons).spacing(style::SPACE_SM).into())
     }
 
-    /// Draws the unlock dialog over `base` while it is open.
+    /// Draws the unlock dialog over `base` while it is open; the caller picks the window
+    /// ([`Self::unlock_owner`]).
     pub fn overlay<'a, M: 'a>(
         &'a self,
         base: Element<'a, M>,

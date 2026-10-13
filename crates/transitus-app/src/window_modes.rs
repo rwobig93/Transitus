@@ -71,6 +71,7 @@ use transitus_display::Monitor;
 use transitus_term::security_gate::SharedEscapePolicy;
 
 use crate::child_window::{ChildKind, ChildWindows};
+use crate::dialogs::home::DialogOwner;
 use crate::dialogs::popup::{self, Popup};
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::monitors;
@@ -297,6 +298,24 @@ impl WindowModes {
         self.workspaces()
             .find(|(_, workspace)| workspace.contains_tab(tab))
             .map(|(id, _)| id)
+    }
+
+    /// The window that draws a dialog for `owner`: always a main or workspace window.
+    pub fn window_for(&self, owner: DialogOwner) -> window::Id {
+        match owner {
+            DialogOwner::Tab(tab) => self.find_tab(tab).unwrap_or(self.main),
+            DialogOwner::Recent => self
+                .registry
+                .recent_first()
+                .into_iter()
+                .find(|id| {
+                    matches!(
+                        self.registry.role(*id),
+                        Some(WindowRole::Main | WindowRole::Workspace)
+                    )
+                })
+                .unwrap_or(self.main),
+        }
     }
 
     /// The terminal of tab `tab`, in whichever window it is.
@@ -589,8 +608,8 @@ impl WindowModes {
     }
 
     /// Keyboard for every workspace, in every window, while a modal dialog is open (12-43):
-    /// none. Prompts are drawn over every workspace window and the editors over the main one;
-    /// either way no terminal or remote display of the app takes keys, IME input or shortcuts
+    /// none. A prompt is drawn over one workspace window ([`Self::window_for`]) and the editors
+    /// over the main one; either way no terminal or remote display of the app takes keys, IME input or shortcuts
     /// until the last modal closes, and windows opened meanwhile follow. Monitor windows (7-3)
     /// are not workspaces and draw no dialog, but they too send nothing to the remote desktop
     /// meanwhile and say why in a banner.
@@ -1505,6 +1524,43 @@ mod tests {
         h.window_event(b, window::Event::Closed);
 
         assert_eq!(h.modes.registry().focused(), Some(main));
+    }
+
+    #[test]
+    fn a_dialog_goes_to_the_window_of_its_tab_or_to_the_one_used_last() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let a = h.open_session("a", "s1");
+        let b = h.open_session("b", "s2");
+        assert_ne!(a.window, b.window);
+
+        assert_eq!(h.modes.window_for(DialogOwner::Tab(a.tab)), a.window);
+        assert_eq!(h.modes.window_for(DialogOwner::Tab(b.tab)), b.window);
+        assert_eq!(
+            h.modes.window_for(DialogOwner::Tab(TabId::test(9999))),
+            main,
+            "a tab that is gone falls back to the main window"
+        );
+        assert_eq!(
+            h.modes.window_for(DialogOwner::Recent),
+            main,
+            "none was focused"
+        );
+
+        h.window_event(a.window, window::Event::Focused);
+        assert_eq!(h.modes.window_for(DialogOwner::Recent), a.window);
+        h.window_event(b.window, window::Event::Focused);
+        assert_eq!(h.modes.window_for(DialogOwner::Recent), b.window);
+        h.window_event(main, window::Event::Focused);
+        assert_eq!(h.modes.window_for(DialogOwner::Recent), main);
+
+        h.window_event(b.window, window::Event::Focused);
+        h.window_event(b.window, window::Event::Closed);
+        assert_ne!(
+            h.modes.window_for(DialogOwner::Recent),
+            b.window,
+            "a closed window gets no dialog"
+        );
     }
 
     #[test]

@@ -42,11 +42,16 @@
 //!
 //! While any modal is open ([`App::modal_open`]: the folder picker, a session or an RDP
 //! prompt, a vault dialog, a panel or mode-switch question popup, a multi-line paste review) every workspace in every window holds no keyboard (see the
-//! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
-//! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
-//! re-derives this after every message, so no dialog has to remember to; closing the last
-//! modal hands the keyboard back to the focused tile's terminal. iced's modal backdrop stops
-//! mouse presses only, so this is what keeps keys typed into a dialog from a live session.
+//! `workspace` module docs). A prompt or the vault unlock is drawn in one window only
+//! (`dialogs::home`); [`App::modal_in`] says whether a window draws a dialog, and the panel
+//! and chrome shortcuts (`panels`, `chrome_keys`) are not listened for while the main window
+//! does (a chrome chord already in flight is dropped too, in a window with a dialog).
+//! Tab traversal is app-wide while any modal is open, and the windows without a dialog hide
+//! their focusable widgets then, so Tab cannot leave the dialog for another window.
+//! [`App::update`] re-derives this after every message, so no dialog has to remember to;
+//! closing the last modal hands the keyboard back to the focused tile's terminal. iced's modal
+//! backdrop stops mouse presses only, so this is what keeps keys typed into a dialog from a
+//! live session.
 //!
 //! # Security
 //!
@@ -76,7 +81,7 @@ use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
-use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, popup};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
@@ -836,10 +841,11 @@ impl App {
     }
 
     /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
-    /// Dropped while a modal dialog is open (12-43): a chord already in flight when the dialog
-    /// opened must not act on what is behind it.
+    /// Dropped while a dialog covers `window` or the main window (12-43): a chord already in
+    /// flight when the dialog opened must not act on what is behind it.
     fn route_chord(&mut self, window: window::Id, chord: Chord) -> Task<Message> {
-        if self.modal_open()
+        if self.modal_in(window)
+            || self.modal_in(self.windows.main_window())
             || (chord.is_main_window_only() && window != self.windows.main_window())
         {
             return Task::none();
@@ -1373,6 +1379,18 @@ impl App {
     /// is the main window's bar and the other windows get a slim one; every dialog of the window
     /// is inside the frame, so its buttons and resize zones stay usable.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let view = self.framed_view(window);
+        match self.windows.role(window) {
+            // While a dialog is open elsewhere Tab must not leave it for this window, so its
+            // focusable widgets (title bar included) are hidden from focus traversal.
+            Some(WindowRole::Main | WindowRole::Workspace) => {
+                focus::inert_when(view, self.modal_open() && !self.modal_in(window))
+            }
+            _ => view,
+        }
+    }
+
+    fn framed_view(&self, window: window::Id) -> Element<'_, Message> {
         let role = self.windows.role(window);
         let content = self.window_content(window);
         // Alt chords stay out of every input; a remote monitor sends all its keys to the host.
@@ -1388,7 +1406,7 @@ impl App {
         };
         let height = role.map_or(title_bar::SLIM_HEIGHT, title_bar::bar_height);
         // The toolbar's own controls take presses unless a dialog covers them.
-        let drag_on_top = role != Some(WindowRole::Main) || self.modal_open();
+        let drag_on_top = role != Some(WindowRole::Main) || self.modal_in(window);
         guard(
             role,
             bar.drag_on_top(drag_on_top)
@@ -1412,10 +1430,9 @@ impl App {
                 let main = self.main_view(theme);
                 let main = self.paste_review_overlay(window, main);
                 let main = self.updates.overlay(main, Message::Updates);
-                let main = self.rdp.overlay(main, Message::Rdp);
-                let main = self.sessions.overlay(main, Message::Session);
+                let main = self.prompt_overlays(window, main);
                 let main = self.session_lock.overlay_main(main, Message::VaultSetup);
-                self.session_lock.overlay(main, Message::VaultUnlock)
+                self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
                 let content = column![
@@ -1427,9 +1444,8 @@ impl App {
                 ]
                 .height(Length::Fill);
                 let content = self.paste_review_overlay(window, content.into());
-                let content = self.rdp.overlay(content, Message::Rdp);
-                let content = self.sessions.overlay(content, Message::Session);
-                self.session_lock.overlay(content, Message::VaultUnlock)
+                let content = self.prompt_overlays(window, content);
+                self.unlock_overlay(window, content)
             }
             // 7-3: one monitor of a remote desktop, nothing else.
             Some(WindowRole::RemoteMonitor) => self
@@ -1475,6 +1491,40 @@ impl App {
         }
     }
 
+    /// The session and RDP prompt dialogs over `base`, when their owner is in `window`.
+    fn prompt_overlays<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let base = match self.rdp.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.rdp.overlay(base, Message::Rdp)
+            }
+            _ => base,
+        };
+        match self.sessions.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.sessions.overlay(base, Message::Session)
+            }
+            _ => base,
+        }
+    }
+
+    /// The vault unlock dialog over `base`, when `window` is the one used last.
+    fn unlock_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self.session_lock.unlock_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.session_lock.overlay(base, Message::VaultUnlock)
+            }
+            _ => base,
+        }
+    }
+
     /// The status bar of the session in `window`'s active tab (5-11), in the room its
     /// workspace reserves so a remote display keeps its size when the active tab changes.
     fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
@@ -1517,11 +1567,7 @@ impl App {
         window: window::Id,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
-        let review = self
-            .windows
-            .workspace(window)
-            .and_then(|workspace| self.paste_reviews.find(|tab| workspace.contains_tab(tab)));
-        match review {
+        match self.paste_review_in(window) {
             Some(review) => {
                 let ask = self
                     .settings
@@ -1658,7 +1704,7 @@ impl App {
     /// move focus to a panel behind a dialog.
     fn panels_subscription(&self) -> Subscription<Message> {
         let panels = windows::scoped(self.panels.subscription(), self.windows.main_window());
-        if self.modal_open() {
+        if self.modal_in(self.windows.main_window()) {
             panels.filter_map(|(_, message)| {
                 matches!(
                     message,
@@ -1672,26 +1718,54 @@ impl App {
     }
 
     /// The chrome chords of every window (Settings, Workspace, Profile editors, Reconnect,
-    /// Disconnect, SFTP), not listened for while a modal dialog is open.
+    /// Disconnect, SFTP), not listened for while a dialog covers the main window; a window with
+    /// a dialog of its own drops them in [`App::route_chord`].
     fn chrome_subscription(&self) -> Subscription<Message> {
-        if self.modal_open() {
+        if self.modal_in(self.windows.main_window()) {
             return Subscription::none();
         }
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the folder picker, a session or RDP prompt, or a vault
-    /// dialog (unlock, create). Session properties, credential manager and profile editors
-    /// windows are not modal.
+    /// Whether a modal dialog is open in any window: the folder picker, a session or RDP
+    /// prompt, or a vault dialog (unlock, create). Session properties, credential manager and
+    /// profile editors windows are not modal.
     fn modal_open(&self) -> bool {
-        self.session_lock.is_dialog_open()
-            || self.folder_picker.is_some()
-            || self.panels.has_popup()
+        self.main_modal_open()
+            || self.session_lock.is_dialog_open()
             || self.paste_reviews.is_open()
-            || self.windows.pending_switch().is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
+    }
+
+    /// Whether a dialog that always stays in the main window is open.
+    fn main_modal_open(&self) -> bool {
+        self.session_lock.is_setup_open()
+            || self.folder_picker.is_some()
+            || self.panels.has_popup()
+            || self.windows.pending_switch().is_some()
             || self.updates.is_modal()
+    }
+
+    /// Whether `window` draws a dialog.
+    fn modal_in(&self, window: window::Id) -> bool {
+        let prompts = [
+            self.sessions.dialog_owner(),
+            self.rdp.dialog_owner(),
+            self.session_lock.unlock_owner(),
+        ];
+        (window == self.windows.main_window() && self.main_modal_open())
+            || prompts
+                .into_iter()
+                .flatten()
+                .any(|owner| self.windows.window_for(owner) == window)
+            || self.paste_review_in(window).is_some()
+    }
+
+    /// The paste review of a tab in `window`.
+    fn paste_review_in(&self, window: window::Id) -> Option<&paste_review::PasteReview> {
+        let workspace = self.windows.workspace(window)?;
+        self.paste_reviews.find(|tab| workspace.contains_tab(tab))
     }
 
     /// Who receives the keyboard: decides whether Tab moves focus here or goes to the
@@ -2517,6 +2591,173 @@ mod tests {
         assert!(app.modal_open());
         assert!(shows_paste_review(&app, window));
         assert!(!shows_paste_review(&app, main), "not over the main window");
+    }
+
+    // ---- Dialogs in one window (20-15) ----
+
+    /// Whether `window` draws a dialog with one of the controls `ids` (the first control of the
+    /// dialog takes focus when it is asked to).
+    fn shows_dialog(app: &App, window: window::Id, ids: &[&'static str]) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ids.iter().any(|id| {
+            ui.focus(*id);
+            ui.focused().is_some()
+        })
+    }
+
+    const PROMPT_IDS: [&str; 1] = [crate::session::prompt::PROMPT_INPUT_ID];
+    const UNLOCK_IDS: [&str; 3] = [
+        vault_unlock::PASSWORD_ID,
+        vault_unlock::UNLOCK_ID,
+        vault_unlock::SKIP_ID,
+    ];
+
+    /// Switches to Session list mode and connects an SSH session to each of `hosts`, each in a
+    /// window of its own; the connections stay in `Connecting`.
+    fn session_windows(app: &mut App, hosts: [&str; 2]) -> [(TabId, window::Id); 2] {
+        pick_mode(app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        hosts.map(|host| {
+            let before: Vec<_> = app.sessions.tabs().collect();
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol: session_tree::QuickProtocol::Ssh,
+                    username: Some("alice".into()),
+                    host: host.into(),
+                    port: 22,
+                },
+            ));
+            let tab = app
+                .sessions
+                .tabs()
+                .find(|tab| !before.contains(tab))
+                .expect("a session tab opened");
+            (tab, app.windows.find_tab(tab).expect("its window"))
+        })
+    }
+
+    /// Puts a trusted-X11 question for `host` in the sessions' prompt queue.
+    async fn ask_trusted_x11(app: &mut App, host: &str) -> tokio::task::JoinHandle<bool> {
+        use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+
+        let (hub, mut rx) = crate::session::prompt::PromptHub::new();
+        let request = TrustedX11Request {
+            host: host.into(),
+            port: 22,
+            warning: "trusted",
+        };
+        let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&request).await });
+        let event = crate::session::test_support::bounded(rx.recv())
+            .await
+            .expect("the question");
+        let _ = app.update(Message::Session(session::Message::Hub(event)));
+        asking
+    }
+
+    fn focus_window(app: &mut App, window: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(window, window::Event::Focused),
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_is_drawn_in_the_window_of_the_tab_that_asked_and_nowhere_else() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        assert!(alpha != bravo && alpha != main && bravo != main);
+        let tab_in = |app: &App, window| {
+            let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+            ui.tab();
+            ui.focused_position().is_some()
+        };
+        assert!(tab_in(&app, main), "Tab reaches the main window's widgets");
+
+        let asking = ask_trusted_x11(&mut app, "bravo").await;
+
+        assert!(app.modal_open());
+        assert!(shows_dialog(&app, bravo, &PROMPT_IDS), "the asking window");
+        assert!(!shows_dialog(&app, alpha, &PROMPT_IDS), "another session");
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS), "the main window");
+        assert!(app.modal_in(bravo) && !app.modal_in(alpha) && !app.modal_in(main));
+        assert!(
+            !tab_in(&app, main) && !tab_in(&app, alpha),
+            "Tab does not leave the dialog for another window"
+        );
+        assert_eq!(
+            app.chrome_subscription().units(),
+            1,
+            "shortcuts stay on in the main window"
+        );
+        assert!(
+            app.route_chord(bravo, Chord::Settings).units() == 0,
+            "a chord in the window with the dialog is dropped"
+        );
+
+        let _ = app.update(Message::Session(session::Message::Prompt(
+            session::prompt::Message::TrustedX11(false),
+        )));
+        assert!(
+            !crate::session::test_support::bounded(asking)
+                .await
+                .expect("answered")
+        );
+        assert!(!app.modal_open());
+        for window in [main, alpha, bravo] {
+            assert!(!shows_dialog(&app, window, &PROMPT_IDS));
+            assert!(!app.modal_in(window));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_notice_goes_to_the_window_used_last_and_the_unlock_follows_the_same_rule() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        for window in [alpha, bravo, main, alpha] {
+            focus_window(&mut app, window);
+        }
+
+        app.sessions.notify("careful".into());
+
+        assert!(shows_dialog(&app, alpha, &PROMPT_IDS));
+        assert!(!shows_dialog(&app, bravo, &PROMPT_IDS));
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS));
+        let _ = app.update(Message::Session(session::Message::Prompt(
+            session::prompt::Message::Dismiss,
+        )));
+        assert!(!app.modal_open());
+
+        // The vault unlock, with the main window behind a focused session window.
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("master password".to_owned()),
+        )
+        .expect("kek");
+        let vault_dir = dir.path().join("vault");
+        app.session_lock = SessionLock::new(Some(Vault::create(&vault_dir, &kek).expect("vault")));
+        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app.session_lock.lock();
+        focus_window(&mut app, bravo);
+        let _ = manage(&mut app);
+
+        assert!(app.session_lock.is_dialog_open());
+        assert!(shows_dialog(&app, bravo, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, alpha, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, main, &UNLOCK_IDS));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_central_window_shows_every_dialog_without_session_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+
+        app.sessions.notify("careful".into());
+
+        assert!(shows_dialog(&app, main, &PROMPT_IDS));
+        assert!(app.modal_in(main));
     }
 
     #[test]

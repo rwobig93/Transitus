@@ -16,7 +16,7 @@
 //! without a window.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use iced::font::Weight;
 use iced::widget::{Column, column, container, row, text};
@@ -35,6 +35,7 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
+use crate::local_time::LocalTime;
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::style;
@@ -227,10 +228,15 @@ impl UpdateInfo {
     }
 
     fn last_check_text(&self) -> String {
+        self.last_check_text_with(LocalTime::format)
+    }
+
+    /// The last check row text with the time written by `format_time`.
+    fn last_check_text_with(&self, format_time: impl Fn(SystemTime) -> String) -> String {
         match &self.last_check {
             None => strings::UPDATE_NEVER_CHECKED.to_owned(),
             Some(last) => strings::update_last_check(
-                &utc_text(last.at),
+                &format_time(last.at),
                 last.result
                     .as_ref()
                     .map(strings::update_check_summary)
@@ -257,38 +263,6 @@ impl Default for UpdateInfo {
     fn default() -> Self {
         Self::unavailable()
     }
-}
-
-/// `2026-10-04 13:45 UTC`; the settings screen has no time zone database.
-fn utc_text(time: SystemTime) -> String {
-    let secs = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let (year, month, day) = civil_from_days(i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2));
-    let of_day = secs % 86_400;
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        of_day / 3600,
-        of_day % 3600 / 60
-    )
-}
-
-/// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian calendar.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// Notify or Automatic, the choice of the update mode row.
@@ -2056,8 +2030,8 @@ mod tests {
         dir.path().join(settings::SETTINGS_FILE_NAME).exists()
     }
 
-    fn at(secs: u64) -> SystemTime {
-        UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    fn at(secs: u64) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
     }
 
     #[test]
@@ -3161,30 +3135,24 @@ mod tests {
     #[test]
     fn the_last_check_row_shows_when_and_what_it_found() {
         use transitus_update::{CheckErrorClass, CheckSummary};
-        // 1_700_000_000 is 2023-11-14 22:13:20 UTC.
         let when = at(1_700_000_000);
+        let shown = LocalTime::format(when);
         let cases = [
-            (
-                Some(CheckSummary::UpToDate),
-                "2023-11-14 22:13 UTC - up to date",
-            ),
+            (Some(CheckSummary::UpToDate), "up to date"),
             (
                 Some(CheckSummary::Available {
                     version: semver::Version::new(1, 3, 0),
                 }),
-                "2023-11-14 22:13 UTC - version 1.3.0 is available",
+                "version 1.3.0 is available",
             ),
-            (
-                Some(CheckSummary::NoRelease),
-                "2023-11-14 22:13 UTC - no release published yet",
-            ),
+            (Some(CheckSummary::NoRelease), "no release published yet"),
             (
                 Some(CheckSummary::Failed {
                     error: CheckErrorClass::Network,
                 }),
-                "2023-11-14 22:13 UTC - failed (network)",
+                "failed (network)",
             ),
-            (None, "2023-11-14 22:13 UTC - result not recorded"),
+            (None, "result not recorded"),
         ];
         let (mut model, _dir) = model_with(LockedFields::default());
         for (result, text) in cases {
@@ -3194,16 +3162,30 @@ mod tests {
                 Some(LastCheck { at: when, result }),
                 &UpdateStatus::UpToDate,
             ));
-            assert_eq!(find(&model, RowId::UpdateLastCheck).value, text);
+            assert_eq!(
+                find(&model, RowId::UpdateLastCheck).value,
+                format!("{shown} - {text}")
+            );
         }
     }
 
     #[test]
-    fn times_are_shown_in_utc() {
-        assert_eq!(utc_text(UNIX_EPOCH), "1970-01-01 00:00 UTC");
-        assert_eq!(utc_text(at(1_709_164_800)), "2024-02-29 00:00 UTC");
-        assert_eq!(utc_text(at(1_709_164_800 + 86_399)), "2024-02-29 23:59 UTC");
-        assert_eq!(utc_text(at(1_709_164_800 + 86_400)), "2024-03-01 00:00 UTC");
+    fn the_last_check_row_shows_the_time_in_the_given_zone_not_utc() {
+        use chrono::FixedOffset;
+        // 1_709_164_800 is 2024-02-29 00:00:00 UTC.
+        let info = UpdateInfo::new(
+            "1.0.0".to_owned(),
+            None,
+            Some(LastCheck {
+                at: at(1_709_164_800),
+                result: None,
+            }),
+            &UpdateStatus::UpToDate,
+        );
+        let india = FixedOffset::east_opt(5 * 3600 + 1800).expect("offset");
+        let text = info.last_check_text_with(|at| LocalTime::format_in(at, &india));
+        assert!(text.starts_with("2024-02-29 05:30 - "), "{text}");
+        assert!(!text.contains("00:00") && !text.contains("UTC"), "{text}");
     }
 
     #[test]

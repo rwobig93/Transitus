@@ -17,6 +17,7 @@ mod contrast;
 mod dialogs;
 mod keyboard_layout;
 mod layout;
+mod local_time;
 mod monitor_windows;
 mod monitors;
 mod os_contrast;

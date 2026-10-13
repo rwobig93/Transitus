@@ -665,6 +665,16 @@ impl TransferQueue {
 
     /// Puts a failed or cancelled job back at the end of the queue, starting again from zero.
     pub fn retry(&self, id: TransferId) -> bool {
+        self.requeue(id, None)
+    }
+
+    /// [`retry`](Self::retry) under another [`ConflictPolicy`], such as `Resume` to continue an
+    /// interrupted transfer from its temporary file.
+    pub fn retry_with(&self, id: TransferId, conflict: ConflictPolicy) -> bool {
+        self.requeue(id, Some(conflict))
+    }
+
+    fn requeue(&self, id: TransferId, conflict: Option<ConflictPolicy>) -> bool {
         let moved = {
             let mut state = self.shared.lock();
             let Some(index) = state.jobs.iter().position(|e| e.job.id == id) else {
@@ -679,6 +689,9 @@ impl TransferQueue {
             let mut entry = state.jobs.remove(index);
             // Allowed: checked above.
             let _ = entry.job.transition(TransferState::Queued);
+            if let Some(conflict) = conflict {
+                entry.job.options.conflict = conflict;
+            }
             entry.cancel = CancelToken::new();
             state.jobs.push(entry);
             true
@@ -1158,6 +1171,30 @@ mod tests {
         assert_eq!(order, [other, failed]);
         assert_eq!(script.started.lock().unwrap().len(), 3);
         assert!(!queue.retry(other), "a completed job cannot be retried");
+    }
+
+    #[tokio::test]
+    async fn a_retry_can_change_the_conflict_policy_of_the_job_only() {
+        let script = Arc::new(Script::default());
+        let queue = queue_with(&script);
+        let failed = queue.enqueue(upload("fail")).unwrap();
+        let untouched = queue.enqueue(upload("fail")).unwrap();
+        queue.wait(failed).await;
+        queue.wait(untouched).await;
+
+        assert!(queue.retry_with(failed, ConflictPolicy::Resume));
+        queue.wait(failed).await;
+
+        let policy = |id| queue.job(id).unwrap().options.conflict;
+        assert_eq!(policy(failed), ConflictPolicy::Resume);
+        assert_eq!(policy(untouched), ConflictPolicy::Fail);
+        assert!(queue.retry(untouched));
+        assert_eq!(
+            policy(untouched),
+            ConflictPolicy::Fail,
+            "a plain retry keeps it"
+        );
+        queue.wait(untouched).await;
     }
 
     #[tokio::test]

@@ -446,16 +446,6 @@ pub fn sftp_chmod_failed(reason: &str) -> String {
     format!("Cannot change the permissions: {reason}")
 }
 
-pub const fn sftp_conflict_label(policy: transitus_ssh::transfer::ConflictPolicy) -> &'static str {
-    use transitus_ssh::transfer::ConflictPolicy;
-    match policy {
-        ConflictPolicy::Fail => "Stop with an error",
-        ConflictPolicy::Skip => "Skip the file",
-        ConflictPolicy::Overwrite => "Replace it",
-        ConflictPolicy::Resume => "Resume or replace",
-    }
-}
-
 pub const fn sftp_direction_label(
     direction: transitus_ssh::transfer::TransferDirection,
 ) -> &'static str {
@@ -590,6 +580,46 @@ pub fn sftp_delete_stopped(name: &str, removed: usize, total: usize, reason: &st
 
 pub fn sftp_delete_failed(reason: &str) -> String {
     format!("Cannot delete: {reason}")
+}
+
+// --- SFTP panel: the name already exists (20-35) ---
+pub const SFTP_CONFLICT_TITLE: &str = "Name already exists";
+pub const SFTP_CONFLICT_REPLACE: &str = "Replace";
+pub const SFTP_CONFLICT_RENAME: &str = "Rename";
+pub const SFTP_CONFLICT_CANCEL: &str = "Cancel";
+pub const SFTP_CONFLICT_REPLACE_ALL: &str = "Replace all";
+pub const SFTP_CONFLICT_RENAME_ALL: &str = "Rename all";
+pub const SFTP_CONFLICT_CANCEL_ALL: &str = "Cancel all";
+pub const SFTP_CONFLICT_FOLDER_HINT: &str =
+    "Replace merges into the folder: files with the same name are replaced, other files stay";
+pub const SFTP_DOWNLOAD_CANCELLED: &str = "Download cancelled";
+
+pub fn sftp_conflict_body(
+    direction: transitus_ssh::transfer::TransferDirection,
+    name: &str,
+) -> String {
+    use transitus_ssh::transfer::TransferDirection;
+    match direction {
+        TransferDirection::Download => format!("{name} already exists in this folder"),
+        TransferDirection::Upload => {
+            format!("{name} already exists on the server in this folder")
+        }
+    }
+}
+
+pub fn sftp_conflict_count(conflicts: usize, total: usize) -> String {
+    format!("{conflicts} of {total} items already exist")
+}
+
+pub fn sftp_conflict_skipped(count: usize) -> String {
+    match count {
+        1 => "1 existing item skipped".to_owned(),
+        n => format!("{n} existing items skipped"),
+    }
+}
+
+pub fn sftp_conflict_no_free_name(name: &str) -> String {
+    format!("No free name for {name}, it was skipped")
 }
 
 // --- SFTP panel: servers with SCP but no SFTP, typed paths (17-78) ---

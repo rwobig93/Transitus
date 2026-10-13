@@ -27,6 +27,7 @@ use transitus_ssh::transfer::paths::{
 use transitus_ssh::transfer::{TransferOptions, TransferProtocol, TransferRequest};
 
 use super::Planned;
+use super::action::ActionItem;
 use crate::strings;
 
 /// Longest remote path accepted, in bytes (`PATH_MAX` on common systems).
@@ -69,22 +70,40 @@ impl RemotePath {
         &self.0
     }
 
-    /// The request that downloads this path into `local_dir`, saved under its last component
-    /// made safe for this computer. A path without a usable name (the root, `..`, a drive
-    /// letter) is refused with the reason.
-    pub fn download(
-        &self,
-        local_dir: &Path,
-        options: TransferOptions,
-    ) -> Result<TransferRequest, String> {
+    /// The item that downloads this path into `local_dir`, named by its last component made
+    /// safe for this computer. A path without a usable name (the root, `..`, a drive letter) is
+    /// refused with the reason. What the server holds there is not known.
+    pub fn download_item(&self, local_dir: &Path) -> Result<ActionItem, String> {
         if local_dir.as_os_str().is_empty() {
             return Err(strings::SFTP_TYPED_NO_LOCAL_FOLDER.to_owned());
         }
         let name =
             remote_file_name(&self.0).ok_or_else(|| strings::SFTP_TYPED_NO_NAME.to_owned())?;
-        let target = local_dir.join(sanitize_component(name).map_err(|err| err.to_string())?);
+        sanitize_component(name).map_err(|err| err.to_string())?;
+        Ok(ActionItem::download(name.to_owned(), self.0.clone(), None))
+    }
+
+    /// The request that downloads this path into `local_dir`, saved under `target_name` when the
+    /// user renamed it and otherwise under its last component made safe for this computer.
+    pub fn download(
+        &self,
+        local_dir: &Path,
+        target_name: Option<&str>,
+        options: TransferOptions,
+    ) -> Result<TransferRequest, String> {
+        let name = match target_name {
+            Some(name) => name.to_owned(),
+            None => {
+                let name = remote_file_name(&self.0)
+                    .ok_or_else(|| strings::SFTP_TYPED_NO_NAME.to_owned())?;
+                sanitize_component(name).map_err(|err| err.to_string())?
+            }
+        };
+        if local_dir.as_os_str().is_empty() {
+            return Err(strings::SFTP_TYPED_NO_LOCAL_FOLDER.to_owned());
+        }
         Ok(
-            TransferRequest::download(TransferProtocol::Scp, self.0.as_str(), target)
+            TransferRequest::download(TransferProtocol::Scp, self.0.as_str(), local_dir.join(name))
                 .with_options(options),
         )
     }
@@ -272,22 +291,44 @@ mod tests {
     fn a_download_is_saved_under_the_sanitized_last_component() {
         let local = Path::new("downloads");
         let request = path("/srv/dir/report.txt")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(request.protocol, TransferProtocol::Scp);
         assert_eq!(request.remote_path, "/srv/dir/report.txt");
         assert_eq!(request.local_path, local.join("report.txt"));
 
         let folder = path("/srv/dir/")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(folder.local_path, local.join("dir"));
         assert_eq!(folder.remote_path, "/srv/dir/");
 
         let odd = path("/srv/ab:c*d")
-            .download(local, TransferOptions::default())
+            .download(local, None, TransferOptions::default())
             .unwrap();
         assert_eq!(odd.local_path, local.join("ab_c_d"));
+    }
+
+    #[test]
+    fn a_renamed_download_is_saved_under_the_new_name_and_the_item_carries_the_old_one() {
+        let local = Path::new("downloads");
+        let remote = path("/srv/dir/report.txt");
+
+        let renamed = remote
+            .download(local, Some("report (2).txt"), TransferOptions::default())
+            .unwrap();
+        let item = remote.download_item(local).unwrap();
+
+        assert_eq!(renamed.local_path, local.join("report (2).txt"));
+        assert_eq!(renamed.remote_path, "/srv/dir/report.txt");
+        assert_eq!(item.name, "report.txt");
+        assert_eq!(item.dest_name.as_deref(), Some("report.txt"));
+        assert_eq!(item.source, "/srv/dir/report.txt");
+        assert_eq!(item.incoming, None, "the server's kind is not known");
+        for refused in ["/", "..", "/srv/nul"] {
+            assert!(path(refused).download_item(local).is_err(), "{refused}");
+        }
+        assert!(remote.download_item(Path::new("")).is_err());
     }
 
     #[test]
@@ -310,12 +351,12 @@ mod tests {
             "/srv/... ",
             "///",
         ] {
-            let outcome = path(text).download(local, TransferOptions::default());
+            let outcome = path(text).download(local, None, TransferOptions::default());
             assert!(outcome.is_err(), "{text:?} gave {outcome:?}");
         }
         assert!(
             path("/srv/f")
-                .download(Path::new(""), TransferOptions::default())
+                .download(Path::new(""), None, TransferOptions::default())
                 .is_err(),
             "no local folder"
         );

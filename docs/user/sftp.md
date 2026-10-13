@@ -73,13 +73,33 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks as the right-click menu and drag and drop, and holding the key starts only one transfer |
 | Menu key or Shift+F10 | Open the right-click menu below the selected row. Escape closes it and the cursor returns to the list |
 
-### If a file already exists
+### When the name already exists
 
-A transfer to a name that is already taken fails with `Failed: ... already exists` and nothing is overwritten. Rename or remove the existing item, then choose **Retry** in the queue
+A download whose name is already taken in the local folder asks first, in a popup over the window. Nothing is queued and no folder is created until you answer
+
+| Choice | Effect |
+| --- | --- |
+| **Replace** | Overwrites the existing item once the new one has arrived completely. For a folder it merges: files with the same name are replaced, files that only the existing folder has stay, and nothing is deleted. The files inside a folder are not asked about one by one |
+| **Rename** | Saves the new item as `name (2)`, or `name (3)` and so on, the next free number, before the extension (`report.txt` becomes `report (2).txt`). The existing item is not touched |
+| **Cancel** | Skips that item and changes nothing |
+
+The keyboard starts on **Cancel**: Enter alone never replaces, and Escape is **Cancel** too. **Replace** is only offered when the existing item and the new one are the same kind. A file where a folder is (or the reverse) can only be renamed or cancelled. On a server without SFTP the kind of the server item is not known, so **Replace** is offered only when the existing item is a file
+
+When one action sends several items and more than one already exists, the popup says how many (`3 of 7 items already exist`) and shows a second row:
+
+| Choice | Effect |
+| --- | --- |
+| **Replace all** | Replaces this item and every other existing item of the action. An item that cannot be replaced (a file against a folder) is still asked on its own |
+| **Rename all** | Gives this item and every other existing item its own next free number, so two items with the same name become `name (2)` and `name (3)` |
+| **Cancel all** | Skips this item and the existing items still waiting. Items that do not exist yet are still transferred |
+
+**Cancel** skips only the item in front of you and moves on to the next one. The second row disappears on the last existing item. A name that appears between the question and the transfer still makes that transfer fail with `already exists`: a transfer never overwrites anything you were not asked about
+
+An upload to a name that is already taken on the server still fails with `Failed: ... already exists` and nothing is overwritten. Rename or remove the existing item, then start the upload again
 
 ### The transfer queue
 
-Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Retry** repeats a failed one, **Remove** drops a row, **Clear finished** drops every finished row, and **Dismiss** closes a notice
+Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Retry** repeats a failed or cancelled one without asking again (an SFTP transfer continues from the part already received; SCP starts over), **Remove** drops a row, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
 ## Safety
 
@@ -112,7 +132,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
 - **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open** and **Upload**
-- An existing name stops the transfer with an error, as in the browser. For a folder upload that applies to the folder itself, not to the files in it
+- A download to a name that exists in the local folder asks first, as in the browser. An upload to an existing name stops the transfer with an error. For a folder upload that applies to the folder itself, not to the files in it
 - The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server
 
 ## Troubleshooting
@@ -124,7 +144,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
 | Transfer `Failed: ... the server's shell is not a POSIX shell ...` | An SCP path needs quoting (a space, a quote, `&`, `%`, a letter outside A-Z, a leading digit) and the server runs Windows `cmd` or PowerShell, or has no shell | Use a path made only of the plain characters listed in [SCP](#servers-without-sftp-typed-paths). To upload a file with such a name, upload it into a plain folder: then only the folder is on the command line |
-| Transfer `Failed: ... already exists` | The destination name is taken and a transfer never overwrites | Rename or remove the existing item, then choose **Retry** |
+| Transfer `Failed: ... already exists` | The name appeared after the question was answered (or an upload met an existing name), and a transfer never overwrites on its own | Rename or remove the existing item, then start the transfer again |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |
 | "Left out ...: ..." after a transfer starts | An item could not be planned, for example a special file | See the reason in the notice |
 | "Cannot change the permissions: ..." | The server refused | Check ownership on the server |

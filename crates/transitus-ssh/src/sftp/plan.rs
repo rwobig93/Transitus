@@ -67,22 +67,33 @@ pub async fn plan_download(
     local_dir: &Path,
     options: TransferOptions,
 ) -> Result<TransferPlan, TransferError> {
+    let name = remote_file_name(remote_path).ok_or(crate::transfer::PathError::Empty)?;
+    let target = local_dir.join(sanitize_component(name)?);
+    plan_download_to(fs, remote_path, &target, options).await
+}
+
+/// [`plan_download`] saving the item as `target` itself instead of `local_dir/<name>`, for a
+/// download the user renamed. `target` must already be a safe local path.
+pub async fn plan_download_to(
+    fs: &dyn RemoteFs,
+    remote_path: &str,
+    target: &Path,
+    options: TransferOptions,
+) -> Result<TransferPlan, TransferError> {
     let entry = fs
         .stat(remote_path)
         .await?
         .ok_or_else(|| SftpError::NotFound(display_safe(remote_path)))?;
-    let name = remote_file_name(remote_path).ok_or(crate::transfer::PathError::Empty)?;
-    let target = local_dir.join(sanitize_component(name)?);
 
     let mut plan = TransferPlan::default();
     match entry.kind {
         EntryKind::File => plan.requests.push(download_request(
             remote_path.to_owned(),
-            target,
+            target.to_owned(),
             entry.size,
             options,
         )),
-        EntryKind::Dir => walk_remote(fs, remote_path, &target, options, &mut plan).await?,
+        EntryKind::Dir => walk_remote(fs, remote_path, target, options, &mut plan).await?,
         EntryKind::Symlink | EntryKind::Other => {
             return Err(TransferError::Remote(format!(
                 "`{}` is neither a file nor a folder",
@@ -599,6 +610,36 @@ mod tests {
         let locals: Vec<_> = plan.requests.iter().map(|r| r.local_path.clone()).collect();
         assert!(locals.contains(&dir.path().join("t").join("sub").join("two.txt")));
         assert!(dir.path().join("t").join("empty").is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_download_to_a_target_saves_exactly_there_and_the_wrapper_still_derives_the_name() {
+        let fs = MemoryFs::new();
+        fs.add_file("/docs/a.txt", b"12345");
+        fs.add_file("/t/one.txt", b"1");
+        let dir = tempfile::tempdir().unwrap();
+
+        let file = plan_download_to(&fs, "/docs/a.txt", &dir.path().join("a (2).txt"), options())
+            .await
+            .unwrap();
+        let tree = plan_download_to(&fs, "/t", &dir.path().join("t (2)"), options())
+            .await
+            .unwrap();
+        let derived = plan_download(&fs, "/docs/a.txt", dir.path(), options())
+            .await
+            .unwrap();
+
+        assert_eq!(file.requests[0].local_path, dir.path().join("a (2).txt"));
+        assert_eq!(
+            tree.requests[0].local_path,
+            dir.path().join("t (2)").join("one.txt")
+        );
+        assert!(dir.path().join("t (2)").is_dir());
+        assert!(
+            !dir.path().join("t").exists(),
+            "the original name is not used"
+        );
+        assert_eq!(derived.requests[0].local_path, dir.path().join("a.txt"));
     }
 
     fn entry(name: &str, kind: EntryKind) -> FileEntry {

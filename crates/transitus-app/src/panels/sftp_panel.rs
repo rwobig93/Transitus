@@ -44,7 +44,7 @@
 //! the server list, and F5 or Ctrl+Enter send the selection to the other pane. Every key
 //! becomes a [`Message`] the mouse paths use too (`Transfer` is the context menu's Upload and
 //! Download message and what a drag release sends), so a keyboard transfer is planned by the
-//! same `plan_upload`/`plan_download` and the same conflict policy as a dragged one. The
+//! same `plan_upload`/`plan_download` and the same questions as a dragged one. The
 //! buttons (including the queue's Cancel, Retry and Remove) are focusable `key_button`s. There
 //! is no button between the panes: the context menu, the keys and drag and drop transfer.
 //!
@@ -79,6 +79,15 @@
 //! the files and then the folders deepest first, stops at the first failure and reports how many
 //! items went. Escape or Cancel closes the question, or stops a removal that is under way.
 //!
+//! # When the name already exists
+//!
+//! A transfer is one action of N items (`action`). Before anything is planned or created, the
+//! destination of every item is looked at; when some exist, a popup asks per item to Replace,
+//! Rename (`name (2)`, next free number) or Cancel, and with several conflicts also Replace
+//! all, Rename all and Cancel all (`conflict` holds the rules). Only the answer to that question
+//! makes a job overwrite; every other job keeps the default of failing when its destination
+//! exists, and a retried job resumes from its temporary file (see [`SftpPanel::retry`]).
+//!
 //! # Permissions
 //!
 //! The server pane shows POSIX modes and can change them (chmod, octal). The local pane shows
@@ -95,8 +104,8 @@
 //! selection into the typed folder. Both go through `typed`, which checks the path
 //! ([`RemotePath`]), names the local file from the last component through the same sanitizer as
 //! every server name, and makes one request per item (no planning round trip). The queue,
-//! progress, cancel and conflict policy are the ones of the browsing panel, minus *Resume*, which
-//! SCP cannot do. Create, rename, delete and permissions are disabled with the reason.
+//! progress, cancel and name questions are the ones of the browsing panel. Create, rename, delete
+//! and permissions are disabled with the reason.
 //!
 //! # Security
 //!
@@ -106,12 +115,13 @@
 //! it, and the panel refuses control characters (so no newline or NUL) and anything over 4096
 //! bytes before a request exists.
 
+mod action;
 mod browser;
+mod conflict;
 mod menu;
 mod typed;
 
 use std::collections::HashSet;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -125,7 +135,7 @@ use iced::{
 use transitus_ssh::sftp::mode::{self, ModeError};
 use transitus_ssh::sftp::{
     DeleteLimits, DeletePlan, DeleteReport, EntryKind, FileEntry, PlanSkip, RemoteFs, plan_delete,
-    plan_download, plan_upload,
+    plan_download, plan_download_to, plan_upload,
 };
 use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name};
 use transitus_ssh::transfer::{
@@ -133,14 +143,16 @@ use transitus_ssh::transfer::{
     TransferProtocol, TransferQueue, TransferRequest, TransferState,
 };
 
-use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
+use self::action::{ActionItem, PlanItem, TransferAction, free_name};
+use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime, local_kind};
 pub use self::browser::{Listing, Side};
+use self::conflict::{Answer, ConflictQueue, Progress};
 use self::menu::{MenuTarget, PanelMenu};
 pub use self::typed::PathProblem;
 use self::typed::RemotePath;
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::dialogs::ModalKeys;
-use crate::dialogs::popup::{self, Popup};
+use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::SelectMove;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
@@ -151,6 +163,8 @@ use crate::{app, strings, style, theme};
 const PANEL_ID_PREFIX: &str = "sftp:";
 /// The kind of the delete question popup; its Cancel button is focused when it opens.
 const DELETE_POPUP: &str = "sftp-delete-question";
+/// The kind of the name-already-exists popup; its Cancel button is focused when it opens.
+const CONFLICT_POPUP: &str = "sftp-conflict";
 /// How often the panels redraw progress while transfers are unfinished.
 const TICK: Duration = Duration::from_millis(200);
 /// Most rows one pane draws; a bigger folder shows a note instead of thousands of widgets.
@@ -209,37 +223,23 @@ pub struct TypedSpec {
     pub local_start: Option<PathBuf>,
 }
 
-/// A [`ConflictPolicy`] as a pick list entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PolicyChoice(ConflictPolicy);
-
-impl PolicyChoice {
-    const ALL: [Self; 4] = [
-        Self(ConflictPolicy::Fail),
-        Self(ConflictPolicy::Skip),
-        Self(ConflictPolicy::Overwrite),
-        Self(ConflictPolicy::Resume),
-    ];
-    const WITHOUT_RESUME: [Self; 3] = [
-        Self(ConflictPolicy::Fail),
-        Self(ConflictPolicy::Skip),
-        Self(ConflictPolicy::Overwrite),
-    ];
-
-    /// The choices a panel whose bytes move over `protocol` offers: SCP cannot continue a
-    /// partial file, so it has no *Resume*.
-    fn offered(protocol: TransferProtocol) -> &'static [Self] {
-        match protocol {
-            TransferProtocol::Scp => &Self::WITHOUT_RESUME,
-            TransferProtocol::Sftp => &Self::ALL,
-        }
-    }
+/// How far a transfer action has got before anything is planned.
+#[derive(Debug)]
+enum ActionPhase {
+    /// Looking at the destinations.
+    Checking,
+    /// The popup asks about the destinations that exist.
+    Asking(ConflictQueue),
+    /// Looking for free names for the items that are renamed.
+    Renaming,
 }
 
-impl fmt::Display for PolicyChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(strings::sftp_conflict_label(self.0))
-    }
+/// The transfer action waiting for its destinations to be looked at and its questions answered.
+/// Nothing is planned, and no folder is created on either side, until the last answer.
+#[derive(Debug)]
+struct PendingAction {
+    action: TransferAction,
+    phase: ActionPhase,
 }
 
 /// Why a name cannot be given to a new or renamed entry.
@@ -418,11 +418,18 @@ pub enum Message {
     DeleteCancel,
     /// The removal ended, completely or not.
     Deleted(DeleteReport),
-    #[allow(
-        dead_code,
-        reason = "the per-conflict prompt sets the policy through it"
-    )]
-    ConflictChosen(PolicyChoice),
+    /// The destinations of the action with this ticket were looked at, in item order.
+    DestinationsChecked {
+        ticket: u64,
+        found: Vec<Result<Option<EntryKind>, String>>,
+    },
+    /// A button of the name-already-exists popup of the action with this ticket.
+    ConflictAnswered(u64, Answer),
+    /// The free names for the items of the action with this ticket that are renamed.
+    RenamesResolved {
+        ticket: u64,
+        names: Vec<(usize, Option<String>)>,
+    },
     Tick,
     Cancel(TransferId),
     Retry(TransferId),
@@ -489,9 +496,22 @@ pub enum Effect {
         options: TransferOptions,
     },
     PlanDownload {
-        items: Vec<String>,
+        items: Vec<PlanItem>,
         local_dir: PathBuf,
-        options: TransferOptions,
+    },
+    /// Looks at the local paths a download would write, `None` for an item whose name cannot be
+    /// used.
+    CheckDestinations {
+        ticket: u64,
+        targets: Vec<Option<PathBuf>>,
+    },
+    /// Finds the next free `name (n)` in `dir` for each `(item, name)` of `wanted`, avoiding the
+    /// names in `claimed`.
+    ResolveRenames {
+        ticket: u64,
+        dir: PathBuf,
+        wanted: Vec<(usize, String)>,
+        claimed: Vec<String>,
     },
     /// Looks at local items for an upload into the typed folder of a panel without SFTP.
     PlanTypedUpload {
@@ -546,6 +566,31 @@ pub async fn run_effect(effect: Effect, remote: Option<Arc<dyn RemoteFs>>) -> Me
             remote_dir,
             options,
         } => Message::Planned(Ok(remote_dir.upload(items, options).await)),
+        Effect::CheckDestinations { ticket, targets } => Message::DestinationsChecked {
+            ticket,
+            found: look_at_local(targets).await,
+        },
+        Effect::ResolveRenames {
+            ticket,
+            dir,
+            wanted,
+            mut claimed,
+        } => {
+            let mut names = Vec::new();
+            for (index, name) in wanted {
+                let found = free_name(&name, &claimed, |candidate| {
+                    let target = dir.join(candidate);
+                    async move {
+                        let found = look_at_local(vec![Some(target)]).await;
+                        !matches!(found.as_slice(), [Ok(None)])
+                    }
+                })
+                .await;
+                claimed.extend(found.clone());
+                names.push((index, found));
+            }
+            Message::RenamesResolved { ticket, names }
+        }
         effect => match remote {
             Some(remote) => run_remote_effect(effect, remote).await,
             None => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
@@ -553,11 +598,37 @@ pub async fn run_effect(effect: Effect, remote: Option<Arc<dyn RemoteFs>>) -> Me
     }
 }
 
+/// What is at each local path (`None` for no path), links not followed. A path that cannot be
+/// looked at is an error, not a missing item.
+async fn look_at_local(targets: Vec<Option<PathBuf>>) -> Vec<Result<Option<EntryKind>, String>> {
+    let look = move || {
+        targets
+            .iter()
+            .map(|target| {
+                let Some(path) = target else {
+                    return Ok(None);
+                };
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) => Ok(Some(local_kind(meta.file_type()))),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(err) => Err(display_safe(&err.to_string())),
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    tokio::task::spawn_blocking(look)
+        .await
+        .unwrap_or_else(|err| vec![Err(err.to_string())])
+}
+
 /// [`run_effect`] for the effects that need the server's file system.
 async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
     match effect {
         // Handled by `run_effect`, which never passes them on.
-        Effect::ListLocal { .. } | Effect::PlanTypedUpload { .. } => {
+        Effect::ListLocal { .. }
+        | Effect::PlanTypedUpload { .. }
+        | Effect::CheckDestinations { .. }
+        | Effect::ResolveRenames { .. } => {
             Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned()))
         }
         Effect::ResolveHome => Message::HomeResolved(
@@ -589,20 +660,24 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
             }
             Message::Planned(Ok(planned))
         }
-        Effect::PlanDownload {
-            items,
-            local_dir,
-            options,
-        } => {
+        Effect::PlanDownload { items, local_dir } => {
             let mut planned = Planned::default();
             for item in items {
-                match plan_download(&*remote, &item, &local_dir, options).await {
+                let options = item.options();
+                let plan = match &item.target_name {
+                    Some(name) => {
+                        plan_download_to(&*remote, &item.source, &local_dir.join(name), options)
+                            .await
+                    }
+                    None => plan_download(&*remote, &item.source, &local_dir, options).await,
+                };
+                match plan {
                     Ok(plan) => {
                         planned.requests.extend(plan.requests);
                         planned.skipped.extend(plan.skipped);
                     }
                     Err(err) => planned.skipped.push(PlanSkip {
-                        name: display_safe(&item),
+                        name: display_safe(&item.source),
                         reason: err.to_string(),
                     }),
                 }
@@ -701,7 +776,12 @@ pub struct SftpPanel {
     protocol: TransferProtocol,
     local: Pane,
     server: Pane,
-    conflict: ConflictPolicy,
+    /// The transfer action whose destinations are being looked at or asked about; one at a time.
+    action: Option<PendingAction>,
+    /// Counts the actions started, to tell a late answer from the current one.
+    action_ticket: u64,
+    /// What the notice of the next plan adds: items left out of the action it plans.
+    notes: Vec<String>,
     drag: Option<Drag>,
     chmod: String,
     chmod_problem: Option<ModeError>,
@@ -777,7 +857,9 @@ impl SftpPanel {
             protocol,
             local: Pane::new(Side::Local, local_path.clone()),
             server: Pane::new(Side::Remote, String::new()),
-            conflict: ConflictPolicy::default(),
+            action: None,
+            action_ticket: 0,
+            notes: Vec::new(),
             drag: None,
             chmod: String::new(),
             chmod_problem: None,
@@ -826,17 +908,13 @@ impl SftpPanel {
         self.load(side, path)
     }
 
-    fn options(&self) -> TransferOptions {
-        TransferOptions::default().with_conflict(self.conflict)
-    }
-
     /// The effect that sends the selected entry of `from` to the other pane. The Upload and
     /// Download buttons, a drag release and the keyboard all come through here.
     fn transfer_selected(&mut self, from: Side) -> Vec<Effect> {
         if self.is_typed() {
             return self.transfer_typed(from);
         }
-        let Some(name) = self.pane(from).selected().map(ToOwned::to_owned) else {
+        let Some(entry) = self.pane(from).selected_entry().cloned() else {
             self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
             return Vec::new();
         };
@@ -845,18 +923,23 @@ impl SftpPanel {
         if from == Side::Local && self.server.path().is_empty() {
             return Vec::new();
         }
-        let options = self.options();
         match from {
             Side::Local => vec![Effect::PlanUpload {
-                items: vec![PathBuf::from(self.local.child(&name))],
+                items: vec![PathBuf::from(self.local.child(&entry.name))],
                 remote_dir: self.server.path().to_owned(),
-                options,
+                options: TransferOptions::default(),
             }],
-            Side::Remote => vec![Effect::PlanDownload {
-                items: vec![self.server.child(&name)],
-                local_dir: PathBuf::from(self.local.path()),
-                options,
-            }],
+            Side::Remote => {
+                // A link may lead to a file or a folder: what it is is learned when it is planned.
+                let incoming =
+                    matches!(entry.kind, EntryKind::File | EntryKind::Dir).then_some(entry.kind);
+                let item = ActionItem::download(
+                    entry.name.clone(),
+                    self.server.child(&entry.name),
+                    incoming,
+                );
+                self.start_download(vec![item])
+            }
         }
     }
 
@@ -874,14 +957,16 @@ impl SftpPanel {
                 }
             },
             Side::Remote => {
-                let request = self
+                let item = self
                     .typed_path()
-                    .and_then(|path| path.download(Path::new(self.local.path()), self.options()));
-                self.planned(request.map(|request| Planned {
-                    requests: vec![request],
-                    skipped: Vec::new(),
-                }));
-                Vec::new()
+                    .and_then(|path| path.download_item(Path::new(self.local.path())));
+                match item {
+                    Ok(item) => self.start_download(vec![item]),
+                    Err(reason) => {
+                        self.notice = Some(strings::sftp_plan_failed(&reason));
+                        Vec::new()
+                    }
+                }
             }
         }
     }
@@ -892,13 +977,149 @@ impl SftpPanel {
             Ok(remote_dir) => vec![Effect::PlanTypedUpload {
                 items,
                 remote_dir,
-                options: self.options(),
+                options: TransferOptions::default(),
             }],
             Err(reason) => {
                 self.notice = Some(reason);
                 Vec::new()
             }
         }
+    }
+
+    /// Starts a download of `items` into the local folder shown: looks at what is already there
+    /// before anything is planned. Ignored while an earlier action is still being asked about.
+    fn start_download(&mut self, items: Vec<ActionItem>) -> Vec<Effect> {
+        if self.action.is_some() {
+            return Vec::new();
+        }
+        self.action_ticket += 1;
+        let action = TransferAction {
+            ticket: self.action_ticket,
+            direction: TransferDirection::Download,
+            from: Side::Remote,
+            local_dir: PathBuf::from(self.local.path()),
+            items,
+        };
+        let effect = Effect::CheckDestinations {
+            ticket: action.ticket,
+            targets: action.targets(),
+        };
+        self.action = Some(PendingAction {
+            action,
+            phase: ActionPhase::Checking,
+        });
+        vec![effect]
+    }
+
+    /// The destinations of the action were looked at: ask about the ones that exist, or go on
+    /// when none does.
+    fn destinations_checked(
+        &mut self,
+        ticket: u64,
+        found: Vec<Result<Option<EntryKind>, String>>,
+    ) -> Vec<Effect> {
+        let Some(pending) = self.checking(ticket) else {
+            return Vec::new();
+        };
+        pending.action.record_found(found);
+        let conflicts = pending.action.conflicts();
+        if conflicts.is_empty() {
+            return self.finish_action();
+        }
+        let total = pending.action.items.len();
+        pending.phase = ActionPhase::Asking(ConflictQueue::new(total, conflicts));
+        Vec::new()
+    }
+
+    fn checking(&mut self, ticket: u64) -> Option<&mut PendingAction> {
+        self.action.as_mut().filter(|pending| {
+            pending.action.ticket == ticket && matches!(pending.phase, ActionPhase::Checking)
+        })
+    }
+
+    /// A button of the popup: the next question, or the end of them.
+    fn conflict_answered(&mut self, ticket: u64, answer: Answer) -> Vec<Effect> {
+        let Some(pending) = self.action.as_mut().filter(|p| p.action.ticket == ticket) else {
+            return Vec::new();
+        };
+        let ActionPhase::Asking(queue) = &mut pending.phase else {
+            return Vec::new();
+        };
+        let Progress::Done(verdicts) = queue.answer(answer) else {
+            return Vec::new();
+        };
+        let renames = pending.action.apply(&verdicts);
+        if renames.is_empty() {
+            return self.finish_action();
+        }
+        let effect = Effect::ResolveRenames {
+            ticket,
+            dir: pending.action.local_dir.clone(),
+            claimed: pending.action.claimed(&renames),
+            wanted: renames,
+        };
+        pending.phase = ActionPhase::Renaming;
+        vec![effect]
+    }
+
+    fn renames_resolved(
+        &mut self,
+        ticket: u64,
+        names: Vec<(usize, Option<String>)>,
+    ) -> Vec<Effect> {
+        match self.action.as_mut() {
+            Some(pending)
+                if pending.action.ticket == ticket
+                    && matches!(pending.phase, ActionPhase::Renaming) =>
+            {
+                pending.action.set_names(names);
+            }
+            _ => return Vec::new(),
+        }
+        self.finish_action()
+    }
+
+    /// Every question is answered: plans what goes ahead, or says that nothing does.
+    fn finish_action(&mut self) -> Vec<Effect> {
+        let Some(PendingAction { action, .. }) = self.action.take() else {
+            return Vec::new();
+        };
+        let items = action.plan_items();
+        let mut notes: Vec<String> = action
+            .unnamed()
+            .iter()
+            .map(|name| strings::sftp_conflict_no_free_name(&display_safe(name)))
+            .collect();
+        if items.is_empty() {
+            let cancelled = strings::SFTP_DOWNLOAD_CANCELLED.to_owned();
+            self.notice = Some(join_notice(cancelled, &notes));
+            return Vec::new();
+        }
+        if action.declined() > 0 {
+            notes.insert(0, strings::sftp_conflict_skipped(action.declined()));
+        }
+        self.notes = notes;
+        if !self.is_typed() {
+            return vec![Effect::PlanDownload {
+                items,
+                local_dir: action.local_dir,
+            }];
+        }
+        let planned = items.iter().try_fold(
+            Planned::default(),
+            |mut planned, item| -> Result<Planned, String> {
+                let path = RemotePath::parse(&item.source)
+                    .map_err(|problem| strings::sftp_typed_path_problem(problem).to_owned())?;
+                planned.requests.push(path.download(
+                    &action.local_dir,
+                    item.target_name.as_deref(),
+                    item.options(),
+                )?);
+                Ok(planned)
+            },
+        );
+        self.planned(planned);
+        Vec::new()
     }
 
     /// The remote path typed into the server box, or the reason it cannot be used.
@@ -1039,7 +1260,7 @@ impl SftpPanel {
                 vec![Effect::PlanUpload {
                     items: vec![path],
                     remote_dir: self.server.path().to_owned(),
-                    options: self.options(),
+                    options: TransferOptions::default(),
                 }]
             }
             Message::Planned(result) => {
@@ -1135,19 +1356,18 @@ impl SftpPanel {
                 });
                 vec![self.reload(Side::Remote)]
             }
-            Message::ConflictChosen(choice) => {
-                if PolicyChoice::offered(self.protocol).contains(&choice) {
-                    self.conflict = choice.0;
-                }
-                Vec::new()
+            Message::DestinationsChecked { ticket, found } => {
+                self.destinations_checked(ticket, found)
             }
+            Message::ConflictAnswered(ticket, answer) => self.conflict_answered(ticket, answer),
+            Message::RenamesResolved { ticket, names } => self.renames_resolved(ticket, names),
             Message::Tick => self.tick(),
             Message::Cancel(id) => {
                 self.queue.cancel(id);
                 Vec::new()
             }
             Message::Retry(id) => {
-                self.queue.retry(id);
+                self.retry(id);
                 Vec::new()
             }
             Message::Remove(id) => {
@@ -1343,6 +1563,7 @@ impl SftpPanel {
     }
 
     fn planned(&mut self, result: Result<Planned, String>) {
+        let notes = std::mem::take(&mut self.notes);
         let planned = match result {
             Ok(planned) => planned,
             Err(reason) => {
@@ -1363,12 +1584,27 @@ impl SftpPanel {
                 }
             }
         }
-        self.notice = Some(match planned.skipped.first() {
+        let notice = match planned.skipped.first() {
             Some(first) => {
                 strings::sftp_plan_skipped(planned.skipped.len(), &first.name, &first.reason)
             }
             None => strings::sftp_planned(queued),
+        };
+        self.notice = Some(join_notice(notice, &notes));
+    }
+
+    /// Puts a transfer back in the queue. One that stopped part way continues from its
+    /// temporary file (Resume), without a question; one that failed because the name exists is
+    /// tried as it was, so it never overwrites what the user was not asked about.
+    fn retry(&mut self, id: TransferId) {
+        let exists = self.queue.job(id).is_some_and(|job| {
+            matches!(&job.state, TransferState::Failed(reason) if reason.ends_with(EXISTS_ENDING))
         });
+        if exists {
+            self.queue.retry(id);
+        } else {
+            self.queue.retry_with(id, ConflictPolicy::Resume);
+        }
     }
 
     /// Whether a job that finished changed something the pane shows.
@@ -1432,12 +1668,7 @@ impl SftpPanel {
     /// Applies `message` and starts what it asks for.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::FocusPane(side) = message {
-            // Without a server list the typed path box stands in for it.
-            return widget::operation::focus(if self.is_typed() && side == Side::Remote {
-                self.path_input_id(side)
-            } else {
-                self.list_id(side)
-            });
+            return self.focus_pane(side);
         }
         if self.menu.is_open() && message.is_menu_item() {
             self.menu.activated();
@@ -1459,7 +1690,16 @@ impl SftpPanel {
         );
         let was_editing = self.edit.is_some();
         let was_deleting = self.delete_phase();
+        let was_asking = self.conflict_key();
+        let from = self.action.as_ref().map(|pending| pending.action.from);
         let effects = self.step(message);
+        // Each question starts on Cancel, so a stray Enter cannot replace anything; when the
+        // last one closes the keyboard goes back to the pane the transfer came from.
+        let conflict_focus = match (was_asking, self.conflict_key(), from) {
+            (before, Some(now), _) if before != Some(now) => popup::focus(CONFLICT_POPUP),
+            (Some(_), None, Some(side)) => self.focus_pane(side),
+            _ => Task::none(),
+        };
         // The name row takes the keyboard when it opens and gives it back to the list when it
         // closes, so the focused control never vanishes with it.
         let focus = match (starts, was_editing, self.edit.is_some()) {
@@ -1480,7 +1720,31 @@ impl SftpPanel {
             _ => Task::none(),
         };
         let scroll = self.reveal_task();
-        Task::batch([self.tasks(effects), scroll, focus, delete_focus])
+        Task::batch([
+            self.tasks(effects),
+            scroll,
+            focus,
+            delete_focus,
+            conflict_focus,
+        ])
+    }
+
+    /// Focuses the list of the pane; without a server list the typed path box stands in for it.
+    fn focus_pane(&self, side: Side) -> Task<Message> {
+        widget::operation::focus(if self.is_typed() && side == Side::Remote {
+            self.path_input_id(side)
+        } else {
+            self.list_id(side)
+        })
+    }
+
+    /// Which question the popup is on: the action and the item it asks about.
+    fn conflict_key(&self) -> Option<(u64, usize)> {
+        let pending = self.action.as_ref()?;
+        let ActionPhase::Asking(queue) = &pending.phase else {
+            return None;
+        };
+        Some((pending.action.ticket, queue.current()?.index))
     }
 
     /// Scrolls the pane the keyboard just moved so the selected row is visible.
@@ -1496,6 +1760,17 @@ impl SftpPanel {
             None => Task::none(),
         }
     }
+}
+
+/// How the reason of a job that failed because its destination exists ends
+/// (`TransferError::Exists`).
+const EXISTS_ENDING: &str = "already exists";
+
+/// `notice` followed by the extra `notes`, separated by commas.
+fn join_notice(notice: String, notes: &[String]) -> String {
+    notes
+        .iter()
+        .fold(notice, |text, note| format!("{text}, {note}"))
 }
 
 /// Whether the remote `path` is `dir` or below it.
@@ -2039,6 +2314,65 @@ impl SftpPanel {
         ))
     }
 
+    /// The question about the destination that exists: Replace, Rename and Cancel, and when more
+    /// than one is waiting a second row that answers for all of them. Escape is Cancel.
+    fn conflict_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.action.as_ref()?;
+        let ActionPhase::Asking(queue) = &pending.phase else {
+            return None;
+        };
+        let conflict = queue.current()?;
+        let item = pending.action.items.get(conflict.index)?;
+        let ticket = pending.action.ticket;
+        let button = |label: &str, answer: Answer| {
+            PopupButton::new(label, Message::ConflictAnswered(ticket, answer))
+        };
+
+        let name = display_safe(item.dest_name.as_deref().unwrap_or(&item.name));
+        let mut body = column![
+            text(strings::sftp_conflict_body(pending.action.direction, &name))
+                .size(style::TEXT_BASE)
+        ]
+        .spacing(GAP);
+        if conflict.existing == EntryKind::Dir {
+            body = body.push(text(strings::SFTP_CONFLICT_FOLDER_HINT).size(style::TEXT_BASE));
+        }
+        if queue.total() > 1 {
+            body = body.push(
+                text(strings::sftp_conflict_count(
+                    queue.conflicts(),
+                    queue.total(),
+                ))
+                .size(style::TEXT_BASE)
+                .style(theme::secondary_text),
+            );
+        }
+
+        let mut popup = Popup::new(
+            CONFLICT_POPUP,
+            strings::SFTP_CONFLICT_TITLE,
+            Message::ConflictAnswered(ticket, Answer::Cancel),
+        )
+        .body(body.into());
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        if queue.offers_replace() {
+            first.push(button(strings::SFTP_CONFLICT_REPLACE, Answer::Replace).danger());
+            second.push(button(strings::SFTP_CONFLICT_REPLACE_ALL, Answer::ReplaceAll).danger());
+        }
+        first.push(button(strings::SFTP_CONFLICT_RENAME, Answer::Rename));
+        first.push(button(strings::SFTP_CONFLICT_CANCEL, Answer::Cancel).safe());
+        second.push(button(strings::SFTP_CONFLICT_RENAME_ALL, Answer::RenameAll));
+        second.push(button(strings::SFTP_CONFLICT_CANCEL_ALL, Answer::CancelAll).safe());
+        for answer in first {
+            popup = popup.button(answer);
+        }
+        if queue.offers_all() {
+            popup = popup.button_row(second);
+        }
+        Some(popup)
+    }
+
     fn queue_view(&self) -> iced::widget::Container<'_, Message> {
         let jobs = self.queue.snapshot();
         let finished = jobs.iter().any(|job| job.state.is_finished());
@@ -2158,11 +2492,13 @@ impl PanelHost<app::Message> for SftpPanel {
 
     fn popup(&self) -> Option<Element<'_, app::Message>> {
         let id = self.id.clone();
-        self.delete_popup().map(|popup| {
-            popup
-                .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
-                .view()
-        })
+        self.delete_popup()
+            .or_else(|| self.conflict_popup())
+            .map(|popup| {
+                popup
+                    .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
+                    .view()
+            })
     }
 
     /// F6 puts the cursor in the local path input, the first control of the panel.
@@ -2888,7 +3224,10 @@ mod tests {
 
         let effects = rig.panel.step(Message::DragReleased);
 
-        assert!(matches!(effects.as_slice(), [Effect::PlanDownload { .. }]));
+        assert!(
+            matches!(effects.as_slice(), [Effect::CheckDestinations { .. }]),
+            "the destination is looked at before anything is planned: {effects:?}"
+        );
         rig.run(effects).await;
         rig.finish_transfers().await;
         assert_eq!(
@@ -2955,36 +3294,710 @@ mod tests {
         assert!(panel.step(Message::Dropped(PathBuf::from("x"))).is_empty());
     }
 
-    #[tokio::test]
-    async fn the_conflict_policy_reaches_the_jobs() {
+    // ---- The name already exists ----
+
+    impl Rig {
+        fn ticket(&self) -> u64 {
+            self.panel.action.as_ref().expect("an action").action.ticket
+        }
+
+        fn is_asking(&self) -> bool {
+            self.panel.conflict_key().is_some()
+        }
+
+        fn conflicts(&self) -> &ConflictQueue {
+            match &self.panel.action.as_ref().expect("an action").phase {
+                ActionPhase::Asking(queue) => queue,
+                phase => panic!("not asking: {phase:?}"),
+            }
+        }
+
+        async fn answer(&mut self, answer: Answer) {
+            let ticket = self.ticket();
+            self.send(Message::ConflictAnswered(ticket, answer)).await;
+        }
+
+        /// Every text the popup shows.
+        fn popup_texts(&self) -> Vec<String> {
+            use crate::panels::focus_probe::Probe;
+
+            let mut texts = Texts(Vec::new());
+            Probe::new(self.panel.conflict_popup().expect("asking").view()).operate(&mut texts);
+            texts.0
+        }
+
+        /// What the buttons of the popup send, in Tab order.
+        fn popup_answers(&self) -> Vec<Answer> {
+            use crate::panels::focus_probe::Probe;
+
+            Probe::new(self.panel.conflict_popup().expect("asking").view())
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .filter_map(|message| match message {
+                    Message::ConflictAnswered(_, answer) => Some(answer),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Runs `keys` on the name popup with its default control focused, as the popup's focus
+        /// task leaves it, and returns what the keys published.
+        fn conflict_keys(
+            &self,
+            keys: impl FnOnce(&mut Ui<'_, Message>) -> Vec<Message>,
+        ) -> Vec<Message> {
+            let mut ui = Ui::new(self.panel.conflict_popup().expect("asking").view());
+            ui.focus(popup::focus_id(CONFLICT_POPUP));
+            keys(&mut ui)
+        }
+
+        /// Selects `name` in the server pane and presses Download.
+        async fn download(&mut self, name: &str) {
+            self.send(Message::Pressed(Side::Remote, name.to_owned()))
+                .await;
+            self.send(Message::Transfer(Side::Remote)).await;
+        }
+
+        /// Downloads `sources` (server paths) as one action, the way a multi-item gesture would.
+        async fn download_all(&mut self, sources: &[&str]) {
+            let items = sources
+                .iter()
+                .map(|source| {
+                    let name = source.rsplit('/').next().unwrap().to_owned();
+                    ActionItem::download(name, (*source).to_owned(), Some(EntryKind::File))
+                })
+                .collect();
+            let effects = self.panel.start_download(items);
+            self.run(effects).await;
+        }
+
+        fn local_bytes(&self, name: &str) -> Vec<u8> {
+            std::fs::read(self.local_file(name)).unwrap()
+        }
+    }
+
+    /// A server file and a local file of the same name, the server's folder shown.
+    async fn rig_with_clash() -> Rig {
         let mut rig = Rig::new().await;
         rig.fs.add_file("/srv/f.txt", b"remote");
         std::fs::write(rig.local_file("f.txt"), b"local").unwrap();
         rig.send(Message::Refresh(Side::Local)).await;
         rig.open_remote("/srv").await;
-        assert_eq!(rig.panel.conflict, ConflictPolicy::Fail);
+        rig
+    }
 
+    fn has(words: &[String], want: &str) -> bool {
+        words.iter().any(|t| t == want)
+    }
+
+    #[tokio::test]
+    async fn a_download_whose_name_is_free_is_queued_at_once() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/new.txt", b"new");
+        rig.open_remote("/srv").await;
+
+        rig.download("new.txt").await;
+
+        assert!(!rig.is_asking());
+        assert!(rig.panel.action.is_none());
+        assert_eq!(jobs(&rig).len(), 1);
+        rig.finish_transfers().await;
+        assert_eq!(rig.local_bytes("new.txt"), b"new");
+    }
+
+    #[tokio::test]
+    async fn a_download_whose_name_exists_asks_before_anything_is_queued() {
+        let mut rig = rig_with_clash().await;
+
+        rig.download("f.txt").await;
+
+        assert!(rig.is_asking());
+        assert!(
+            PanelHost::<app::Message>::popup(&rig.panel).is_some(),
+            "the window draws the question"
+        );
+        assert!(jobs(&rig).is_empty(), "nothing is queued while asking");
+        let words = rig.popup_texts();
+        for want in [
+            strings::SFTP_CONFLICT_TITLE,
+            "f.txt already exists in this folder",
+            "Replace",
+            "Rename",
+            "Cancel",
+        ] {
+            assert!(has(&words, want), "{want}: {words:?}");
+        }
+        for gone in ["Replace all", "Rename all", "Cancel all"] {
+            assert!(!has(&words, gone), "{gone}: {words:?}");
+        }
+        assert!(
+            !words.iter().any(|t| t.contains("items already exist")),
+            "one item has no counter: {words:?}"
+        );
+        assert_eq!(rig.local_bytes("f.txt"), b"local");
+        assert_eq!(
+            rig.popup_answers(),
+            [Answer::Replace, Answer::Rename, Answer::Cancel]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_queues_nothing_and_leaves_the_local_file() {
+        let mut rig = rig_with_clash().await;
+        rig.download("f.txt").await;
+
+        rig.answer(Answer::Cancel).await;
+
+        assert!(!rig.is_asking());
+        assert!(rig.panel.action.is_none());
+        assert!(PanelHost::<app::Message>::popup(&rig.panel).is_none());
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_DOWNLOAD_CANCELLED));
+        assert_eq!(rig.local_bytes("f.txt"), b"local");
+    }
+
+    #[tokio::test]
+    async fn replace_overwrites_the_local_file_once_the_download_is_complete() {
+        let mut rig = rig_with_clash().await;
+        rig.download("f.txt").await;
+
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].options.conflict, ConflictPolicy::Overwrite);
+        assert_eq!(jobs[0].state, TransferState::Completed);
+        assert_eq!(rig.local_bytes("f.txt"), b"remote");
+    }
+
+    #[tokio::test]
+    async fn rename_saves_next_to_the_original_and_never_overwrites() {
+        let mut rig = rig_with_clash().await;
+        rig.download("f.txt").await;
+
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].options.conflict,
+            ConflictPolicy::Fail,
+            "a name that appears meanwhile fails instead of being overwritten"
+        );
+        assert_eq!(jobs[0].state, TransferState::Completed);
+        assert_eq!(rig.local_bytes("f (2).txt"), b"remote");
+        assert_eq!(
+            rig.local_bytes("f.txt"),
+            b"local",
+            "the original is untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_takes_the_next_free_number() {
+        let mut rig = rig_with_clash().await;
+        std::fs::write(rig.local_file("f (2).txt"), b"two").unwrap();
+        rig.download("f.txt").await;
+
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.local_bytes("f (3).txt"), b"remote");
+        assert_eq!(rig.local_bytes("f (2).txt"), b"two");
+        assert_eq!(rig.local_bytes("f.txt"), b"local");
+    }
+
+    async fn rig_with_folder_clash() -> Rig {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/d/same.txt", b"remote same");
+        rig.fs.add_file("/srv/d/new.txt", b"remote new");
+        let folder = rig.local_file("d");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("same.txt"), b"local same").unwrap();
+        std::fs::write(folder.join("extra.txt"), b"local extra").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn replace_on_a_folder_merges_and_never_deletes() {
+        let mut rig = rig_with_folder_clash().await;
+        rig.download("d").await;
+        let words = rig.popup_texts();
+        assert!(has(&words, strings::SFTP_CONFLICT_FOLDER_HINT), "{words:?}");
+        assert!(rig.conflicts().offers_replace());
+
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+
+        let folder = rig.local_file("d");
+        assert_eq!(
+            std::fs::read(folder.join("same.txt")).unwrap(),
+            b"remote same"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("new.txt")).unwrap(),
+            b"remote new"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("extra.txt")).unwrap(),
+            b"local extra",
+            "files only the local folder has stay"
+        );
+        assert!(
+            jobs(&rig)
+                .iter()
+                .all(|job| job.options.conflict == ConflictPolicy::Overwrite),
+            "every file of a replaced folder overwrites"
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_on_a_folder_leaves_the_original_untouched() {
+        let mut rig = rig_with_folder_clash().await;
+        rig.download("d").await;
+
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        let (old, new) = (rig.local_file("d"), rig.local_file("d (2)"));
+        assert_eq!(std::fs::read(new.join("same.txt")).unwrap(), b"remote same");
+        assert_eq!(std::fs::read(new.join("new.txt")).unwrap(), b"remote new");
+        assert_eq!(std::fs::read(old.join("same.txt")).unwrap(), b"local same");
+        assert_eq!(
+            std::fs::read(old.join("extra.txt")).unwrap(),
+            b"local extra"
+        );
+        assert!(!old.join("new.txt").exists(), "nothing was merged");
+    }
+
+    #[tokio::test]
+    async fn cancel_on_a_folder_creates_nothing_locally() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/tree/sub/f.txt", b"deep");
+        rig.fs.add_file("/srv/other/x.txt", b"x");
+        std::fs::write(rig.local_file("tree"), b"a file in the way").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+
+        rig.download("tree").await;
+        assert!(rig.is_asking());
+        rig.answer(Answer::Cancel).await;
+
+        assert!(jobs(&rig).is_empty());
+        assert!(!rig.local_file("other").exists());
+        assert_eq!(rig.local_bytes("tree"), b"a file in the way");
+    }
+
+    #[tokio::test]
+    async fn replace_is_not_offered_when_a_file_meets_a_folder_or_the_reverse() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/m", b"remote file");
+        rig.fs.add_file("/srv/n/inner.txt", b"remote folder");
+        std::fs::create_dir(rig.local_file("m")).unwrap();
+        std::fs::write(rig.local_file("n"), b"local file").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+
+        for name in ["m", "n"] {
+            rig.download(name).await;
+
+            assert!(rig.is_asking(), "{name}");
+            assert!(!rig.conflicts().offers_replace(), "{name}");
+            let words = rig.popup_texts();
+            assert!(!has(&words, "Replace"), "{name}: {words:?}");
+            assert_eq!(rig.popup_answers(), [Answer::Rename, Answer::Cancel]);
+            rig.answer(Answer::Replace).await;
+            assert!(
+                rig.is_asking(),
+                "{name}: a Replace nobody offered is ignored"
+            );
+            rig.answer(Answer::Cancel).await;
+            assert!(jobs(&rig).is_empty());
+        }
+        assert!(rig.local_file("m").is_dir());
+        assert_eq!(rig.local_bytes("n"), b"local file");
+    }
+
+    #[tokio::test]
+    async fn a_second_download_and_a_stale_answer_are_ignored_while_asking() {
+        let mut rig = rig_with_clash().await;
+        rig.fs.add_file("/srv/other.txt", b"other");
+        rig.send(Message::Refresh(Side::Remote)).await;
+        rig.download("f.txt").await;
+        let ticket = rig.ticket();
+
+        rig.download("other.txt").await;
+        rig.send(Message::ConflictAnswered(ticket + 7, Answer::Replace))
+            .await;
+
+        assert!(rig.is_asking());
+        assert_eq!(
+            rig.ticket(),
+            ticket,
+            "the second download did not replace the ask"
+        );
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.local_bytes("f.txt"), b"local");
+        rig.answer(Answer::Cancel).await;
+        assert!(rig.panel.action.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_keyboard_download_asks_and_enter_never_replaces() {
+        let mut rig = rig_with_clash().await;
         rig.send(Message::Pressed(Side::Remote, "f.txt".to_owned()))
             .await;
-        rig.send(Message::Transfer(Side::Remote)).await;
-        rig.finish_transfers().await;
-        assert!(matches!(jobs(&rig)[0].state, TransferState::Failed(_)));
-        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"local");
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
 
-        rig.send(Message::ConflictChosen(PolicyChoice(ConflictPolicy::Skip)))
-            .await;
-        rig.send(Message::Transfer(Side::Remote)).await;
-        rig.finish_transfers().await;
-        assert_eq!(jobs(&rig)[1].state, TransferState::Skipped);
+        keys.send(&mut rig, &tap(Named::F5)).await;
+        assert!(rig.is_asking());
+        assert!(jobs(&rig).is_empty());
 
-        rig.send(Message::ConflictChosen(PolicyChoice(
-            ConflictPolicy::Overwrite,
-        )))
-        .await;
-        rig.send(Message::Transfer(Side::Remote)).await;
+        let sent = rig.conflict_keys(|ui| ui.tap(Named::Enter));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::Cancel)]
+            ),
+            "{sent:?}"
+        );
+        let sent = rig.conflict_keys(|ui| ui.tap(Named::Escape));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::Cancel)]
+            ),
+            "{sent:?}"
+        );
+        for message in sent {
+            rig.send(message).await;
+        }
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.local_bytes("f.txt"), b"local");
+    }
+
+    /// Four server files `a`..`d` of which `a`, `b` and `c` also exist locally.
+    async fn rig_with_three_of_four() -> Rig {
+        let mut rig = Rig::new().await;
+        for name in ["a", "b", "c", "d"] {
+            rig.fs
+                .add_file(&format!("/srv/{name}"), format!("remote {name}").as_bytes());
+        }
+        for name in ["a", "b", "c"] {
+            std::fs::write(rig.local_file(name), format!("local {name}")).unwrap();
+        }
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig
+    }
+
+    const FOUR: [&str; 4] = ["/srv/a", "/srv/b", "/srv/c", "/srv/d"];
+
+    #[tokio::test]
+    async fn several_conflicts_show_the_count_and_the_apply_to_all_row() {
+        let mut rig = rig_with_three_of_four().await;
+
+        rig.download_all(&FOUR).await;
+
+        let words = rig.popup_texts();
+        assert!(has(&words, "3 of 4 items already exist"), "{words:?}");
+        for want in ["Replace all", "Rename all", "Cancel all"] {
+            assert!(has(&words, want), "{want}: {words:?}");
+        }
+        assert_eq!(
+            rig.popup_answers(),
+            [
+                Answer::Replace,
+                Answer::Rename,
+                Answer::Cancel,
+                Answer::ReplaceAll,
+                Answer::RenameAll,
+                Answer::CancelAll
+            ],
+            "row one, then row two, in Tab order"
+        );
+        assert!(jobs(&rig).is_empty());
+
+        // Focus starts on Cancel; Tab leaves row one for the first button of row two.
+        let sent = rig.conflict_keys(|ui| {
+            ui.tab();
+            ui.tap(Named::Enter)
+        });
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::ReplaceAll)]
+            ),
+            "{sent:?}"
+        );
+        let sent = rig.conflict_keys(|ui| ui.tap(Named::Enter));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::Cancel)]
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_all_buttons_vanish_on_the_last_conflict_and_a_single_conflict_has_none() {
+        let mut rig = rig_with_three_of_four().await;
+        rig.download_all(&FOUR).await;
+
+        rig.answer(Answer::Cancel).await;
+        assert!(has(&rig.popup_texts(), "Replace all"), "two conflicts left");
+        rig.answer(Answer::Cancel).await;
+
+        let words = rig.popup_texts();
+        assert!(rig.is_asking());
+        assert!(has(&words, "3 of 4 items already exist"), "{words:?}");
+        for gone in ["Replace all", "Rename all", "Cancel all"] {
+            assert!(!has(&words, gone), "{gone}: {words:?}");
+        }
+        rig.answer(Answer::Cancel).await;
+        assert!(!rig.is_asking());
+
+        // One conflict among several items: the count, but no row for all.
         rig.finish_transfers().await;
-        assert_eq!(jobs(&rig)[2].state, TransferState::Completed);
-        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"remote");
+        for name in ["b", "c", "d"] {
+            std::fs::remove_file(rig.local_file(name)).unwrap();
+        }
+        rig.download_all(&FOUR).await;
+        let words = rig.popup_texts();
+        assert!(has(&words, "1 of 4 items already exist"), "{words:?}");
+        assert!(!has(&words, "Replace all"), "{words:?}");
+    }
+
+    #[tokio::test]
+    async fn replace_all_overwrites_every_conflict_without_asking_again() {
+        let mut rig = rig_with_three_of_four().await;
+        rig.download_all(&FOUR).await;
+
+        rig.answer(Answer::ReplaceAll).await;
+        rig.finish_transfers().await;
+
+        assert!(!rig.is_asking());
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 4);
+        for job in &jobs {
+            let expected = if job.remote_path == "/srv/d" {
+                ConflictPolicy::Fail
+            } else {
+                ConflictPolicy::Overwrite
+            };
+            assert_eq!(job.options.conflict, expected, "{}", job.remote_path);
+            assert_eq!(job.state, TransferState::Completed);
+        }
+        for name in ["a", "b", "c", "d"] {
+            assert_eq!(rig.local_bytes(name), format!("remote {name}").as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_all_gives_every_conflict_its_own_free_number() {
+        let mut rig = rig_with_three_of_four().await;
+        std::fs::write(rig.local_file("b (2)"), b"two").unwrap();
+        rig.download_all(&FOUR).await;
+
+        rig.answer(Answer::RenameAll).await;
+        rig.finish_transfers().await;
+
+        assert!(!rig.is_asking());
+        assert_eq!(jobs(&rig).len(), 4);
+        assert_eq!(rig.local_bytes("a (2)"), b"remote a");
+        assert_eq!(rig.local_bytes("b (3)"), b"remote b", "(2) was taken");
+        assert_eq!(rig.local_bytes("c (2)"), b"remote c");
+        assert_eq!(rig.local_bytes("d"), b"remote d");
+        for (name, old) in [("a", "local a"), ("b", "local b"), ("c", "local c")] {
+            assert_eq!(rig.local_bytes(name), old.as_bytes(), "{name} is untouched");
+        }
+        assert_eq!(rig.local_bytes("b (2)"), b"two");
+    }
+
+    #[tokio::test]
+    async fn rename_all_does_not_give_two_items_the_same_name() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/x/a.txt", b"from x");
+        rig.fs.add_file("/srv/y/a.txt", b"from y");
+        std::fs::write(rig.local_file("a.txt"), b"local").unwrap();
+
+        rig.download_all(&["/srv/x/a.txt", "/srv/y/a.txt"]).await;
+        assert!(rig.is_asking());
+        rig.answer(Answer::RenameAll).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.local_bytes("a (2).txt"), b"from x");
+        assert_eq!(rig.local_bytes("a (3).txt"), b"from y");
+        assert_eq!(rig.local_bytes("a.txt"), b"local");
+    }
+
+    #[tokio::test]
+    async fn cancel_all_drops_the_rest_of_the_conflicts_but_new_names_still_transfer() {
+        let mut rig = rig_with_three_of_four().await;
+        rig.download_all(&FOUR).await;
+
+        rig.answer(Answer::Rename).await;
+        assert!(
+            rig.is_asking(),
+            "a single answer moves to the next conflict"
+        );
+        rig.answer(Answer::CancelAll).await;
+        rig.finish_transfers().await;
+
+        assert!(!rig.is_asking());
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 2, "the renamed item and the new one");
+        assert_eq!(
+            rig.local_bytes("a (2)"),
+            b"remote a",
+            "the earlier answer stands"
+        );
+        assert_eq!(rig.local_bytes("d"), b"remote d");
+        for name in ["a", "b", "c"] {
+            assert_eq!(rig.local_bytes(name), format!("local {name}").as_bytes());
+        }
+        assert!(!rig.local_file("b (2)").exists() && !rig.local_file("c (2)").exists());
+        let notice = rig.panel.notice().expect("a notice");
+        assert!(notice.ends_with("2 existing items skipped"), "{notice}");
+    }
+
+    #[tokio::test]
+    async fn a_single_cancel_skips_that_item_and_asks_about_the_next() {
+        let mut rig = rig_with_three_of_four().await;
+        rig.download_all(&FOUR).await;
+
+        rig.answer(Answer::Cancel).await;
+
+        assert!(rig.is_asking());
+        assert_eq!(rig.conflicts().current().map(|c| c.index), Some(1));
+        rig.answer(Answer::Replace).await;
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+        assert_eq!(rig.local_bytes("a"), b"local a", "the cancelled item stays");
+        assert_eq!(rig.local_bytes("b"), b"remote b");
+        assert_eq!(rig.local_bytes("c"), b"remote c");
+        assert_eq!(rig.local_bytes("d"), b"remote d");
+    }
+
+    #[tokio::test]
+    async fn escape_cancels_one_item_and_never_all() {
+        let mut rig = rig_with_three_of_four().await;
+        rig.download_all(&FOUR).await;
+
+        let sent = rig.conflict_keys(|ui| ui.tap(Named::Escape));
+
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::Cancel)]
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn replace_all_asks_the_item_that_cannot_be_replaced_alone() {
+        let mut rig = Rig::new().await;
+        for name in ["a", "m", "c"] {
+            rig.fs
+                .add_file(&format!("/srv/{name}"), format!("remote {name}").as_bytes());
+        }
+        std::fs::write(rig.local_file("a"), b"local a").unwrap();
+        std::fs::create_dir(rig.local_file("m")).unwrap();
+        std::fs::write(rig.local_file("c"), b"local c").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+
+        rig.download_all(&["/srv/a", "/srv/m", "/srv/c"]).await;
+        rig.answer(Answer::ReplaceAll).await;
+
+        assert!(rig.is_asking(), "the folder in the way is asked");
+        assert_eq!(rig.conflicts().current().map(|c| c.index), Some(1));
+        let words = rig.popup_texts();
+        assert!(!has(&words, "Replace"), "{words:?}");
+        assert!(!has(&words, "Replace all"), "{words:?}");
+        assert!(has(&words, "Rename all"), "{words:?}");
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.local_bytes("a"), b"remote a");
+        assert_eq!(
+            rig.local_bytes("c"),
+            b"remote c",
+            "Replace all goes on afterwards"
+        );
+        assert_eq!(rig.local_bytes("m (2)"), b"remote m");
+        assert!(rig.local_file("m").is_dir());
+    }
+
+    /// Fails its first run with `first`, then completes; remembers the policy of each run.
+    struct Flaky {
+        first: std::sync::Mutex<Option<TransferError>>,
+        seen: Arc<std::sync::Mutex<Vec<ConflictPolicy>>>,
+    }
+
+    impl TransferBackend for Flaky {
+        fn run(
+            &self,
+            job: TransferJob,
+            _ctx: TransferContext,
+        ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
+            self.seen.lock().unwrap().push(job.options.conflict);
+            let failure = self.first.lock().unwrap().take();
+            Box::pin(async move { failure.map_or(Ok(TransferOutcome::Completed), Err) })
+        }
+    }
+
+    async fn retried_policies(first: TransferError) -> Vec<ConflictPolicy> {
+        let fs = MemoryFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TransferQueue::current();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        queue.register_backend(
+            TransferProtocol::Sftp,
+            Arc::new(Flaky {
+                first: std::sync::Mutex::new(Some(first)),
+                seen: Arc::clone(&seen),
+            }),
+        );
+        let (panel, _) = SftpPanel::new(spec("retry", &fs, &queue, dir.path()));
+        let mut rig = Rig { panel, fs, dir };
+        let id = queue
+            .enqueue(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/f.bin",
+                rig.local_file("f.bin"),
+            ))
+            .unwrap();
+        queue.wait(id).await;
+
+        rig.send(Message::Retry(id)).await;
+        queue.wait(id).await;
+
+        seen.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn retry_resumes_an_interrupted_transfer_without_asking() {
+        let policies = retried_policies(TransferError::Remote("connection lost".to_owned())).await;
+
+        assert_eq!(policies, [ConflictPolicy::Fail, ConflictPolicy::Resume]);
+    }
+
+    #[tokio::test]
+    async fn retry_does_not_overwrite_a_name_that_appeared_meanwhile() {
+        let error = TransferError::Exists("f.bin".to_owned());
+        assert!(error.to_string().ends_with(EXISTS_ENDING));
+
+        let policies = retried_policies(error).await;
+
+        assert_eq!(policies, [ConflictPolicy::Fail, ConflictPolicy::Fail]);
     }
 
     #[tokio::test]
@@ -3755,12 +4768,7 @@ mod tests {
                 .activate_each(Named::Space)
                 .concat(),
         );
-        assert!(
-            !sent
-                .iter()
-                .any(|m| m.starts_with("Transfer(") || m.starts_with("ConflictChosen(")),
-            "{sent:?}"
-        );
+        assert!(!sent.iter().any(|m| m.starts_with("Transfer(")), "{sent:?}");
 
         // The transfers are still planned from the messages the menu, keys and drag send.
         rig.send(Message::Transfer(Side::Remote)).await;
@@ -3838,43 +4846,6 @@ mod tests {
             directions,
             [TransferDirection::Download, TransferDirection::Upload]
         );
-    }
-
-    #[tokio::test]
-    async fn a_keyboard_transfer_never_overwrites_unless_the_policy_says_so() {
-        let mut rig = Rig::new().await;
-        rig.fs.add_file("/srv/f.txt", b"remote");
-        std::fs::write(rig.local_file("f.txt"), b"local").unwrap();
-        rig.send(Message::Refresh(Side::Local)).await;
-        rig.open_remote("/srv").await;
-        rig.send(Message::Pressed(Side::Remote, "f.txt".to_owned()))
-            .await;
-        let mut keys = Keyboard::default();
-        keys.focus_list(&rig, Side::Remote);
-
-        keys.send(&mut rig, &tap(Named::F5)).await;
-        rig.finish_transfers().await;
-        assert!(
-            matches!(jobs(&rig)[0].state, TransferState::Failed(_)),
-            "the default refuses"
-        );
-        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"local");
-
-        rig.send(Message::ConflictChosen(PolicyChoice(ConflictPolicy::Skip)))
-            .await;
-        keys.send(&mut rig, &tap(Named::F5)).await;
-        rig.finish_transfers().await;
-        assert_eq!(jobs(&rig)[1].state, TransferState::Skipped);
-        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"local");
-
-        rig.send(Message::ConflictChosen(PolicyChoice(
-            ConflictPolicy::Overwrite,
-        )))
-        .await;
-        keys.send(&mut rig, &tap(Named::F5)).await;
-        rig.finish_transfers().await;
-        assert_eq!(jobs(&rig)[2].state, TransferState::Completed);
-        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"remote");
     }
 
     #[tokio::test]
@@ -4992,6 +5963,11 @@ mod tests {
         fn jobs(&self) -> Vec<TransferJob> {
             self.panel.queue().snapshot()
         }
+
+        async fn answer(&mut self, answer: Answer) {
+            let ticket = self.panel.action.as_ref().expect("an action").action.ticket;
+            self.send(Message::ConflictAnswered(ticket, answer)).await;
+        }
     }
 
     #[tokio::test]
@@ -5181,26 +6157,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_conflict_choice_reaches_the_jobs_and_resume_is_not_offered() {
-        let resume = PolicyChoice(ConflictPolicy::Resume);
-        assert!(PolicyChoice::offered(TransferProtocol::Sftp).contains(&resume));
-        assert!(!PolicyChoice::offered(TransferProtocol::Scp).contains(&resume));
+    async fn a_typed_download_of_a_name_that_exists_asks_and_follows_the_answer() {
         let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("f.bin"), b"local").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
         rig.type_path("/srv/f.bin").await;
 
-        rig.send(Message::ConflictChosen(resume)).await;
+        rig.send(Message::Transfer(Side::Remote)).await;
+        assert!(rig.panel.conflict_key().is_some());
+        assert!(rig.jobs().is_empty(), "nothing is requested while asking");
+        rig.answer(Answer::Replace).await;
+        assert_eq!(rig.jobs()[0].options.conflict, ConflictPolicy::Overwrite);
+        assert_eq!(rig.jobs()[0].local_path, rig.dir.path().join("f.bin"));
+
+        rig.send(Message::Transfer(Side::Remote)).await;
+        rig.answer(Answer::Rename).await;
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].options.conflict, ConflictPolicy::Fail);
+        assert_eq!(jobs[1].local_path, rig.dir.path().join("f (2).bin"));
+        assert_eq!(jobs[1].remote_path, "/srv/f.bin");
         assert_eq!(
-            rig.panel.conflict,
-            ConflictPolicy::Fail,
-            "Resume is refused"
+            std::fs::read(rig.dir.path().join("f.bin")).unwrap(),
+            b"local"
         );
-        rig.send(Message::ConflictChosen(PolicyChoice(
-            ConflictPolicy::Overwrite,
-        )))
-        .await;
+
+        rig.send(Message::Transfer(Side::Remote)).await;
+        rig.answer(Answer::Cancel).await;
+        assert_eq!(rig.jobs().len(), 2);
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_DOWNLOAD_CANCELLED));
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_typed_download_over_a_local_folder_cannot_be_replaced() {
+        let mut rig = TypedRig::new().await;
+        std::fs::create_dir(rig.dir.path().join("dir")).unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.type_path("/srv/dir").await;
+
         rig.send(Message::Transfer(Side::Remote)).await;
 
-        assert_eq!(rig.jobs()[0].options.conflict, ConflictPolicy::Overwrite);
+        assert!(rig.panel.conflict_key().is_some());
+        let ActionPhase::Asking(queue) = &rig.panel.action.as_ref().unwrap().phase else {
+            panic!("not asking");
+        };
+        assert!(
+            !queue.offers_replace(),
+            "what the server holds is not known, so only a file is replaced"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_typed_download_to_a_free_name_is_requested_at_once() {
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/srv/free.bin").await;
+
+        rig.send(Message::Transfer(Side::Remote)).await;
+
+        assert!(rig.panel.conflict_key().is_none());
+        assert_eq!(rig.jobs().len(), 1);
         rig.panel.queue().cancel_all();
     }
 
@@ -5290,11 +6306,6 @@ mod tests {
 
     #[test]
     fn labels_come_from_the_string_catalog() {
-        for choice in PolicyChoice::ALL {
-            assert!(!choice.to_string().trim().is_empty());
-        }
-        let distinct: HashSet<_> = PolicyChoice::ALL.iter().map(ToString::to_string).collect();
-        assert_eq!(distinct.len(), PolicyChoice::ALL.len());
         assert_eq!(
             strings::sftp_local_permissions(Some(0o444), false, ""),
             strings::SFTP_PERMISSIONS_READ_ONLY

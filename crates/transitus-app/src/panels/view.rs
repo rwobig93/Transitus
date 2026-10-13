@@ -2,7 +2,7 @@
 //! tabs exist, whether an overlay is open, how big anything is) comes from a [`SlotPlan`] made
 //! by [`super::dock::Dock`], where it is tested.
 
-use iced::widget::{button, column, container, mouse_area, row, space, stack, text, tooltip};
+use iced::widget::{column, container, mouse_area, row, space, stack, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
@@ -346,7 +346,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     })
     .position(position);
     if tab.kind == TabKind::Drawer {
-        let control = control.style(move |theme, status| drawer_tab_style(theme, status, open));
+        let control = control.style(move |theme, status| style::tab_button(theme, status, open));
         marked(underlined(control, open), open, TAB_TEXT_SIZE)
     } else {
         let control = control.style(if stands_out {
@@ -362,19 +362,6 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         } else {
             button
         }
-    }
-}
-
-/// A drawer tab in the shared tab look of [`style::tab`]: the open tab active, a closed one
-/// taking the hover fill under the pointer.
-fn drawer_tab_style(theme: &Theme, status: button::Status, open: bool) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    let tab = style::tab(theme, open, hovered);
-    button::Style {
-        background: tab.background,
-        text_color: tab.text_color.unwrap_or(theme.palette().text),
-        border: tab.border,
-        ..button::Style::default()
     }
 }
 

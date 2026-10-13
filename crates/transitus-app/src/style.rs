@@ -268,6 +268,32 @@ pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {
     }
 }
 
+/// A [`tab`] on a button: the active tab filled, an inactive one taking the hover fill while the
+/// pointer is over it.
+pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let tab = tab(theme, active, hovered);
+    button::Style {
+        background: tab.background,
+        text_color: tab.text_color.unwrap_or(theme.palette().text),
+        border: tab.border,
+        ..button::Style::default()
+    }
+}
+
+/// The pane under a tab strip: an outline with square top corners, whose top edge is the rule
+/// under the tabs.
+pub fn tab_pane(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        border: Border {
+            radius: border::bottom(RADIUS_MD),
+            ..outline(theme, 0.0)
+        },
+        ..container::Style::default()
+    }
+}
+
 /// A scrollable area with the [`scrollbar`] look.
 pub fn scroll<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,

@@ -67,7 +67,7 @@ use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
-use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
+use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 /// The dialog's width.
 const DIALOG_WIDTH: f32 = 980.0;
@@ -438,36 +438,23 @@ impl Dialog {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let (tabs, body): (Element<'_, Message>, Element<'_, Message>) = match &self.state {
+        let body: Element<'_, Message> = match &self.state {
             State::Ready(open) => {
-                let current = open.ty();
-                let tabs = row(ProfileType::ALL.iter().map(|ty| {
-                    let selected = *ty == current;
-                    let tab = key_button(marked(
-                        text(strings::profile_type_label(*ty)),
-                        selected,
-                        DEFAULT_TEXT_SIZE,
-                    ))
-                    .on_press(Message::Switch(*ty))
-                    .style(if selected {
-                        style::button_primary
-                    } else {
-                        style::button_secondary
-                    });
-                    underlined(if selected { tab.id(TAB_ID) } else { tab }, selected)
-                }))
-                .spacing(6);
-                (tabs.into(), open.view())
+                let tabs = tab_strip(
+                    ProfileType::ALL
+                        .iter()
+                        .map(|ty| (*ty, strings::profile_type_label(*ty).to_owned())),
+                    open.ty(),
+                    Message::Switch,
+                )
+                .selected_id(TAB_ID);
+                tab_pane(tabs, open.view())
             }
-            State::Failed(reason) => (
-                space::horizontal().into(),
-                text(reason).style(text::danger).into(),
-            ),
+            State::Failed(reason) => text(reason).style(text::danger).into(),
         };
         let dialog = container(
             column![
                 text(strings::PROFILES_TITLE).size(20),
-                tabs,
                 body,
                 row![
                     space::horizontal(),

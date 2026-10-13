@@ -81,7 +81,7 @@ use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
-use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
+use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 #[cfg(test)]
 pub use self::form::FieldId;
@@ -774,22 +774,17 @@ fn ready_view<'a>(
     ids: &EditorIds,
     live_tabs: bool,
 ) -> Element<'a, Message> {
-    let tabs = row(state.tabs().map(|tab| {
-        let label = match tab {
-            Tab::General => strings::EDITOR_TAB_GENERAL,
-            Tab::Protocol(kind) => strings::protocol_kind_label(kind),
-        };
-        let selected = tab == state.tab();
-        let button = key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
-            .on_press(Message::Tab(tab))
-            .style(if selected {
-                style::button_primary
-            } else {
-                style::button_secondary
-            });
-        underlined(button, selected)
-    }))
-    .spacing(6);
+    let tabs = tab_strip(
+        state.tabs().map(|tab| {
+            let label = match tab {
+                Tab::General => strings::EDITOR_TAB_GENERAL,
+                Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+            };
+            (tab, label.to_owned())
+        }),
+        state.tab(),
+        Message::Tab,
+    );
 
     let errors = state.errors();
     let fields = FieldView {
@@ -802,6 +797,7 @@ fn ready_view<'a>(
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
+    let body = tab_pane(tabs, body);
 
     let mut notes = column![].spacing(style::SPACE_XS);
     if live_tabs {
@@ -846,7 +842,7 @@ fn ready_view<'a>(
         .spacing(style::SPACE_SM)
         .into()
     };
-    column![tabs, body, notes, buttons]
+    column![body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
         .into()

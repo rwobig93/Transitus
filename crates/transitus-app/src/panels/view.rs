@@ -10,7 +10,7 @@ use super::press_observer::press_observer;
 use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
-use crate::widgets::named_button::named_icon_button;
+use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
 use crate::widgets::selection_cue::{marked, underlined};
 use crate::{layout, strings, style};
 
@@ -89,6 +89,13 @@ impl<M: Clone + Send + 'static> Panels<M> {
 
     /// The edge strip with one tab per non-docked panel; the bottom one has a tab per panel.
     fn strip<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
+        let rail = plan
+            .rail_hover_panel()
+            .and_then(|id| self.host_ref(id))
+            .map(|host| hover_rail(plan, host, wrap));
+        if let Some(rail) = rail {
+            return rail;
+        }
         let tabs = plan
             .tabs
             .iter()
@@ -365,6 +372,42 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     }
 }
 
+/// The strip of a lone unpinned panel: blank, and the pointer reaching any part of it opens the
+/// panel as the overlay, as does a press. One keyboard stop remains, named after the panel; it
+/// has no hover tip because the panel is opening anyway.
+fn hover_rail<'a, M: Clone + Send + 'static>(
+    plan: &SlotPlan,
+    host: &'a dyn PanelHost<M>,
+    wrap: fn(Message) -> M,
+) -> Element<'a, M> {
+    let id = host.id();
+    let open = plan.overlay.as_ref() == Some(&id);
+    let clicked = wrap(Message::TabClicked(id.clone()));
+    let stop = key_button(space().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::button_ghost)
+        .on_press(clicked.clone());
+    let stop = focus_tip(
+        stop,
+        ControlName {
+            glyph: String::new(),
+            name: host.title().to_owned(),
+            labelled: false,
+        },
+        tooltip::Position::Right,
+    );
+    let rail = container(underlined(stop, open))
+        .width(plan.strip_thickness())
+        .height(Length::Fill)
+        .padding(2.0)
+        .style(style::panel);
+    mouse_area(rail)
+        .on_enter(wrap(Message::TabHovered(id)))
+        .on_press(clicked)
+        .into()
+}
+
 /// The 1 px line drawn in the middle of a resize handle.
 fn divider_line(theme: &Theme) -> container::Style {
     container::Style {
@@ -433,7 +476,6 @@ mod tests {
     use super::*;
     use crate::panels::focus_probe::Probe;
     use crate::theme::{ThemeCatalog, floor};
-    use crate::widgets::named_button::ControlName;
 
     /// A panel with nothing in it, for the framework's own chrome.
     struct Blank(&'static str);
@@ -772,6 +814,80 @@ mod tests {
         let mut pinned = Probe::new(slots_of(&collapsed).left.take().expect("strip"));
         let (moved, at) = pointer(13.0, 13.0);
         assert!(pinned.send_at(&[moved], at).is_empty());
+    }
+
+    fn release() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    #[test]
+    fn the_pointer_anywhere_on_the_unpinned_rail_hovers_the_panel_and_a_collapsed_rail_stays_silent()
+     {
+        let panels = open_overlay_panels();
+        let collapsed = collapsed_panels();
+
+        // The rail is 26 wide and fills the 700 high window; 1 is inside its padding.
+        for (x, y) in [(13.0, 13.0), (13.0, 300.0), (13.0, 690.0), (1.0, 300.0)] {
+            let mut rail = Probe::new(slots_of(&panels).left.take().expect("rail"));
+            let (moved, at) = pointer(x, y);
+            assert_eq!(
+                debug(vec![rail.send_at(&[moved], at)]),
+                ["[TabHovered(PanelId(\"tree\"))]"],
+                "({x}, {y})"
+            );
+
+            let mut pinned = Probe::new(slots_of(&collapsed).left.take().expect("strip"));
+            let (moved, at) = pointer(x, y);
+            assert!(pinned.send_at(&[moved], at).is_empty(), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_unpinned_rail_clicks_the_panel_tab() {
+        let panels = open_overlay_panels();
+
+        for (x, y) in [(13.0, 300.0), (1.0, 300.0)] {
+            let mut rail = Probe::new(slots_of(&panels).left.take().expect("rail"));
+            let (moved, at) = pointer(x, y);
+            let messages = debug(vec![rail.send_at(&[moved, press(), release()], at)]);
+            assert!(
+                messages.concat().contains("TabClicked(PanelId(\"tree\"))"),
+                "({x}, {y}): {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_unpinned_rail_shows_no_glyph_and_keeps_one_named_keyboard_stop() {
+        use crate::widgets::annotated::probe::collect;
+
+        let panels = open_overlay_panels();
+
+        let named = collect::<ControlName, Message>(slots_of(&panels).left.take().expect("rail"));
+        assert_eq!(
+            named,
+            [ControlName {
+                glyph: String::new(),
+                name: "tree".to_owned(),
+                labelled: false,
+            }]
+        );
+        let mut rail = Probe::new(slots_of(&panels).left.take().expect("rail"));
+        assert_eq!(rail.focusable_count(), 1);
+        let pressed = debug(rail.activate_each(iced::keyboard::key::Named::Enter));
+        assert_eq!(pressed, ["[TabClicked(PanelId(\"tree\"))]"]);
+    }
+
+    #[test]
+    fn with_panel_titles_on_the_unpinned_strip_keeps_its_tab_look() {
+        let mut panels = open_overlay_panels();
+        panels.set_edge_labels(true);
+
+        let left = crate::widgets::annotated::probe::collect::<ControlName, Message>(
+            slots_of(&panels).left.take().expect("strip"),
+        );
+
+        assert_eq!(left, [name("tree", true)]);
     }
 
     #[test]

@@ -95,6 +95,22 @@ impl SlotPlan {
         }
     }
 
+    /// The panel the whole left strip opens by hover, when the strip is a bare rail: it holds
+    /// one unpinned panel and shows no titles. A pinned but collapsed panel, a strip with
+    /// titles and a strip of several tabs keep their per-tab behavior.
+    pub fn rail_hover_panel(&self) -> Option<&PanelId> {
+        match self.tabs.as_slice() {
+            [tab]
+                if self.slot == Slot::Left
+                    && !self.edge_labels
+                    && tab.kind == TabKind::AutoHide =>
+            {
+                Some(&tab.id)
+            }
+            _ => None,
+        }
+    }
+
     /// Space the slot takes from the window: the docked area plus the strip. The overlay is
     /// deliberately not counted.
     pub fn extent(&self) -> f32 {
@@ -1075,6 +1091,31 @@ mod tests {
             STRIP_THICKNESS,
             "the workspace does not move"
         );
+    }
+
+    #[test]
+    fn only_a_lone_unpinned_left_panel_without_titles_makes_the_strip_a_hover_rail() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
+        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None, "docked");
+
+        dock.toggle_collapsed(&id("tree"));
+        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None, "collapsed");
+
+        dock.toggle_collapsed(&id("tree"));
+        dock.set_pinned(&id("tree"), false);
+        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), Some(&id("tree")));
+        assert_eq!(dock.plan(Slot::Bottom).rail_hover_panel(), None, "bottom");
+
+        dock.set_edge_labels(true);
+        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None, "titles");
+    }
+
+    #[test]
+    fn a_left_strip_of_several_tabs_is_not_a_hover_rail() {
+        let dock = auto_hide_dock();
+
+        assert_eq!(dock.plan(Slot::Left).tabs.len(), 2);
+        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None);
     }
 
     #[test]

@@ -27,7 +27,7 @@ Versions come from Conventional Commits, and only the header counts: a `!` befor
 | `fix`, `perf`, `refactor`, `revert` | Patch bump |
 | `docs`, `chore`, `ci`, `test`, `build`, `style` | No release |
 
-With no `v*` tag yet, the first release is `0.1.0`. From 1.0 on, `!` bumps the major and `feat` the minor. Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml)
+With no `v*` tag yet, the first release is `0.1.0`. From 1.0 on, `!` bumps the major and `feat` the minor. Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml); lines are sorted by scope within each group, unscoped lines last
 
 ## Pipeline jobs
 

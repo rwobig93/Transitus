@@ -36,7 +36,7 @@ Right-click a row, or empty space in the panel, to open a menu. The actions that
 
 | Where | Actions |
 | --- | --- |
-| A session | **Connect**, **Properties...**, **Copy**, **Duplicate**, **Move to folder...**, **Move up**, **Move down**, **Rename**, **Delete...** |
+| A session | In three groups separated by lines: **Connect**, **Rename**, **Properties...**; then **Copy**, **Duplicate**, **Move up**, **Move down**, **Move to folder...**; then **Delete...** |
 | A folder | **New session here...**, **New folder here**, **Paste** (into this folder), **Rename**, **Expand** and **Collapse** (the folder and every folder in it), **Move up**, **Move down**, **Duplicate**, **Delete...** |
 | Empty space (below the rows, or over the empty-list text) | **New folder**, **New session...** (both at the root), **Paste** (at the root), **Expand all**, **Collapse all** |
 

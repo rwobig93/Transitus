@@ -233,22 +233,25 @@ pub enum MenuCommand {
     PanelCollapseAll,
 }
 
+/// Commands shown together; a separator line sits between two groups.
+type Group = &'static [MenuCommand];
+
 impl MenuCommand {
-    /// The commands offered for a node, in menu order.
-    const fn for_node(node: NodeId) -> &'static [MenuCommand] {
+    /// The commands offered for a node, in menu order, split into groups.
+    const fn for_node(node: NodeId) -> &'static [Group] {
         match node {
             NodeId::Session(_) => &[
-                Self::Connect,
-                Self::Edit,
-                Self::Copy,
-                Self::Duplicate,
-                Self::MoveToFolder,
-                Self::MoveUp,
-                Self::MoveDown,
-                Self::Rename,
-                Self::Delete,
+                &[Self::Connect, Self::Rename, Self::Edit],
+                &[
+                    Self::Copy,
+                    Self::Duplicate,
+                    Self::MoveUp,
+                    Self::MoveDown,
+                    Self::MoveToFolder,
+                ],
+                &[Self::Delete],
             ],
-            NodeId::Folder(_) => &[
+            NodeId::Folder(_) => &[&[
                 Self::NewSession,
                 Self::NewFolder,
                 Self::Paste,
@@ -259,19 +262,38 @@ impl MenuCommand {
                 Self::MoveDown,
                 Self::Duplicate,
                 Self::Delete,
-            ],
+            ]],
         }
     }
 
-    /// The commands of the menu on empty space, in menu order.
-    const fn for_panel() -> &'static [MenuCommand] {
-        &[
+    /// The commands of the menu on empty space, in menu order, split into groups.
+    const fn for_panel() -> &'static [Group] {
+        &[&[
             Self::PanelNewFolder,
             Self::PanelNewSession,
             Self::Paste,
             Self::PanelExpandAll,
             Self::PanelCollapseAll,
-        ]
+        ]]
+    }
+
+    /// Every command of `groups` in menu order.
+    #[cfg(test)]
+    fn flatten(groups: &[Group]) -> impl Iterator<Item = MenuCommand> + '_ {
+        groups.iter().flat_map(|group| group.iter().copied())
+    }
+
+    /// Joins the entries of each group with one separator between neighbouring non-empty groups,
+    /// never leading, trailing or doubled.
+    fn separated<M>(groups: impl IntoIterator<Item = Vec<MenuEntry<M>>>) -> Vec<MenuEntry<M>> {
+        let mut entries = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            entries.extend(group);
+        }
+        entries
     }
 }
 
@@ -1567,32 +1589,30 @@ impl SessionTree {
             .into()
     }
 
-    /// The menu items of `commands`. `node` is the row the menu belongs to, none for the panel
-    /// menu.
-    fn menu_entries(
-        &self,
-        commands: &[MenuCommand],
-        node: Option<NodeId>,
-    ) -> Vec<MenuEntry<Message>> {
-        commands
-            .iter()
-            .map(|command| {
-                let mut item =
-                    MenuItem::new(strings::menu_label(*command), Message::Menu(*command));
-                if let Some(keys) = strings::menu_shortcut(*command) {
-                    item = item.shortcut(keys);
-                }
-                let item = match command {
-                    MenuCommand::Paste if self.clip.is_none() => item
-                        .enabled(false)
-                        .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
-                    MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
-                    MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
-                    _ => item,
-                };
-                item.into()
-            })
-            .collect()
+    /// The menu entries of `groups`, separated by lines. `node` is the row the menu belongs to,
+    /// none for the panel menu.
+    fn menu_entries(&self, groups: &[Group], node: Option<NodeId>) -> Vec<MenuEntry<Message>> {
+        MenuCommand::separated(groups.iter().map(|group| {
+            group
+                .iter()
+                .map(|command| self.menu_item(*command, node).into())
+                .collect()
+        }))
+    }
+
+    fn menu_item(&self, command: MenuCommand, node: Option<NodeId>) -> MenuItem<Message> {
+        let mut item = MenuItem::new(strings::menu_label(command), Message::Menu(command));
+        if let Some(keys) = strings::menu_shortcut(command) {
+            item = item.shortcut(keys);
+        }
+        match command {
+            MenuCommand::Paste if self.clip.is_none() => item
+                .enabled(false)
+                .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
+            MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
+            MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
+            _ => item,
+        }
     }
 
     fn can_move(&self, node: Option<NodeId>, direction: Direction) -> bool {
@@ -3537,8 +3557,12 @@ mod tests {
             NodeId::Folder(FolderId::random()),
             NodeId::Session(SessionId::random()),
         ] {
-            assert!(MenuCommand::for_node(node).contains(&MenuCommand::Delete));
-            assert!(MenuCommand::for_node(node).contains(&MenuCommand::Rename));
+            assert!(
+                MenuCommand::flatten(MenuCommand::for_node(node)).any(|c| c == MenuCommand::Delete)
+            );
+            assert!(
+                MenuCommand::flatten(MenuCommand::for_node(node)).any(|c| c == MenuCommand::Rename)
+            );
         }
     }
 
@@ -4054,15 +4078,62 @@ mod tests {
 
     const SESSION_MENU: [&str; 9] = [
         "Connect",
+        "Rename",
         "Properties...",
         "Copy",
         "Duplicate",
-        "Move to folder...",
         "Move up",
         "Move down",
-        "Rename",
+        "Move to folder...",
         "Delete...",
     ];
+
+    /// One character per entry: `i` for an item, `-` for a separator.
+    fn entry_shape<M>(entries: &[MenuEntry<M>]) -> String {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item(_) => 'i',
+                MenuEntry::Separator => '-',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_session_menu_has_a_separator_between_its_three_groups_only() {
+        let (h, _, _, _, a, _) = move_fixture();
+        let node = node_of(&a);
+
+        let entries = h.tree.menu_entries(MenuCommand::for_node(node), Some(node));
+
+        assert_eq!(entry_shape(&entries), "iii-iiiii-i");
+    }
+
+    #[test]
+    fn single_group_menus_have_no_separator() {
+        let (h, lab, ..) = move_fixture();
+        let folder = NodeId::Folder(lab.id);
+
+        let folder_entries = h
+            .tree
+            .menu_entries(MenuCommand::for_node(folder), Some(folder));
+        let panel_entries = h.tree.menu_entries(MenuCommand::for_panel(), None);
+
+        assert_eq!(entry_shape(&folder_entries), "i".repeat(FOLDER_MENU.len()));
+        assert_eq!(entry_shape(&panel_entries), "i".repeat(PANEL_MENU.len()));
+    }
+
+    #[test]
+    fn separators_are_never_leading_trailing_or_doubled() {
+        let group = |count: usize| -> Vec<MenuEntry<()>> {
+            (0..count).map(|_| MenuItem::new("x", ()).into()).collect()
+        };
+
+        let entries = MenuCommand::separated([group(0), group(2), group(0), group(1), group(0)]);
+
+        assert_eq!(entry_shape(&entries), "ii-i");
+        assert!(MenuCommand::separated([group(0), group(0)]).is_empty());
+    }
 
     const FOLDER_MENU: [&str; 10] = [
         "New session here...",
@@ -4309,11 +4380,10 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
         // Down skips what cannot be chosen: alpha is the first of its siblings, so no Move up.
-        let offered: Vec<MenuCommand> = MenuCommand::for_node(node_of(&a))
-            .iter()
+        let offered: Vec<MenuCommand> = MenuCommand::flatten(MenuCommand::for_node(node_of(&a)))
             .zip(menu_items(&h))
             .filter(|(_, (_, on))| *on)
-            .map(|(command, _)| *command)
+            .map(|(command, _)| command)
             .collect();
         assert_eq!(offered.len(), SESSION_MENU.len() - 1);
         assert!(!offered.contains(&MenuCommand::MoveUp));

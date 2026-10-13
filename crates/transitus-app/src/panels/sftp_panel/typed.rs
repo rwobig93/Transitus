@@ -244,6 +244,7 @@ impl TreeScan {
 
 #[cfg(test)]
 mod tests {
+    use super::super::action::ItemSource;
     use super::*;
 
     fn path(text: &str) -> RemotePath {
@@ -323,7 +324,10 @@ mod tests {
         assert_eq!(renamed.remote_path, "/srv/dir/report.txt");
         assert_eq!(item.name, "report.txt");
         assert_eq!(item.dest_name.as_deref(), Some("report.txt"));
-        assert_eq!(item.source, "/srv/dir/report.txt");
+        assert_eq!(
+            item.source,
+            ItemSource::Remote("/srv/dir/report.txt".to_owned())
+        );
         assert_eq!(item.incoming, None, "the server's kind is not known");
         for refused in ["/", "..", "/srv/nul"] {
             assert!(path(refused).download_item(local).is_err(), "{refused}");

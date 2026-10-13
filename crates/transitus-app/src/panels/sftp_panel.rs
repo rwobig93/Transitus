@@ -118,6 +118,7 @@
 mod action;
 mod browser;
 mod conflict;
+mod lookup;
 mod menu;
 mod typed;
 
@@ -135,18 +136,19 @@ use iced::{
 use transitus_ssh::sftp::mode::{self, ModeError};
 use transitus_ssh::sftp::{
     DeleteLimits, DeletePlan, DeleteReport, EntryKind, FileEntry, PlanSkip, RemoteFs, plan_delete,
-    plan_download, plan_download_to, plan_upload,
+    plan_download, plan_download_to, plan_upload, plan_upload_to,
 };
-use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name};
+use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name, remote_join};
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferOptions,
     TransferProtocol, TransferQueue, TransferRequest, TransferState,
 };
 
-use self::action::{ActionItem, PlanItem, TransferAction, free_name};
-use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime, local_kind};
+use self::action::{ActionItem, Folder, PlanItem, TransferAction};
+use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
 use self::conflict::{Answer, ConflictQueue, Progress};
+use self::lookup::{CheckTarget, Found, Lookup};
 use self::menu::{MenuTarget, PanelMenu};
 pub use self::typed::PathProblem;
 use self::typed::RemotePath;
@@ -167,6 +169,9 @@ const DELETE_POPUP: &str = "sftp-delete-question";
 const CONFLICT_POPUP: &str = "sftp-conflict";
 /// How often the panels redraw progress while transfers are unfinished.
 const TICK: Duration = Duration::from_millis(200);
+/// How long the files of one drop from the file manager are gathered: the window reports one
+/// event per file, and they are one action.
+const DROP_BATCH_DELAY: Duration = Duration::from_millis(50);
 /// Most rows one pane draws; a bigger folder shows a note instead of thousands of widgets.
 const MAX_ROWS: usize = 2000;
 
@@ -382,6 +387,8 @@ pub enum Message {
     DragCancelled,
     /// A file or folder was dropped on the window from the file manager.
     Dropped(PathBuf),
+    /// The burst of dropped files that started the wait has ended: they are one action.
+    DropBatchReady,
     Planned(Result<Planned, String>),
     ChmodEdited(String),
     ChmodApply,
@@ -421,7 +428,7 @@ pub enum Message {
     /// The destinations of the action with this ticket were looked at, in item order.
     DestinationsChecked {
         ticket: u64,
-        found: Vec<Result<Option<EntryKind>, String>>,
+        found: Vec<Found>,
     },
     /// A button of the name-already-exists popup of the action with this ticket.
     ConflictAnswered(u64, Answer),
@@ -491,28 +498,31 @@ pub enum Effect {
         ticket: u64,
     },
     PlanUpload {
-        items: Vec<PathBuf>,
+        items: Vec<PlanItem<PathBuf>>,
         remote_dir: String,
-        options: TransferOptions,
     },
     PlanDownload {
-        items: Vec<PlanItem>,
+        items: Vec<PlanItem<String>>,
         local_dir: PathBuf,
     },
-    /// Looks at the local paths a download would write, `None` for an item whose name cannot be
-    /// used.
+    /// Looks at what is at the destination of each item of an action (and, for an upload, what
+    /// the item is).
     CheckDestinations {
         ticket: u64,
-        targets: Vec<Option<PathBuf>>,
+        targets: Vec<CheckTarget>,
+        lookup: Lookup,
     },
-    /// Finds the next free `name (n)` in `dir` for each `(item, name)` of `wanted`, avoiding the
-    /// names in `claimed`.
+    /// Finds the next free `name (n)` in `folder` for each `(item, name)` of `wanted`, avoiding
+    /// the names in `claimed`.
     ResolveRenames {
         ticket: u64,
-        dir: PathBuf,
+        folder: Folder,
         wanted: Vec<(usize, String)>,
         claimed: Vec<String>,
+        lookup: Lookup,
     },
+    /// Waits for the rest of a burst of dropped files, which arrive one event each.
+    CollectDrops,
     /// Looks at local items for an upload into the typed folder of a panel without SFTP.
     PlanTypedUpload {
         items: Vec<PathBuf>,
@@ -566,59 +576,33 @@ pub async fn run_effect(effect: Effect, remote: Option<Arc<dyn RemoteFs>>) -> Me
             remote_dir,
             options,
         } => Message::Planned(Ok(remote_dir.upload(items, options).await)),
-        Effect::CheckDestinations { ticket, targets } => Message::DestinationsChecked {
+        Effect::CheckDestinations {
             ticket,
-            found: look_at_local(targets).await,
+            targets,
+            lookup,
+        } => Message::DestinationsChecked {
+            ticket,
+            found: lookup.check(targets).await,
         },
         Effect::ResolveRenames {
             ticket,
-            dir,
+            folder,
             wanted,
-            mut claimed,
-        } => {
-            let mut names = Vec::new();
-            for (index, name) in wanted {
-                let found = free_name(&name, &claimed, |candidate| {
-                    let target = dir.join(candidate);
-                    async move {
-                        let found = look_at_local(vec![Some(target)]).await;
-                        !matches!(found.as_slice(), [Ok(None)])
-                    }
-                })
-                .await;
-                claimed.extend(found.clone());
-                names.push((index, found));
-            }
-            Message::RenamesResolved { ticket, names }
+            claimed,
+            lookup,
+        } => Message::RenamesResolved {
+            ticket,
+            names: lookup.free_names(&folder, wanted, claimed).await,
+        },
+        Effect::CollectDrops => {
+            tokio::time::sleep(DROP_BATCH_DELAY).await;
+            Message::DropBatchReady
         }
         effect => match remote {
             Some(remote) => run_remote_effect(effect, remote).await,
             None => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
         },
     }
-}
-
-/// What is at each local path (`None` for no path), links not followed. A path that cannot be
-/// looked at is an error, not a missing item.
-async fn look_at_local(targets: Vec<Option<PathBuf>>) -> Vec<Result<Option<EntryKind>, String>> {
-    let look = move || {
-        targets
-            .iter()
-            .map(|target| {
-                let Some(path) = target else {
-                    return Ok(None);
-                };
-                match std::fs::symlink_metadata(path) {
-                    Ok(meta) => Ok(Some(local_kind(meta.file_type()))),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(err) => Err(display_safe(&err.to_string())),
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    tokio::task::spawn_blocking(look)
-        .await
-        .unwrap_or_else(|err| vec![Err(err.to_string())])
 }
 
 /// [`run_effect`] for the effects that need the server's file system.
@@ -628,9 +612,8 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         Effect::ListLocal { .. }
         | Effect::PlanTypedUpload { .. }
         | Effect::CheckDestinations { .. }
-        | Effect::ResolveRenames { .. } => {
-            Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned()))
-        }
+        | Effect::ResolveRenames { .. }
+        | Effect::CollectDrops => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
         Effect::ResolveHome => Message::HomeResolved(
             remote
                 .canonicalize(".")
@@ -640,20 +623,24 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         Effect::ListRemote { path, ticket } => {
             Message::Listed(Side::Remote, ticket, list_remote(&*remote, &path).await)
         }
-        Effect::PlanUpload {
-            items,
-            remote_dir,
-            options,
-        } => {
+        Effect::PlanUpload { items, remote_dir } => {
             let mut planned = Planned::default();
             for item in items {
-                match plan_upload(&*remote, &item, &remote_dir, options).await {
+                let options = item.options();
+                let plan = match &item.target_name {
+                    Some(name) => {
+                        let target = remote_join(&remote_dir, name);
+                        plan_upload_to(&*remote, &item.source, &target, options).await
+                    }
+                    None => plan_upload(&*remote, &item.source, &remote_dir, options).await,
+                };
+                match plan {
                     Ok(plan) => {
                         planned.requests.extend(plan.requests);
                         planned.skipped.extend(plan.skipped);
                     }
                     Err(err) => planned.skipped.push(PlanSkip {
-                        name: display_safe(&item.to_string_lossy()),
+                        name: display_safe(&item.source.to_string_lossy()),
                         reason: err.to_string(),
                     }),
                 }
@@ -782,6 +769,8 @@ pub struct SftpPanel {
     action_ticket: u64,
     /// What the notice of the next plan adds: items left out of the action it plans.
     notes: Vec<String>,
+    /// Files dropped from the file manager since the burst began; they become one action.
+    drop_batch: Vec<PathBuf>,
     drag: Option<Drag>,
     chmod: String,
     chmod_problem: Option<ModeError>,
@@ -860,6 +849,7 @@ impl SftpPanel {
             action: None,
             action_ticket: 0,
             notes: Vec::new(),
+            drop_batch: Vec::new(),
             drag: None,
             chmod: String::new(),
             chmod_problem: None,
@@ -924,11 +914,10 @@ impl SftpPanel {
             return Vec::new();
         }
         match from {
-            Side::Local => vec![Effect::PlanUpload {
-                items: vec![PathBuf::from(self.local.child(&entry.name))],
-                remote_dir: self.server.path().to_owned(),
-                options: TransferOptions::default(),
-            }],
+            Side::Local => {
+                let item = ActionItem::upload(PathBuf::from(self.local.child(&entry.name)));
+                self.start_upload(vec![item])
+            }
             Side::Remote => {
                 // A link may lead to a file or a folder: what it is is learned when it is planned.
                 let incoming =
@@ -986,23 +975,42 @@ impl SftpPanel {
         }
     }
 
-    /// Starts a download of `items` into the local folder shown: looks at what is already there
-    /// before anything is planned. Ignored while an earlier action is still being asked about.
+    /// Starts a download of `items` into the local folder shown.
     fn start_download(&mut self, items: Vec<ActionItem>) -> Vec<Effect> {
+        let dest = Folder::Local(PathBuf::from(self.local.path()));
+        self.start_action(TransferDirection::Download, Side::Remote, dest, items)
+    }
+
+    /// Starts an upload of `items` into the server folder shown.
+    fn start_upload(&mut self, items: Vec<ActionItem>) -> Vec<Effect> {
+        let dest = Folder::Remote(self.server.path().to_owned());
+        self.start_action(TransferDirection::Upload, Side::Local, dest, items)
+    }
+
+    /// Starts an action: looks at what is already at the destinations before anything is
+    /// planned. Ignored while an earlier action is still being looked at or asked about.
+    fn start_action(
+        &mut self,
+        direction: TransferDirection,
+        from: Side,
+        dest: Folder,
+        items: Vec<ActionItem>,
+    ) -> Vec<Effect> {
         if self.action.is_some() {
             return Vec::new();
         }
         self.action_ticket += 1;
         let action = TransferAction {
             ticket: self.action_ticket,
-            direction: TransferDirection::Download,
-            from: Side::Remote,
-            local_dir: PathBuf::from(self.local.path()),
+            direction,
+            from,
+            dest,
             items,
         };
         let effect = Effect::CheckDestinations {
             ticket: action.ticket,
             targets: action.targets(),
+            lookup: Lookup::new(self.remote.clone()),
         };
         self.action = Some(PendingAction {
             action,
@@ -1013,11 +1021,7 @@ impl SftpPanel {
 
     /// The destinations of the action were looked at: ask about the ones that exist, or go on
     /// when none does.
-    fn destinations_checked(
-        &mut self,
-        ticket: u64,
-        found: Vec<Result<Option<EntryKind>, String>>,
-    ) -> Vec<Effect> {
+    fn destinations_checked(&mut self, ticket: u64, found: Vec<Found>) -> Vec<Effect> {
         let Some(pending) = self.checking(ticket) else {
             return Vec::new();
         };
@@ -1054,9 +1058,10 @@ impl SftpPanel {
         }
         let effect = Effect::ResolveRenames {
             ticket,
-            dir: pending.action.local_dir.clone(),
+            folder: pending.action.dest.clone(),
             claimed: pending.action.claimed(&renames),
             wanted: renames,
+            lookup: Lookup::new(self.remote.clone()),
         };
         pending.phase = ActionPhase::Renaming;
         vec![effect]
@@ -1084,42 +1089,51 @@ impl SftpPanel {
         let Some(PendingAction { action, .. }) = self.action.take() else {
             return Vec::new();
         };
-        let items = action.plan_items();
         let mut notes: Vec<String> = action
             .unnamed()
             .iter()
             .map(|name| strings::sftp_conflict_no_free_name(&display_safe(name)))
             .collect();
-        if items.is_empty() {
-            let cancelled = strings::SFTP_DOWNLOAD_CANCELLED.to_owned();
-            self.notice = Some(join_notice(cancelled, &notes));
+        if !action.has_items() {
+            let cancelled = match action.direction {
+                TransferDirection::Download => strings::SFTP_DOWNLOAD_CANCELLED,
+                TransferDirection::Upload => strings::SFTP_UPLOAD_CANCELLED,
+            };
+            self.notice = Some(join_notice(cancelled.to_owned(), &notes));
             return Vec::new();
         }
         if action.declined() > 0 {
             notes.insert(0, strings::sftp_conflict_skipped(action.declined()));
         }
         self.notes = notes;
-        if !self.is_typed() {
-            return vec![Effect::PlanDownload {
-                items,
-                local_dir: action.local_dir,
-            }];
+        match &action.dest {
+            Folder::Remote(remote_dir) => vec![Effect::PlanUpload {
+                items: action.upload_items(),
+                remote_dir: remote_dir.clone(),
+            }],
+            Folder::Local(local_dir) if !self.is_typed() => vec![Effect::PlanDownload {
+                items: action.download_items(),
+                local_dir: local_dir.clone(),
+            }],
+            Folder::Local(local_dir) => {
+                let planned = action.download_items().iter().try_fold(
+                    Planned::default(),
+                    |mut planned, item| -> Result<Planned, String> {
+                        let path = RemotePath::parse(&item.source).map_err(|problem| {
+                            strings::sftp_typed_path_problem(problem).to_owned()
+                        })?;
+                        planned.requests.push(path.download(
+                            local_dir,
+                            item.target_name.as_deref(),
+                            item.options(),
+                        )?);
+                        Ok(planned)
+                    },
+                );
+                self.planned(planned);
+                Vec::new()
+            }
         }
-        let planned = items.iter().try_fold(
-            Planned::default(),
-            |mut planned, item| -> Result<Planned, String> {
-                let path = RemotePath::parse(&item.source)
-                    .map_err(|problem| strings::sftp_typed_path_problem(problem).to_owned())?;
-                planned.requests.push(path.download(
-                    &action.local_dir,
-                    item.target_name.as_deref(),
-                    item.options(),
-                )?);
-                Ok(planned)
-            },
-        );
-        self.planned(planned);
-        Vec::new()
     }
 
     /// The remote path typed into the server box, or the reason it cannot be used.
@@ -1254,14 +1268,27 @@ impl SftpPanel {
             }
             Message::Dropped(path) if self.is_typed() => self.upload_typed(vec![path]),
             Message::Dropped(path) => {
-                if self.server.path().is_empty() {
+                // Dropped while a question is open, or before the server folder is known.
+                if self.action.is_some() || self.server.path().is_empty() {
                     return Vec::new();
                 }
-                vec![Effect::PlanUpload {
-                    items: vec![path],
-                    remote_dir: self.server.path().to_owned(),
-                    options: TransferOptions::default(),
-                }]
+                self.drop_batch.push(path);
+                if self.drop_batch.len() == 1 {
+                    vec![Effect::CollectDrops]
+                } else {
+                    Vec::new()
+                }
+            }
+            Message::DropBatchReady => {
+                let items = std::mem::take(&mut self.drop_batch)
+                    .into_iter()
+                    .map(ActionItem::upload)
+                    .collect::<Vec<_>>();
+                if items.is_empty() {
+                    Vec::new()
+                } else {
+                    self.start_upload(items)
+                }
             }
             Message::Planned(result) => {
                 self.planned(result);
@@ -2756,6 +2783,7 @@ mod tests {
         TransferBackend, TransferContext, TransferError, TransferOutcome, TransferProtocol,
     };
 
+    use super::lookup::DestinationRef;
     use super::*;
     use crate::panels;
 
@@ -3205,8 +3233,9 @@ mod tests {
 
         assert!(!rig.panel.drag_active(), "the release ends the drag");
         assert!(
-            matches!(effects.as_slice(), [Effect::PlanUpload { remote_dir, .. }] if remote_dir == "/srv"),
-            "{effects:?}"
+            matches!(effects.as_slice(), [Effect::CheckDestinations { targets, .. }]
+                if targets[0].destination == Some(DestinationRef::Remote("/srv/drag.txt".to_owned()))),
+            "the destination is looked at before anything is planned: {effects:?}"
         );
         rig.run(effects).await;
         rig.finish_transfers().await;
@@ -3936,6 +3965,380 @@ mod tests {
         assert!(rig.local_file("m").is_dir());
     }
 
+    // ---- The name already exists: uploads ----
+
+    impl Rig {
+        /// Selects `name` in the local pane and presses Upload.
+        async fn upload(&mut self, name: &str) {
+            self.send(Message::Pressed(Side::Local, name.to_owned()))
+                .await;
+            self.send(Message::Transfer(Side::Local)).await;
+        }
+
+        /// Drops local files on the window as the file manager does: one event each, together.
+        async fn drop_files(&mut self, names: &[&str]) {
+            let mut effects = Vec::new();
+            for name in names {
+                effects.extend(self.panel.step(Message::Dropped(self.local_file(name))));
+            }
+            self.run(effects).await;
+        }
+
+        fn remote_bytes(&self, path: &str) -> Vec<u8> {
+            self.fs.contents(path).unwrap_or_default()
+        }
+    }
+
+    /// A local file and a server file of the same name, the server's folder shown.
+    async fn rig_with_upload_clash() -> Rig {
+        // `f.txt` says "local" here and "remote" on the server.
+        rig_with_clash().await
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_name_is_free_is_queued_at_once() {
+        let mut rig = Rig::new().await;
+        std::fs::write(rig.local_file("new.txt"), b"new").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+
+        rig.upload("new.txt").await;
+
+        assert!(!rig.is_asking());
+        assert!(rig.panel.action.is_none());
+        rig.finish_transfers().await;
+        assert_eq!(rig.remote_bytes("/srv/new.txt"), b"new");
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_name_exists_asks_before_anything_is_queued() {
+        let mut rig = rig_with_upload_clash().await;
+        let before = rig.fs.paths();
+
+        rig.upload("f.txt").await;
+
+        assert!(rig.is_asking());
+        assert!(jobs(&rig).is_empty(), "nothing is queued while asking");
+        assert_eq!(rig.fs.paths(), before);
+        let words = rig.popup_texts();
+        for want in [
+            "f.txt already exists on the server in this folder",
+            "Replace",
+            "Rename",
+            "Cancel",
+        ] {
+            assert!(has(&words, want), "{want}: {words:?}");
+        }
+        assert!(!has(&words, "Replace all"), "{words:?}");
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"remote");
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_upload_queues_nothing_and_creates_nothing_on_the_server() {
+        let mut rig = rig_with_upload_clash().await;
+        let before = rig.fs.paths();
+        rig.upload("f.txt").await;
+
+        rig.answer(Answer::Cancel).await;
+
+        assert!(rig.panel.action.is_none());
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.fs.paths(), before);
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"remote");
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_UPLOAD_CANCELLED));
+    }
+
+    #[tokio::test]
+    async fn replace_overwrites_the_server_file_once_the_upload_is_complete() {
+        let mut rig = rig_with_upload_clash().await;
+        rig.upload("f.txt").await;
+
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].options.conflict, ConflictPolicy::Overwrite);
+        assert_eq!(jobs[0].state, TransferState::Completed);
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"local");
+    }
+
+    #[tokio::test]
+    async fn rename_uploads_next_to_the_original_and_never_overwrites() {
+        let mut rig = rig_with_upload_clash().await;
+        rig.fs.add_file("/srv/f (2).txt", b"two");
+        rig.send(Message::Refresh(Side::Remote)).await;
+        rig.upload("f.txt").await;
+
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        let jobs = jobs(&rig);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].options.conflict, ConflictPolicy::Fail);
+        assert_eq!(jobs[0].remote_path, "/srv/f (3).txt", "(2) was taken");
+        assert_eq!(rig.remote_bytes("/srv/f (3).txt"), b"local");
+        assert_eq!(rig.remote_bytes("/srv/f (2).txt"), b"two");
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"remote");
+    }
+
+    /// A local folder `d` (same.txt, new.txt) over a server folder `d` (same.txt, extra.txt).
+    async fn rig_with_upload_folder_clash() -> Rig {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/d/same.txt", b"remote same");
+        rig.fs.add_file("/srv/d/extra.txt", b"remote extra");
+        let folder = rig.local_file("d");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("same.txt"), b"local same").unwrap();
+        std::fs::write(folder.join("new.txt"), b"local new").unwrap();
+        std::fs::write(folder.join("sub").join("deep.txt"), b"local deep").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn replace_on_an_uploaded_folder_merges_and_never_deletes() {
+        let mut rig = rig_with_upload_folder_clash().await;
+        rig.upload("d").await;
+        let words = rig.popup_texts();
+        assert!(has(&words, strings::SFTP_CONFLICT_FOLDER_HINT), "{words:?}");
+
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.remote_bytes("/srv/d/same.txt"), b"local same");
+        assert_eq!(rig.remote_bytes("/srv/d/new.txt"), b"local new");
+        assert_eq!(rig.remote_bytes("/srv/d/sub/deep.txt"), b"local deep");
+        assert_eq!(
+            rig.remote_bytes("/srv/d/extra.txt"),
+            b"remote extra",
+            "files only the server's folder has stay"
+        );
+        assert!(
+            jobs(&rig)
+                .iter()
+                .all(|job| job.options.conflict == ConflictPolicy::Overwrite)
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_on_an_uploaded_folder_leaves_the_original_untouched() {
+        let mut rig = rig_with_upload_folder_clash().await;
+        rig.upload("d").await;
+
+        rig.answer(Answer::Rename).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.remote_bytes("/srv/d (2)/same.txt"), b"local same");
+        assert_eq!(rig.remote_bytes("/srv/d (2)/sub/deep.txt"), b"local deep");
+        assert_eq!(rig.remote_bytes("/srv/d/same.txt"), b"remote same");
+        assert_eq!(rig.remote_bytes("/srv/d/extra.txt"), b"remote extra");
+        assert!(!rig.fs.exists("/srv/d/new.txt"), "nothing was merged");
+        assert!(!rig.fs.exists("/srv/d/sub"), "no folder was made in it");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_folder_upload_creates_no_remote_folder() {
+        let mut rig = rig_with_upload_folder_clash().await;
+        let before = rig.fs.paths();
+        rig.upload("d").await;
+        assert_eq!(rig.fs.paths(), before, "asking creates nothing");
+
+        rig.answer(Answer::Cancel).await;
+
+        assert_eq!(rig.fs.paths(), before);
+        assert!(jobs(&rig).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_cannot_replace_a_file_with_a_folder_or_the_reverse() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/m", b"remote file");
+        rig.fs.add_file("/srv/n/inner.txt", b"remote folder");
+        std::fs::create_dir(rig.local_file("m")).unwrap();
+        std::fs::write(rig.local_file("n"), b"local file").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+
+        for name in ["m", "n"] {
+            rig.upload(name).await;
+
+            assert!(rig.is_asking(), "{name}");
+            assert!(!rig.conflicts().offers_replace(), "{name}");
+            let words = rig.popup_texts();
+            assert!(!has(&words, "Replace"), "{name}: {words:?}");
+            rig.answer(Answer::Replace).await;
+            assert!(
+                rig.is_asking(),
+                "{name}: a Replace nobody offered is ignored"
+            );
+            rig.answer(Answer::Cancel).await;
+            assert!(jobs(&rig).is_empty());
+        }
+        assert_eq!(rig.remote_bytes("/srv/m"), b"remote file");
+        assert_eq!(rig.remote_bytes("/srv/n/inner.txt"), b"remote folder");
+    }
+
+    #[tokio::test]
+    async fn dragging_onto_the_server_pane_and_the_keyboard_ask_as_well() {
+        let mut rig = rig_with_upload_clash().await;
+        rig.send(Message::Pressed(Side::Local, "f.txt".to_owned()))
+            .await;
+        rig.panel.step(Message::DragEntered(Side::Remote));
+        let effects = rig.panel.step(Message::DragReleased);
+        rig.run(effects).await;
+        assert!(rig.is_asking(), "the drag release asks");
+        rig.answer(Answer::Cancel).await;
+
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Local);
+        keys.send(&mut rig, &tap(Named::F5)).await;
+        assert!(rig.is_asking(), "F5 asks");
+        let sent = rig.conflict_keys(|ui| ui.tap(Named::Enter));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::ConflictAnswered(_, Answer::Cancel)]
+            ),
+            "Enter never replaces: {sent:?}"
+        );
+        rig.answer(Answer::Cancel).await;
+
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"remote");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_file_whose_name_exists_asks_and_a_free_one_uploads() {
+        let mut rig = rig_with_upload_clash().await;
+        std::fs::write(rig.local_file("free.txt"), b"free").unwrap();
+
+        rig.drop_files(&["free.txt"]).await;
+        rig.finish_transfers().await;
+        assert_eq!(rig.remote_bytes("/srv/free.txt"), b"free");
+
+        rig.drop_files(&["f.txt"]).await;
+        assert!(rig.is_asking());
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"remote");
+        rig.answer(Answer::Replace).await;
+        rig.finish_transfers().await;
+        assert_eq!(rig.remote_bytes("/srv/f.txt"), b"local");
+    }
+
+    /// Local files `a`..`d` of which `a`, `b` and `c` also exist on the server.
+    async fn rig_with_three_of_four_uploads() -> Rig {
+        let mut rig = Rig::new().await;
+        for name in ["a", "b", "c", "d"] {
+            std::fs::write(rig.local_file(name), format!("local {name}")).unwrap();
+        }
+        for name in ["a", "b", "c"] {
+            rig.fs
+                .add_file(&format!("/srv/{name}"), format!("remote {name}").as_bytes());
+        }
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn files_dropped_together_are_one_action_with_one_count() {
+        let mut rig = rig_with_three_of_four_uploads().await;
+
+        rig.drop_files(&["a", "b", "c", "d"]).await;
+
+        let words = rig.popup_texts();
+        assert!(has(&words, "3 of 4 items already exist"), "{words:?}");
+        for want in ["Replace all", "Rename all", "Cancel all"] {
+            assert!(has(&words, want), "{want}: {words:?}");
+        }
+        assert!(jobs(&rig).is_empty());
+        assert_eq!(rig.panel.action_ticket, 1, "one action for the whole drop");
+        assert!(rig.panel.drop_batch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_drop_while_a_question_is_open_is_ignored() {
+        let mut rig = rig_with_three_of_four_uploads().await;
+        rig.drop_files(&["a", "b"]).await;
+        assert!(rig.is_asking());
+
+        let effects = rig.panel.step(Message::Dropped(rig.local_file("c")));
+
+        assert!(effects.is_empty());
+        assert!(rig.panel.drop_batch.is_empty());
+        assert_eq!(rig.conflicts().conflicts(), 2);
+    }
+
+    #[tokio::test]
+    async fn replace_all_overwrites_every_existing_server_file() {
+        let mut rig = rig_with_three_of_four_uploads().await;
+        rig.drop_files(&["a", "b", "c", "d"]).await;
+
+        rig.answer(Answer::ReplaceAll).await;
+        rig.finish_transfers().await;
+
+        assert!(!rig.is_asking());
+        assert_eq!(jobs(&rig).len(), 4);
+        for name in ["a", "b", "c", "d"] {
+            assert_eq!(
+                rig.remote_bytes(&format!("/srv/{name}")),
+                format!("local {name}").as_bytes()
+            );
+        }
+        for job in jobs(&rig) {
+            let expected = if job.remote_path == "/srv/d" {
+                ConflictPolicy::Fail
+            } else {
+                ConflictPolicy::Overwrite
+            };
+            assert_eq!(job.options.conflict, expected, "{}", job.remote_path);
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_all_numbers_each_upload_and_changes_no_original() {
+        let mut rig = rig_with_three_of_four_uploads().await;
+        rig.fs.add_file("/srv/b (2)", b"two");
+        rig.drop_files(&["a", "b", "c", "d"]).await;
+
+        rig.answer(Answer::RenameAll).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(rig.remote_bytes("/srv/a (2)"), b"local a");
+        assert_eq!(rig.remote_bytes("/srv/b (3)"), b"local b");
+        assert_eq!(rig.remote_bytes("/srv/c (2)"), b"local c");
+        assert_eq!(rig.remote_bytes("/srv/d"), b"local d");
+        assert_eq!(rig.remote_bytes("/srv/b (2)"), b"two");
+        for name in ["a", "b", "c"] {
+            assert_eq!(
+                rig.remote_bytes(&format!("/srv/{name}")),
+                format!("remote {name}").as_bytes()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_all_skips_the_rest_but_the_new_file_still_uploads() {
+        let mut rig = rig_with_three_of_four_uploads().await;
+        rig.drop_files(&["a", "b", "c", "d"]).await;
+
+        rig.answer(Answer::Replace).await;
+        rig.answer(Answer::CancelAll).await;
+        rig.finish_transfers().await;
+
+        assert_eq!(
+            rig.remote_bytes("/srv/a"),
+            b"local a",
+            "the earlier answer stands"
+        );
+        assert_eq!(rig.remote_bytes("/srv/b"), b"remote b");
+        assert_eq!(rig.remote_bytes("/srv/c"), b"remote c");
+        assert_eq!(rig.remote_bytes("/srv/d"), b"local d");
+        let notice = rig.panel.notice().expect("a notice");
+        assert!(notice.ends_with("2 existing items skipped"), "{notice}");
+    }
+
     /// Fails its first run with `first`, then completes; remembers the policy of each run.
     struct Flaky {
         first: std::sync::Mutex<Option<TransferError>>,
@@ -4013,9 +4416,14 @@ mod tests {
         let id = jobs(&rig)[0].id;
         assert_eq!(jobs(&rig)[0].state, TransferState::Completed);
 
-        // The same upload again fails (the file exists), then works once retried with the
-        // file gone from the server.
-        rig.send(Message::Transfer(Side::Local)).await;
+        // The same upload queued without asking fails (the file exists), then works once
+        // retried with the file gone from the server.
+        let request = TransferRequest::upload(
+            TransferProtocol::Sftp,
+            rig.local_file("gone.txt"),
+            "/srv/gone.txt",
+        );
+        rig.panel.queue().enqueue(request).unwrap();
         rig.finish_transfers().await;
         let failed = jobs(&rig)[1].id;
         assert!(matches!(jobs(&rig)[1].state, TransferState::Failed(_)));

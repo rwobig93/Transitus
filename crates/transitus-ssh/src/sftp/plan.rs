@@ -208,23 +208,33 @@ pub async fn plan_upload(
     remote_dir: &str,
     options: TransferOptions,
 ) -> Result<TransferPlan, TransferError> {
+    let name = local_name(local_path)
+        .ok_or_else(|| TransferError::Other("the name is not valid text".to_owned()))?;
+    plan_upload_to(fs, local_path, &remote_join(remote_dir, &name), options).await
+}
+
+/// [`plan_upload`] saving the item as the server path `target` itself instead of
+/// `remote_dir/<name>`, for an upload the user renamed.
+pub async fn plan_upload_to(
+    fs: &dyn RemoteFs,
+    local_path: &Path,
+    target: &str,
+    options: TransferOptions,
+) -> Result<TransferPlan, TransferError> {
     let meta = tokio::fs::metadata(local_path)
         .await
         .map_err(|err| TransferError::local("cannot read the local item", &err))?;
-    let name = local_name(local_path)
-        .ok_or_else(|| TransferError::Other("the name is not valid text".to_owned()))?;
-    let target = remote_join(remote_dir, &name);
 
     let mut plan = TransferPlan::default();
     if meta.is_file() {
         plan.requests.push(upload_request(
             local_path.to_owned(),
-            target,
+            target.to_owned(),
             meta.len(),
             options,
         ));
     } else if meta.is_dir() {
-        walk_local(fs, local_path, &target, options, &mut plan).await?;
+        walk_local(fs, local_path, target, options, &mut plan).await?;
     } else {
         return Err(TransferError::Local(
             "the item is neither a file nor a folder".to_owned(),
@@ -805,6 +815,32 @@ mod tests {
 
         assert_eq!(names(&plan), ["/up/tree/a/b/deep.txt", "/up/tree/top.txt"]);
         assert!(fs.exists("/up/tree/a/b"));
+    }
+
+    #[tokio::test]
+    async fn an_upload_to_a_target_lands_exactly_there_and_the_wrapper_still_derives_the_name() {
+        let fs = MemoryFs::new();
+        fs.add_dir("/up");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data.bin");
+        std::fs::write(&file, b"123456").unwrap();
+        let root = dir.path().join("tree");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("deep.txt"), b"22").unwrap();
+
+        let renamed_file = plan_upload_to(&fs, &file, "/up/data (2).bin", options())
+            .await
+            .unwrap();
+        let renamed_tree = plan_upload_to(&fs, &root, "/up/tree (2)", options())
+            .await
+            .unwrap();
+        let derived = plan_upload(&fs, &file, "/up", options()).await.unwrap();
+
+        assert_eq!(renamed_file.requests[0].remote_path, "/up/data (2).bin");
+        assert_eq!(names(&renamed_tree), ["/up/tree (2)/a/deep.txt"]);
+        assert!(fs.exists("/up/tree (2)/a"));
+        assert!(!fs.exists("/up/tree"), "the original name is not used");
+        assert_eq!(derived.requests[0].remote_path, "/up/data.bin");
     }
 
     #[tokio::test]

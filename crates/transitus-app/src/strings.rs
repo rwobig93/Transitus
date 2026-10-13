@@ -593,6 +593,7 @@ pub const SFTP_CONFLICT_CANCEL_ALL: &str = "Cancel all";
 pub const SFTP_CONFLICT_FOLDER_HINT: &str =
     "Replace merges into the folder: files with the same name are replaced, other files stay";
 pub const SFTP_DOWNLOAD_CANCELLED: &str = "Download cancelled";
+pub const SFTP_UPLOAD_CANCELLED: &str = "Upload cancelled";
 
 pub fn sftp_conflict_body(
     direction: transitus_ssh::transfer::TransferDirection,

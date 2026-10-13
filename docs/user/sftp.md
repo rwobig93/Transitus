@@ -75,12 +75,12 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 
 ### When the name already exists
 
-A download whose name is already taken in the local folder asks first, in a popup over the window. Nothing is queued and no folder is created until you answer
+A download whose name is already taken in the local folder, or an upload whose name is already taken in the server folder, asks first in a popup over the window (`report.txt already exists in this folder` or `... on the server in this folder`). This covers every way of starting a transfer: the right-click menu, F5, a drag between the panes and files dropped from your file manager. Nothing is queued and no folder is created, on either side, until you answer. Files dropped together are one action, so the count and the second row below cover the whole drop
 
 | Choice | Effect |
 | --- | --- |
 | **Replace** | Overwrites the existing item once the new one has arrived completely. For a folder it merges: files with the same name are replaced, files that only the existing folder has stay, and nothing is deleted. The files inside a folder are not asked about one by one |
-| **Rename** | Saves the new item as `name (2)`, or `name (3)` and so on, the next free number, before the extension (`report.txt` becomes `report (2).txt`). The existing item is not touched |
+| **Rename** | Saves the new item as `name (2)`, or `name (3)` and so on, the next free number, before the extension (`report.txt` becomes `report (2).txt`). The existing item, on this computer or on the server, is not touched |
 | **Cancel** | Skips that item and changes nothing |
 
 The keyboard starts on **Cancel**: Enter alone never replaces, and Escape is **Cancel** too. **Replace** is only offered when the existing item and the new one are the same kind. A file where a folder is (or the reverse) can only be renamed or cancelled. On a server without SFTP the kind of the server item is not known, so **Replace** is offered only when the existing item is a file
@@ -94,8 +94,6 @@ When one action sends several items and more than one already exists, the popup 
 | **Cancel all** | Skips this item and the existing items still waiting. Items that do not exist yet are still transferred |
 
 **Cancel** skips only the item in front of you and moves on to the next one. The second row disappears on the last existing item. A name that appears between the question and the transfer still makes that transfer fail with `already exists`: a transfer never overwrites anything you were not asked about
-
-An upload to a name that is already taken on the server still fails with `Failed: ... already exists` and nothing is overwritten. Rename or remove the existing item, then start the upload again
 
 ### The transfer queue
 
@@ -144,7 +142,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
 | Transfer `Failed: ... the server's shell is not a POSIX shell ...` | An SCP path needs quoting (a space, a quote, `&`, `%`, a letter outside A-Z, a leading digit) and the server runs Windows `cmd` or PowerShell, or has no shell | Use a path made only of the plain characters listed in [SCP](#servers-without-sftp-typed-paths). To upload a file with such a name, upload it into a plain folder: then only the folder is on the command line |
-| Transfer `Failed: ... already exists` | The name appeared after the question was answered (or an upload met an existing name), and a transfer never overwrites on its own | Rename or remove the existing item, then start the transfer again |
+| Transfer `Failed: ... already exists` | The name appeared after the question was answered, and a transfer never overwrites on its own | Rename or remove the existing item, then start the transfer again |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |
 | "Left out ...: ..." after a transfer starts | An item could not be planned, for example a special file | See the reason in the notice |
 | "Cannot change the permissions: ..." | The server refused | Check ownership on the server |

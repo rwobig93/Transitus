@@ -251,18 +251,19 @@ impl MenuCommand {
                 ],
                 &[Self::Delete],
             ],
-            NodeId::Folder(_) => &[&[
-                Self::NewSession,
-                Self::NewFolder,
-                Self::Paste,
-                Self::Rename,
-                Self::ExpandSubtree,
-                Self::CollapseSubtree,
-                Self::MoveUp,
-                Self::MoveDown,
-                Self::Duplicate,
-                Self::Delete,
-            ]],
+            NodeId::Folder(_) => &[
+                &[Self::NewSession, Self::NewFolder, Self::Rename],
+                &[
+                    Self::Copy,
+                    Self::Paste,
+                    Self::CollapseSubtree,
+                    Self::ExpandSubtree,
+                    Self::MoveUp,
+                    Self::MoveDown,
+                    Self::MoveToFolder,
+                ],
+                &[Self::Delete],
+            ],
         }
     }
 
@@ -1409,14 +1410,19 @@ impl SessionTree {
                 self.model.collapse_subtree(id);
                 Self::refocus_tree(Outcome::task(self.refresh_rows()))
             }
-            (MenuCommand::Duplicate, node) => Self::refocus_tree(self.duplicate(node)),
+            (MenuCommand::Duplicate, NodeId::Session(_)) => {
+                Self::refocus_tree(self.duplicate(node))
+            }
             (MenuCommand::Rename, node) => match self.model.name_of(node).map(str::to_owned) {
                 Some(name) => Outcome::task(self.begin_rename(node, name)),
                 None => Outcome::none(),
             },
             (MenuCommand::Delete, node) => Outcome::task(self.request_delete(node)),
             // A command the node's menu never offers.
-            (MenuCommand::Connect | MenuCommand::Edit, NodeId::Folder(_))
+            (
+                MenuCommand::Connect | MenuCommand::Edit | MenuCommand::Duplicate,
+                NodeId::Folder(_),
+            )
             | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_))
             | (MenuCommand::ExpandSubtree | MenuCommand::CollapseSubtree, NodeId::Session(_))
             | (
@@ -2323,19 +2329,40 @@ mod tests {
     }
 
     #[test]
-    fn duplicating_a_folder_copies_its_subtree() {
-        let (lab, core, a, b) = lab_fixture();
-        let mut h = Harness::new(&[lab.clone(), core], &[a, b]);
+    fn copying_a_folder_into_another_copies_its_subtree() {
+        let (mut h, lab, _, other, ..) = move_fixture();
 
-        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
-        let _ = h.send(Message::Menu(MenuCommand::Duplicate));
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::Copy);
+        let _ = choose(&mut h, NodeId::Folder(other.id), MenuCommand::Paste);
 
         let stored = h.stored();
-        assert_eq!(stored.folders.len(), 4);
+        assert_eq!(stored.folders.len(), 5);
         assert_eq!(stored.sessions.len(), 4);
         let ids: HashSet<_> = stored.sessions.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), 4, "every copied session has its own id");
-        assert!(h.names().contains(&"Lab (copy)".to_owned()));
+        let copy = stored
+            .folders
+            .iter()
+            .find(|f| f.id != lab.id && f.name == "Lab")
+            .expect("the copied folder");
+        assert_eq!(copy.parent, Some(other.id));
+        assert!(
+            stored
+                .folders
+                .iter()
+                .any(|f| f.name == "Core" && f.parent == Some(copy.id)),
+            "its subfolder is copied with it"
+        );
+    }
+
+    #[test]
+    fn a_folder_cannot_be_duplicated_from_its_menu() {
+        let (mut h, lab, ..) = move_fixture();
+
+        let _ = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::Duplicate);
+
+        assert_eq!(h.stored().folders.len(), 3, "nothing is copied");
+        assert_eq!(h.stored().sessions.len(), 2);
     }
 
     #[test]
@@ -4110,17 +4137,28 @@ mod tests {
     }
 
     #[test]
-    fn single_group_menus_have_no_separator() {
+    fn the_folder_menu_has_a_separator_between_its_three_groups_only() {
         let (h, lab, ..) = move_fixture();
         let folder = NodeId::Folder(lab.id);
 
-        let folder_entries = h
+        let entries = h
             .tree
             .menu_entries(MenuCommand::for_node(folder), Some(folder));
-        let panel_entries = h.tree.menu_entries(MenuCommand::for_panel(), None);
 
-        assert_eq!(entry_shape(&folder_entries), "i".repeat(FOLDER_MENU.len()));
-        assert_eq!(entry_shape(&panel_entries), "i".repeat(PANEL_MENU.len()));
+        assert_eq!(entry_shape(&entries), "iii-iiiiiii-i");
+        assert!(
+            !MenuCommand::flatten(MenuCommand::for_node(folder))
+                .any(|command| command == MenuCommand::Duplicate)
+        );
+    }
+
+    #[test]
+    fn the_panel_menu_has_no_separator() {
+        let (h, ..) = move_fixture();
+
+        let entries = h.tree.menu_entries(MenuCommand::for_panel(), None);
+
+        assert_eq!(entry_shape(&entries), "i".repeat(PANEL_MENU.len()));
     }
 
     #[test]
@@ -4135,16 +4173,17 @@ mod tests {
         assert!(MenuCommand::separated([group(0), group(0)]).is_empty());
     }
 
-    const FOLDER_MENU: [&str; 10] = [
+    const FOLDER_MENU: [&str; 11] = [
         "New session here...",
         "New folder here",
-        "Paste",
         "Rename",
-        "Expand",
+        "Copy",
+        "Paste",
         "Collapse",
+        "Expand",
         "Move up",
         "Move down",
-        "Duplicate",
+        "Move to folder...",
         "Delete...",
     ];
 

@@ -22,7 +22,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the root when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
 | Edit | Right-click a session and choose **Properties...** |
 | Rename | Right-click and choose **Rename**, type the name, choose **OK** |
-| Duplicate | Right-click and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
+| Duplicate | Right-click a session and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
 | Copy and paste | Right-click a session and choose **Copy**, then right-click a folder and choose **Paste** (or right-click empty space to paste at the root). Ctrl+C and Ctrl+V do the same. A pasted copy keeps its name unless the folder already has an item with that name, then it is named `name (copy)`. The copied row shows `(copied)` after its name, and the copy can be pasted again and again until you press Escape |
 | Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
 | Move | Drag a row onto the middle of a folder to move it into the folder. While you drag a folder or a session, a **Drop here for / (Root)** strip appears below the list once the pointer leaves the row you pressed |
@@ -37,7 +37,7 @@ Right-click a row, or empty space in the panel, to open a menu. The actions that
 | Where | Actions |
 | --- | --- |
 | A session | In three groups separated by lines: **Connect**, **Rename**, **Properties...**; then **Copy**, **Duplicate**, **Move up**, **Move down**, **Move to folder...**; then **Delete...** |
-| A folder | **New session here...**, **New folder here**, **Paste** (into this folder), **Rename**, **Expand** and **Collapse** (the folder and every folder in it), **Move up**, **Move down**, **Duplicate**, **Delete...** |
+| A folder | In three groups separated by lines: **New session here...**, **New folder here**, **Rename**; then **Copy**, **Paste** (into this folder), **Collapse** and **Expand** (the folder and every folder in it), **Move up**, **Move down**, **Move to folder...**; then **Delete...**. To copy a folder, choose **Copy** on it, then **Paste** on the folder that should hold the copy |
 | Empty space (below the rows, or over the empty-list text) | **New folder**, **New session...** (both at the root), **Paste** (at the root), **Expand all**, **Collapse all** |
 
 **Paste** is greyed out until something is copied or cut

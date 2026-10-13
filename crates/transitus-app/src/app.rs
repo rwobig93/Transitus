@@ -4957,6 +4957,7 @@ mod tests {
                     session_name: "router".to_owned(),
                     queue: transitus_ssh::transfer::TransferQueue::current(),
                     local_start: Some(dir.path().to_owned()),
+                    probe: None,
                 },
             )
             .expect("registers");

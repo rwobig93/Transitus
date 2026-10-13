@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use transitus_ssh::sftp::{EntryKind, RemoteFs};
+use transitus_ssh::transfer::DestinationProbe;
 use transitus_ssh::transfer::paths::display_safe;
 
 use super::action::{Folder, free_name};
@@ -38,23 +39,29 @@ pub struct Found {
     pub incoming: Option<EntryKind>,
 }
 
-/// What the looks can reach.
+/// What the looks can reach: the server's file system, or for a server without SFTP only the
+/// probe of its SCP backend.
 #[derive(Clone)]
 pub struct Lookup {
     remote: Option<Arc<dyn RemoteFs>>,
+    probe: Option<Arc<dyn DestinationProbe>>,
 }
 
 impl std::fmt::Debug for Lookup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Lookup")
             .field("remote", &self.remote.is_some())
+            .field("probe", &self.probe.is_some())
             .finish()
     }
 }
 
 impl Lookup {
-    pub fn new(remote: Option<Arc<dyn RemoteFs>>) -> Self {
-        Self { remote }
+    pub fn new(
+        remote: Option<Arc<dyn RemoteFs>>,
+        probe: Option<Arc<dyn DestinationProbe>>,
+    ) -> Self {
+        Self { remote, probe }
     }
 
     /// Looks at every target, in order.
@@ -98,13 +105,17 @@ impl Lookup {
     async fn kind(&self, destination: &DestinationRef) -> Result<Option<EntryKind>, String> {
         match destination {
             DestinationRef::Local(path) => local_destination_kind(path.clone()).await,
-            DestinationRef::Remote(path) => match &self.remote {
-                Some(remote) => remote
+            DestinationRef::Remote(path) => match (&self.remote, &self.probe) {
+                (Some(remote), _) => remote
                     .stat(path)
                     .await
                     .map(|entry| entry.map(|entry| entry.kind))
                     .map_err(|err| display_safe(&err.to_string())),
-                None => Err(strings::SFTP_TYPED_DISABLED.to_owned()),
+                (None, Some(probe)) => probe
+                    .probe_destination(path)
+                    .await
+                    .map_err(|err| display_safe(&err.to_string())),
+                (None, None) => Err(strings::SFTP_TYPED_DISABLED.to_owned()),
             },
         }
     }
@@ -132,11 +143,91 @@ async fn local_item_kind(path: PathBuf) -> Option<EntryKind> {
         .map(|meta| local_kind(meta.file_type()))
 }
 
+/// A probe that answers from a table instead of asking a server, and remembers what it was asked.
+#[cfg(test)]
+#[derive(Default)]
+pub struct FakeProbe {
+    answers: std::sync::Mutex<std::collections::HashMap<String, Result<Option<EntryKind>, String>>>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(test)]
+impl FakeProbe {
+    /// What the probe answers for `path`; anything not set is absent.
+    pub fn set(&self, path: &str, answer: Result<Option<EntryKind>, &str>) {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), answer.map_err(str::to_owned));
+    }
+
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl DestinationProbe for FakeProbe {
+    fn probe_destination<'a>(
+        &'a self,
+        remote_path: &'a str,
+    ) -> transitus_ssh::BoxFuture<
+        'a,
+        Result<Option<EntryKind>, transitus_ssh::transfer::TransferError>,
+    > {
+        self.asked.lock().unwrap().push(remote_path.to_owned());
+        let answer = self.answers.lock().unwrap().get(remote_path).cloned();
+        Box::pin(async move {
+            match answer {
+                None => Ok(None),
+                Some(Ok(kind)) => Ok(kind),
+                Some(Err(reason)) => Err(transitus_ssh::transfer::TransferError::Remote(reason)),
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use transitus_ssh::sftp::MemoryFs;
 
     use super::*;
+
+    #[tokio::test]
+    async fn without_a_file_system_the_probe_answers_and_its_failure_is_an_error() {
+        let probe = Arc::new(FakeProbe::default());
+        probe.set("/up/file", Ok(Some(EntryKind::File)));
+        probe.set("/up/dir", Ok(Some(EntryKind::Dir)));
+        probe.set("/up/denied", Err("Permission denied"));
+        let lookup = Lookup::new(None, Some(probe.clone()));
+        let at = |path: &str| target(DestinationRef::Remote(path.to_owned()), None);
+
+        let found = lookup
+            .check(vec![
+                at("/up/file"),
+                at("/up/dir"),
+                at("/up/denied"),
+                at("/up/free"),
+            ])
+            .await;
+
+        assert_eq!(found[0].existing, Ok(Some(EntryKind::File)));
+        assert_eq!(found[1].existing, Ok(Some(EntryKind::Dir)));
+        assert!(
+            found[2]
+                .existing
+                .as_ref()
+                .is_err_and(|reason| reason.contains("Permission denied")),
+            "{:?}",
+            found[2]
+        );
+        assert_eq!(found[3].existing, Ok(None));
+        assert_eq!(
+            probe.asked(),
+            ["/up/file", "/up/dir", "/up/denied", "/up/free"],
+            "one look per item"
+        );
+    }
 
     fn target(destination: DestinationRef, source: Option<PathBuf>) -> CheckTarget {
         CheckTarget {
@@ -153,7 +244,7 @@ mod tests {
         let fs = MemoryFs::new();
         fs.add_file("/srv/there", b"x");
         fs.add_dir("/srv/dir");
-        let lookup = Lookup::new(Some(Arc::new(fs)));
+        let lookup = Lookup::new(Some(Arc::new(fs)), None);
 
         let found = lookup
             .check(vec![
@@ -190,7 +281,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), b"f").unwrap();
         std::fs::create_dir(dir.path().join("folder")).unwrap();
-        let lookup = Lookup::new(None);
+        let lookup = Lookup::new(None, None);
         let at = |name: &str| {
             target(
                 DestinationRef::Local(dir.path().join("none")),
@@ -211,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_remote_destination_with_no_server_file_system_is_an_error_not_a_conflict() {
-        let lookup = Lookup::new(None);
+        let lookup = Lookup::new(None, None);
 
         let found = lookup
             .check(vec![target(DestinationRef::Remote("/x".to_owned()), None)])
@@ -224,7 +315,7 @@ mod tests {
     async fn free_names_skip_what_exists_and_what_earlier_items_took() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a (2).txt"), b"x").unwrap();
-        let lookup = Lookup::new(None);
+        let lookup = Lookup::new(None, None);
         let folder = Folder::Local(dir.path().to_owned());
 
         let names = lookup

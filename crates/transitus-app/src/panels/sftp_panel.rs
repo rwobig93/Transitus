@@ -140,7 +140,7 @@ use transitus_ssh::sftp::{
 };
 use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name, remote_join};
 use transitus_ssh::transfer::{
-    CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferOptions,
+    CancelToken, ConflictPolicy, DestinationProbe, TransferDirection, TransferId, TransferJob,
     TransferProtocol, TransferQueue, TransferRequest, TransferState,
 };
 
@@ -226,6 +226,10 @@ pub struct TypedSpec {
     pub queue: TransferQueue,
     /// The folder the local pane starts in; the home folder when `None`.
     pub local_start: Option<PathBuf>,
+    /// Asks the server whether a path exists (the SCP backend's probe), so an upload to a name
+    /// that is taken can ask first. Without one every upload goes ahead and the job refuses an
+    /// existing name by itself.
+    pub probe: Option<Arc<dyn DestinationProbe>>,
 }
 
 /// How far a transfer action has got before anything is planned.
@@ -525,9 +529,8 @@ pub enum Effect {
     CollectDrops,
     /// Looks at local items for an upload into the typed folder of a panel without SFTP.
     PlanTypedUpload {
-        items: Vec<PathBuf>,
+        items: Vec<PlanItem<PathBuf>>,
         remote_dir: RemotePath,
-        options: TransferOptions,
     },
     Chmod {
         path: String,
@@ -571,11 +574,9 @@ pub async fn run_effect(effect: Effect, remote: Option<Arc<dyn RemoteFs>>) -> Me
                 .unwrap_or_else(|err| Err(err.to_string()));
             Message::Listed(Side::Local, ticket, listing)
         }
-        Effect::PlanTypedUpload {
-            items,
-            remote_dir,
-            options,
-        } => Message::Planned(Ok(remote_dir.upload(items, options).await)),
+        Effect::PlanTypedUpload { items, remote_dir } => {
+            Message::Planned(Ok(remote_dir.upload(items).await))
+        }
         Effect::CheckDestinations {
             ticket,
             targets,
@@ -759,6 +760,8 @@ pub struct SftpPanel {
     /// The server's file system; `None` for a server without SFTP, whose `server` pane then
     /// only holds the typed remote path (see the module docs).
     remote: Option<Arc<dyn RemoteFs>>,
+    /// For a panel without SFTP: how to ask the server whether a path exists.
+    probe: Option<Arc<dyn DestinationProbe>>,
     queue: TransferQueue,
     protocol: TransferProtocol,
     local: Pane,
@@ -816,6 +819,7 @@ impl SftpPanel {
             TransferProtocol::Scp,
             spec.local_start,
         );
+        panel.probe = spec.probe;
         panel.notice = Some(strings::SFTP_TYPED_NOTICE.to_owned());
         let effects = vec![panel.load(Side::Local, local_path)];
         (panel, effects)
@@ -842,6 +846,7 @@ impl SftpPanel {
             id: key.panel_id(),
             title: strings::sftp_title(&display_safe(session_name)),
             remote,
+            probe: None,
             queue,
             protocol,
             local: Pane::new(Side::Local, local_path.clone()),
@@ -939,7 +944,9 @@ impl SftpPanel {
     fn transfer_typed(&mut self, from: Side) -> Vec<Effect> {
         match from {
             Side::Local => match self.local.selected().map(ToOwned::to_owned) {
-                Some(name) => self.upload_typed(vec![PathBuf::from(self.local.child(&name))]),
+                Some(name) => self.start_upload(vec![ActionItem::upload(PathBuf::from(
+                    self.local.child(&name),
+                ))]),
                 None => {
                     self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
                     Vec::new()
@@ -960,31 +967,32 @@ impl SftpPanel {
         }
     }
 
-    /// The effect that uploads `items` into the typed folder, or a notice saying why not.
-    fn upload_typed(&mut self, items: Vec<PathBuf>) -> Vec<Effect> {
-        match self.typed_path() {
-            Ok(remote_dir) => vec![Effect::PlanTypedUpload {
-                items,
-                remote_dir,
-                options: TransferOptions::default(),
-            }],
-            Err(reason) => {
-                self.notice = Some(reason);
-                Vec::new()
-            }
-        }
-    }
-
     /// Starts a download of `items` into the local folder shown.
     fn start_download(&mut self, items: Vec<ActionItem>) -> Vec<Effect> {
         let dest = Folder::Local(PathBuf::from(self.local.path()));
         self.start_action(TransferDirection::Download, Side::Remote, dest, items)
     }
 
-    /// Starts an upload of `items` into the server folder shown.
+    /// Starts an upload of `items` into the server folder shown, or for a panel without SFTP into
+    /// the typed folder (a notice says why not when that path cannot be used).
     fn start_upload(&mut self, items: Vec<ActionItem>) -> Vec<Effect> {
-        let dest = Folder::Remote(self.server.path().to_owned());
-        self.start_action(TransferDirection::Upload, Side::Local, dest, items)
+        let folder = if self.is_typed() {
+            match self.typed_path() {
+                Ok(path) => path.as_str().to_owned(),
+                Err(reason) => {
+                    self.notice = Some(reason);
+                    return Vec::new();
+                }
+            }
+        } else {
+            self.server.path().to_owned()
+        };
+        self.start_action(
+            TransferDirection::Upload,
+            Side::Local,
+            Folder::Remote(folder),
+            items,
+        )
     }
 
     /// Starts an action: looks at what is already at the destinations before anything is
@@ -1010,7 +1018,7 @@ impl SftpPanel {
         let effect = Effect::CheckDestinations {
             ticket: action.ticket,
             targets: action.targets(),
-            lookup: Lookup::new(self.remote.clone()),
+            lookup: Lookup::new(self.remote.clone(), self.probe.clone()),
         };
         self.action = Some(PendingAction {
             action,
@@ -1061,7 +1069,7 @@ impl SftpPanel {
             folder: pending.action.dest.clone(),
             claimed: pending.action.claimed(&renames),
             wanted: renames,
-            lookup: Lookup::new(self.remote.clone()),
+            lookup: Lookup::new(self.remote.clone(), self.probe.clone()),
         };
         pending.phase = ActionPhase::Renaming;
         vec![effect]
@@ -1107,6 +1115,17 @@ impl SftpPanel {
         }
         self.notes = notes;
         match &action.dest {
+            Folder::Remote(remote_dir) if self.is_typed() => match RemotePath::parse(remote_dir) {
+                Ok(remote_dir) => vec![Effect::PlanTypedUpload {
+                    items: action.upload_items(),
+                    remote_dir,
+                }],
+                Err(problem) => {
+                    let reason = strings::sftp_typed_path_problem(problem).to_owned();
+                    self.planned(Err(reason));
+                    Vec::new()
+                }
+            },
             Folder::Remote(remote_dir) => vec![Effect::PlanUpload {
                 items: action.upload_items(),
                 remote_dir: remote_dir.clone(),
@@ -1266,10 +1285,18 @@ impl SftpPanel {
                 self.drag = None;
                 Vec::new()
             }
-            Message::Dropped(path) if self.is_typed() => self.upload_typed(vec![path]),
             Message::Dropped(path) => {
-                // Dropped while a question is open, or before the server folder is known.
-                if self.action.is_some() || self.server.path().is_empty() {
+                // Dropped while a question is open, or with no folder to drop into: the server
+                // folder is not known yet, or the typed one cannot be used (a notice says why).
+                if self.action.is_some() {
+                    return Vec::new();
+                }
+                if self.is_typed() {
+                    if let Err(reason) = self.typed_path() {
+                        self.notice = Some(reason);
+                        return Vec::new();
+                    }
+                } else if self.server.path().is_empty() {
                     return Vec::new();
                 }
                 self.drop_batch.push(path);
@@ -2783,7 +2810,7 @@ mod tests {
         TransferBackend, TransferContext, TransferError, TransferOutcome, TransferProtocol,
     };
 
-    use super::lookup::DestinationRef;
+    use super::lookup::{DestinationRef, FakeProbe};
     use super::*;
     use crate::panels;
 
@@ -3346,28 +3373,12 @@ mod tests {
             self.send(Message::ConflictAnswered(ticket, answer)).await;
         }
 
-        /// Every text the popup shows.
         fn popup_texts(&self) -> Vec<String> {
-            use crate::panels::focus_probe::Probe;
-
-            let mut texts = Texts(Vec::new());
-            Probe::new(self.panel.conflict_popup().expect("asking").view()).operate(&mut texts);
-            texts.0
+            conflict_texts(&self.panel)
         }
 
-        /// What the buttons of the popup send, in Tab order.
         fn popup_answers(&self) -> Vec<Answer> {
-            use crate::panels::focus_probe::Probe;
-
-            Probe::new(self.panel.conflict_popup().expect("asking").view())
-                .activate_each(Named::Space)
-                .into_iter()
-                .flatten()
-                .filter_map(|message| match message {
-                    Message::ConflictAnswered(_, answer) => Some(answer),
-                    _ => None,
-                })
-                .collect()
+            conflict_answers(&self.panel)
         }
 
         /// Runs `keys` on the name popup with its default control focused, as the popup's focus
@@ -3404,6 +3415,30 @@ mod tests {
         fn local_bytes(&self, name: &str) -> Vec<u8> {
             std::fs::read(self.local_file(name)).unwrap()
         }
+    }
+
+    /// Every text the name popup shows.
+    fn conflict_texts(panel: &SftpPanel) -> Vec<String> {
+        use crate::panels::focus_probe::Probe;
+
+        let mut texts = Texts(Vec::new());
+        Probe::new(panel.conflict_popup().expect("asking").view()).operate(&mut texts);
+        texts.0
+    }
+
+    /// What the buttons of the name popup send, in Tab order.
+    fn conflict_answers(panel: &SftpPanel) -> Vec<Answer> {
+        use crate::panels::focus_probe::Probe;
+
+        Probe::new(panel.conflict_popup().expect("asking").view())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .filter_map(|message| match message {
+                Message::ConflictAnswered(_, answer) => Some(answer),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A server file and a local file of the same name, the server's folder shown.
@@ -6321,6 +6356,8 @@ mod tests {
     struct TypedRig {
         panel: SftpPanel,
         dir: tempfile::TempDir,
+        /// Answers for the server paths the panel asks about.
+        probe: Arc<FakeProbe>,
     }
 
     impl TypedRig {
@@ -6328,17 +6365,19 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let queue = TransferQueue::current();
             queue.register_backend(TransferProtocol::Scp, Arc::new(Hold));
+            let probe = Arc::new(FakeProbe::default());
             let (panel, effects) = SftpPanel::typed(TypedSpec {
                 key: SftpKey::new("typed"),
                 session_name: "router".to_owned(),
                 queue,
                 local_start: Some(dir.path().to_owned()),
+                probe: Some(probe.clone()),
             });
             assert!(
                 matches!(effects.as_slice(), [Effect::ListLocal { .. }]),
                 "only the local pane loads: {effects:?}"
             );
-            let mut rig = Self { panel, dir };
+            let mut rig = Self { panel, dir, probe };
             rig.run(effects).await;
             rig
         }
@@ -6532,13 +6571,174 @@ mod tests {
         let effects = rig.panel.step(Message::DragReleased);
 
         assert!(
-            matches!(effects.as_slice(), [Effect::PlanTypedUpload { remote_dir, .. }] if remote_dir.as_str() == "/up"),
-            "{effects:?}"
+            matches!(effects.as_slice(), [Effect::CheckDestinations { targets, .. }]
+                if targets[0].destination == Some(DestinationRef::Remote("/up/drag.txt".to_owned()))),
+            "the typed folder is looked at before anything is planned: {effects:?}"
         );
         rig.run(effects).await;
         let jobs = rig.jobs();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].remote_path, "/up/drag.txt");
+        rig.panel.queue().cancel_all();
+    }
+
+    impl TypedRig {
+        /// Drops files of the local folder on the window, the way the file manager does.
+        async fn drop_files(&mut self, names: &[&str]) {
+            let mut effects = Vec::new();
+            for name in names {
+                let path = self.dir.path().join(name);
+                effects.extend(self.panel.step(Message::Dropped(path)));
+            }
+            self.run(effects).await;
+        }
+
+        fn is_asking(&self) -> bool {
+            self.panel.conflict_key().is_some()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_typed_upload_asks_the_server_once_per_item_and_a_free_name_goes_ahead() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("one.txt"), b"1").unwrap();
+        rig.type_path("/up").await;
+        rig.select_local("one.txt").await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+
+        assert!(!rig.is_asking());
+        assert_eq!(rig.probe.asked(), ["/up/one.txt"]);
+        assert_eq!(rig.jobs().len(), 1);
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_typed_upload_to_a_name_the_server_has_asks_and_follows_the_answer() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("f.txt"), b"local").unwrap();
+        rig.type_path("/up").await;
+        rig.probe.set("/up/f.txt", Ok(Some(EntryKind::File)));
+        rig.select_local("f.txt").await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+        assert!(rig.is_asking());
+        assert!(rig.jobs().is_empty(), "nothing is requested while asking");
+        let words = conflict_texts(&rig.panel);
+        assert!(
+            words
+                .iter()
+                .any(|t| t == "f.txt already exists on the server in this folder"),
+            "{words:?}"
+        );
+        assert_eq!(
+            conflict_answers(&rig.panel),
+            [Answer::Replace, Answer::Rename, Answer::Cancel]
+        );
+        rig.answer(Answer::Cancel).await;
+        assert!(rig.jobs().is_empty());
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_UPLOAD_CANCELLED));
+
+        rig.send(Message::Transfer(Side::Local)).await;
+        rig.answer(Answer::Replace).await;
+        assert_eq!(rig.jobs()[0].remote_path, "/up/f.txt");
+        assert_eq!(rig.jobs()[0].options.conflict, ConflictPolicy::Overwrite);
+
+        rig.probe.set("/up/f (2).txt", Ok(Some(EntryKind::File)));
+        rig.send(Message::Transfer(Side::Local)).await;
+        rig.answer(Answer::Rename).await;
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].remote_path, "/up/f (3).txt", "(2) is taken");
+        assert_eq!(jobs[1].options.conflict, ConflictPolicy::Fail);
+        assert_eq!(jobs[1].local_path, rig.dir.path().join("f.txt"));
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_typed_upload_goes_ahead_without_asking_when_the_server_cannot_say() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("f.txt"), b"local").unwrap();
+        rig.type_path("/up").await;
+        rig.probe.set("/up/f.txt", Err("Permission denied"));
+        rig.select_local("f.txt").await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+
+        assert!(
+            !rig.is_asking(),
+            "an unanswered look never blocks a transfer"
+        );
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].options.conflict,
+            ConflictPolicy::Fail,
+            "the job still refuses an existing name by itself"
+        );
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn typed_files_dropped_together_ask_once_with_the_count_and_the_all_row() {
+        let mut rig = TypedRig::new().await;
+        for name in ["a", "b", "c"] {
+            std::fs::write(rig.dir.path().join(name), name).unwrap();
+        }
+        rig.type_path("/up").await;
+        rig.probe.set("/up/a", Ok(Some(EntryKind::File)));
+        rig.probe.set("/up/b", Ok(Some(EntryKind::File)));
+        rig.probe.set("/up/a (2)", Ok(Some(EntryKind::File)));
+
+        rig.drop_files(&["a", "b", "c"]).await;
+
+        assert!(rig.is_asking());
+        let words = conflict_texts(&rig.panel);
+        assert!(
+            words.iter().any(|t| t == "2 of 3 items already exist"),
+            "{words:?}"
+        );
+        assert!(words.iter().any(|t| t == "Rename all"), "{words:?}");
+        assert!(rig.jobs().is_empty());
+
+        rig.answer(Answer::RenameAll).await;
+
+        let mut remote: Vec<_> = rig.jobs().into_iter().map(|j| j.remote_path).collect();
+        remote.sort();
+        assert_eq!(remote, ["/up/a (3)", "/up/b (2)", "/up/c"]);
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_typed_upload_cannot_replace_a_file_with_a_folder() {
+        let mut rig = TypedRig::new().await;
+        std::fs::create_dir(rig.dir.path().join("d")).unwrap();
+        rig.type_path("/up").await;
+        rig.probe.set("/up/d", Ok(Some(EntryKind::File)));
+        rig.select_local("d").await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+
+        assert!(rig.is_asking());
+        assert_eq!(
+            conflict_answers(&rig.panel),
+            [Answer::Rename, Answer::Cancel]
+        );
+        rig.answer(Answer::Cancel).await;
+    }
+
+    #[tokio::test]
+    async fn a_panel_without_the_probe_uploads_as_before() {
+        let mut rig = TypedRig::new().await;
+        rig.panel.probe = None;
+        std::fs::write(rig.dir.path().join("f.txt"), b"local").unwrap();
+        rig.type_path("/up").await;
+        rig.select_local("f.txt").await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+
+        assert!(!rig.is_asking());
+        assert_eq!(rig.jobs().len(), 1);
         rig.panel.queue().cancel_all();
     }
 

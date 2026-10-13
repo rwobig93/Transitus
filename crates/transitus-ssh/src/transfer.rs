@@ -45,6 +45,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
 use crate::BoxFuture;
+use crate::sftp::EntryKind;
 pub use paths::PathError;
 
 /// How many transfers run at once unless [`TransferQueue::set_max_concurrent`] says otherwise.
@@ -401,6 +402,17 @@ pub trait TransferBackend: Send + Sync {
         job: TransferJob,
         ctx: TransferContext,
     ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>>;
+}
+
+/// Looks at a path on the server when there is no file system to stat it with (SCP). One look
+/// costs a round trip, so it is made once per item before the item is transferred.
+pub trait DestinationProbe: Send + Sync {
+    /// What is at `remote_path`: `None` when nothing is, an error when the server could not
+    /// say (the reason is safe to show).
+    fn probe_destination<'a>(
+        &'a self,
+        remote_path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<EntryKind>, TransferError>>;
 }
 
 struct Entry {

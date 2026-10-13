@@ -35,7 +35,9 @@
 //! - The protocol cannot ask whether a file exists, so [`ConflictPolicy::Fail`], `Skip` and
 //!   `Resume` on an upload first look with a short `scp -f` (an extra channel); a server that
 //!   cannot answer that makes the job fail with a hint to choose overwrite. For a directory
-//!   upload the policy applies to the directory itself, not to the files inside it.
+//!   upload the policy applies to the directory itself, not to the files inside it. The same
+//!   look is available before a job exists as [`DestinationProbe`], which [`ScpBackend`]
+//!   implements, so a UI can ask about a name instead of letting the job fail.
 //! - Downloads never copy remote permissions; uploads send fixed modes (`0644` files, `0755`
 //!   directories), which the server applies (most through its umask).
 //! - The remote `scp` expands nothing: `~`, `$VARS` and glob characters are literal.
@@ -49,6 +51,7 @@ mod sink;
 mod source;
 pub mod wire;
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,10 +66,10 @@ pub use exec::SshExecConnector;
 use crate::BoxFuture;
 use crate::client::SshClient;
 use crate::error::SshError;
-use crate::sftp::{SftpError, SftpSession};
+use crate::sftp::{EntryKind, SftpError, SftpSession};
 use crate::transfer::{
-    TransferBackend, TransferContext, TransferDirection, TransferError, TransferJob,
-    TransferOutcome, TransferProtocol, TransferQueue,
+    DestinationProbe, TransferBackend, TransferContext, TransferDirection, TransferError,
+    TransferJob, TransferOutcome, TransferProtocol, TransferQueue,
 };
 
 /// How long to wait for the remote `scp` to report how it ended, once its output is finished.
@@ -184,6 +187,30 @@ impl ScpBackend {
     /// earlier one; jobs already running keep theirs).
     pub fn register(self: Arc<Self>, queue: &TransferQueue) {
         queue.register_backend(TransferProtocol::Scp, self);
+    }
+}
+
+impl DestinationProbe for ScpBackend {
+    /// One short `scp -f` of `remote_path`, the same look an upload makes before it starts.
+    fn probe_destination<'a>(
+        &'a self,
+        remote_path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<EntryKind>, TransferError>> {
+        Box::pin(async move {
+            let server = Server {
+                connector: self.connector.as_ref(),
+                commands: &self.commands,
+            };
+            source::destination_kind(server, remote_path).await
+        })
+    }
+}
+
+impl fmt::Debug for ScpBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScpBackend")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
     }
 }
 
@@ -310,6 +337,9 @@ pub struct TransferSetup {
     pub fell_back: bool,
     /// The SFTP session, when one was opened (a file browser needs it; SCP has no listing).
     pub sftp: Option<Arc<SftpSession>>,
+    /// The SCP backend, when SCP was registered. Its [`DestinationProbe`] is the only way to
+    /// ask whether a path exists on a server that has no SFTP.
+    pub scp: Option<Arc<ScpBackend>>,
 }
 
 /// Registers the transfer backend the session's [`TransferMode`] asks for on `queue`.
@@ -350,6 +380,7 @@ async fn open_sftp(client: &SshClient, queue: &TransferQueue) -> Result<Transfer
         protocol: TransferProtocol::Sftp,
         fell_back: false,
         sftp: Some(sftp),
+        scp: None,
     })
 }
 
@@ -359,11 +390,13 @@ fn register_scp(
     options: ScpOptions,
     fell_back: bool,
 ) -> Result<TransferSetup, TransferSetupError> {
-    Arc::new(ScpBackend::over_client(client, options)?).register(queue);
+    let backend = Arc::new(ScpBackend::over_client(client, options)?);
+    Arc::clone(&backend).register(queue);
     Ok(TransferSetup {
         protocol: TransferProtocol::Scp,
         fell_back,
         sftp: None,
+        scp: Some(backend),
     })
 }
 

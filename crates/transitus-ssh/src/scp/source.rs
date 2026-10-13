@@ -19,6 +19,7 @@ use super::{
     RemoteExit, ScpOptions, ScpPipe, Server, exit_failure, explain, hang_up, or_cancel, wait_exit,
 };
 use crate::BoxFuture;
+use crate::sftp::EntryKind;
 use crate::transfer::paths::{self, remote_file_name, remote_parent};
 use crate::transfer::{
     ConflictPolicy, TransferContext, TransferError, TransferJob, TransferOutcome,
@@ -285,6 +286,23 @@ async fn check_destination(
         // directory is merged into.
         (Remote::File(size), false) if size == file_size => Ok(Some(TransferOutcome::Skipped)),
         _ => Ok(None),
+    }
+}
+
+/// What is at `path` on the server, from the same short `scp -f` the upload check uses. A
+/// server that cannot answer is an error, never "nothing there".
+pub(super) async fn destination_kind(
+    server: Server<'_>,
+    path: &str,
+) -> Result<Option<EntryKind>, TransferError> {
+    match probe(server, path).await {
+        Remote::Missing => Ok(None),
+        Remote::File(_) => Ok(Some(EntryKind::File)),
+        Remote::Dir => Ok(Some(EntryKind::Dir)),
+        Remote::Unknown(reason) => Err(TransferError::Remote(format!(
+            "cannot check whether `{}` exists ({reason})",
+            display_safe(path)
+        ))),
     }
 }
 

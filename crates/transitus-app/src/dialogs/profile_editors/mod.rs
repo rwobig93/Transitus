@@ -488,14 +488,11 @@ impl Dialog {
 
 /// The toolbar button that opens the editors.
 pub fn toolbar<'a>() -> Element<'a, Message> {
-    container(
-        key_button(text(strings::PROFILES_TOOLBAR))
-            .style(style::button_secondary)
-            .id(TOOLBAR_ID)
-            .on_press(Message::Show),
-    )
-    .padding(6)
-    .into()
+    key_button(text(strings::PROFILES_TOOLBAR))
+        .style(style::button_secondary)
+        .id(TOOLBAR_ID)
+        .on_press(Message::Show)
+        .into()
 }
 
 #[cfg(test)]

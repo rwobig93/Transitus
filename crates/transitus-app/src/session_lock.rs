@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use iced::widget::{container, row, text};
+use iced::widget::{row, text};
 use iced::{Element, Subscription, Task, event, keyboard, mouse, time, touch, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -950,7 +950,7 @@ impl SessionLock {
             };
             button.into()
         });
-        Some(container(row(buttons).spacing(6)).padding(6).into())
+        Some(row(buttons).spacing(style::SPACE_SM).into())
     }
 
     /// Draws the unlock dialog over `base` while it is open.

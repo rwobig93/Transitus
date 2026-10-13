@@ -1,6 +1,7 @@
 //! Reusable custom widgets. Each widget lives in its own module, declared with one line here.
 
 pub mod annotated;
+pub mod chord_guard;
 pub mod connect_bar;
 pub mod context_menu;
 pub mod focus_ops;

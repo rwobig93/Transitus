@@ -2312,9 +2312,12 @@ mod tests {
                 }
             }
         }
-        // Seven workspace letters in two cases, six chrome letters in two cases, two Tab chords,
+        // Seven workspace and six chrome letters in two cases, Alt+R in two cases, two Tab chords,
         // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
-        assert!(reserved >= 13 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
+        assert!(
+            reserved >= 13 * 2 + 2 + 2 + 4 + 4 + 3 + 2,
+            "{reserved} chords"
+        );
     }
 
     #[test]
@@ -2333,6 +2336,8 @@ mod tests {
             })
             .collect();
         chords.extend([
+            (character("r"), Modifiers::ALT),
+            (character("R"), Modifiers::ALT),
             (keyboard::Key::Named(Named::Tab), Modifiers::CTRL),
             (keyboard::Key::Named(Named::Tab), ICED_CTRL_SHIFT),
             (keyboard::Key::Named(Named::F6), Modifiers::empty()),
@@ -2390,6 +2395,14 @@ mod tests {
         sends(character("d"), Modifiers::CTRL, b"\x04");
         sends(character("t"), Modifiers::CTRL, b"\x14");
         // Chords that only look like the reserved ones.
+        sends(
+            character("r"),
+            Modifiers::CTRL | Modifiers::ALT,
+            b"\x1b\x12",
+        );
+        sends(character("r"), Modifiers::ALT | Modifiers::SHIFT, b"\x1br");
+        sends(character("q"), ICED_CTRL_SHIFT, b"\x11");
+        sends(character("q"), Modifiers::ALT, b"\x1bq");
         sends(
             keyboard::Key::Named(Named::F6),
             Modifiers::CTRL,

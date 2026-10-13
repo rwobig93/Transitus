@@ -16,7 +16,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 | Task | How |
 | --- | --- |
-| New tab | **+** in the tile's tab bar, Ctrl+Shift+T, or **New connection** in an empty tile. The tile shows the [connect bar](sessions.md#connect-bar): type a saved session's name or `[user@]host[:port]` and press Enter, and the new tab opens in that tile. Escape, or clicking another tile, closes the bar and shows the tile's tab again. In a window of its own, Ctrl+Shift+Q opens the bar in the focused tile too |
+| New tab | **+** in the tile's tab bar, Ctrl+Shift+T, or **New connection** in an empty tile. The tile shows the [connect bar](sessions.md#connect-bar): type a saved session's name or `[user@]host[:port]` and press Enter, and the new tab opens in that tile. Escape, or clicking another tile, closes the bar and shows the tile's tab again. In a window of its own, Alt+R opens the bar in the focused tile too |
 | Switch tab | Click it, or Ctrl+Tab and Ctrl+Shift+Tab for the next and previous tab of the focused tile |
 | Close tab | **x** on the tab, or Ctrl+Shift+W. Closing a tab ends its connection and frees its scrollback |
 | Reorder | Drag a tab onto another tab's slot |

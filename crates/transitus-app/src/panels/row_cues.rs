@@ -249,6 +249,19 @@ pub(crate) mod paint {
         scale: f32,
         background: Color,
     ) -> Image {
+        render_with_pointer(view, theme, size, scale, background, None)
+    }
+
+    /// [`render_scaled`] with the pointer resting at `pointer` (the view's own coordinates), so
+    /// hover tips are open in the picture.
+    pub fn render_with_pointer<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        theme: &Theme,
+        size: Size<u32>,
+        scale: f32,
+        background: Color,
+        pointer: Option<iced::Point>,
+    ) -> Image {
         let mut renderer = software_renderer();
         let mut ui = UserInterface::build(
             view,
@@ -256,21 +269,29 @@ pub(crate) mod paint {
             Cache::default(),
             &mut renderer,
         );
-        // The runtime lays overlays out in an update and draws only those, so run one first.
-        ui.update(
-            &[],
-            mouse::Cursor::Unavailable,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut Vec::new(),
-        );
+        let cursor = pointer.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+        let moved: Vec<_> = pointer
+            .map(|position| iced::Event::Mouse(mouse::Event::CursorMoved { position }))
+            .into_iter()
+            .collect();
+        // The runtime lays overlays out in an update and draws only those, so run one first
+        // (two with a pointer: the first opens the tip, the second lays it out).
+        for events in [&moved[..], &[]] {
+            ui.update(
+                events,
+                cursor,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Vec::new(),
+            );
+        }
         ui.draw(
             &mut renderer,
             theme,
             &iced::advanced::renderer::Style {
                 text_color: theme.palette().text,
             },
-            mouse::Cursor::Unavailable,
+            cursor,
         );
         let physical = Size::new(
             (size.width as f32 * scale) as u32,

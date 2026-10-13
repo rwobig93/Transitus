@@ -14,11 +14,11 @@
 //! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
 //! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
 //! | Ctrl+Shift+F | Open or close the SFTP panel of the active SSH tab (when its bar offers it) |
-//! | Ctrl+Shift+Q | The connect bar: focus the toolbar's in the main window, open the focused tile's connect prompt in a window without a toolbar |
+//! | Alt+R | The connect bar: focus the toolbar's in the main window, open the focused tile's connect prompt in a window without a toolbar |
 //!
 //! The family is the workspace's (Ctrl+Shift+letter, `workspace::shortcut`) and no letter is
-//! shared with it or with the terminal's copy and paste. No chord uses Alt, so AltGr layouts
-//! cannot type one by accident. `App` drops the chords while a modal dialog is open (12-43),
+//! shared with it or with the terminal's copy and paste. Alt+R is the one Alt chord and needs
+//! Alt without Ctrl, so AltGr (Ctrl+Alt on Windows) cannot trigger it. `App` drops the chords while a modal dialog is open (12-43),
 //! and a chord that names an action the status bar does not offer in the session's state does
 //! nothing (`session::status_bar::offered_actions`).
 //!
@@ -57,7 +57,7 @@ impl Chord {
         Chord::ConnectBar,
     ];
 
-    /// The letter that, with Ctrl and Shift, makes this chord.
+    /// The letter that, with this chord's modifiers, makes it.
     pub const fn letter(self) -> char {
         match self {
             Chord::Settings => 'p',
@@ -66,12 +66,31 @@ impl Chord {
             Chord::Reconnect => 'r',
             Chord::Disconnect => 'd',
             Chord::Sftp => 'f',
-            Chord::ConnectBar => 'q',
+            Chord::ConnectBar => 'r',
         }
     }
 
-    /// The chord a key press stands for: exactly Ctrl and Shift (no Alt or Logo) with one of
-    /// the chord letters, in either case.
+    /// Whether the chord is Alt plus its letter instead of Ctrl+Shift plus its letter.
+    pub const fn uses_alt(self) -> bool {
+        matches!(self, Chord::ConnectBar)
+    }
+
+    /// The chord as shown to the user.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Chord::Settings => "Ctrl+Shift+P",
+            Chord::Workspace => "Ctrl+Shift+B",
+            Chord::ProfileEditors => "Ctrl+Shift+A",
+            Chord::Reconnect => "Ctrl+Shift+R",
+            Chord::Disconnect => "Ctrl+Shift+D",
+            Chord::Sftp => "Ctrl+Shift+F",
+            Chord::ConnectBar => "Alt+R",
+        }
+    }
+
+    /// The chord a key press stands for: exactly the chord's own modifiers (Alt alone for an
+    /// Alt chord, otherwise Ctrl and Shift without Alt; never Logo) with its letter, in either
+    /// case.
     pub fn from_letter(
         letter: &str,
         ctrl: bool,
@@ -79,7 +98,7 @@ impl Chord {
         alt: bool,
         logo: bool,
     ) -> Option<Self> {
-        if !(ctrl && shift && !alt && !logo) {
+        if logo {
             return None;
         }
         let mut chars = letter.chars();
@@ -87,7 +106,14 @@ impl Chord {
         if chars.next().is_some() {
             return None;
         }
-        Self::ALL.into_iter().find(|chord| chord.letter() == letter)
+        Self::ALL.into_iter().find(|chord| {
+            let modifiers = if chord.uses_alt() {
+                alt && !ctrl && !shift
+            } else {
+                ctrl && shift && !alt
+            };
+            modifiers && chord.letter() == letter
+        })
     }
 
     /// The chord a key with these modifiers stands for, whether pressed or repeated.
@@ -176,8 +202,17 @@ mod tests {
 
     const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
+    /// The one modifier set that makes `chord`.
+    fn own_modifiers(chord: Chord) -> Modifiers {
+        if chord.uses_alt() {
+            Modifiers::ALT
+        } else {
+            CTRL_SHIFT
+        }
+    }
+
     #[test]
-    fn each_chord_is_ctrl_shift_and_its_letter_in_either_case() {
+    fn each_chord_is_its_own_modifiers_and_its_letter_in_either_case() {
         let expected = [
             ("p", Chord::Settings),
             ("b", Chord::Workspace),
@@ -185,17 +220,18 @@ mod tests {
             ("r", Chord::Reconnect),
             ("d", Chord::Disconnect),
             ("f", Chord::Sftp),
-            ("q", Chord::ConnectBar),
+            ("r", Chord::ConnectBar),
         ];
         for (letter, chord) in expected {
+            let modifiers = own_modifiers(chord);
             assert_eq!(
-                Chord::from_event(&press(letter, CTRL_SHIFT, false)),
+                Chord::from_event(&press(letter, modifiers, false)),
                 Some(chord)
             );
             assert_eq!(
-                Chord::from_event(&press(&letter.to_uppercase(), CTRL_SHIFT, false)),
+                Chord::from_event(&press(&letter.to_uppercase(), modifiers, false)),
                 Some(chord),
-                "Shift makes the letter upper case"
+                "Shift or Caps Lock makes the letter upper case"
             );
             assert_eq!(chord.letter().to_string(), letter);
         }
@@ -204,53 +240,98 @@ mod tests {
             Chord::ALL.len(),
             "every chord is covered here"
         );
+        assert_eq!(Chord::ConnectBar.label(), "Alt+R");
+        for chord in Chord::ALL {
+            let label = chord.label();
+            assert!(label.to_lowercase().ends_with(chord.letter()), "{label}");
+            assert_eq!(label.starts_with("Alt+"), chord.uses_alt(), "{label}");
+        }
     }
 
     #[test]
     fn other_modifiers_repeat_and_other_keys_are_not_chords() {
-        for modifiers in [
-            Modifiers::empty(),
-            Modifiers::CTRL,
-            Modifiers::SHIFT,
-            Modifiers::ALT | Modifiers::SHIFT,
-            CTRL_SHIFT | Modifiers::ALT,
-            CTRL_SHIFT | Modifiers::LOGO,
-        ] {
-            for chord in Chord::ALL {
+        let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+        for chord in Chord::ALL {
+            let letter = chord.letter().to_string();
+            for modifiers in [
+                Modifiers::empty(),
+                Modifiers::CTRL,
+                Modifiers::SHIFT,
+                Modifiers::ALT | Modifiers::SHIFT,
+                ctrl_alt,
+                ctrl_alt | Modifiers::SHIFT,
+                Modifiers::ALT | Modifiers::LOGO,
+                CTRL_SHIFT | Modifiers::LOGO,
+            ] {
+                let found = Chord::from_event(&press(&letter, modifiers, false));
+                assert_ne!(found, Some(chord), "{chord:?} with {modifiers:?}");
+            }
+            let own = own_modifiers(chord);
+            assert_eq!(
+                Chord::from_event(&press(&letter, own, true)),
+                None,
+                "a held key does not repeat the action"
+            );
+            assert_eq!(
+                Chord::from_event(&press(&letter, own | Modifiers::LOGO, false)),
+                None,
+                "{chord:?} with Logo"
+            );
+        }
+        // Alt+R and Ctrl+Shift+R share a letter and stay apart by their modifiers.
+        assert_eq!(
+            Chord::from_event(&press("r", CTRL_SHIFT, false)),
+            Some(Chord::Reconnect)
+        );
+        assert_eq!(
+            Chord::from_event(&press("r", Modifiers::ALT, false)),
+            Some(Chord::ConnectBar)
+        );
+        assert_eq!(
+            Chord::from_event(&press("r", Modifiers::CTRL | Modifiers::ALT, false)),
+            None,
+            "AltGr on Windows is Ctrl+Alt"
+        );
+        assert_eq!(
+            Chord::from_event(&press("q", CTRL_SHIFT, false)),
+            None,
+            "Ctrl+Shift+Q no longer opens the connect bar"
+        );
+        assert_eq!(Chord::from_event(&press("q", Modifiers::ALT, false)), None);
+        for other in ["t", "w", "c", "v", "x", "pp", ""] {
+            for modifiers in [CTRL_SHIFT, Modifiers::ALT] {
                 assert_eq!(
-                    Chord::from_event(&press(&chord.letter().to_string(), modifiers, false)),
+                    Chord::from_event(&press(other, modifiers, false)),
                     None,
-                    "{chord:?} with {modifiers:?}"
+                    "{other:?}"
                 );
             }
-        }
-        assert_eq!(
-            Chord::from_event(&press("r", CTRL_SHIFT, true)),
-            None,
-            "a held key does not repeat the action"
-        );
-        for other in ["t", "w", "c", "v", "x", "pp", ""] {
-            assert_eq!(
-                Chord::from_event(&press(other, CTRL_SHIFT, false)),
-                None,
-                "{other:?}"
-            );
         }
     }
 
     #[test]
     fn no_chord_letter_is_taken_by_the_workspace_or_the_terminal() {
-        use crate::workspace;
+        use crate::{panels, workspace};
 
-        let mut letters = Vec::new();
+        let mut keys = Vec::new();
         for chord in Chord::ALL {
             let letter = chord.letter();
-            assert!(!letters.contains(&letter), "{letter} is used twice");
-            letters.push(letter);
+            let key = (letter, chord.uses_alt());
+            assert!(!keys.contains(&key), "{letter} is used twice");
+            keys.push(key);
+            let probe = press(&letter.to_string(), own_modifiers(chord), false);
             assert_eq!(
-                workspace::shortcut(&press(&letter.to_string(), CTRL_SHIFT, false)),
+                workspace::shortcut(&probe),
                 None,
                 "{chord:?} clashes with a workspace chord"
+            );
+            let keyboard::Event::KeyPressed { key, modifiers, .. } = &probe else {
+                unreachable!()
+            };
+            assert_eq!(
+                panels::Chord::of(key, *modifiers),
+                None,
+                "{chord:?} clashes with a panel chord"
             );
             // Copy and paste.
             assert!(!matches!(letter, 'c' | 'v'));

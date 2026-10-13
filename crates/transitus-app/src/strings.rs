@@ -25,6 +25,7 @@ use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
+use crate::chrome_keys::Chord;
 use crate::dialogs::profile_editors::ProfileType;
 use crate::dialogs::profile_editors::button_bar::{ButtonProblem, MAX_LABEL_CHARS, MAX_TEXT_BYTES};
 use crate::dialogs::profile_editors::color::Slot as ColorSlot;
@@ -3465,7 +3466,17 @@ pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 // Connect bar (18-18)
 pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
 pub const CONNECT_BAR_GO: &str = "Connect";
-pub const CONNECT_BAR_NAME: &str = "Connect bar (Ctrl+Shift+Q)";
+/// The accessible name of the connect bar; names the chord that focuses it.
+pub fn connect_bar_name() -> String {
+    format!("Connect bar ({})", Chord::ConnectBar.label())
+}
+/// The hover tip of the connect field.
+pub fn connect_bar_field_tip() -> String {
+    format!(
+        "Focus this field from anywhere: {}",
+        Chord::ConnectBar.label()
+    )
+}
 pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
 pub const CONNECT_BAR_TILE_HEADING: &str =
     "Open a saved session or connect to a host. Esc closes this";
@@ -3836,6 +3847,15 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_connect_bar_texts_name_the_chord() {
+        assert_eq!(connect_bar_name(), "Connect bar (Alt+R)");
+        assert_eq!(
+            connect_bar_field_tip(),
+            "Focus this field from anywhere: Alt+R"
+        );
+    }
 
     #[test]
     fn a_folder_path_starts_at_the_root_and_joins_names_with_slashes() {

@@ -54,7 +54,9 @@ pub struct ControlName {
 }
 
 /// The tip element: the name in a bordered box.
-fn tip_element<'a, Message: 'a, Renderer>(name: &str) -> Element<'a, Message, Theme, Renderer>
+pub(super) fn tip_element<'a, Message: 'a, Renderer>(
+    name: &str,
+) -> Element<'a, Message, Theme, Renderer>
 where
     Renderer: advanced_text::Renderer + 'a,
 {

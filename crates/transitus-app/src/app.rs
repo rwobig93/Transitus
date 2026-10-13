@@ -95,6 +95,7 @@ use crate::theme::{self, ThemeCatalog};
 use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::vnc::tab::VncTab;
+use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
@@ -1240,16 +1241,27 @@ impl App {
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let role = self.windows.role(window);
         let content = self.window_content(window);
+        // Alt chords stay out of every input; a remote monitor sends all its keys to the host.
+        fn guard(role: Option<WindowRole>, view: Element<'_, Message>) -> Element<'_, Message> {
+            if role == Some(WindowRole::RemoteMonitor) {
+                view
+            } else {
+                chord_guard(view)
+            }
+        }
         let Some(bar) = self.windows.title_bar(window) else {
-            return content;
+            return guard(role, content);
         };
         let height = role.map_or(title_bar::SLIM_HEIGHT, title_bar::bar_height);
         // The toolbar's own controls take presses unless a dialog covers them.
         let drag_on_top = role != Some(WindowRole::Main) || self.modal_open();
-        bar.drag_on_top(drag_on_top)
-            .frame(content, height, move |message| {
-                Message::Windows(window_modes::Message::TitleBar(window, message))
-            })
+        guard(
+            role,
+            bar.drag_on_top(drag_on_top)
+                .frame(content, height, move |message| {
+                    Message::Windows(window_modes::Message::TitleBar(window, message))
+                }),
+        )
     }
 
     /// What [`App::view`] draws inside the title bar's frame.
@@ -2578,7 +2590,7 @@ mod tests {
         assert!(
             collect::<ControlName, Message>(app.view(main))
                 .iter()
-                .any(|control| control.name == strings::CONNECT_BAR_NAME),
+                .any(|control| control.name == strings::connect_bar_name()),
             "the toolbar is in the bar"
         );
 
@@ -3602,7 +3614,7 @@ mod tests {
         let has_bar = |app: &App| {
             collect::<ControlName, Message>(app.view(main))
                 .iter()
-                .any(|name| name.name == strings::CONNECT_BAR_NAME)
+                .any(|name| name.name == strings::connect_bar_name())
         };
         assert!(has_bar(&app), "Central");
 

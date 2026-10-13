@@ -50,6 +50,7 @@ pub mod popup;
 pub mod profile_editors;
 mod secret_field;
 pub mod session_editor;
+pub mod theme_editor;
 pub mod vault_manager;
 pub mod vault_setup;
 pub mod vault_unlock;

@@ -40,6 +40,7 @@ use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
     EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
+use crate::dialogs::theme_editor::Key as ThemeKey;
 use crate::dialogs::vault_manager::EntryChoice;
 use crate::dialogs::vault_manager::Uses;
 use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
@@ -175,10 +176,6 @@ pub fn theme_error(error: &ThemeError) -> String {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the theme editor reports save and delete failures"
-)]
 pub fn theme_store_error(error: &ThemeStoreError) -> String {
     match error {
         ThemeStoreError::Invalid(error) => theme_error(error),
@@ -198,6 +195,85 @@ pub fn theme_store_error(error: &ThemeStoreError) -> String {
 pub fn custom_theme_option(name: &str) -> String {
     format!("{name} (custom)")
 }
+
+// Custom themes: the settings card and the theme editor (20-24)
+pub const BUTTON_NEW_CUSTOM_THEME: &str = "New custom theme";
+pub const BUTTON_THEME_USE: &str = "Use";
+pub const BUTTON_THEME_EDIT: &str = "Edit";
+pub const BUTTON_THEME_DELETE: &str = "Delete";
+pub const THEME_ALREADY_IN_USE: &str = "This theme is already in use";
+pub const THEME_IN_USE: &str = "In use";
+pub const THEME_NEW_NAME: &str = "New theme";
+pub const THEME_DELETE_TITLE: &str = "Delete theme";
+
+pub fn theme_delete_prompt(name: &str) -> String {
+    format!("Delete the theme \"{name}\"? Its file is removed.")
+}
+
+pub fn theme_delete_failed(reason: &str) -> String {
+    format!("The theme was not deleted: {reason}")
+}
+
+/// The title of the theme editor window.
+pub fn theme_editor_title(name: &str, is_new: bool) -> String {
+    if is_new {
+        format!("New custom theme - {APP_NAME}")
+    } else {
+        format!("Edit theme {name} - {APP_NAME}")
+    }
+}
+
+pub const THEME_EDITOR_DETAILS: &str = "Theme";
+pub const THEME_EDITOR_NAME_PLACEHOLDER: &str = "Theme name";
+pub const THEME_EDITOR_NAME_BLANK: &str = "Enter a name";
+pub const THEME_EDITOR_COLORS: &str = "Colors";
+pub const THEME_EDITOR_ANSI: &str = "Terminal colors";
+pub const THEME_EDITOR_ANSI_TOGGLE: &str = "Set the 16 ANSI colors";
+pub const THEME_EDITOR_ANSI_HINT: &str = "Off keeps the usual xterm colors in the terminal";
+pub const THEME_EDITOR_USE_THIS: &str = "Use this theme after saving";
+pub const THEME_EDITOR_PREVIEW: &str = "Preview";
+pub const THEME_EDITOR_SWITCH_PROMPT: &str = "Discard changes and open the other theme?";
+pub const THEME_CONTRAST_NOTE: &str = "This is advice only, the theme can still be saved";
+
+pub fn theme_editor_id(id: &str) -> String {
+    format!("Id: {id} (cannot be changed)")
+}
+
+pub const fn theme_key_label(key: ThemeKey) -> &'static str {
+    match key {
+        ThemeKey::Background => "Background",
+        ThemeKey::Text => "Text",
+        ThemeKey::Primary => "Primary",
+        ThemeKey::Success => "Success",
+        ThemeKey::Warning => "Warning",
+        ThemeKey::Danger => "Danger",
+    }
+}
+
+pub fn theme_invalid_field(label: &str) -> String {
+    format!("{} is not a color (use #rrggbb)", label.trim())
+}
+
+pub fn theme_not_saved(reason: &str) -> String {
+    format!("The theme was not saved: {reason}")
+}
+
+pub fn theme_contrast_advice(count: usize) -> String {
+    let pairs = if count == 1 { "pair" } else { "pairs" };
+    format!("{count} {pairs} below the recommended contrast")
+}
+
+pub const THEME_SAMPLE_TITLE: &str = "Sample";
+pub const THEME_SAMPLE_BODY: &str = "Body text";
+pub const THEME_SAMPLE_SECONDARY: &str = "Secondary text";
+pub const THEME_SAMPLE_SUCCESS: &str = "Success";
+pub const THEME_SAMPLE_WARNING: &str = "Warning";
+pub const THEME_SAMPLE_DANGER: &str = "Danger";
+pub const THEME_SAMPLE_SELECTED: &str = "Selected row";
+pub const THEME_SAMPLE_PRIMARY: &str = "Primary";
+pub const THEME_SAMPLE_SECONDARY_BUTTON: &str = "Secondary";
+pub const THEME_SAMPLE_TAB_ACTIVE: &str = "Active tab";
+pub const THEME_SAMPLE_TAB: &str = "Tab";
 
 // Settings - updates (15-8)
 pub const SECTION_UPDATES: &str = "Updates";

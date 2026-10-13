@@ -1,8 +1,11 @@
-//! Test-only contrast checks shared by every theme test (plan items 12-55 and 12-54).
+//! Contrast checks shared by every theme test (plan items 12-55 and 12-54) and the custom theme
+//! editor's advice.
 //!
 //! [`checks`] measures the pairs the UI actually draws (body, secondary, state text; selected
-//! row, tab and disabled fills) for one theme; [`assert_floors`] fails, naming every pair that
-//! is below its floor. A high-contrast theme reuses both with its own [`Floors`].
+//! row, tab and disabled fills) for one theme; `assert_floors` fails a test, naming every pair
+//! that is below its floor. A high-contrast theme reuses both with its own [`Floors`].
+//! [`advice`] lists the pairs a theme under edit falls short on, against the floors that apply
+//! to it ([`Floors::of`]).
 //!
 //! Ratios are WCAG 2.1 (`iced::Color::relative_contrast`) computed from iced's extended palette
 //! plus [`Derived`], not measured from pixels.
@@ -50,6 +53,18 @@ impl Floors {
         // A high-contrast divider is held to the non-text level.
         border: floor::SELECTION,
     };
+
+    /// The floors that apply to `theme`: the high-contrast ones when its body text reaches
+    /// [`floor::HIGH_BODY_RATIO`] on its page (the rule the app applies to its own derived
+    /// colors), the built-in ones otherwise.
+    pub fn of(theme: &Theme) -> Self {
+        let palette = theme.palette();
+        if palette.text.relative_contrast(palette.background) >= floor::HIGH_BODY_RATIO {
+            Self::HIGH_CONTRAST
+        } else {
+            Self::BUILT_IN
+        }
+    }
 }
 
 /// One measured pair: what it is, its ratio and the lowest ratio it may have.
@@ -192,6 +207,7 @@ pub fn failures(theme: &Theme, floors: &Floors) -> Vec<String> {
 }
 
 /// Panics, naming `label` and every pair below its floor, unless `theme` meets `floors`.
+#[cfg(test)]
 pub fn assert_floors(label: &str, theme: &Theme, floors: &Floors) {
     let failures = failures(theme, floors);
     assert!(
@@ -215,6 +231,16 @@ pub fn terminal_failures(theme: &AppTheme, floors: &Floors) -> Vec<String> {
             (ratio < floors.text).then(|| format!("ansi {n}: {ratio:.2} < {:.2}", floors.text))
         })
         .collect()
+}
+
+/// Every pair of `theme`, and every ANSI color it sets, that falls short of the floors that
+/// apply to it. Advice for the theme editor: nothing here blocks a save.
+pub fn advice(theme: &AppTheme) -> Vec<String> {
+    let iced = theme.iced();
+    let floors = Floors::of(&iced);
+    let mut lines = failures(&iced, &floors);
+    lines.extend(terminal_failures(theme, &floors));
+    lines
 }
 
 #[cfg(test)]
@@ -375,6 +401,43 @@ mod tests {
                     app_theme.id
                 );
             }
+        }
+    }
+
+    fn red_on(background: &str, text: &str) -> AppTheme {
+        AppTheme::parse(&format!(
+            "id = \"t\"\nname = \"T\"\n[palette]\nbackground = \"{background}\"\n\
+             text = \"{text}\"\nprimary = \"#6cb6ff\"\nsuccess = \"#3ddc84\"\n\
+             warning = \"#ffd400\"\ndanger = \"#ff0000\"\n"
+        ))
+        .expect("valid theme")
+    }
+
+    #[test]
+    fn advice_holds_a_theme_to_the_floors_that_apply_to_it() {
+        // Red is 4.8:1 on this page, over the 4.5 of a normal theme, and 5.3:1 on black, under
+        // the 7 of a theme whose text and page are far enough apart to count as high contrast.
+        let normal = red_on("#101010", "#e0e0e0");
+        let high = red_on("#000000", "#ffffff");
+        assert_eq!(Floors::of(&normal.iced()).text, floor::TEXT);
+        assert_eq!(Floors::of(&high.iced()).text, floor::HIGH_TEXT);
+
+        let lines = advice(&normal);
+        assert!(
+            !lines.iter().any(|line| line.starts_with("danger text")),
+            "{lines:?}"
+        );
+        let lines = advice(&high);
+        assert!(
+            lines.iter().any(|line| line.starts_with("danger text")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn advice_lists_nothing_for_the_built_in_themes() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            assert_eq!(advice(app_theme), Vec::<String>::new(), "{}", app_theme.id);
         }
     }
 

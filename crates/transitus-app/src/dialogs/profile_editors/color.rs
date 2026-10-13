@@ -8,8 +8,8 @@
 
 use std::path::Path;
 
-use iced::widget::{column, container, row, space, text};
-use iced::{Background, Color, Element, Length};
+use iced::widget::{column, container, row, text};
+use iced::{Color, Element, Length};
 use transitus_core::model::{ColorProfile, Rgb};
 use transitus_term::gate::DenyAll;
 use transitus_term::osc::{ColorSlot, Rgb as TermRgb};
@@ -20,6 +20,7 @@ use super::shell::ProfileEditor;
 use crate::dialogs::focus::inert;
 use crate::strings;
 use crate::style;
+use crate::widgets::color_field::color_field;
 use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
 
@@ -27,7 +28,6 @@ use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
 const PREVIEW_ROWS: usize = 9;
 const PREVIEW_COLS: usize = 60;
 const PREVIEW_HEIGHT: f32 = 190.0;
-const SWATCH_SIZE: f32 = 20.0;
 
 /// One editable color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,36 +320,13 @@ impl ProfileEditor for ColorEditor {
             .style(style::card);
 
         let field = |slot: Slot| -> Element<'_, Edit> {
-            let color = iced_color(self.draft.get(slot));
-            let swatch = container(space())
-                .width(SWATCH_SIZE)
-                .height(SWATCH_SIZE)
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(color)),
-                    border: iced::Border {
-                        color: Color::from_rgb(0.5, 0.5, 0.5),
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..container::Style::default()
-                });
-            let mut line = row![
-                swatch,
-                text(strings::color_slot_label(slot)).width(110),
-                style::text_field(strings::COLOR_PLACEHOLDER_HEX, &self.texts[slot.index()])
-                    .on_input(move |typed| Edit::Hex(slot, typed))
-                    .width(100),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center);
-            if self.is_invalid(slot) {
-                line = line.push(
-                    text(strings::COLOR_HEX_INVALID)
-                        .size(12)
-                        .style(text::danger),
-                );
-            }
-            line.into()
+            color_field(
+                iced_color(self.draft.get(slot)),
+                strings::color_slot_label(slot),
+                &self.texts[slot.index()],
+                self.is_invalid(slot),
+                move |typed| Edit::Hex(slot, typed),
+            )
         };
         let ansi =
             |range: std::ops::Range<u8>| column(range.map(|n| field(Slot::Ansi(n)))).spacing(4);

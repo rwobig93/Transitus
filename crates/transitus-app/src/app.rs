@@ -35,7 +35,8 @@
 //! `bulk_editors` and [`Message::BulkProperties`]. The
 //! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
 //! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
-//! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`);
+//! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`)
+//! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`);
 //! [`App::update`] keeps each window and its state in step. All of them are dialog windows
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
@@ -83,6 +84,7 @@ use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
+use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout;
@@ -149,6 +151,8 @@ pub enum Message {
     Windows(window_modes::Message),
     /// The profile editors (color, highlight, keepalive, ...), a window opened from the toolbar.
     ProfileEditors(profile_editors::Message),
+    /// The custom theme editor, a window opened from the settings.
+    ThemeEditor(theme_editor::Message),
     /// The SFTP panels of connected sessions (one per session, see `sftp_panel`).
     Sftp(sftp_panel::Event),
     /// Terminal sessions (5-11): pump events, connect prompts and status bar actions.
@@ -203,7 +207,6 @@ pub struct App {
     settings: SettingsModel,
     themes: ThemeCatalog,
     /// Writes the user theme files; the catalog is reloaded after a change ([`App::reload_themes`]).
-    #[allow(dead_code, reason = "the theme editor saves and deletes through it")]
     theme_store: ThemeStore,
     system_mode: Mode,
     /// The OS high-contrast setting; read only while `ThemeChoice::SystemHighContrast` is chosen.
@@ -223,6 +226,8 @@ pub struct App {
     bulk_editors: BulkEditors,
     /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
+    /// The custom theme editor, drawn in its own window (`WindowRole::ThemeEditor`).
+    theme_editors: ThemeEditors,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -401,6 +406,7 @@ impl App {
             session_editors: SessionEditors::default(),
             bulk_editors: BulkEditors::default(),
             profile_editors: ProfileEditors::default(),
+            theme_editors: ThemeEditors::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
@@ -428,6 +434,7 @@ impl App {
             task,
             self.sync_credentials_window(),
             self.sync_profiles_window(),
+            self.sync_theme_editor_window(),
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
@@ -575,8 +582,14 @@ impl App {
             Message::OpenSettings => return self.open_settings(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
+                let was_asking = self.settings.is_asking_theme_delete();
                 self.settings.update(message);
-                self.apply_settings_requests();
+                let question = if self.settings.is_asking_theme_delete() && !was_asking {
+                    popup::focus(settings_screen::THEME_DELETE_POPUP)
+                } else {
+                    Task::none()
+                };
+                let requests = Task::batch([self.apply_settings_requests(), question]);
                 if local_api {
                     self.sync_local_api();
                 }
@@ -609,16 +622,17 @@ impl App {
                                 .focus_window(main)
                                 .map(Message::Windows)
                                 .chain(window_modes::focus_question());
-                            Task::batch([changed, ask])
+                            Task::batch([requests, changed, ask])
                         }
-                        _ => changed,
+                        _ => Task::batch([requests, changed]),
                     };
                 }
                 // The open windows take a changed title bar setting at once.
-                return self
+                let title_bar = self
                     .windows
                     .set_title_bar(self.settings.effective().title_bar)
                     .map(Message::Windows);
+                return Task::batch([requests, title_bar]);
             }
             Message::SessionLock(session_lock::Message::Create) => {
                 return self.session_lock.open_setup().map(Message::VaultSetup);
@@ -685,6 +699,12 @@ impl App {
                     session_editor::Message::CloseRequested,
                 ));
             }
+            // The theme editor's asks when it has unsaved edits.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::ThemeEditor) =>
+            {
+                return self.route(Message::ThemeEditor(theme_editor::Message::CloseRequested));
+            }
             // With keyboard focus in the connect bar, the divider chord sizes the bar.
             Message::Panels(panels::Message::ResizeDivider(heading))
                 if self.connect_bar.is_focused()
@@ -720,6 +740,7 @@ impl App {
                         | WindowRole::Credentials
                         | WindowRole::Profiles
                         | WindowRole::BulkProperties
+                        | WindowRole::ThemeEditor
                 )
             ) =>
             {
@@ -767,6 +788,7 @@ impl App {
                 return task;
             }
             Message::ProfileEditors(message) => return self.route_profile_editors(message),
+            Message::ThemeEditor(message) => return self.route_theme_editor(message),
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
@@ -1118,8 +1140,10 @@ impl App {
         }
     }
 
-    /// Carries out the panel changes the settings window recorded.
-    fn apply_settings_requests(&mut self) {
+    /// Carries out what the settings window recorded: panel changes, opening the theme editor
+    /// and deleting a theme. The task opens or focuses the editor window.
+    fn apply_settings_requests(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
         for request in self.settings.take_requests() {
             match request {
                 SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
@@ -1131,8 +1155,13 @@ impl App {
                         panel.set_defaults(defaults);
                     }
                 }
+                SettingsRequest::OpenThemeEditor(id) => {
+                    tasks.push(self.open_theme_editor(id.as_deref()));
+                }
+                SettingsRequest::DeleteTheme(id) => self.delete_theme(&id),
             }
         }
+        Task::batch(tasks)
     }
 
     /// Shows the settings window what the panels use now (the send panel's own line ending
@@ -1529,6 +1558,14 @@ impl App {
                     .map_or_else(|| space().into(), |view| view.map(Message::ProfileEditors));
                 ChildWindows::frame(slim, editors)
             }
+            // Empty while closing; the editor's own keys keep Tab inside the window.
+            Some(WindowRole::ThemeEditor) => {
+                let editor = self
+                    .theme_editors
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ThemeEditor));
+                ChildWindows::frame(slim, editor)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -1718,6 +1755,7 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
             Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
+            Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             _ => self.windows.title(window),
         }
     }
@@ -2174,6 +2212,99 @@ impl App {
         }
     }
 
+    /// The theme editor window, unless it is closing.
+    fn theme_editor_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::ThemeEditor).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the theme editor on the custom theme `id`, or on a new theme that starts as a copy
+    /// of the theme in use. When the editor is already open its window comes forward instead; a
+    /// request for another theme then asks first if there are unsaved edits.
+    fn open_theme_editor(&mut self, id: Option<&str>) -> Task<Message> {
+        let subject = match id {
+            None => theme_editor::Subject::New {
+                base: self.active_theme().spec(),
+            },
+            Some(id) => match self
+                .themes
+                .get(id)
+                .and_then(|theme| Some((theme.spec(), theme.path.clone()?)))
+            {
+                Some((spec, path)) => theme_editor::Subject::Edit { spec, path },
+                None => return Task::none(),
+            },
+        };
+        let can_use = !self.settings.locked().theme;
+        let window = self.theme_editor_window();
+        let task = self
+            .theme_editors
+            .show(subject, can_use)
+            .map(Message::ThemeEditor);
+        match window {
+            Some(window) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            None => self.open_child(ChildKind::ThemeEditor).1.chain(task),
+        }
+    }
+
+    /// Hands a message to the theme editor. A theme it saved is loaded at once (the whole app
+    /// takes it if it is the one in use) and, when the user asked, selected.
+    fn route_theme_editor(&mut self, message: theme_editor::Message) -> Task<Message> {
+        let env = theme_editor::Env {
+            store: &self.theme_store,
+            catalog: &self.themes,
+        };
+        let update = self.theme_editors.update(message, &env);
+        let task = update.task.map(Message::ThemeEditor);
+        if let Some(saved) = update.saved {
+            self.reload_themes();
+            if saved.select {
+                self.settings
+                    .update(settings_screen::Message::CustomThemeSelected(saved.id));
+            }
+        }
+        task
+    }
+
+    /// Keeps the theme editor and its window together: the window closes once the editor is,
+    /// and a window that went away takes the editor with it.
+    fn sync_theme_editor_window(&mut self) -> Task<Message> {
+        match (self.theme_editors.is_open(), self.theme_editor_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.theme_editors.close();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Deletes the custom theme `id`: its file, the user's selection of it and an editor open
+    /// on it. A theme in use falls back to the chosen built-in.
+    fn delete_theme(&mut self, id: &str) {
+        let Some(path) = self.themes.get(id).and_then(|theme| theme.path.clone()) else {
+            return;
+        };
+        if let Err(error) = self.theme_store.delete(&path) {
+            self.sessions
+                .notify(strings::theme_delete_failed(&strings::theme_store_error(
+                    &error,
+                )));
+            return;
+        }
+        self.theme_editors.theme_deleted(id);
+        self.settings.forget_custom_theme(id);
+        self.reload_themes();
+    }
+
     /// The credential manager window, unless it is closing.
     fn credentials_window(&self) -> Option<window::Id> {
         let registry = self.windows.registry();
@@ -2254,7 +2385,6 @@ impl App {
 
     /// Loads the theme files again and hands the custom theme names to the settings screen. The
     /// views read the active theme on every draw, so nothing else needs refreshing.
-    #[allow(dead_code, reason = "the theme editor calls it after a save or delete")]
     fn reload_themes(&mut self) {
         self.themes.reload(self.settings.config_dir());
         self.settings.set_custom_themes(self.themes.custom_names());
@@ -4021,6 +4151,328 @@ mod tests {
         assert!(!app.modal_open());
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
         drop(app.view(main));
+    }
+
+    // ---- Theme editor window (20-24) ----
+
+    fn theme_editor_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::ThemeEditor)
+            .collect()
+    }
+
+    fn settings_message(message: settings_screen::Message) -> Message {
+        Message::Settings(message)
+    }
+
+    fn theme_message(edit: theme_editor::Edit) -> Message {
+        Message::ThemeEditor(theme_editor::Message::Edit(edit))
+    }
+
+    /// Saves a custom theme `id` that is the light theme in another name.
+    fn add_custom_theme(app: &mut App, id: &str, name: &str) {
+        let light = app.themes.get(theme::LIGHT_ID).expect("light").spec();
+        let custom = theme::ThemeSpec {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..light
+        };
+        app.theme_store
+            .save(&custom, None, &app.themes)
+            .expect("save");
+        app.reload_themes();
+    }
+
+    #[test]
+    fn the_new_custom_theme_button_opens_one_editor_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let new_theme = || settings_message(settings_screen::Message::NewCustomTheme);
+
+        let opened = app.update(new_theme());
+        let windows = theme_editor_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert!(app.theme_editors.is_open());
+        assert_eq!(
+            app.title(window),
+            strings::theme_editor_title("New theme", true)
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let again = app.update(new_theme());
+        assert_eq!(theme_editor_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+
+        // Asking for an existing theme while the new one is untouched replaces it.
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        assert_eq!(theme_editor_windows(&app), [window]);
+        assert_eq!(app.theme_editors.edited_id(), Some("sunset"));
+        assert_eq!(
+            app.title(window),
+            strings::theme_editor_title("Sunset", false)
+        );
+    }
+
+    #[test]
+    fn a_new_theme_starts_as_a_copy_of_the_theme_in_use() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        let active = app.active_theme().spec();
+
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+        let saved = app.themes.get("new-theme").expect("saved under its name");
+        assert_eq!(saved.spec().palette, active.palette);
+        assert_ne!(saved.id, active.id);
+    }
+
+    #[test]
+    fn closing_a_dirty_editor_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let _ = app.update(theme_message(theme_editor::Edit::Name(
+            "Changed".to_owned(),
+        )));
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.theme_editors.is_open() && app.theme_editors.is_asking());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::KeepEditing));
+        assert!(
+            !closing(&app, window),
+            "keep editing leaves the window open"
+        );
+
+        title_bar_close(&mut app, window);
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Discard));
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window), "discarding closes the window");
+        assert_eq!(app.theme_editor_window(), None);
+        assert!(app.themes.get("new-theme").is_none(), "nothing was saved");
+    }
+
+    #[test]
+    fn a_clean_editor_closes_at_once_and_a_window_the_os_closed_takes_the_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        title_bar_close(&mut app, window);
+        assert!(closing(&app, window));
+        assert!(!app.theme_editors.is_open());
+        close_window(&mut app, window);
+        assert!(theme_editor_windows(&app).is_empty());
+
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let _ = app.update(theme_message(theme_editor::Edit::Name(
+            "Changed".to_owned(),
+        )));
+        close_window(&mut app, window);
+        assert!(theme_editor_windows(&app).is_empty());
+        assert!(!app.theme_editors.is_open(), "the unsaved theme is gone");
+    }
+
+    #[test]
+    fn the_theme_editor_window_reopens_at_the_size_it_closed_with() {
+        use iced::Size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let request = |app: &App| {
+            app.windows
+                .child_request(ChildKind::ThemeEditor)
+                .settings()
+                .clone()
+        };
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let opened = request(&app);
+        assert_eq!(opened.size, ChildKind::ThemeEditor.default_size());
+        assert_eq!(opened.min_size, Some(ChildKind::ThemeEditor.min_size()));
+        open_and_resize(
+            &mut app,
+            window,
+            None,
+            opened.size,
+            Size::new(1000.0, 800.0),
+        );
+
+        title_bar_close(&mut app, window);
+        close_window(&mut app, window);
+
+        assert_eq!(request(&app).size, Size::new(1000.0, 800.0));
+    }
+
+    #[test]
+    fn deleting_the_selected_theme_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        assert_eq!(app.active_theme().id, "sunset");
+        let file = dir.path().join("themes").join("sunset.toml");
+        assert!(file.exists());
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        assert!(file.exists(), "the question comes first");
+        assert!(app.settings.is_asking_theme_delete());
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeCancelled,
+        ));
+        assert!(file.exists(), "cancelling deletes nothing");
+        assert_eq!(app.active_theme().id, "sunset");
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(!file.exists());
+        assert_eq!(app.active_theme().id, theme::DARK_ID, "back to the choice");
+        assert_eq!(
+            app.settings.effective().custom_theme,
+            None,
+            "the stale id is cleared, so a later theme with the id is not picked"
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().custom_theme,
+            None,
+            "and so is the saved choice"
+        );
+        assert!(app.themes.get("sunset").is_none());
+        // A new theme that gets the same id is not selected by the old choice.
+        add_custom_theme(&mut app, "sunset", "Sunset again");
+        assert_eq!(app.active_theme().id, theme::DARK_ID);
+    }
+
+    #[test]
+    fn deleting_a_theme_closes_the_editor_open_on_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        let window = theme_editor_windows(&app)[0];
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteCustomTheme("sunset".to_owned()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_saved_theme_applies_at_once_when_it_is_the_active_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let _ = app.update(settings_message(
+            settings_screen::Message::CustomThemeSelected("sunset".to_owned()),
+        ));
+        let before = background(&app);
+        let _ = app.update(settings_message(settings_screen::Message::EditCustomTheme(
+            "sunset".to_owned(),
+        )));
+        let window = theme_editor_windows(&app)[0];
+
+        let _ = app.update(theme_message(theme_editor::Edit::Hex(
+            theme_editor::Field::Palette(theme_editor::Key::Background),
+            "#123456".to_owned(),
+        )));
+        let _ = app.update(theme_message(theme_editor::Edit::Name("Dusk".to_owned())));
+        assert_eq!(background(&app), before, "nothing applies before Save");
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert_eq!(app.active_theme().id, "sunset");
+        assert_eq!(app.active_theme().name, "Dusk");
+        assert_ne!(background(&app), before);
+        assert_eq!(app.theme(window).palette().background, background(&app));
+        assert!(!app.theme_editors.is_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn a_new_theme_is_selected_when_the_user_ticked_use_this_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let _ = app.update(theme_message(theme_editor::Edit::Name("Mine".to_owned())));
+        let _ = app.update(theme_message(theme_editor::Edit::UseToggled(true)));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert_eq!(app.active_theme().id, "mine");
+        assert_eq!(
+            app.settings.effective().custom_theme.as_deref(),
+            Some("mine")
+        );
+    }
+
+    #[test]
+    fn a_locked_theme_cannot_be_selected_from_the_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        };
+        let mut app = app_in(&dir, locked);
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let _ = app.update(theme_message(theme_editor::Edit::UseToggled(true)));
+
+        let _ = app.update(Message::ThemeEditor(theme_editor::Message::Save));
+
+        assert!(app.themes.get("new-theme").is_some(), "it is still saved");
+        assert_eq!(app.settings.effective().custom_theme, None);
+    }
+
+    #[test]
+    fn the_editor_window_keeps_the_theme_in_use_whatever_is_typed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let window = theme_editor_windows(&app)[0];
+        let before = app.theme(window).palette().background;
+
+        let _ = app.update(theme_message(theme_editor::Edit::Hex(
+            theme_editor::Field::Palette(theme_editor::Key::Background),
+            "#ffffff".to_owned(),
+        )));
+
+        assert_eq!(app.theme(window).palette().background, before);
+        drop(app.view(window));
     }
 
     #[test]

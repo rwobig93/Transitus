@@ -40,10 +40,6 @@ const FIT_MARGIN: f32 = 48.0;
 
 /// A kind of window whose geometry is remembered. Its [`WindowKey::name`] is written to the
 /// file.
-#[allow(
-    dead_code,
-    reason = "the dialogs that are not windows yet keep their names reserved"
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WindowKey {
     Main,

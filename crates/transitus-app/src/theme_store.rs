@@ -45,7 +45,6 @@ impl ThemeStore {
     /// Writes `spec` and returns the file. A new theme goes to `<id>.toml`; `existing` (the file
     /// of the theme being edited) is rewritten where it is. The id may not belong to another
     /// theme of `catalog`, built-in or custom.
-    #[allow(dead_code, reason = "the theme editor saves through it")]
     pub fn save(
         &self,
         spec: &ThemeSpec,
@@ -78,7 +77,6 @@ impl ThemeStore {
     }
 
     /// Removes a theme file. Refuses any path that is not a theme file in the themes directory.
-    #[allow(dead_code, reason = "the theme editor deletes through it")]
     pub fn delete(&self, path: &Path) -> Result<(), ThemeStoreError> {
         self.check_inside(path)?;
         fs::remove_file(path).map_err(ThemeStoreError::Io)
@@ -86,7 +84,6 @@ impl ThemeStore {
 
     /// A theme id for a new theme called `name`: its lowercase ascii letters and digits with any
     /// other run of characters as one `-`, made unique among `catalog`'s ids with `-2`, `-3`...
-    #[allow(dead_code, reason = "the theme editor names new themes with it")]
     pub fn new_id(name: &str, catalog: &ThemeCatalog) -> String {
         let mut slug = String::new();
         for c in name.chars() {

@@ -18,9 +18,9 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use iced::font::Weight;
-use iced::widget::{Column, column, container, row, space, text};
-use iced::{Element, Font, Length, Pixels};
+use iced::widget::tooltip::Position;
+use iced::widget::{column, container, row, text};
+use iced::{Element, Length};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::settings::{
@@ -35,15 +35,18 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
+use crate::dialogs::popup::{self, Popup};
 use crate::local_time::LocalTime;
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::style;
-use crate::theme::{ThemeCatalog, secondary_text};
+use crate::theme::{AppTheme, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::with_reason;
+use crate::widgets::section_card::SectionCard;
 
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
@@ -393,12 +396,16 @@ impl std::fmt::Display for HostKeyChoice {
 
 /// A change the app carries out for a preference another module owns. The screen only records
 /// it ([`SettingsModel::take_requests`]); it never reaches into the panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsRequest {
     /// Show or hide the titles on the left and right panel edge tabs.
     PanelTabTitles(bool),
     /// New starting line ending and confirmation threshold of the send panel.
     SendDefaults(SendDefaults),
+    /// Open the theme editor on a custom theme by id, or on a new theme.
+    OpenThemeEditor(Option<String>),
+    /// Delete the custom theme with this id, after the user confirmed.
+    DeleteTheme(String),
 }
 
 /// What the screen shows for one setting.
@@ -419,6 +426,8 @@ enum Edit {
     Theme(ThemeChoice),
     /// A custom theme by id; the theme choice stays as the fallback.
     CustomTheme(String),
+    /// Drop the selection of the custom theme with this id, because the theme is gone.
+    ForgetCustomTheme(String),
     WindowMode(WindowMode),
     TitleBar(TitleBarStyle),
     Osc52(Osc52Policy),
@@ -441,7 +450,7 @@ enum Edit {
 impl Edit {
     fn row(&self) -> RowId {
         match self {
-            Edit::Theme(_) | Edit::CustomTheme(_) => RowId::Theme,
+            Edit::Theme(_) | Edit::CustomTheme(_) | Edit::ForgetCustomTheme(_) => RowId::Theme,
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::TitleBar(_) => RowId::TitleBar,
             Edit::Osc52(_) => RowId::Osc52Write,
@@ -468,6 +477,11 @@ impl Edit {
                 user.custom_theme = None;
             }
             Edit::CustomTheme(id) => user.custom_theme = Some(id.clone()),
+            Edit::ForgetCustomTheme(id) => {
+                if user.custom_theme.as_ref() == Some(id) {
+                    user.custom_theme = None;
+                }
+            }
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::TitleBar(style) => user.title_bar = *style,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
@@ -494,6 +508,16 @@ pub enum Message {
     ThemeSelected(ThemeChoice),
     /// A custom theme was picked, by id.
     CustomThemeSelected(String),
+    /// The New custom theme button; the app opens the theme editor.
+    NewCustomTheme,
+    /// The Edit button of a custom theme, by id.
+    EditCustomTheme(String),
+    /// The Delete button of a custom theme, by id; asks first.
+    DeleteCustomTheme(String),
+    /// "Delete" on the question: the app deletes the theme.
+    DeleteThemeConfirmed,
+    /// "Cancel" on the question.
+    DeleteThemeCancelled,
     /// A window mode was picked. Not saved here: the app may first ask the user to confirm
     /// (see [`SettingsModel::take_window_mode_request`]).
     WindowModeSelected(WindowMode),
@@ -598,8 +622,10 @@ pub struct SettingsModel {
     threshold_draft: String,
     /// The last submitted threshold was not a number from 1 to 1000.
     threshold_invalid: bool,
-    /// Changes the app has to carry out for the panels.
+    /// Changes the app has to carry out for the panels and the theme files.
     requests: Vec<SettingsRequest>,
+    /// The custom theme whose Delete button asked a question that is not answered yet.
+    pending_theme_delete: Option<String>,
 }
 
 impl SettingsModel {
@@ -651,6 +677,7 @@ impl SettingsModel {
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
             requests: Vec::new(),
+            pending_theme_delete: None,
         }
     }
 
@@ -663,6 +690,29 @@ impl SettingsModel {
     /// theme catalog is loaded.
     pub fn set_custom_themes(&mut self, themes: Vec<(String, String)>) {
         self.custom_themes = themes;
+    }
+
+    /// Whether `id` is a loaded custom theme.
+    fn knows_custom_theme(&self, id: &str) -> bool {
+        self.custom_themes.iter().any(|(custom, _)| custom == id)
+    }
+
+    /// Forgets the user's selection of the custom theme `id`, which was deleted: the id would
+    /// otherwise select a later theme that gets the same id. Saved even when the administrator
+    /// locks the theme, since the stale id stays in the user's file.
+    pub fn forget_custom_theme(&mut self, id: &str) {
+        match self.persist(&Edit::ForgetCustomTheme(id.to_owned())) {
+            Ok(()) => self.save_error = None,
+            Err(err) => {
+                tracing::error!(error = %err, "settings could not be saved");
+                self.save_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Whether the Delete button of a theme asked a question that waits for its answer.
+    pub fn is_asking_theme_delete(&self) -> bool {
+        self.pending_theme_delete.is_some()
     }
 
     /// The custom theme in use: the one the effective settings name, when it is loaded.
@@ -1217,7 +1267,40 @@ impl SettingsModel {
     pub fn update(&mut self, message: Message) {
         let edit = match message {
             Message::ThemeSelected(theme) => Edit::Theme(theme),
-            Message::CustomThemeSelected(id) => Edit::CustomTheme(id),
+            Message::CustomThemeSelected(id) => {
+                if !self.knows_custom_theme(&id) {
+                    tracing::warn!(%id, "ignored the selection of an unknown custom theme");
+                    return;
+                }
+                Edit::CustomTheme(id)
+            }
+            Message::NewCustomTheme => {
+                self.requests.push(SettingsRequest::OpenThemeEditor(None));
+                return;
+            }
+            Message::EditCustomTheme(id) => {
+                if self.knows_custom_theme(&id) {
+                    self.requests
+                        .push(SettingsRequest::OpenThemeEditor(Some(id)));
+                }
+                return;
+            }
+            Message::DeleteCustomTheme(id) => {
+                if self.knows_custom_theme(&id) {
+                    self.pending_theme_delete = Some(id);
+                }
+                return;
+            }
+            Message::DeleteThemeConfirmed => {
+                if let Some(id) = self.pending_theme_delete.take() {
+                    self.requests.push(SettingsRequest::DeleteTheme(id));
+                }
+                return;
+            }
+            Message::DeleteThemeCancelled => {
+                self.pending_theme_delete = None;
+                return;
+            }
             Message::WindowModeSelected(mode) => {
                 if self.is_editable(RowId::WindowMode) && mode != self.effective.window_mode {
                     self.window_mode_request = Some(mode);
@@ -1391,11 +1474,76 @@ impl SettingsModel {
             content = content.push(card.into_element());
         }
 
-        style::scroll(container(content).padding(16).width(Length::Fill)).into()
+        let page = style::scroll(container(content).padding(16).width(Length::Fill)).into();
+        match self.theme_delete_question() {
+            Some(question) => popup::over(page, question),
+            None => page,
+        }
+    }
+
+    /// The question the Delete button of a custom theme asks, "Cancel" being the safe answer.
+    fn theme_delete_question(&self) -> Option<Popup<'_, Message>> {
+        let id = self.pending_theme_delete.as_deref()?;
+        let name = self
+            .custom_themes
+            .iter()
+            .find(|(custom, _)| custom == id)
+            .map_or(id, |(_, name)| name.as_str());
+        Some(Popup::confirm(
+            THEME_DELETE_POPUP,
+            strings::THEME_DELETE_TITLE,
+            strings::theme_delete_prompt(name),
+            strings::BUTTON_THEME_DELETE,
+            Message::DeleteThemeConfirmed,
+            Message::DeleteThemeCancelled,
+        ))
+    }
+
+    /// One custom theme of the Custom themes card: its name and the Use, Edit and Delete
+    /// buttons. Use says why it is unavailable when the administrator locks the theme or the
+    /// theme is already in use.
+    fn custom_theme_row<'a>(&'a self, theme: &'a AppTheme) -> Element<'a, Message> {
+        let in_use = self.effective.custom_theme.as_deref() == Some(theme.id.as_str());
+        let locked = !self.is_editable(RowId::Theme);
+        let reason = if locked {
+            Some(strings::LOCKED_BY_POLICY)
+        } else if in_use {
+            Some(strings::THEME_ALREADY_IN_USE)
+        } else {
+            None
+        };
+        let mut name = column![text(&theme.name)];
+        if in_use {
+            name = name.push(
+                text(strings::THEME_IN_USE)
+                    .size(style::TEXT_SM)
+                    .style(secondary_text),
+            );
+        }
+        let use_button = key_button(text(strings::BUTTON_THEME_USE))
+            .style(style::button_secondary)
+            .on_press_maybe(
+                reason
+                    .is_none()
+                    .then(|| Message::CustomThemeSelected(theme.id.clone())),
+            );
+        row![
+            container(name).width(Length::Fill),
+            with_reason(use_button, reason, Position::Top),
+            key_button(text(strings::BUTTON_THEME_EDIT))
+                .style(style::button_secondary)
+                .on_press(Message::EditCustomTheme(theme.id.clone())),
+            key_button(text(strings::BUTTON_THEME_DELETE))
+                .style(style::button_danger)
+                .on_press(Message::DeleteCustomTheme(theme.id.clone())),
+        ]
+        .spacing(style::SPACE_SM)
+        .align_y(iced::Alignment::Center)
+        .into()
     }
 
     /// The sections of the screen in order, one card each.
-    fn cards<'a>(&'a self, themes: &'a ThemeCatalog) -> Vec<SectionCard<'a>> {
+    fn cards<'a>(&'a self, themes: &'a ThemeCatalog) -> Vec<SectionCard<'a, Message>> {
         let rows = self.rows();
         let section = |title: &'static str, ids: &[RowId]| {
             let mut card = SectionCard::new(title);
@@ -1444,9 +1592,16 @@ impl SettingsModel {
             ),
         ]);
 
-        let mut custom = SectionCard::new(strings::SECTION_CUSTOM_THEMES);
-        if themes.errors.is_empty() {
+        let mut custom = SectionCard::new(strings::SECTION_CUSTOM_THEMES).push(
+            key_button(text(strings::BUTTON_NEW_CUSTOM_THEME))
+                .style(style::button_primary)
+                .on_press(Message::NewCustomTheme),
+        );
+        if themes.errors.is_empty() && themes.custom().next().is_none() {
             custom = custom.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
+        }
+        for theme in themes.custom() {
+            custom = custom.push(self.custom_theme_row(theme));
         }
         for failure in &themes.errors {
             custom = custom.push(
@@ -1697,57 +1852,11 @@ impl SettingsModel {
     }
 }
 
+/// The kind of the popup that asks before a custom theme is deleted.
+pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
+
 /// Space between the cards of the screen.
 const SECTION_GAP: f32 = 16.0;
-
-/// One section of the screen: a colored title bar with a centered bold title above its content
-/// in a bordered block. Layout only, it adds no focusable widget.
-struct SectionCard<'a> {
-    title: &'static str,
-    body: Column<'a, Message>,
-}
-
-impl<'a> SectionCard<'a> {
-    fn new(title: &'static str) -> Self {
-        Self {
-            title,
-            body: column![].spacing(style::SPACE_SM),
-        }
-    }
-
-    fn push(mut self, element: impl Into<Element<'a, Message>>) -> Self {
-        self.body = self.body.push(element);
-        self
-    }
-
-    fn into_element(self) -> Element<'a, Message> {
-        let heading = text(self.title)
-            .size(18)
-            .line_height(Pixels(24.0))
-            .font(Font {
-                weight: Weight::Bold,
-                ..Font::DEFAULT
-            });
-        let bar = container(heading)
-            .center_x(Length::Fill)
-            .padding([style::SPACE_SM, style::SPACE_MD])
-            .style(style::card_title);
-        let divider = container(space::horizontal())
-            .width(Length::Fill)
-            .height(style::BORDER)
-            .style(style::card_divider);
-        container(column![
-            bar,
-            divider,
-            container(self.body).padding(style::SPACE_MD)
-        ])
-        .padding(style::BORDER)
-        .width(Length::Fill)
-        .style(style::card)
-        .clip(true)
-        .into()
-    }
-}
 
 /// The Default / Yes / No list of a host key row, showing the user's own choice.
 fn host_key_select<'a>(
@@ -2131,6 +2240,190 @@ mod tests {
 
         assert_eq!(model.effective().custom_theme, None);
         assert_eq!(find(&model, RowId::Theme).value, "Dark");
+    }
+
+    /// A catalog with the custom themes `dusk` and `sunset` (loaded in that order) saved in
+    /// `dir`, and a model that offers them.
+    fn model_and_catalog_with_two_themes(
+        locked: LockedFields,
+    ) -> (SettingsModel, ThemeCatalog, tempfile::TempDir) {
+        use crate::theme::ThemeSpec;
+        use crate::theme_store::ThemeStore;
+
+        let (mut model, dir) = model_with(locked);
+        let store = ThemeStore::new(dir.path());
+        let mut catalog = ThemeCatalog::load(dir.path());
+        let light = catalog.get("light").expect("light").spec();
+        for (id, name) in [("sunset", "Sunset"), ("dusk", "Dusk")] {
+            let spec = ThemeSpec {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                ..light.clone()
+            };
+            store.save(&spec, None, &catalog).expect("save");
+            catalog.reload(dir.path());
+        }
+        model.set_custom_themes(catalog.custom_names());
+        (model, catalog, dir)
+    }
+
+    #[test]
+    fn an_unknown_custom_theme_cannot_be_selected_edited_or_deleted() {
+        let (mut model, _dir) = model_with_custom_theme();
+
+        model.update(Message::CustomThemeSelected("ghost".to_owned()));
+        model.update(Message::EditCustomTheme("ghost".to_owned()));
+        model.update(Message::DeleteCustomTheme("ghost".to_owned()));
+        model.update(Message::DeleteThemeConfirmed);
+
+        assert_eq!(model.effective().custom_theme, None, "nothing was saved");
+        assert!(!model.is_asking_theme_delete());
+        assert!(model.take_requests().is_empty());
+    }
+
+    #[test]
+    fn new_and_edit_record_a_request_for_the_app() {
+        let (mut model, _dir) = model_with_custom_theme();
+
+        model.update(Message::NewCustomTheme);
+        model.update(Message::EditCustomTheme("sunset".to_owned()));
+
+        assert_eq!(
+            model.take_requests(),
+            [
+                SettingsRequest::OpenThemeEditor(None),
+                SettingsRequest::OpenThemeEditor(Some("sunset".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_a_theme_asks_first_and_records_the_request_only_when_confirmed() {
+        let (mut model, _dir) = model_with_custom_theme();
+
+        model.update(Message::DeleteCustomTheme("sunset".to_owned()));
+        assert!(model.is_asking_theme_delete());
+        assert!(model.take_requests().is_empty(), "the question comes first");
+
+        model.update(Message::DeleteThemeCancelled);
+        assert!(!model.is_asking_theme_delete());
+        model.update(Message::DeleteThemeConfirmed);
+        assert!(
+            model.take_requests().is_empty(),
+            "nothing is pending any more"
+        );
+
+        model.update(Message::DeleteCustomTheme("sunset".to_owned()));
+        model.update(Message::DeleteThemeConfirmed);
+        assert!(!model.is_asking_theme_delete());
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::DeleteTheme("sunset".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_delete_question_names_the_theme_and_escape_answers_it_with_cancel() {
+        use crate::dialogs::keys::harness::{Ui, press};
+
+        let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        model.update(Message::DeleteCustomTheme("sunset".to_owned()));
+
+        let question = model.theme_delete_question().expect("asking");
+        drop(question);
+        assert!(strings::theme_delete_prompt("Sunset").contains("\"Sunset\""));
+        let mut ui = Ui::new(model.view(&catalog));
+        let sent = ui.send(&[press(iced::keyboard::key::Named::Escape, false)], None);
+        assert!(
+            matches!(sent[..], [Message::DeleteThemeCancelled]),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_deleted_theme_clears_only_its_own_selection() {
+        let (mut model, dir) = model_with_custom_theme();
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+
+        model.forget_custom_theme("dusk");
+        assert_eq!(model.effective().custom_theme.as_deref(), Some("sunset"));
+
+        model.forget_custom_theme("sunset");
+        assert_eq!(model.effective().custom_theme, None);
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().custom_theme,
+            None,
+            "the saved choice is gone too"
+        );
+        assert!(model.save_error.is_none());
+    }
+
+    #[test]
+    fn the_custom_themes_card_lists_each_theme_with_use_edit_and_delete() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let (model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        let none = ThemeCatalog::builtin();
+        // Everything up to the New custom theme button, which is last without custom themes.
+        let before_card = Probe::new(model.view(&none)).focusable_count() - 1;
+
+        let mut probe = Probe::new(model.view(&catalog));
+        assert_eq!(
+            probe.focusable_count(),
+            before_card + 1 + 2 * 3,
+            "the New button, then Use, Edit and Delete for each theme"
+        );
+        let messages = probe.activate_each(Named::Space);
+        let card = &messages[before_card..];
+        assert!(matches!(card[0][..], [Message::NewCustomTheme]), "{card:?}");
+        for (at, id) in [(1, "dusk"), (4, "sunset")] {
+            assert!(
+                matches!(&card[at][..], [Message::CustomThemeSelected(found)] if found == id),
+                "Use {id}: {:?}",
+                card[at]
+            );
+            assert!(
+                matches!(&card[at + 1][..], [Message::EditCustomTheme(found)] if found == id),
+                "Edit {id}: {:?}",
+                card[at + 1]
+            );
+            assert!(
+                matches!(&card[at + 2][..], [Message::DeleteCustomTheme(found)] if found == id),
+                "Delete {id}: {:?}",
+                card[at + 2]
+            );
+        }
+        assert!(
+            card_titles(&model, &catalog).contains(&strings::SECTION_CUSTOM_THEMES),
+            "the card is there"
+        );
+    }
+
+    #[test]
+    fn use_is_unavailable_for_the_theme_in_use_and_while_the_theme_is_locked() {
+        use crate::panels::focus_probe::Probe;
+
+        let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        let all_enabled = Probe::new(model.view(&catalog)).focusable_count();
+
+        model.update(Message::CustomThemeSelected("sunset".to_owned()));
+        assert_eq!(
+            Probe::new(model.view(&catalog)).focusable_count(),
+            all_enabled - 1,
+            "the theme in use has no Use button to press"
+        );
+
+        let (locked, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            Probe::new(locked.view(&catalog)).focusable_count(),
+            all_enabled - 2 - 1,
+            "a locked theme leaves no Use button (and the Theme list becomes read-only)"
+        );
     }
 
     #[test]
@@ -3507,7 +3800,7 @@ mod tests {
     }
 
     fn card_titles(model: &SettingsModel, themes: &ThemeCatalog) -> Vec<&'static str> {
-        model.cards(themes).iter().map(|c| c.title).collect()
+        model.cards(themes).iter().map(|c| c.title()).collect()
     }
 
     const SECTION_TITLES: [&str; 11] = [
@@ -3631,7 +3924,7 @@ mod tests {
     /// A rendered section card with nothing in it, 400 px wide.
     fn rendered_card(theme: &iced::Theme) -> crate::panels::row_cues::paint::Image {
         crate::panels::row_cues::paint::render(
-            SectionCard::new(strings::SECTION_UPDATES).into_element(),
+            SectionCard::<Message>::new(strings::SECTION_UPDATES).into_element(),
             theme,
             iced::Size::new(400, 120),
             theme.palette().background,
@@ -3710,13 +4003,15 @@ mod tests {
         const PANEL_CONTROLS: usize = 4;
         const HOST_KEY_CONTROLS: usize = 3;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
-        /// Check now button.
+        /// Check now button. Last comes the Custom themes card's New custom theme button.
+        const NEW_THEME_CONTROLS: usize = 1;
         const CONTROLS: usize = BASE_CONTROLS
             + TAB_TITLE_CONTROLS
             + 3
             + VAULT_CONTROLS
             + PANEL_CONTROLS
-            + HOST_KEY_CONTROLS;
+            + HOST_KEY_CONTROLS
+            + NEW_THEME_CONTROLS;
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
         const AUTO_CONTROLS: usize = CONTROLS + 2 + 7;
 
@@ -3847,6 +4142,11 @@ mod tests {
                 "{:?}",
                 messages[16]
             );
+            assert!(
+                messages[22].is_empty(),
+                "Down does nothing on New custom theme: {:?}",
+                messages[22]
+            );
             for (at, expected) in [(19, "Tofu"), (20, "StrictKex"), (21, "Legacy")] {
                 let ok = match (&messages[at][..], at) {
                     ([Message::HostKeyTofuSelected(c)], 19)
@@ -3920,6 +4220,11 @@ mod tests {
                 matches!(messages[18][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
                 messages[18]
+            );
+            assert!(
+                matches!(messages[22][..], [Message::NewCustomTheme]),
+                "{:?}",
+                messages[22]
             );
         }
 
@@ -4033,6 +4338,7 @@ mod tests {
                     + VAULT_CONTROLS
                     + PANEL_CONTROLS
                     + HOST_KEY_CONTROLS
+                    + NEW_THEME_CONTROLS
             );
         }
 

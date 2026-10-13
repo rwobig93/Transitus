@@ -39,6 +39,9 @@ pub enum ChildKind {
     /// The properties of several saved sessions at once; its close button asks the app first,
     /// so typed changes are not lost.
     BulkProperties,
+    /// The custom theme editor; at most one is open. Its close button asks the app first, so
+    /// unsaved edits are not lost.
+    ThemeEditor,
 }
 
 impl ChildKind {
@@ -49,6 +52,7 @@ impl ChildKind {
             Self::Credentials => WindowRole::Credentials,
             Self::Profiles => WindowRole::Profiles,
             Self::BulkProperties => WindowRole::BulkProperties,
+            Self::ThemeEditor => WindowRole::ThemeEditor,
         }
     }
 
@@ -59,6 +63,7 @@ impl ChildKind {
             Self::Credentials => WindowKey::Credentials,
             Self::Profiles => WindowKey::Profiles,
             Self::BulkProperties => WindowKey::BulkProperties,
+            Self::ThemeEditor => WindowKey::ThemeEditor,
         }
     }
 
@@ -70,6 +75,7 @@ impl ChildKind {
             }
             Self::Credentials => Size::new(640.0, 560.0),
             Self::Profiles => Size::new(980.0, 720.0),
+            Self::ThemeEditor => Size::new(860.0, 720.0),
         }
     }
 
@@ -79,6 +85,7 @@ impl ChildKind {
             Self::Settings | Self::Credentials => Size::new(480.0, 360.0),
             Self::SessionProperties | Self::BulkProperties => Size::new(560.0, 420.0),
             Self::Profiles => Size::new(720.0, 480.0),
+            Self::ThemeEditor => Size::new(680.0, 420.0),
         }
     }
 
@@ -87,7 +94,11 @@ impl ChildKind {
     pub fn asks_before_close(self) -> bool {
         matches!(
             self,
-            Self::SessionProperties | Self::Credentials | Self::Profiles | Self::BulkProperties
+            Self::SessionProperties
+                | Self::Credentials
+                | Self::Profiles
+                | Self::BulkProperties
+                | Self::ThemeEditor
         )
     }
 
@@ -206,12 +217,13 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 5] = [
+    const KINDS: [ChildKind; 6] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
         ChildKind::Profiles,
         ChildKind::BulkProperties,
+        ChildKind::ThemeEditor,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -320,6 +332,7 @@ mod tests {
         assert!(asks(ChildKind::Credentials));
         assert!(asks(ChildKind::Profiles));
         assert!(asks(ChildKind::BulkProperties));
+        assert!(asks(ChildKind::ThemeEditor));
         assert!(!asks(ChildKind::Settings));
     }
 

@@ -51,7 +51,22 @@ Transitus ships a dark theme (neutral near-black with grey text and one blue acc
 | Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system) |
 | Other systems | Not detected | Always behaves like Follow system |
 
-Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`:
+#### Create, edit and delete a custom theme
+
+The **Custom themes** section lists every custom theme with **Use**, **Edit** and **Delete** buttons, and has a **New custom theme** button. Both **New custom theme** and **Edit** open the theme editor in a window of its own over the settings; only one editor is open at a time, and pressing a button again brings that window forward
+
+- **Theme** holds the name, which is also what the **Theme** list shows. A theme you edit shows its id (the name its selection is remembered by); the id never changes, so renaming a theme keeps it selected
+- **Colors** are the six palette colors, each a `#rrggbb` text field with a swatch of the color in force. Text that is not a color is marked **Not a color** and keeps the last good color in the preview until fixed. Every other color of the interface is derived from these six
+- **Terminal colors** is off by default, which keeps the usual xterm colors in the terminal. Switch on **Set the 16 ANSI colors** to edit all 16, starting from the xterm colors
+- **Preview** draws a sample section, buttons, text in each color, a selected row and two tabs in the theme you are editing, and a terminal with the 16 colors. The editor window itself keeps the theme in use, so half-typed colors never make it unreadable
+- Under the preview, **N pairs below the recommended contrast** lists the color pairs of the draft that are weaker than the contrast the built-in themes keep (stricter ones for a theme whose text and background are far enough apart to count as high contrast). This is advice only: the theme can still be saved
+- A new theme starts as a copy of the theme in use, called **New theme**. Tick **Use this theme after saving** to select it as soon as it is saved (not offered when an administrator locks the theme)
+
+**Save** is blocked only by a blank name or a text that is not a color; everything the editor reports at once is listed above the buttons. **Cancel**, Escape and the window's close button ask first when there are unsaved changes, with **Keep editing** as the answer Enter gives. Asking for another theme while the editor holds unsaved changes asks whether to discard them. A saved theme is written to the `themes` folder and applies at once, to the whole interface when it is the theme in use
+
+**Use** selects the theme (disabled while it is in use, or when an administrator locks the theme). **Delete** asks first and removes the file; deleting the theme in use returns to the built-in choice and clears the remembered selection
+
+Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`. The editor writes them, and you can write them by hand:
 
 ```toml
 id = "solar"

@@ -12,7 +12,6 @@ mod automation;
 mod child_window;
 mod chrome_keys;
 mod console;
-#[cfg(test)]
 mod contrast;
 mod dialogs;
 mod keyboard_layout;

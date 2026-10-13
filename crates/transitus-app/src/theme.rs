@@ -206,7 +206,6 @@ impl AppTheme {
     }
 
     /// The theme as file contents, with every color as lowercase `#rrggbb`.
-    #[allow(dead_code, reason = "the theme editor starts from it")]
     pub fn spec(&self) -> ThemeSpec {
         let palette = self.iced.palette();
         let hex = |color: Color| {
@@ -249,7 +248,6 @@ impl AppTheme {
     }
 
     /// The 16 ANSI colors the theme sets, if any.
-    #[cfg(test)]
     pub fn ansi(&self) -> Option<&[Rgb; ANSI_COLORS]> {
         self.ansi.as_ref()
     }
@@ -701,7 +699,6 @@ impl ThemeCatalog {
     }
 
     /// Loads the catalog again, picking up theme files written or removed since.
-    #[allow(dead_code, reason = "the theme editor reloads after a save or delete")]
     pub fn reload(&mut self, config_dir: &Path) {
         *self = Self::load(config_dir);
     }

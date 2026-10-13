@@ -84,6 +84,14 @@ pub fn settings_window_title() -> String {
     format!("{SETTINGS_TITLE} - {APP_NAME}")
 }
 
+// Remembered window sizes
+pub const WINDOW_SIZES_FROM_BACKUP: &str =
+    "The saved window sizes were damaged; an earlier copy was restored";
+
+pub fn window_sizes_unreadable(reason: &str) -> String {
+    format!("The saved window sizes could not be read, using defaults: {reason}")
+}
+
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";

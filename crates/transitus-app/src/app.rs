@@ -32,6 +32,8 @@
 //! (the session editor, one per saved session) are not modal: their state lives in
 //! `session_editors` and their messages route through [`Message::SessionProperties`]. The
 //! settings are a window of their own too ([`App::open_settings`]), at most one at a time.
+//! Both are dialog windows (`child_window`), opened by [`App::open_child`] over the main window
+//! at the size last used for their kind.
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
@@ -54,7 +56,7 @@ use std::sync::{Mutex, PoisonError};
 
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Length, Size, Subscription, Task, system, window};
+use iced::{Alignment, Element, Length, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
@@ -65,6 +67,7 @@ use transitus_vault::Vault;
 
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
+use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
@@ -96,7 +99,7 @@ use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
-use crate::windows::{self, Lifecycle, WindowRequest, WindowRole};
+use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
 /// Every event the app reacts to. See the module docs for how to add a variant.
@@ -162,10 +165,6 @@ pub enum Message {
 
 /// The widget id of the toolbar connect bar's input.
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
-
-/// How big the settings window opens, and the smallest it can be made.
-const SETTINGS_WINDOW_SIZE: Size = Size::new(720.0, 640.0);
-const SETTINGS_WINDOW_MIN_SIZE: Size = Size::new(480.0, 360.0);
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -241,6 +240,9 @@ impl App {
         app.panels.load_persisted(paths.config_dir());
         app.connect_bar.set_width(app.panels.connect_width());
         app.windows.load_persisted(paths.config_dir());
+        if let Some(notice) = app.windows.load_window_states(paths.config_dir()) {
+            app.sessions.notify(notice);
+        }
         let panels_ready = app.panels.sync();
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         if let Some(bars) = app
@@ -1299,14 +1301,14 @@ impl App {
                     .session_editors
                     .view(window, live_tabs)
                     .map(move |message| Message::SessionProperties(window, message));
-                column![slim, editor].height(Length::Fill).into()
+                ChildWindows::frame(slim, editor)
             }
             // Tab stays inside the window's own content, not the main window's widgets.
             Some(WindowRole::Settings) => {
                 let settings = ModalKeys::new("settings")
                     .with_tab_traversal()
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
-                column![slim, settings].height(Length::Fill).into()
+                ChildWindows::frame(slim, settings)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -1738,16 +1740,20 @@ impl App {
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
         self.session_editors
             .set_app_tab_title(self.settings.effective().tab_title.clone());
-        let (window, open) = self.windows.open_aux_window(
-            WindowRole::SessionProperties,
-            &SessionEditors::window_request(),
-        );
+        let (window, open) = self.open_child(ChildKind::SessionProperties);
         let load = self
             .session_editors
             .open(window, target, credentials, policy, index)
             .map(move |message| Message::SessionProperties(window, message));
         // The editor's first focus request has to find the window's widgets.
-        open.map(Message::Windows).chain(load)
+        open.chain(load)
+    }
+
+    /// Opens a dialog window of `kind`: centered over the main window at the size last used
+    /// for its kind (`child_window`). The only way dialog windows open.
+    fn open_child(&mut self, kind: ChildKind) -> (window::Id, Task<Message>) {
+        let (window, open) = self.windows.open_child(kind);
+        (window, open.map(Message::Windows))
     }
 
     /// The settings window, unless it is closing.
@@ -1768,9 +1774,7 @@ impl App {
         }
         self.settings.sync_updates(&self.updates);
         self.sync_settings_panels();
-        let request = WindowRequest::sized(SETTINGS_WINDOW_SIZE, SETTINGS_WINDOW_MIN_SIZE);
-        let (_, open) = self.windows.open_aux_window(WindowRole::Settings, &request);
-        open.map(Message::Windows)
+        self.open_child(ChildKind::Settings).1
     }
 
     /// Whether any window has a tab of the saved session `session` (terminal, RDP or VNC).
@@ -2304,6 +2308,108 @@ mod tests {
         let reopened = settings_windows(&app);
         assert_eq!(reopened.len(), 1);
         assert_ne!(reopened[0], first);
+    }
+
+    /// Reports window `id` opened at `size` (and `position`), then resized to `resized` and
+    /// asked whether that is maximized, as iced would.
+    fn open_and_resize(
+        app: &mut App,
+        id: window::Id,
+        position: Option<iced::Point>,
+        size: iced::Size,
+        resized: iced::Size,
+    ) {
+        let events = [
+            windows::Message::Event(id, window::Event::Opened { position, size }),
+            windows::Message::Event(id, window::Event::Resized(resized)),
+            windows::Message::Maximized(id, false),
+        ];
+        for event in events {
+            let _ = app.update(Message::Windows(window_modes::Message::Window(event)));
+        }
+    }
+
+    fn close_window(app: &mut App, id: window::Id) {
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(id, window::Event::Closed),
+        )));
+    }
+
+    #[test]
+    fn dialog_windows_open_over_the_main_window_at_the_size_last_used_for_their_kind() {
+        use iced::window::Position;
+        use iced::{Point, Size};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        assert_eq!(app.windows.load_window_states(dir.path()), None);
+        let main = app.windows.main_window();
+        open_and_resize(
+            &mut app,
+            main,
+            Some(Point::new(100.0, 100.0)),
+            Size::new(1200.0, 800.0),
+            Size::new(1400.0, 900.0),
+        );
+        let request = |app: &App, kind| app.windows.child_request(kind).settings().clone();
+
+        let _ = app.update(Message::OpenSettings);
+        let settings = settings_windows(&app)[0];
+        let opened_at = request(&app, ChildKind::Settings);
+        assert_eq!(opened_at.size, ChildKind::Settings.default_size());
+        assert!(
+            matches!(opened_at.position, Position::Specific(at) if at == Point::new(440.0, 230.0)),
+            "centered over the main window: {:?}",
+            opened_at.position
+        );
+        open_and_resize(
+            &mut app,
+            settings,
+            None,
+            opened_at.size,
+            Size::new(1000.0, 850.0),
+        );
+        close_window(&mut app, settings);
+
+        let reopened = request(&app, ChildKind::Settings);
+        assert_eq!(reopened.size, Size::new(1000.0, 850.0));
+        assert!(
+            matches!(reopened.position, Position::Specific(at) if at == Point::new(300.0, 125.0))
+        );
+        assert_eq!(
+            request(&app, ChildKind::SessionProperties).size,
+            ChildKind::SessionProperties.default_size(),
+            "another kind keeps its own size"
+        );
+
+        // Every properties window shares one size: the last one closed wins.
+        for _ in 0..2 {
+            let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        }
+        let properties = properties_windows(&app);
+        for (window, width) in properties.iter().zip([800.0, 900.0]) {
+            let size = ChildKind::SessionProperties.default_size();
+            open_and_resize(&mut app, *window, None, size, Size::new(width, 600.0));
+        }
+        for window in properties.iter().rev() {
+            close_window(&mut app, *window);
+        }
+        assert_eq!(
+            request(&app, ChildKind::SessionProperties).size,
+            Size::new(800.0, 600.0)
+        );
+        assert_eq!(
+            request(&app, ChildKind::Settings).size,
+            Size::new(1000.0, 850.0)
+        );
+
+        let mut next_run = app_in(&dir, LockedFields::default());
+        assert_eq!(next_run.windows.load_window_states(dir.path()), None);
+        assert_eq!(
+            request(&next_run, ChildKind::Settings).size,
+            Size::new(1000.0, 850.0),
+            "remembered across runs"
+        );
     }
 
     #[test]

@@ -1,0 +1,318 @@
+//! One recipe for the app's dialog windows: [`ChildKind`] gives each kind its default and
+//! minimum size, and [`ChildWindows`] builds the request that opens one centered over the main
+//! window at the size last used for that kind, remembers that size when one closes and frames
+//! the content under the slim title bar.
+//!
+//! Only the size is remembered, never the position: a child always opens over the main window.
+//! Every window of a kind shares one size; with several session properties windows open, the
+//! last one closed wins.
+//!
+//! To add a kind: a [`ChildKind`] variant (the compiler lists its sizes and key), a
+//! `WindowRole` variant mapped back in `WindowRole::child_kind`, then open it with
+//! `App::open_child` and draw it with [`ChildWindows::frame`].
+
+use std::path::Path;
+
+use iced::widget::column;
+use iced::{Element, Length, Size, Vector};
+
+use crate::window_state::{Geometry, WindowKey, WindowStateStore, WindowStates};
+use crate::windows::{ClosedWindow, WindowRequest, WindowRole};
+
+/// A kind of dialog window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChildKind {
+    /// The settings; at most one is open. The OS or the title bar closes it directly.
+    Settings,
+    /// The properties of one saved session, or of a new one; its close button asks the app
+    /// first.
+    SessionProperties,
+}
+
+impl ChildKind {
+    pub fn role(self) -> WindowRole {
+        match self {
+            Self::Settings => WindowRole::Settings,
+            Self::SessionProperties => WindowRole::SessionProperties,
+        }
+    }
+
+    pub fn key(self) -> WindowKey {
+        match self {
+            Self::Settings => WindowKey::Settings,
+            Self::SessionProperties => WindowKey::SessionProperties,
+        }
+    }
+
+    /// The size the first window of this kind opens at.
+    pub fn default_size(self) -> Size {
+        Size::new(720.0, 640.0)
+    }
+
+    /// The smallest the window can be made.
+    pub fn min_size(self) -> Size {
+        match self {
+            Self::Settings => Size::new(480.0, 360.0),
+            Self::SessionProperties => Size::new(560.0, 420.0),
+        }
+    }
+
+    /// Whether the window's close button only asks the app (see
+    /// [`WindowRequest::asking_before_close`]).
+    pub fn asks_before_close(self) -> bool {
+        self == Self::SessionProperties
+    }
+
+    /// `size` no larger than `monitor` and no smaller than the minimum, which wins on a
+    /// monitor smaller than it.
+    fn fit(self, size: Size, monitor: Option<Size>) -> Size {
+        let size = monitor.map_or(size, |monitor| size.min(monitor));
+        size.max(self.min_size())
+    }
+}
+
+/// The remembered sizes of the dialog windows. See the module docs.
+#[derive(Default)]
+pub struct ChildWindows {
+    states: WindowStates,
+    /// `None` until [`ChildWindows::load`], and in tests that never touch the disk.
+    store: Option<WindowStateStore>,
+}
+
+impl ChildWindows {
+    /// Reads the sizes saved in `config_dir` and saves there from now on. Returns a notice for
+    /// the user when the saved file could not be used.
+    pub fn load(&mut self, config_dir: &Path) -> Option<String> {
+        match WindowStateStore::open(config_dir) {
+            Ok(store) => {
+                let outcome = store.load();
+                self.states = outcome.states;
+                self.store = Some(store);
+                outcome.notice
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "window sizes cannot be stored");
+                None
+            }
+        }
+    }
+
+    /// How a window of `kind` opens: at its remembered size (else the default) fitted to
+    /// `monitor`, centered over `main` when the main window's position is known and on the
+    /// monitor otherwise.
+    pub fn request(
+        &self,
+        kind: ChildKind,
+        main: Option<Geometry>,
+        monitor: Option<Size>,
+    ) -> WindowRequest {
+        let size = self
+            .states
+            .get(kind.key())
+            .map_or_else(|| kind.default_size(), |geometry| geometry.size);
+        let size = kind.fit(size, monitor);
+        let request = WindowRequest::sized(size, kind.min_size());
+        let request = match main.and_then(|main| main.center()) {
+            Some(center) => request.at(center - Vector::from(size / 2.0)),
+            None => request.centered(),
+        };
+        if kind.asks_before_close() {
+            request.asking_before_close()
+        } else {
+            request
+        }
+    }
+
+    /// Remembers the size a dialog window closed with; anything else is ignored. A window that
+    /// was never resized reports no size and leaves the remembered one.
+    pub fn remember(&mut self, closed: &ClosedWindow) {
+        let Some(kind) = closed.role.child_kind() else {
+            return;
+        };
+        let Some(restored) = closed.restored else {
+            return;
+        };
+        if !self
+            .states
+            .remember(kind.key(), Geometry::sized(restored.size))
+        {
+            return;
+        }
+        if let Some(store) = &self.store
+            && let Err(err) = store.save(&self.states)
+        {
+            tracing::warn!(error = %err, "window sizes could not be saved");
+        }
+    }
+
+    /// A dialog window's content: `slim` (the title bar the app draws, or an empty slot) over
+    /// `body`, filling the window.
+    pub fn frame<'a, M: 'a>(slim: Element<'a, M>, body: Element<'a, M>) -> Element<'a, M> {
+        column![slim, body].height(Length::Fill).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Point;
+    use iced::window::{self, Position};
+
+    use super::*;
+
+    const KINDS: [ChildKind; 2] = [ChildKind::Settings, ChildKind::SessionProperties];
+    const MONITOR: Size = Size::new(1920.0, 1080.0);
+
+    fn main_at(x: f32, y: f32) -> Geometry {
+        Geometry {
+            size: Size::new(1200.0, 800.0),
+            position: Some(Point::new(x, y)),
+            maximized: false,
+        }
+    }
+
+    fn closed(kind: ChildKind, size: Option<Size>) -> ClosedWindow {
+        ClosedWindow {
+            id: window::Id::unique(),
+            role: kind.role(),
+            refocus: None,
+            restored: size.map(Geometry::sized),
+        }
+    }
+
+    fn position(request: &WindowRequest) -> Position {
+        request.settings().position
+    }
+
+    #[test]
+    fn every_kind_maps_to_its_own_role_and_key() {
+        for kind in KINDS {
+            assert_eq!(kind.role().child_kind(), Some(kind));
+            assert!(kind.role().has_title_bar(), "{kind:?}");
+        }
+        assert_ne!(KINDS[0].key(), KINDS[1].key());
+        assert_eq!(WindowRole::Workspace.child_kind(), None);
+    }
+
+    #[test]
+    fn a_child_opens_centered_over_the_main_window_wherever_it_is() {
+        let children = ChildWindows::default();
+        for main in [main_at(100.0, 50.0), main_at(-1700.0, 300.0)] {
+            let request = children.request(ChildKind::Settings, Some(main), Some(MONITOR));
+            let size = request.settings().size;
+            assert_eq!(size, ChildKind::Settings.default_size());
+            let center = main.center().expect("a center");
+            assert!(
+                matches!(position(&request), Position::Specific(at)
+                    if at == Point::new(center.x - size.width / 2.0, center.y - size.height / 2.0)),
+                "{:?}",
+                position(&request)
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_main_windows_position_a_child_is_centered_on_the_monitor() {
+        let children = ChildWindows::default();
+        let wayland = Geometry::sized(Size::new(1200.0, 800.0));
+        for main in [None, Some(wayland)] {
+            let request = children.request(ChildKind::Settings, main, None);
+            assert!(matches!(position(&request), Position::Centered));
+        }
+    }
+
+    #[test]
+    fn a_remembered_size_is_kept_within_the_minimum_and_the_monitor() {
+        let mut children = ChildWindows::default();
+        let min = ChildKind::SessionProperties.min_size();
+        let reopened = |children: &ChildWindows| {
+            children
+                .request(ChildKind::SessionProperties, None, Some(MONITOR))
+                .settings()
+                .size
+        };
+
+        children.remember(&closed(
+            ChildKind::SessionProperties,
+            Some(Size::new(900.0, 700.0)),
+        ));
+        assert_eq!(reopened(&children), Size::new(900.0, 700.0));
+
+        children.remember(&closed(
+            ChildKind::SessionProperties,
+            Some(Size::new(100.0, 2000.0)),
+        ));
+        assert_eq!(reopened(&children), Size::new(min.width, MONITOR.height));
+
+        let tiny = Size::new(400.0, 300.0);
+        let request = children.request(ChildKind::SessionProperties, None, Some(tiny));
+        assert_eq!(
+            request.settings().size,
+            min,
+            "the minimum wins on a tiny monitor"
+        );
+        assert_eq!(request.settings().min_size, Some(min));
+    }
+
+    #[test]
+    fn only_the_session_properties_ask_before_closing() {
+        let children = ChildWindows::default();
+        let asks = |kind| {
+            !children
+                .request(kind, None, None)
+                .settings()
+                .exit_on_close_request
+        };
+        assert!(asks(ChildKind::SessionProperties));
+        assert!(!asks(ChildKind::Settings));
+    }
+
+    #[test]
+    fn each_kind_remembers_its_own_size_and_a_window_never_resized_changes_nothing() {
+        let mut children = ChildWindows::default();
+        let size_of =
+            |children: &ChildWindows, kind| children.request(kind, None, None).settings().size;
+        children.remember(&closed(ChildKind::Settings, Some(Size::new(1000.0, 900.0))));
+        assert_eq!(
+            size_of(&children, ChildKind::Settings),
+            Size::new(1000.0, 900.0)
+        );
+        assert_eq!(
+            size_of(&children, ChildKind::SessionProperties),
+            ChildKind::SessionProperties.default_size()
+        );
+
+        children.remember(&closed(ChildKind::Settings, None));
+        assert_eq!(
+            size_of(&children, ChildKind::Settings),
+            Size::new(1000.0, 900.0)
+        );
+
+        let workspace = ClosedWindow {
+            role: WindowRole::Workspace,
+            ..closed(ChildKind::Settings, Some(Size::new(500.0, 500.0)))
+        };
+        children.remember(&workspace);
+        assert_eq!(
+            size_of(&children, ChildKind::Settings),
+            Size::new(1000.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn remembered_sizes_are_saved_and_read_back_by_the_next_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut children = ChildWindows::default();
+        assert_eq!(children.load(dir.path()), None, "first run");
+        children.remember(&closed(ChildKind::Settings, Some(Size::new(1000.0, 900.0))));
+
+        let mut next = ChildWindows::default();
+        assert_eq!(next.load(dir.path()), None);
+
+        assert_eq!(
+            next.request(ChildKind::Settings, None, None)
+                .settings()
+                .size,
+            Size::new(1000.0, 900.0)
+        );
+    }
+}

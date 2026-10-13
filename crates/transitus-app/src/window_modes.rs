@@ -69,6 +69,7 @@ use iced::{Element, Size, Subscription, Task, window};
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_term::security_gate::SharedEscapePolicy;
 
+use crate::child_window::{ChildKind, ChildWindows};
 use crate::dialogs::popup::{self, Popup};
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
@@ -165,6 +166,8 @@ pub struct WindowModes {
     modal: bool,
     /// A press on a title bar that becomes a drag when the pointer moves.
     grip: Grip,
+    /// The remembered sizes of the dialog windows (settings, session properties).
+    children: ChildWindows,
 }
 
 impl WindowModes {
@@ -203,6 +206,7 @@ impl WindowModes {
             monitors: MonitorWindows::default(),
             modal: false,
             grip: Grip::default(),
+            children: ChildWindows::default(),
         };
         (modes, open.discard())
     }
@@ -457,6 +461,29 @@ impl WindowModes {
         (id, open.discard())
     }
 
+    /// Reads the dialog window sizes saved in `config_dir` and saves there from now on; a
+    /// notice for the user when the saved file could not be used.
+    pub fn load_window_states(&mut self, config_dir: &Path) -> Option<String> {
+        self.children.load(config_dir)
+    }
+
+    /// How a dialog window of `kind` would open now: over the main window, at the size last
+    /// used for its kind (see `child_window`).
+    pub fn child_request(&self, kind: ChildKind) -> WindowRequest {
+        self.children.request(
+            kind,
+            self.registry.geometry(self.main),
+            self.registry.monitor_size(self.main),
+        )
+    }
+
+    /// Opens a dialog window of `kind` (see [`Self::child_request`] and
+    /// [`Self::open_aux_window`]).
+    pub fn open_child(&mut self, kind: ChildKind) -> (window::Id, Task<Message>) {
+        let request = self.child_request(kind);
+        self.open_aux_window(kind.role(), &request)
+    }
+
     /// Asks the OS to close window `id`; nothing for an unknown or closing window.
     pub fn close_window(&mut self, id: window::Id) -> Task<Message> {
         self.registry.close(id)
@@ -685,10 +712,12 @@ impl WindowModes {
                 Task::none()
             }
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
-            // The app dropped the window's state when it asked for the close.
-            WindowRole::SessionProperties => Task::none(),
-            // The app keeps no state for it beyond the window itself.
-            WindowRole::Settings => Task::none(),
+            // The app keeps no other state for them (a properties editor is dropped when the
+            // app asks for the close); only the size is remembered for the next one.
+            WindowRole::SessionProperties | WindowRole::Settings => {
+                self.children.remember(&closed);
+                Task::none()
+            }
         }
     }
 

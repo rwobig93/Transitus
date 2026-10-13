@@ -20,8 +20,8 @@
 //! The editor is not modal: each one has its own OS window, and the main window, workspaces
 //! and other windows keep working meanwhile. A saved session has at most one window (asking
 //! again focuses it, see [`SessionEditors::window_for`]); every "New session" opens another.
-//! The app opens the window (`WindowModes::open_aux_window` with
-//! [`SessionEditors::window_request`]), then [`SessionEditors::open_edit`] or
+//! The app opens the window (a `child_window::ChildKind::SessionProperties` dialog window,
+//! whose close button asks the app first), then [`SessionEditors::open_edit`] or
 //! [`SessionEditors::open_new`]; the editor's messages come back through
 //! `Message::SessionProperties(window, ..)`, and when [`SessionEditors::update`] reports the
 //! editor closed the app closes the window. The OS close button only requests a close
@@ -66,7 +66,7 @@ use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Size, Subscription, Task, window};
+use iced::{Element, Length, Subscription, Task, window};
 use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
 
@@ -82,7 +82,6 @@ use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
-use crate::windows::WindowRequest;
 
 #[cfg(test)]
 pub use self::form::FieldId;
@@ -92,9 +91,6 @@ pub use self::proxy_hop::JumpKind;
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::{EditorError, SessionInfo};
 
-/// The size a properties window opens at, and the smallest it can be made.
-const WINDOW_SIZE: Size = Size::new(720.0, 640.0);
-const WINDOW_MIN_SIZE: Size = Size::new(560.0, 420.0);
 const PADDING: f32 = 16.0;
 
 /// The focus ids of one editor's controls. A focus operation reaches every open window, so each
@@ -557,11 +553,6 @@ impl SessionEditors {
     /// on.
     pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
         self.app_tab_title = tab_title;
-    }
-
-    /// How a properties window opens: its size, and a close button that asks the app first.
-    pub fn window_request() -> WindowRequest {
-        WindowRequest::sized(WINDOW_SIZE, WINDOW_MIN_SIZE).asking_before_close()
     }
 
     /// The OS close button of every properties window (only they ask before closing).
@@ -1769,15 +1760,6 @@ mod tests {
 
     fn ready(editors: &SessionEditors, window: window::Id) -> Option<&EditorState> {
         editors.editor(window).and_then(SessionEditor::state)
-    }
-
-    #[test]
-    fn a_properties_window_opens_large_enough_and_asks_before_closing() {
-        let request = SessionEditors::window_request();
-        let settings = request.settings();
-        assert_eq!(settings.size, WINDOW_SIZE);
-        assert_eq!(settings.min_size, Some(WINDOW_MIN_SIZE));
-        assert!(!settings.exit_on_close_request);
     }
 
     #[test]

@@ -32,6 +32,8 @@ Both modes can have extra windows, which look the same in either mode. Each has 
 
 Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are separate again: switching modes never touches them
 
+The settings and session properties windows open centered over the main window, at the size you last gave that kind of window, also after a restart. All session properties windows share one size: the last one you close sets it
+
 ## Switching modes
 
 | Switch | What happens to open tabs |

@@ -9,6 +9,7 @@
 
 mod app;
 mod automation;
+mod child_window;
 mod chrome_keys;
 mod console;
 #[cfg(test)]
@@ -35,6 +36,7 @@ mod updates;
 mod vnc;
 mod widgets;
 mod window_modes;
+mod window_state;
 mod windows;
 mod workspace;
 

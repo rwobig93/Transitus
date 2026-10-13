@@ -54,37 +54,32 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .map(|host| &**host)
     }
 
-    /// One slot: the docked area and the edge strip, the strip on the window side.
+    /// One slot: the docked area and the edge strip, the strip on the window side. The bottom
+    /// slot is the strip alone: its panels float as the overlay.
     fn slot_view<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
-        let docked = (!plan.docked.is_empty()).then(|| self.docked_area(plan, wrap));
         let strip = (!plan.tabs.is_empty()).then(|| self.strip(plan, wrap));
-        let parts: Vec<Element<'a, M>> = match plan.slot {
-            Slot::Left => strip.into_iter().chain(docked).collect(),
-            Slot::Bottom => docked.into_iter().chain(strip).collect(),
-        };
         match plan.slot {
-            Slot::Left => row(parts).height(Length::Fill).into(),
-            Slot::Bottom => column(parts).width(Length::Fill).into(),
+            Slot::Left => {
+                let docked = (!plan.docked.is_empty()).then(|| self.docked_area(plan, wrap));
+                row(strip.into_iter().chain(docked))
+                    .height(Length::Fill)
+                    .into()
+            }
+            Slot::Bottom => column(strip).width(Length::Fill).into(),
         }
     }
 
-    /// The persistent area: the docked panels side by side or stacked, and the resize handle.
+    /// The left slot's persistent area: the docked panels stacked, and the resize handle.
     fn docked_area<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
         let frames = plan
             .docked
             .iter()
             .filter_map(|id| self.host_ref(id))
             .map(|host| self.frame(host, true, wrap));
-        match plan.slot {
-            Slot::Left => container(with_handle(column(frames), plan.slot, wrap))
-                .width(plan.size)
-                .height(Length::Fill)
-                .into(),
-            Slot::Bottom => container(with_handle(row(frames), plan.slot, wrap))
-                .width(Length::Fill)
-                .height(plan.size)
-                .into(),
-        }
+        container(with_handle(column(frames), plan.slot, wrap))
+            .width(plan.size)
+            .height(Length::Fill)
+            .into()
     }
 
     /// The edge strip with one tab per non-docked panel; the bottom one has a tab per panel.
@@ -108,7 +103,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .padding(2.0)
                 .style(style::panel)
                 .into(),
-            Slot::Bottom => container(row(tabs).spacing(PADDING))
+            Slot::Bottom => container(row(tabs).push(leave_area(wrap)).spacing(PADDING))
                 .width(Length::Fill)
                 .height(plan.strip_thickness())
                 .padding(2.0)
@@ -117,10 +112,10 @@ impl<M: Clone + Send + 'static> Panels<M> {
         }
     }
 
-    /// The overlay for the slot's open auto-hide panel: a backdrop that closes it when clicked
-    /// (and tells when the pointer leaves the panel) and the panel anchored to the slot's edge
-    /// of the workspace, with the divider of the docked area. A press inside the panel focuses
-    /// it, which keeps an overlay the pointer opened.
+    /// The overlay for the slot's open auto-hide panel (the bottom slot's drawer included): a
+    /// backdrop that closes it when clicked (and tells when the pointer leaves the panel) and
+    /// the panel anchored to the slot's edge of the workspace, with the divider of the docked
+    /// area. A press inside the panel focuses it, which keeps an overlay the pointer opened.
     fn overlay_view<'a>(
         &'a self,
         plan: &SlotPlan,
@@ -352,7 +347,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         Length::Shrink
     })
     .position(position);
-    if tab.kind == TabKind::Drawer {
+    let button = if tab.kind == TabKind::Drawer {
         let control = control.style(move |theme, status| style::tab_button(theme, status, open));
         marked(underlined(control, open), open, TAB_TEXT_SIZE)
     } else {
@@ -361,15 +356,24 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         } else {
             style::button_secondary
         });
-        let button = underlined(control, stands_out);
-        if tab.kind == TabKind::AutoHide {
-            mouse_area(button)
-                .on_enter(wrap(Message::TabHovered(tab.id.clone())))
-                .into()
-        } else {
-            button
-        }
+        underlined(control, stands_out)
+    };
+    // Pointing at a tab that auto-hides opens its panel as the overlay.
+    if tab.kind == TabKind::Collapsed {
+        button
+    } else {
+        mouse_area(button)
+            .on_enter(wrap(Message::TabHovered(tab.id.clone())))
+            .into()
     }
+}
+
+/// The blank end of the bottom strip: the pointer reaching it leaves the drawer the pointer
+/// opened from a tab, as reaching the workspace behind it does.
+fn leave_area<'a, M: Clone + 'a>(wrap: fn(Message) -> M) -> Element<'a, M> {
+    mouse_area(space().width(Length::Fill).height(Length::Fill))
+        .on_enter(wrap(Message::OverlayLeft))
+        .into()
 }
 
 /// The strip of a lone unpinned panel: blank, and the pointer reaching any part of it opens the
@@ -536,12 +540,15 @@ mod tests {
             assert_eq!(
                 pressed,
                 [
-                    "[CloseDrawer]",
                     "[TabClicked(PanelId(\"log\"))]",
                     "[TabClicked(PanelId(\"cmd\"))]"
                 ],
                 "{key:?}"
             );
+
+            let drawer = slots.overlay.take().expect("the open drawer floats");
+            let pressed = debug(Probe::new(drawer).activate_each(key));
+            assert_eq!(pressed, ["[CloseDrawer]"], "{key:?}");
 
             // `fill_slots` made fresh elements for the next key.
             slots = layout::Slots::default();
@@ -657,26 +664,40 @@ mod tests {
     }
 
     #[test]
-    fn the_bottom_strip_is_drawn_with_the_drawer_closed_and_the_drawer_adds_its_height() {
+    fn the_open_drawer_floats_over_the_workspace_and_leaves_the_bottom_strip_height_alone() {
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
         let fill = |panels: &Panels<Message>| {
             let mut slots = layout::Slots::default();
             panels.fill_slots(&mut slots, |message| message);
-            (slots.bottom.is_some(), slots.extents.bottom)
+            (
+                slots.bottom.is_some(),
+                slots.extents.bottom,
+                slots.overlay.is_some(),
+            )
         };
         let strip = super::super::dock::STRIP_THICKNESS;
 
-        assert_eq!(fill(&panels), (true, strip));
+        assert_eq!(fill(&panels), (true, strip, false));
 
         let _ = panels.update(Message::TabClicked(PanelId::new("log")));
-        let height = panels.dock().layout().bottom.size;
-        assert_eq!(fill(&panels), (true, strip + height));
-        let _ = panels.update(Message::ResizeDivider(super::super::Heading::Up));
         assert_eq!(
             fill(&panels),
-            (true, strip + height + super::super::RESIZE_STEP)
+            (true, strip, true),
+            "the workspace is not shrunk"
         );
+
+        let height = panels.dock().layout().bottom.size;
+        let _ = panels.update(Message::ResizeDivider(super::super::Heading::Up));
+        assert_eq!(fill(&panels), (true, strip, true));
+        assert_eq!(
+            panels.dock().plan(Slot::Bottom).size,
+            height + super::super::RESIZE_STEP,
+            "the floating drawer is still resized"
+        );
+
+        let _ = panels.update(Message::CloseDrawer);
+        assert_eq!(fill(&panels), (true, strip, false));
     }
 
     fn pin_name(pinned: bool) -> ControlName {
@@ -933,6 +954,78 @@ mod tests {
         assert!(
             debug(vec![outside]).concat().contains("DismissOverlay"),
             "a press outside still dismisses"
+        );
+    }
+
+    /// Bottom panels `log` and `cmd`, both closed drawer tabs.
+    fn drawer_panels() -> Panels<Message> {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        panels.register(Blank("cmd"), Slot::Bottom).expect("bottom");
+        panels
+    }
+
+    #[test]
+    fn the_pointer_reaching_a_drawer_tab_hovers_it_and_the_blank_strip_end_leaves() {
+        let panels = drawer_panels();
+        let mut strip = Probe::new(slots_of(&panels).bottom.take().expect("strip"));
+
+        // The strip is 26 high along the top of the probe window; 10 is inside the first tab.
+        let (moved, at) = pointer(10.0, 13.0);
+        assert_eq!(
+            debug(vec![strip.send_at(&[moved], at)]),
+            ["[TabHovered(PanelId(\"log\"))]"]
+        );
+
+        let (moved, at) = pointer(880.0, 13.0);
+        assert_eq!(debug(vec![strip.send_at(&[moved], at)]), ["[OverlayLeft]"]);
+    }
+
+    #[test]
+    fn the_drawer_floats_above_the_strip_and_the_backdrop_covers_the_rest_of_the_workspace() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        // The drawer is 140 high and fills the width of the probe window's bottom edge.
+        for (x, y) in [(450.0, 650.0), (450.0, 566.0), (5.0, 699.0)] {
+            let (moved, at) = pointer(x, y);
+            assert!(
+                overlay.send_at(&[moved], at).is_empty(),
+                "({x}, {y}) is in the drawer"
+            );
+        }
+        let (moved, at) = pointer(450.0, 540.0);
+        assert_eq!(
+            debug(vec![overlay.send_at(&[moved], at)]),
+            ["[OverlayLeft]"],
+            "just above the drawer is the backdrop"
+        );
+    }
+
+    #[test]
+    fn a_press_inside_the_drawer_is_reported_and_one_outside_dismisses_it() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let mut overlay = Probe::new(slots_of(&panels).overlay.take().expect("overlay"));
+
+        let (moved, at) = pointer(450.0, 650.0);
+        let inside = overlay.send_at(&[moved, press()], at);
+        assert_eq!(debug(vec![inside]), ["[PanelPressed(PanelId(\"log\"))]"]);
+
+        // The divider along the drawer's top edge takes the press for the resize.
+        let (moved, at) = pointer(450.0, 561.0);
+        let handle = overlay.send_at(&[moved, press()], at);
+        assert_eq!(
+            debug(vec![handle]),
+            ["[ResizeStarted(Bottom), PanelPressed(PanelId(\"log\"))]"]
+        );
+
+        let (moved, at) = pointer(450.0, 300.0);
+        let outside = overlay.send_at(&[moved, press()], at);
+        assert!(
+            debug(vec![outside]).concat().contains("DismissOverlay"),
+            "a press on the workspace behind it dismisses the drawer"
         );
     }
 

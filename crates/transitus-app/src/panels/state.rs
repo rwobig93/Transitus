@@ -1,5 +1,5 @@
-//! The persisted panel layout: which panels are pinned or collapsed, which bottom panel is the
-//! open drawer and how big each slot is.
+//! The persisted panel layout: which panels are pinned or collapsed and how big each slot is.
+//! An open overlay, the bottom drawer included, is transient and not saved.
 //!
 //! [`PanelLayout`] is plain data with no iced types, so [`super::dock::Dock`] can own and test
 //! the behaviour around it. [`LayoutStore`] saves it through 2-2's [`SingletonStore`] (atomic
@@ -88,8 +88,9 @@ pub struct PanelLayout {
     /// keyboard focus. The bottom strip always shows both. Declared before the tables because
     /// TOML wants plain values first.
     pub edge_labels: bool,
-    /// The bottom panel open as the drawer; absent when the drawer is closed. A plain value,
-    /// so also declared before the tables.
+    /// The bottom panel an older version saved as the open drawer. Read so old files load, then
+    /// dropped by [`PanelLayout::sanitized`]: the drawer is an overlay and is not restored.
+    /// A plain value, so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawer: Option<PanelId>,
     /// The width the user gave the toolbar's connect bar, in logical pixels; absent until the
@@ -139,16 +140,8 @@ impl PanelLayout {
 
     /// Drops what the file keeps for panels that are not registered: entries equal to the
     /// defaults say nothing, and at most [`MAX_UNREGISTERED_PREFS`] customised ones stay, the
-    /// first in id order. Entries of registered panels are never touched. A drawer whose panel
-    /// is not registered is closed.
+    /// first in id order. Entries of registered panels are never touched.
     pub fn prune_unregistered(&mut self, registered: &BTreeSet<PanelId>) {
-        if self
-            .drawer
-            .as_ref()
-            .is_some_and(|id| !registered.contains(id))
-        {
-            self.drawer = None;
-        }
         let mut kept = 0;
         self.panels.retain(|id, pref| {
             if registered.contains(&PanelId::new(id.as_str())) {
@@ -161,9 +154,10 @@ impl PanelLayout {
     }
 
     /// Puts every size into its slot's bounds so a hand-edited or corrupt value cannot make a
-    /// panel invisible or larger than any window.
+    /// panel invisible or larger than any window, and drops the saved drawer.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        self.drawer = None;
         for slot in Slot::ALL {
             let pref = self.slot_mut(slot);
             pref.size = slot.clamp_size(pref.size);
@@ -517,29 +511,30 @@ mod tests {
     }
 
     #[test]
-    fn the_open_drawer_round_trips_and_a_closed_one_is_not_written() {
+    fn a_version_2_file_with_an_open_drawer_loads_with_the_drawer_closed_and_drops_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store(&dir);
-        let mut layout = sample();
-        layout.drawer = Some(PanelId::new("scripts"));
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\nedge_labels = true\ndrawer = \"scripts\"\n\n\
+             [bottom]\nvisible = true\nsize = 200.0\n",
+        )
+        .expect("write");
 
-        store.save(&layout).expect("save");
+        let outcome = store.load();
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert_eq!(outcome.layout.drawer, None);
+        assert!(outcome.layout.edge_labels, "the rest of the file is kept");
+        assert_eq!(outcome.layout.bottom.size, 200.0);
+
+        store.save(&outcome.layout).expect("save");
+        assert!(!written(&dir).contains("drawer"), "{}", written(&dir));
         assert!(
             written(&dir).contains("schema_version = 2"),
             "{}",
             written(&dir)
         );
-        assert!(
-            written(&dir).contains("drawer = \"scripts\""),
-            "{}",
-            written(&dir)
-        );
-        assert_eq!(store.load().layout, layout);
-
-        layout.drawer = None;
-        store.save(&layout).expect("save");
-        assert!(!written(&dir).contains("drawer"), "{}", written(&dir));
-        assert_eq!(store.load().layout.drawer, None);
     }
 
     #[test]
@@ -589,20 +584,6 @@ mod tests {
 
         assert_eq!(outcome.layout, PanelLayout::default());
         assert!(outcome.notice.is_some());
-    }
-
-    #[test]
-    fn pruning_closes_a_drawer_whose_panel_is_not_registered() {
-        let mut layout = PanelLayout {
-            drawer: Some(PanelId::new("sftp:gone#0")),
-            ..PanelLayout::default()
-        };
-        layout.prune_unregistered(&ids(&["scripts"]));
-        assert_eq!(layout.drawer, None);
-
-        layout.drawer = Some(PanelId::new("scripts"));
-        layout.prune_unregistered(&ids(&["scripts"]));
-        assert_eq!(layout.drawer, Some(PanelId::new("scripts")));
     }
 
     #[test]

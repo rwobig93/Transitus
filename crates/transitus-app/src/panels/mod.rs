@@ -52,27 +52,34 @@
 //!   resized by the same divider as the docked area. Hover is mouse-only: F6 and Escape do
 //!   everything it does.
 //! - Bottom panels are tabs in a strip along the bottom that is always shown, titles included.
-//!   Clicking a tab opens that panel as the one *drawer* above the strip and focuses it;
-//!   clicking another tab switches the drawer, and clicking the open tab (or the drawer's
-//!   close button) closes it. The open tab is marked by a leading marker and a bar, not only
-//!   by its color. The drawer's height is resized like a slot and remembered.
-//! - Pin, collapse, the open drawer, slot visibility and sizes are saved to the config
-//!   directory (see [`state`]) and restored at startup; a missing or corrupt file means the
-//!   defaults.
+//!   They have no pin and are never docked: the open one, the *drawer*, floats over the
+//!   workspace above the strip like an unpinned left overlay and never resizes it. It opens
+//!   when the pointer reaches its tab (without focus, and the drawer follows the pointer to
+//!   another tab), or when its tab is clicked (with focus), and closes by the same rules as
+//!   the left overlay: the pointer leaving a drawer it opened, Escape, a click outside, focus
+//!   moving on, a second click on its tab or its close button. A press inside it, F6 or a
+//!   click on its tab makes it stay. A drawer opened from code ([`Panels::open_drawer`]) has no
+//!   focus and stays until one of those. The open tab is marked by a leading marker and a bar,
+//!   not only by its color. The drawer's height is resized like a slot and remembered.
+//! - Pin, collapse, slot visibility and sizes are saved to the config directory (see [`state`])
+//!   and restored at startup; a missing or corrupt file means the defaults. An open overlay,
+//!   the drawer included, is not saved.
 //!
 //! # Shortcuts
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Alt+Left, Ctrl+Alt+Down | Show or hide the left slot or the bottom drawer (the bottom strip stays) |
-//! | F6, Shift+F6 | Move focus to the next or previous panel (the session tree, then the open drawer), and out to the workspace |
+//! | Ctrl+Alt+Left | Show or hide the left slot (its strip stays) |
+//! | Ctrl+Alt+Down | Close the open bottom drawer, or open and focus the one last used |
+//! | F6, Shift+F6 | Move focus to the next or previous panel (the session tree, then each bottom panel, which opens as the drawer), and out to the workspace |
 //! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
 //! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's left slot: it grows towards the right and shrinks towards the left |
 //! | Ctrl+Alt+Shift+Up, Down | The same for the focused drawer: Up grows it, Down shrinks it |
-//! | Escape | Close the auto-hide overlay; in the drawer, return focus to the workspace and leave the drawer open |
+//! | Escape | Close the overlay, the bottom drawer included, and return focus to the workspace |
 //!
 //! A resize step is [`RESIZE_STEP`] logical pixels, clamped like a drag, and acts on the slot of
-//! the panel F6 focused (a panel that is only an overlay has no divider). The chords of the
+//! the panel F6 focused (a left panel that is only an overlay has no divider; the drawer has).
+//! The chords of the
 //! toolbar and status bar (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
 //! are in `chrome_keys`.
 
@@ -490,12 +497,12 @@ impl<M: Send + 'static> Panels<M> {
                 self.dock.end_resize();
             }
             Message::ResizeDivider(heading) => {
-                // The slot of the panel with keyboard focus, when that panel is docked: the
-                // keyboard has no pointer to say which divider it means.
+                // The slot of the panel with keyboard focus, when that panel is docked or the
+                // open drawer: the keyboard has no pointer to say which divider it means.
                 let slot = self
                     .dock
                     .focus()
-                    .filter(|id| self.dock.is_docked(id))
+                    .filter(|id| self.dock.is_docked(id) || self.dock.drawer() == Some(id))
                     .and_then(|id| self.dock.slot_of(id));
                 if let Some(slot) = slot
                     && let Some(sign) = slot.resize_sign(heading)
@@ -580,8 +587,9 @@ impl<M: Send + 'static> Panels<M> {
         Task::batch(hooks)
     }
 
-    /// Opens the bottom panel `id` as the drawer without moving keyboard focus, for example
-    /// when a session's SFTP panel opens; does nothing for a panel of another slot.
+    /// Opens the bottom panel `id` as the drawer overlay without moving keyboard focus, for
+    /// example when a session's SFTP panel opens; it stays until it is dismissed or focus moves
+    /// to another panel. Does nothing for a panel of another slot.
     pub fn open_drawer(&mut self, id: &PanelId) -> Task<M> {
         self.dock.open_drawer(id);
         self.persist();
@@ -1096,42 +1104,72 @@ mod tests {
         );
         assert_eq!(log(&panels, "b"), vec!["visible=true", "focus=true"]);
 
-        // Focus leaving keeps the drawer, so only the focus hook fires.
+        // Focus leaving closes the drawer too: it is an overlay.
         let _ = panels.focus_workspace();
         assert_eq!(
             log(&panels, "b"),
-            vec!["visible=true", "focus=true", "focus=false"]
+            vec!["visible=true", "focus=true", "visible=false", "focus=false"]
         );
 
+        let _ = panels.update(Message::TabClicked(id("b")));
         let _ = panels.update(Message::CloseDrawer);
         let _ = panels.sync();
-        assert_eq!(
-            log(&panels, "b"),
-            vec!["visible=true", "focus=true", "focus=false", "visible=false"]
-        );
+        assert_eq!(log(&panels, "b").len(), 8, "opened and closed again");
         assert_eq!(log(&panels, "a").len(), 4, "a heard nothing more");
     }
 
     #[test]
-    fn escape_from_the_drawer_returns_focus_to_the_workspace_and_leaves_it_open() {
+    fn hovering_a_drawer_tab_opens_it_without_focus_and_leaving_it_closes_it() {
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
-        let _ = panels.update(Message::TabClicked(id("cmd")));
+
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().focus(), None, "hover never takes the keys");
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+
+        let _ = panels.update(Message::OverlayLeft);
+
+        assert_eq!(panels.dock().drawer(), None);
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true", "visible=false"]);
+    }
+
+    #[test]
+    fn a_press_inside_the_drawer_keeps_it_when_the_pointer_leaves_and_escape_closes_it() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+
+        let _ = panels.update(Message::PanelPressed(id("cmd")));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(panels.dock().focus(), Some(&id("cmd")));
 
         let escape = press(Key::Named(Named::Escape), Modifiers::empty());
         let dismiss = shortcut(&escape, event::Status::Ignored).expect("escape");
         let _ = panels.update(dismiss);
 
+        assert_eq!(panels.dock().drawer(), None, "Escape closes the drawer");
         assert_eq!(panels.dock().focus(), None);
-        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(
             log(&panels, "cmd"),
-            vec!["visible=true", "focus=true", "focus=false"]
+            vec!["visible=true", "focus=true", "visible=false", "focus=false"]
         );
     }
 
     #[test]
-    fn open_drawer_shows_a_bottom_panel_without_taking_focus_and_saves_it() {
+    fn a_click_on_the_backdrop_closes_a_drawer_opened_by_code() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "leaving keeps it");
+
+        let _ = panels.update(Message::DismissOverlay);
+
+        assert_eq!(panels.dock().drawer(), None);
+    }
+
+    #[test]
+    fn open_drawer_shows_a_bottom_panel_without_taking_focus_and_does_not_save_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         panels.load_persisted(dir.path());
@@ -1141,9 +1179,38 @@ mod tests {
         assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(panels.dock().focus(), None);
         assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+        assert_eq!(
+            panels.dock().plan(Slot::Bottom).extent(),
+            dock::STRIP_THICKNESS,
+            "the workspace keeps its height"
+        );
+        // Any saved change writes the file while the drawer is open.
+        let _ = panels.update(Message::ResizeStarted(Slot::Bottom));
+        let _ = panels.update(Message::PointerMoved(Point::new(0.0, 500.0)));
+        let _ = panels.update(Message::PointerMoved(Point::new(0.0, 470.0)));
+        let _ = panels.update(Message::ResizeEnded);
+        let text = std::fs::read_to_string(dir.path().join("panel-layout.toml")).expect("saved");
+        assert!(!text.contains("drawer"), "{text}");
         let mut restarted = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         restarted.load_persisted(dir.path());
-        assert_eq!(restarted.dock().drawer(), Some(&id("cmd")), "remembered");
+        assert_eq!(restarted.dock().drawer(), None, "not restored");
+        assert_eq!(
+            restarted.dock().plan(Slot::Bottom).size,
+            size_of(&panels, Slot::Bottom),
+            "the height is"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_resizes_the_open_drawer() {
+        let mut panels = panels_with(&[("cmd", Slot::Bottom)]);
+        let start = size_of(&panels, Slot::Bottom);
+        let _ = panels.update(Message::ResizeDivider(Heading::Up));
+        assert_eq!(size_of(&panels, Slot::Bottom), start, "no drawer open");
+
+        let _ = panels.update(Message::TabClicked(id("cmd")));
+        let _ = panels.update(Message::ResizeDivider(Heading::Up));
+        assert_eq!(size_of(&panels, Slot::Bottom), start + RESIZE_STEP);
     }
 
     /// What F6 does to the real panels: each one it lands on gets a task that really focuses a
@@ -1187,24 +1254,29 @@ mod tests {
             (focus, probe.focused())
         };
 
-        // Each tab opens its panel as the drawer with the focus on its first control; F6 then
-        // leaves for the workspace and Shift+F6 comes back into the drawer.
-        for panel in [
+        // Each tab opens its panel as the drawer with the focus on its first control.
+        let order = [
             CommandPanel::panel_id(),
             ButtonBarPanel::panel_id(),
             ScriptsPanel::panel_id(),
-        ] {
+        ];
+        for panel in &order {
             let task = panels.update(Message::TabClicked(panel.clone()));
             let (focus, control) = focused_control(&panels, task);
-            assert_eq!(focus, panel);
+            assert_eq!(&focus, panel);
             assert_eq!(control, Some(expected(&focus)), "tab onto {focus}");
+        }
 
-            let _ = panels.update(Message::FocusNext);
-            assert_eq!(panels.dock().focus(), None);
-
+        // F6 leaves the last one for the workspace, which closes the drawer, and Shift+F6 walks
+        // back through the panels, opening each as the drawer.
+        let _ = panels.update(Message::FocusNext);
+        assert_eq!(panels.dock().focus(), None);
+        assert_eq!(panels.dock().drawer(), None);
+        for panel in order.iter().rev() {
             let task = panels.update(Message::FocusPrevious);
             let (focus, control) = focused_control(&panels, task);
-            assert_eq!(focus, panel);
+            assert_eq!(&focus, panel);
+            assert_eq!(panels.dock().drawer(), Some(panel));
             assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
         }
     }
@@ -1227,8 +1299,11 @@ mod tests {
 
         let bottom = shortcut(&slot_shortcut(Named::ArrowDown), event::Status::Ignored)
             .expect("ctrl+alt+down is a shortcut");
+        let _ = panels.update(bottom.clone());
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "opens the drawer");
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
         let _ = panels.update(bottom);
-        assert!(!panels.dock().is_slot_visible(Slot::Bottom));
+        assert_eq!(panels.dock().drawer(), None, "and closes it again");
 
         assert!(
             shortcut(&slot_shortcut(Named::ArrowRight), event::Status::Ignored).is_none(),
@@ -1692,15 +1767,14 @@ mod tests {
             assert!(restored.notice().is_none());
         }
         assert_eq!(second.dock().layout(), first.dock().layout());
-        assert_eq!(second.dock().drawer(), Some(&id("cmd")));
-        // Loading drops a drawer whose panel is not registered yet, as with a closed session's
-        // SFTP panel; the app registers its panels before loading.
+        assert_eq!(first.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(
+            second.dock().drawer(),
+            None,
+            "an open drawer is not restored"
+        );
         assert_eq!(third.dock().drawer(), None);
-        let without_drawer = PanelLayout {
-            drawer: None,
-            ..first.dock().layout().clone()
-        };
-        assert_eq!(third.dock().layout(), &without_drawer);
+        assert_eq!(third.dock().layout(), first.dock().layout());
     }
 
     #[test]

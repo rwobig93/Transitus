@@ -11,19 +11,19 @@
 //! - An auto-hidden panel is shown as an *overlay* over the workspace while it is the overlay
 //!   panel. The overlay never changes any slot's [`SlotPlan::extent`], so the workspace does not
 //!   move. Only one overlay exists at a time.
-//! - The bottom slot is a *drawer*: every bottom panel is a tab in the always-shown bottom strip,
-//!   and at most one of them, the drawer panel, is open above it. The open drawer is the bottom
-//!   slot's only docked panel. Clicking a tab opens that panel as the drawer, clicking the open
-//!   tab closes it; pin and collapse flags play no part. The drawer is shown only while the
-//!   bottom slot is visible.
+//! - The bottom slot is a *drawer*: every bottom panel is a tab in the always-shown bottom strip
+//!   and has no pin. A bottom panel is never docked: it auto-hides like an unpinned left one, so
+//!   the open drawer, the *drawer panel*, is the overlay and floats over the workspace above the
+//!   strip. Pin and collapse flags play no part.
 //! - Pointing at an auto-hidden panel's edge tab opens it as a *hover* overlay without moving
 //!   focus, and leaving the overlay closes it again. Focusing the panel (a click inside it, F6,
-//!   a click on its tab) makes it stay open like one opened by click.
-//! - Focus is either a panel or the workspace (`None`). Focusing an unpinned panel opens it as
-//!   the overlay; moving focus anywhere else closes it again. Focusing a bottom panel opens it
-//!   as the drawer, which stays open when focus moves away.
-//! - The slot sizes, the drawer and the per-panel pin and collapse flags live in a
-//!   [`PanelLayout`], the value that is persisted.
+//!   a click on its tab) makes it stay open like one opened by click. A hover-opened drawer is
+//!   replaced when the pointer reaches another bottom tab.
+//! - Focus is either a panel or the workspace (`None`). Focusing an unpinned or bottom panel
+//!   opens it as the overlay; moving focus anywhere else closes it again. A drawer opened from
+//!   code has no focus and stays until it is dismissed or focus moves to another panel.
+//! - The slot sizes and the per-panel pin and collapse flags live in a [`PanelLayout`], the
+//!   value that is persisted. An open overlay is transient and never saved.
 
 use std::collections::BTreeSet;
 
@@ -49,7 +49,8 @@ pub enum TabKind {
     Collapsed,
     /// An unpinned panel; clicking slides it in as an overlay.
     AutoHide,
-    /// A bottom panel; clicking opens it as the drawer, or closes the open one.
+    /// A bottom panel; clicking or pointing at it opens it as the drawer overlay, clicking the
+    /// open one closes it.
     Drawer,
 }
 
@@ -58,7 +59,7 @@ pub enum TabKind {
 pub struct Tab {
     pub id: PanelId,
     pub kind: TabKind,
-    /// The panel is currently shown as the overlay or the open drawer.
+    /// The panel is currently shown as the overlay (for the bottom slot, the open drawer).
     pub open: bool,
 }
 
@@ -66,8 +67,8 @@ pub struct Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotPlan {
     pub slot: Slot,
-    /// Docked panels in registration order (for the bottom slot the open drawer); empty when
-    /// the docked area is not shown.
+    /// Docked panels in registration order; empty when the docked area is not shown and for the
+    /// bottom slot, whose panels are never docked.
     pub docked: Vec<PanelId>,
     /// Non-docked panels in registration order; for the bottom slot every panel.
     pub tabs: Vec<Tab>,
@@ -95,18 +96,13 @@ impl SlotPlan {
         }
     }
 
-    /// The panel the whole left strip opens by hover, when the strip is a bare rail: it holds
-    /// one unpinned panel and shows no titles. A pinned but collapsed panel, a strip with
-    /// titles and a strip of several tabs keep their per-tab behavior.
+    /// The panel the whole strip opens by hover, when the strip is a bare rail: it holds one
+    /// unpinned panel and shows no titles. A pinned but collapsed panel, a strip with titles
+    /// (always the bottom one, whose tabs each open their own drawer by hover) and a strip of
+    /// several tabs keep their per-tab behavior.
     pub fn rail_hover_panel(&self) -> Option<&PanelId> {
         match self.tabs.as_slice() {
-            [tab]
-                if self.slot == Slot::Left
-                    && !self.edge_labels
-                    && tab.kind == TabKind::AutoHide =>
-            {
-                Some(&tab.id)
-            }
+            [tab] if !self.labelled() && tab.kind == TabKind::AutoHide => Some(&tab.id),
             _ => None,
         }
     }
@@ -154,6 +150,8 @@ pub struct Dock {
     /// The overlay was opened by pointing at its tab and nothing has focused it since.
     hover_opened: bool,
     focus: Option<PanelId>,
+    /// The bottom panel last shown as the drawer, which the bottom slot shortcut reopens.
+    last_drawer: Option<PanelId>,
     drag: Option<Drag>,
 }
 
@@ -171,6 +169,7 @@ impl Dock {
             overlay: None,
             hover_opened: false,
             focus: None,
+            last_drawer: None,
             drag: None,
         }
     }
@@ -205,8 +204,8 @@ impl Dock {
     )]
     pub fn unregister(&mut self, id: &PanelId) {
         self.entries.retain(|entry| entry.id != *id);
-        if self.layout.drawer.as_ref() == Some(id) {
-            self.layout.drawer = None;
+        if self.last_drawer.as_ref() == Some(id) {
+            self.last_drawer = None;
         }
         self.normalize();
     }
@@ -232,45 +231,52 @@ impl Dock {
         self.layout.slot(slot).visible
     }
 
-    /// Whether `id` occupies its slot's persistent area: a docked left panel, or the open
-    /// drawer.
+    /// Whether `id` occupies its slot's persistent area: a pinned, expanded left panel in a
+    /// visible slot. Bottom panels are never docked.
     pub fn is_docked(&self, id: &PanelId) -> bool {
-        self.entry(id).is_some_and(|entry| match entry.slot {
-            Slot::Bottom => self.drawer() == Some(id),
-            Slot::Left => {
-                let pref = self.layout.panel(id);
-                pref.pinned && !pref.collapsed && self.layout.slot(entry.slot).visible
-            }
+        self.entry(id).is_some_and(|entry| {
+            let pref = self.layout.panel(id);
+            entry.slot == Slot::Left
+                && pref.pinned
+                && !pref.collapsed
+                && self.layout.slot(entry.slot).visible
         })
     }
 
-    /// The bottom panel open as the drawer, while the bottom slot is visible.
+    /// The bottom panel shown as the overlay, the open drawer.
     pub fn drawer(&self) -> Option<&PanelId> {
-        self.layout.drawer.as_ref().filter(|id| {
-            self.slot_of(id) == Some(Slot::Bottom) && self.layout.slot(Slot::Bottom).visible
-        })
+        self.overlay
+            .as_ref()
+            .filter(|id| self.slot_of(id) == Some(Slot::Bottom))
     }
 
-    /// Opens the bottom panel `id` as the drawer, closing any other, and shows the bottom slot.
-    /// Focus stays where it is unless it was on the drawer this replaces.
+    /// Opens the bottom panel `id` as the drawer, replacing any overlay. Focus stays where it is
+    /// unless it was on the overlay this replaces, and the drawer stays open until it is
+    /// dismissed or focus moves to another panel.
     pub fn open_drawer(&mut self, id: &PanelId) {
         if self.slot_of(id) != Some(Slot::Bottom) {
             return;
         }
-        self.layout.drawer = Some(id.clone());
-        self.layout.slot_mut(Slot::Bottom).visible = true;
+        self.overlay = Some(id.clone());
+        self.hover_opened = false;
         self.normalize();
     }
 
     /// Closes the drawer; focus on it returns to the workspace.
     pub fn close_drawer(&mut self) {
-        self.layout.drawer = None;
-        self.normalize();
+        if self.drawer().is_some() {
+            self.dismiss_overlay();
+        }
     }
 
-    /// Whether `id` is an unpinned left panel, which slides in as the overlay.
+    /// Whether `id` slides in as the overlay instead of being docked: an unpinned left panel or
+    /// any bottom panel.
     fn auto_hides(&self, id: &PanelId) -> bool {
-        self.slot_of(id) == Some(Slot::Left) && !self.is_pinned(id)
+        match self.slot_of(id) {
+            Some(Slot::Left) => !self.is_pinned(id),
+            Some(Slot::Bottom) => true,
+            None => false,
+        }
     }
 
     /// The panel currently shown as the overlay.
@@ -299,27 +305,19 @@ impl Dock {
         let mut docked = Vec::new();
         let mut tabs = Vec::new();
         for entry in self.entries.iter().filter(|entry| entry.slot == slot) {
-            let docked_here = self.is_docked(&entry.id);
-            if docked_here {
+            if self.is_docked(&entry.id) {
                 docked.push(entry.id.clone());
+                continue;
             }
-            if slot == Slot::Bottom {
-                tabs.push(Tab {
-                    id: entry.id.clone(),
-                    kind: TabKind::Drawer,
-                    open: docked_here,
-                });
-            } else if !docked_here {
-                tabs.push(Tab {
-                    id: entry.id.clone(),
-                    kind: if self.is_pinned(&entry.id) {
-                        TabKind::Collapsed
-                    } else {
-                        TabKind::AutoHide
-                    },
-                    open: self.overlay.as_ref() == Some(&entry.id),
-                });
-            }
+            tabs.push(Tab {
+                id: entry.id.clone(),
+                kind: match slot {
+                    Slot::Bottom => TabKind::Drawer,
+                    Slot::Left if self.is_pinned(&entry.id) => TabKind::Collapsed,
+                    Slot::Left => TabKind::AutoHide,
+                },
+                open: self.overlay.as_ref() == Some(&entry.id),
+            });
         }
         let overlay = self
             .overlay
@@ -380,9 +378,18 @@ impl Dock {
         self.normalize();
     }
 
-    /// Shows or hides a slot's docked area; its edge strip stays. A hidden bottom slot keeps
-    /// which panel is the drawer and shows it again when the slot is shown.
+    /// Shows or hides the left slot's docked area; its edge strip stays. For the bottom slot it
+    /// closes the open drawer, or else opens and focuses the drawer last used (the first bottom
+    /// panel when none was).
     pub fn toggle_slot(&mut self, slot: Slot) {
+        if slot == Slot::Bottom {
+            if self.drawer().is_some() {
+                self.close_drawer();
+            } else if let Some(id) = self.last_drawer.clone().or_else(|| self.first_in(slot)) {
+                self.set_focus(Some(&id));
+            }
+            return;
+        }
         let visible = !self.layout.slot(slot).visible;
         self.layout.slot_mut(slot).visible = visible;
         if !visible
@@ -397,15 +404,13 @@ impl Dock {
     }
 
     /// The user clicked the edge tab of `id`: a pinned panel docks and takes focus, an
-    /// auto-hidden one opens as the overlay, or closes if it already is. A bottom tab opens its
-    /// panel as the drawer and focuses it, or closes the drawer when it is the open one.
+    /// auto-hidden one (a bottom tab included) opens as the overlay and takes focus, or closes
+    /// if it already is open, unless the pointer opened it.
     pub fn tab_clicked(&mut self, id: &PanelId) {
         if !self.is_registered(id) {
             return;
         }
-        if self.drawer() == Some(id) {
-            self.close_drawer();
-        } else if self.auto_hides(id) && self.overlay.as_ref() == Some(id) {
+        if self.auto_hides(id) && self.overlay.as_ref() == Some(id) {
             if self.hover_opened {
                 // Clicking the tab of an overlay the pointer opened keeps it open.
                 self.set_focus(Some(id));
@@ -417,12 +422,19 @@ impl Dock {
         }
     }
 
-    /// The pointer reached the edge tab of `id`: an unpinned panel opens as the overlay without
-    /// taking focus. Does nothing for any other panel or while another panel's overlay is open.
+    /// The pointer reached the edge tab of `id`: an auto-hidden panel opens as the overlay
+    /// without taking focus. Does nothing for any other panel or while another panel's overlay
+    /// is open, except that a drawer the pointer opened gives way to the bottom tab it moves to.
     pub fn hover_open(&mut self, id: &PanelId) {
-        if self.auto_hides(id) && self.overlay.is_none() {
+        if !self.auto_hides(id) {
+            return;
+        }
+        let replaces_drawer =
+            self.hover_opened && self.drawer().is_some() && self.slot_of(id) == Some(Slot::Bottom);
+        if self.overlay.is_none() || replaces_drawer {
             self.overlay = Some(id.clone());
             self.hover_opened = true;
+            self.normalize();
         }
     }
 
@@ -435,9 +447,9 @@ impl Dock {
         }
     }
 
-    /// Moves focus to `target` (a panel) or to the workspace (`None`). Focusing an unpinned
-    /// panel opens it as the overlay; any other overlay closes. A pinned panel that is not
-    /// docked is expanded first, and a bottom panel is opened as the drawer.
+    /// Moves focus to `target` (a panel) or to the workspace (`None`). Focusing an unpinned or
+    /// bottom panel opens it as the overlay; any other overlay closes. A pinned panel that is
+    /// not docked is expanded first.
     pub fn set_focus(&mut self, target: Option<&PanelId>) {
         let target = target.filter(|id| self.is_registered(id));
         self.overlay = None;
@@ -446,8 +458,7 @@ impl Dock {
             && !self.is_docked(id)
         {
             match self.slot_of(id) {
-                Some(Slot::Bottom) => self.open_drawer(id),
-                Some(slot) if self.is_pinned(id) => self.reveal(id, slot),
+                Some(Slot::Left) if self.is_pinned(id) => self.reveal(id, Slot::Left),
                 _ => self.overlay = Some(id.clone()),
             }
         }
@@ -455,8 +466,8 @@ impl Dock {
         self.normalize();
     }
 
-    /// Cycles focus through the docked panels (the open drawer among them) and the auto-hidden
-    /// ones, in registration order, and then the workspace.
+    /// Cycles focus through the docked panels and the auto-hidden ones (the bottom panels among
+    /// them), in registration order, and then the workspace.
     pub fn cycle_focus(&mut self, backwards: bool) {
         let candidates: Vec<PanelId> = self
             .entries
@@ -480,14 +491,11 @@ impl Dock {
         self.set_focus(target);
     }
 
-    /// Closes the overlay, returning focus to the workspace if the overlay held it. Focus on
-    /// the drawer returns to the workspace too, with the drawer left open.
+    /// Closes the overlay (the open drawer included), returning focus to the workspace if the
+    /// overlay held it.
     pub fn dismiss_overlay(&mut self) {
         self.overlay = None;
         self.hover_opened = false;
-        if self.focus.is_some() && self.focus.as_ref() == self.drawer() {
-            self.focus = None;
-        }
         self.normalize();
     }
 
@@ -531,10 +539,14 @@ impl Dock {
 
     /// Grows (positive `delta`) or shrinks `slot`'s docked area by `delta` logical pixels, the
     /// keyboard's counterpart of a drag, clamped to the slot's bounds. Does nothing while a
-    /// drag is in progress or when no panel is docked in the slot. Returns whether the size
-    /// changed.
+    /// drag is in progress or when the slot has no divider: no docked left panel, no open
+    /// drawer. Returns whether the size changed.
     pub fn resize_by(&mut self, slot: Slot, delta: f32) -> bool {
-        if self.drag.is_some() || !delta.is_finite() || self.plan(slot).docked.is_empty() {
+        let divider = match slot {
+            Slot::Left => !self.plan(slot).docked.is_empty(),
+            Slot::Bottom => self.drawer().is_some(),
+        };
+        if self.drag.is_some() || !delta.is_finite() || !divider {
             return false;
         }
         let current = self.layout.slot(slot).size;
@@ -552,6 +564,13 @@ impl Dock {
         self.entries.iter().find(|entry| entry.id == *id)
     }
 
+    fn first_in(&self, slot: Slot) -> Option<PanelId> {
+        self.entries
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .map(|entry| entry.id.clone())
+    }
+
     /// Expands `id` and shows its slot so a newly pinned or clicked panel actually appears.
     fn reveal(&mut self, id: &PanelId, slot: Slot) {
         self.layout.panel_mut(id).collapsed = false;
@@ -559,7 +578,7 @@ impl Dock {
     }
 
     /// Restores the invariants after any change: the overlay is a registered, non-docked panel
-    /// and focus is on something the user can see.
+    /// and focus is on something the user can see. Remembers the drawer shown.
     fn normalize(&mut self) {
         if let Some(id) = self.overlay.clone()
             && (!self.is_registered(&id) || self.is_docked(&id))
@@ -567,6 +586,9 @@ impl Dock {
             self.overlay = None;
         }
         self.hover_opened &= self.overlay.is_some();
+        if let Some(id) = self.drawer() {
+            self.last_drawer = Some(id.clone());
+        }
         if let Some(id) = self.focus.clone()
             && !(self.is_docked(&id) || self.overlay.as_ref() == Some(&id))
         {
@@ -831,8 +853,8 @@ mod tests {
     fn the_layout_snapshot_round_trips_through_a_fresh_dock() {
         let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         dock.set_pinned(&id("tree"), false);
-        dock.toggle_collapsed(&id("cmd"));
-        dock.toggle_slot(Slot::Bottom);
+        dock.open_drawer(&id("cmd"));
+        dock.toggle_slot(Slot::Left);
         dock.begin_resize(Slot::Left);
         dock.resize_to(10.0);
         dock.resize_to(50.0);
@@ -845,8 +867,9 @@ mod tests {
             .expect("register");
 
         assert_eq!(restored.plan(Slot::Left), dock.plan(Slot::Left));
-        assert_eq!(restored.plan(Slot::Bottom), dock.plan(Slot::Bottom));
-        assert!(!restored.is_slot_visible(Slot::Bottom));
+        assert_eq!(restored.drawer(), None, "an open drawer is transient");
+        assert_eq!(dock.drawer(), Some(&id("cmd")));
+        assert!(!restored.is_slot_visible(Slot::Left));
         assert_eq!(restored.layout(), dock.layout());
     }
 
@@ -898,18 +921,19 @@ mod tests {
 
         dock.tab_clicked(&id("bars"));
         let open = dock.plan(Slot::Bottom);
-        assert_eq!(open.docked, vec![id("bars")]);
+        assert!(open.docked.is_empty(), "a drawer is never docked");
+        assert_eq!(open.overlay, Some(id("bars")));
         assert_eq!(drawer_tabs(&dock), tabs(Some("bars")));
-        assert_eq!(open.extent(), STRIP_THICKNESS + open.size);
+        assert_eq!(dock.overlay(), Some(&id("bars")));
+        assert_eq!(dock.drawer(), Some(&id("bars")));
         assert_eq!(
             dock.focus(),
             Some(&id("bars")),
             "an opened panel takes focus"
         );
-        assert_eq!(dock.overlay(), None, "a drawer is never the overlay");
 
         dock.tab_clicked(&id("scripts"));
-        assert_eq!(dock.plan(Slot::Bottom).docked, vec![id("scripts")]);
+        assert_eq!(dock.drawer(), Some(&id("scripts")));
         assert_eq!(drawer_tabs(&dock), tabs(Some("scripts")));
         assert_eq!(dock.focus(), Some(&id("scripts")));
 
@@ -917,23 +941,150 @@ mod tests {
         assert_eq!(dock.drawer(), None);
         assert_eq!(drawer_tabs(&dock), tabs(None));
         assert_eq!(dock.focus(), None, "closing the drawer returns focus");
-        assert_eq!(dock.plan(Slot::Bottom).extent(), STRIP_THICKNESS);
     }
 
     #[test]
-    fn opening_the_drawer_from_code_keeps_focus_and_close_drawer_closes_it() {
+    fn an_open_drawer_never_takes_space_from_the_workspace() {
+        let strip = STRIP_THICKNESS;
+        for how in ["click", "code", "hover", "focus"] {
+            let mut dock = drawer_dock();
+            match how {
+                "click" => dock.tab_clicked(&id("cmd")),
+                "code" => dock.open_drawer(&id("cmd")),
+                "hover" => dock.hover_open(&id("cmd")),
+                _ => dock.set_focus(Some(&id("cmd"))),
+            }
+
+            let plan = dock.plan(Slot::Bottom);
+            assert_eq!(dock.drawer(), Some(&id("cmd")), "{how}");
+            assert_eq!(
+                plan.extent(),
+                strip,
+                "{how}: the workspace keeps its height"
+            );
+            assert!(plan.docked.is_empty(), "{how}");
+            assert!(!dock.is_docked(&id("cmd")), "{how}");
+            assert!(dock.visible_panels().contains(&id("cmd")), "{how}");
+        }
+    }
+
+    #[test]
+    fn hovering_a_drawer_tab_opens_it_without_focus_and_leaving_closes_it() {
+        let mut dock = drawer_dock();
+
+        dock.hover_open(&id("bars"));
+
+        assert_eq!(dock.drawer(), Some(&id("bars")));
+        assert_eq!(dock.focus(), None, "hover never takes the keys");
+        assert_eq!(drawer_tabs(&dock), tabs(Some("bars")));
+
+        dock.hover_close();
+
+        assert_eq!(dock.drawer(), None);
+        assert_eq!(dock.focus(), None);
+    }
+
+    #[test]
+    fn pointing_at_another_drawer_tab_replaces_a_hover_opened_drawer_only() {
+        let mut dock = drawer_dock();
+        dock.hover_open(&id("cmd"));
+        dock.hover_open(&id("bars"));
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("bars")),
+            "hover moves along the strip"
+        );
+        dock.hover_close();
+        assert_eq!(dock.drawer(), None, "and still counts as hover opened");
+
+        dock.tab_clicked(&id("cmd"));
+        dock.hover_open(&id("bars"));
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "a clicked drawer stays");
+
+        let mut dock = drawer_dock();
+        dock.open_drawer(&id("cmd"));
+        dock.hover_open(&id("bars"));
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("cmd")),
+            "so does one opened by code"
+        );
+    }
+
+    #[test]
+    fn a_drawer_never_replaces_the_overlay_of_a_left_panel_by_hover() {
+        let mut dock = drawer_dock();
+        dock.set_pinned(&id("tree"), false);
+        dock.hover_open(&id("tree"));
+
+        dock.hover_open(&id("cmd"));
+
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.drawer(), None);
+    }
+
+    #[test]
+    fn focusing_a_hover_opened_drawer_keeps_it_and_escape_or_focus_elsewhere_closes_it() {
+        let mut dock = drawer_dock();
+        dock.hover_open(&id("cmd"));
+
+        // A press inside the drawer focuses it.
+        dock.set_focus(Some(&id("cmd")));
+        dock.hover_close();
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "a press inside keeps it");
+        assert_eq!(dock.focus(), Some(&id("cmd")));
+
+        // Escape and a click on the backdrop dismiss the overlay.
+        dock.dismiss_overlay();
+        assert_eq!(dock.drawer(), None);
+        assert_eq!(dock.focus(), None, "focus returns to the workspace");
+
+        // F6 into the drawer keeps it as well; focus on the docked tree then closes it.
+        dock.cycle_focus(false);
+        dock.cycle_focus(false);
+        assert_eq!(dock.focus(), Some(&id("cmd")));
+        dock.hover_close();
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "F6 keeps it");
+        dock.set_focus(Some(&id("tree")));
+        assert_eq!(dock.drawer(), None, "focus moving on closes it");
+        assert_eq!(dock.focus(), Some(&id("tree")));
+    }
+
+    #[test]
+    fn a_drawer_opened_from_code_keeps_focus_and_stays_until_dismissed() {
         let mut dock = drawer_dock();
         dock.set_focus(Some(&id("tree")));
 
         dock.open_drawer(&id("cmd"));
         assert_eq!(dock.drawer(), Some(&id("cmd")));
-        assert_eq!(dock.focus(), Some(&id("tree")));
+        assert_eq!(
+            dock.focus(),
+            Some(&id("tree")),
+            "the docked tree keeps focus"
+        );
         dock.open_drawer(&id("tree"));
         assert_eq!(dock.drawer(), Some(&id("cmd")), "a left panel is no drawer");
+
+        dock.hover_close();
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "leaving does not close it");
 
         dock.close_drawer();
         assert_eq!(dock.drawer(), None);
         assert!(dock.is_docked(&id("tree")), "the left slot is untouched");
+        assert_eq!(dock.focus(), Some(&id("tree")));
+
+        dock.open_drawer(&id("scripts"));
+        dock.dismiss_overlay();
+        assert_eq!(dock.drawer(), None, "Escape or a click outside closes it");
+
+        dock.open_drawer(&id("scripts"));
+        dock.tab_clicked(&id("scripts"));
+        assert_eq!(dock.drawer(), None, "its tab closes it");
+
+        dock.set_pinned(&id("tree"), false);
+        dock.set_focus(Some(&id("tree")));
+        dock.close_drawer();
+        assert_eq!(dock.overlay(), Some(&id("tree")), "no drawer to close");
     }
 
     #[test]
@@ -950,32 +1101,41 @@ mod tests {
         dock.unregister(&id("cmd"));
 
         assert_eq!(dock.drawer(), None);
-        assert_eq!(dock.layout().drawer, None);
         assert_eq!(dock.focus(), None);
         dock.register(id("cmd"), Slot::Bottom).expect("register");
         assert_eq!(dock.drawer(), None, "a returning panel does not reopen");
     }
 
     #[test]
-    fn a_hidden_bottom_slot_hides_the_drawer_until_shown_or_a_tab_is_clicked() {
+    fn the_bottom_slot_shortcut_closes_the_drawer_and_reopens_the_last_one() {
         let mut dock = drawer_dock();
-        dock.tab_clicked(&id("cmd"));
 
         dock.toggle_slot(Slot::Bottom);
-        let hidden = dock.plan(Slot::Bottom);
-        assert!(hidden.docked.is_empty());
-        assert_eq!(drawer_tabs(&dock), tabs(None), "the strip stays");
-        assert_eq!(hidden.extent(), STRIP_THICKNESS);
-        assert_eq!(dock.focus(), None);
-        assert!(!dock.visible_panels().contains(&id("cmd")));
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("cmd")),
+            "the first when none was used"
+        );
+        assert_eq!(dock.focus(), Some(&id("cmd")), "the keys go to the panel");
 
         dock.toggle_slot(Slot::Bottom);
-        assert_eq!(dock.drawer(), Some(&id("cmd")), "shown again as it was");
+        assert_eq!(dock.drawer(), None);
 
+        dock.hover_open(&id("scripts"));
+        dock.hover_close();
         dock.toggle_slot(Slot::Bottom);
-        dock.tab_clicked(&id("cmd"));
-        assert!(dock.is_slot_visible(Slot::Bottom));
-        assert_eq!(dock.drawer(), Some(&id("cmd")), "the click reopens it");
+        assert_eq!(dock.drawer(), Some(&id("scripts")), "the last one shown");
+        dock.toggle_slot(Slot::Bottom);
+
+        dock.unregister(&id("scripts"));
+        dock.toggle_slot(Slot::Bottom);
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "a gone panel is forgotten");
+
+        assert!(
+            dock.is_slot_visible(Slot::Left),
+            "the left slot is untouched"
+        );
+        assert!(dock.is_docked(&id("tree")));
     }
 
     #[test]
@@ -1000,41 +1160,37 @@ mod tests {
         for (name, slot) in [("cmd", Slot::Bottom), ("bars", Slot::Bottom)] {
             restored.register(id(name), slot).expect("register");
         }
-        assert_eq!(restored.drawer(), Some(&id("cmd")));
+        assert_eq!(restored.drawer(), None, "an open drawer is not restored");
         assert_eq!(restored.plan(Slot::Bottom).size, Slot::Bottom.max_size());
     }
 
     #[test]
-    fn f6_reaches_the_tree_then_the_open_drawer_and_focus_or_escape_leave_it_open() {
+    fn f6_reaches_the_tree_then_every_bottom_panel_and_escape_or_focus_elsewhere_closes_it() {
         let mut dock = drawer_dock();
-        dock.cycle_focus(false);
-        assert_eq!(dock.focus(), Some(&id("tree")));
-        dock.cycle_focus(false);
-        assert_eq!(dock.focus(), None, "a closed drawer is skipped");
-
-        // Focusing a closed bottom panel, as a chord does, opens it.
-        dock.set_focus(Some(&id("scripts")));
-        assert_eq!(dock.drawer(), Some(&id("scripts")));
-        dock.set_focus(None);
-        assert_eq!(
-            dock.drawer(),
-            Some(&id("scripts")),
-            "the workspace leaves it open"
-        );
 
         let mut seen = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..5 {
             dock.cycle_focus(false);
-            seen.push(dock.focus().cloned());
+            seen.push((dock.focus().cloned(), dock.drawer().cloned()));
         }
-        assert_eq!(seen, vec![Some(id("tree")), Some(id("scripts")), None]);
+        assert_eq!(
+            seen,
+            vec![
+                (Some(id("tree")), None),
+                (Some(id("cmd")), Some(id("cmd"))),
+                (Some(id("bars")), Some(id("bars"))),
+                (Some(id("scripts")), Some(id("scripts"))),
+                (None, None),
+            ],
+            "each stop opens its drawer and leaving it closes it"
+        );
         dock.cycle_focus(true);
         assert_eq!(dock.focus(), Some(&id("scripts")));
 
-        // Escape from the drawer goes back to the workspace and keeps the drawer.
+        // Escape from the drawer closes it and goes back to the workspace.
         dock.dismiss_overlay();
         assert_eq!(dock.focus(), None);
-        assert_eq!(dock.drawer(), Some(&id("scripts")));
+        assert_eq!(dock.drawer(), None);
         // Escape from a docked left panel keeps its focus, as before.
         dock.set_focus(Some(&id("tree")));
         dock.dismiss_overlay();
@@ -1053,7 +1209,8 @@ mod tests {
         assert_eq!(drawer_tabs(&dock), [("cmd".to_owned(), false)]);
 
         dock.tab_clicked(&id("cmd"));
-        assert!(dock.is_docked(&id("cmd")));
+        assert_eq!(dock.drawer(), Some(&id("cmd")));
+        assert!(!dock.is_docked(&id("cmd")));
         dock.set_pinned(&id("cmd"), true);
         assert!(!dock.is_pinned(&id("cmd")), "bottom panels have no pin");
 
@@ -1119,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn hovering_a_pinned_collapsed_bottom_or_unknown_tab_opens_nothing() {
+    fn hovering_a_pinned_collapsed_or_unknown_tab_opens_nothing() {
         let mut dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
         dock.hover_open(&id("tree"));
         assert_eq!(dock.overlay(), None, "pinned and docked");
@@ -1128,7 +1285,6 @@ mod tests {
         dock.hover_open(&id("tree"));
         assert_eq!(dock.overlay(), None, "pinned and collapsed");
 
-        dock.hover_open(&id("log"));
         dock.hover_open(&id("missing"));
         assert_eq!(dock.overlay(), None);
         assert_eq!(dock.drawer(), None);

@@ -2180,6 +2180,16 @@ impl PanelHost<app::Message> for SftpPanel {
         self.visible = visible;
         Task::none()
     }
+
+    /// The drawer floats over the workspace, so the pointer leaving it must not close it in the
+    /// middle of a transfer, a name edit, a delete question, a drag or an open menu.
+    fn keeps_open(&self) -> bool {
+        self.queue.has_unfinished()
+            || self.edit.is_some()
+            || self.delete.is_some()
+            || self.drag.is_some()
+            || self.menu.is_open()
+    }
 }
 
 // --- Host: the panels of all sessions ---
@@ -2230,7 +2240,8 @@ impl SftpHost {
         });
         panels.register(panel, Slot::Bottom)?;
         self.panels.push((key, id.clone()));
-        // The new panel opens as the bottom drawer; the framework tells it it is visible.
+        // The new panel floats as the bottom drawer without focus; the framework tells it it is
+        // visible.
         Ok(Task::batch([load, panels.open_drawer(&id)]))
     }
 
@@ -3320,6 +3331,12 @@ mod tests {
             Some(&two.panel_id()),
             "the newest panel opens as the drawer"
         );
+        assert_eq!(panels.dock().focus(), None, "without taking the keys");
+        assert_eq!(
+            panels.dock().plan(Slot::Bottom).extent(),
+            crate::panels::dock::STRIP_THICKNESS,
+            "and floats over the session instead of shrinking it"
+        );
         let _ = panels.update(crate::panels::Message::TabClicked(one.panel_id()));
         assert_eq!(panels.dock().drawer(), Some(&one.panel_id()));
         assert!(host.close_for_session(&mut panels, &one).is_some());
@@ -4078,6 +4095,20 @@ mod tests {
         assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("fresh"));
         assert!(rig.panel.edit.is_none(), "the name row closes");
         assert_eq!(rig.panel.notice(), Some("Created the folder fresh"));
+    }
+
+    #[tokio::test]
+    async fn the_floating_drawer_stays_open_while_a_name_edit_is_open() {
+        let keeps_open = |rig: &Rig| PanelHost::<app::Message>::keeps_open(&rig.panel);
+        let mut rig = Rig::new().await;
+        rig.open_remote("/srv").await;
+        assert!(!keeps_open(&rig), "idle");
+
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        assert!(keeps_open(&rig), "a name edit is open");
+
+        rig.send(Message::EditCancel).await;
+        assert!(!keeps_open(&rig), "closed again");
     }
 
     #[tokio::test]

@@ -204,9 +204,9 @@ pub fn named(id: impl Into<Id>) -> String {
     format!("{:?}", id.into())
 }
 
-/// Registers `panel` in `slot` (a bottom panel opened as the drawer, so F6 reaches it), moves
-/// keyboard focus to it (F6) and then back to the workspace, running the tasks the framework
-/// returns against the panel's real view. Returns the widget that had focus after each step.
+/// Registers `panel` in `slot` (a bottom panel opened as the drawer), moves keyboard focus to it
+/// (F6) and then back to the workspace, running the tasks the framework returns against the
+/// panel's real view. Returns the widget that had focus after each step.
 pub fn focus_round_trip<M, H>(panel: H, slot: Slot) -> (Option<String>, Option<String>)
 where
     M: Send + 'static,

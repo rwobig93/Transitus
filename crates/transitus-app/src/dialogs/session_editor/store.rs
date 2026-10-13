@@ -354,6 +354,41 @@ impl EditorStore {
         self.sessions.save(&session)?;
         Ok(session)
     }
+
+    /// Saves a bulk edit into every session of `form` as stored now. Every session is checked
+    /// before any is written, so an invalid value writes nothing (`Err` holds the problems).
+    /// Then each session that changed is written on its own (atomic, with a backup); a session
+    /// that is gone, changed protocol or failed to write is reported in the result's `failed`,
+    /// and the others stay saved: nothing is rolled back.
+    #[allow(dead_code, reason = "the bulk properties window saves through it")]
+    pub fn save_bulk(
+        &self,
+        form: &super::bulk::BulkForm,
+    ) -> Result<super::bulk::BulkResult, Vec<FormError>> {
+        let mut result = super::bulk::BulkResult::default();
+        let mut stored = Vec::new();
+        for (id, kind) in form.targets() {
+            match self.sessions.load(id) {
+                Ok(loaded) if ProtocolKind::of(&loaded.value().protocol) == kind => {
+                    stored.push(loaded.into_value());
+                }
+                Ok(_) => result.failed.push((id, EditorError::ProtocolChanged)),
+                Err(err) => result.failed.push((id, err.into())),
+            }
+        }
+        let edited = form.prepare_all(&stored, self)?;
+        for (before, session) in stored.iter().zip(edited) {
+            if session == *before {
+                result.unchanged.push(session.id);
+            } else {
+                match self.sessions.save(&session) {
+                    Ok(()) => result.saved.push(session.id),
+                    Err(err) => result.failed.push((session.id, err.into())),
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// The live store, for the checks a save repeats.

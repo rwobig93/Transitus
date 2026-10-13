@@ -46,6 +46,7 @@
 //! vault, and "Manage credentials..." asks the app for the credential manager),
 //! the profile editors (4-9), and deep per-protocol validation (the protocol crates).
 
+mod bulk;
 mod fields;
 mod form;
 mod general;

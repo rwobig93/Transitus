@@ -1158,6 +1158,38 @@ pub fn editor_error(error: &EditorError) -> String {
     }
 }
 
+// Session editor: bulk properties
+/// Shown in a field the bulk edit leaves as each session has it.
+pub const BULK_UNCHANGED: &str = "<unchanged>";
+
+pub fn bulk_title(count: usize) -> String {
+    format!("Properties of {}", count_noun(count, "session"))
+}
+
+/// What a bulk save did; `failed` is the number not saved and the first reason. Each session is
+/// written on its own, so the ones saved keep the change when another fails.
+pub fn bulk_result(
+    saved: usize,
+    unchanged: usize,
+    failed: Option<(usize, &EditorError)>,
+) -> String {
+    let mut parts = vec![format!("Saved {}", count_noun(saved, "session"))];
+    if unchanged > 0 {
+        parts.push(format!(
+            "{} already had these values",
+            count_noun(unchanged, "session")
+        ));
+    }
+    if let Some((count, first)) = failed {
+        parts.push(format!(
+            "{} not saved: {}. The sessions saved keep the change",
+            count_noun(count, "session"),
+            editor_error(first)
+        ));
+    }
+    parts.join(". ")
+}
+
 // Session editor: jump host filter
 pub const EDITOR_JUMP_FILTER_PLACEHOLDER: &str = "Filter by name or host";
 

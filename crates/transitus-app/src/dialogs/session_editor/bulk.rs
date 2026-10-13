@@ -1,0 +1,811 @@
+//! Bulk properties: one edit applied to several saved sessions. Plain data, no iced.
+//!
+//! [`BulkForm`] keeps a scratch [`SessionForm`] that holds what the user typed, and the set of
+//! fields the user touched. A field nobody touched is "unchanged": it is shown as
+//! [`strings::BULK_UNCHANGED`] and every session keeps its own value. Saving builds each stored
+//! session's form, copies the touched fields over from the scratch form, validates and writes.
+//! Copying the field's draft (rather than replaying the edits) makes a list such as the port
+//! forwards replace each session's list instead of editing rows by position.
+//!
+//! The name and the protocol are never bulk fields: names are unique among siblings and the
+//! protocol of a saved session is fixed. A General field is offered when every selected
+//! protocol has it, a protocol tab field only when all sessions share that protocol.
+
+#![allow(
+    dead_code,
+    reason = "the bulk properties window is built on this model"
+)]
+
+use std::collections::HashSet;
+
+use transitus_core::model::{Session, SessionId};
+
+use super::form::{Edit, FieldId, FieldPolicy, FormError, Rejected, SessionForm};
+use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
+use super::store::{EditorError, References};
+use super::tab_title::TabTitleEdit;
+use super::terminal::{TerminalEdit, TerminalForm};
+use crate::strings;
+
+/// The draft of a bulk edit over the selected sessions as they were opened.
+#[derive(Clone, Debug)]
+pub struct BulkForm {
+    sessions: Vec<Session>,
+    /// The protocols among the sessions, in [`ProtocolKind::ALL`] order.
+    kinds: Vec<ProtocolKind>,
+    policy: FieldPolicy,
+    /// Holds the values typed; only the touched fields are read from it.
+    scratch: SessionForm,
+    touched: HashSet<FieldId>,
+}
+
+/// What a bulk save did. Each session is written on its own, so a failed write leaves the
+/// sessions already written saved.
+#[derive(Debug, Default)]
+pub struct BulkResult {
+    pub saved: Vec<SessionId>,
+    /// Sessions that already held the values, so they were not written.
+    pub unchanged: Vec<SessionId>,
+    pub failed: Vec<(SessionId, EditorError)>,
+}
+
+impl BulkResult {
+    pub fn message(&self) -> String {
+        strings::bulk_result(
+            self.saved.len(),
+            self.unchanged.len(),
+            self.failed
+                .first()
+                .map(|(_, error)| (self.failed.len(), error)),
+        )
+    }
+}
+
+impl BulkForm {
+    pub fn from_sessions(sessions: &[Session], policy: FieldPolicy) -> Self {
+        let kinds: Vec<ProtocolKind> = ProtocolKind::ALL
+            .into_iter()
+            .filter(|&kind| {
+                sessions
+                    .iter()
+                    .any(|session| ProtocolKind::of(&session.protocol) == kind)
+            })
+            .collect();
+        let mut scratch = SessionForm::new_session(None, policy.clone());
+        if let Some(&kind) = kinds.first() {
+            // The scratch form is new, so its protocol can still change.
+            let _ = scratch.edit(Edit::Kind(kind));
+        }
+        Self {
+            sessions: sessions.to_vec(),
+            kinds,
+            policy,
+            scratch,
+            touched: HashSet::new(),
+        }
+    }
+
+    /// The window title.
+    pub fn title(&self) -> String {
+        strings::bulk_title(self.sessions.len())
+    }
+
+    pub fn kinds(&self) -> &[ProtocolKind] {
+        &self.kinds
+    }
+
+    /// The values typed so far; the view shows them for touched fields only.
+    pub fn scratch(&self) -> &SessionForm {
+        &self.scratch
+    }
+
+    pub fn is_touched(&self, field: FieldId) -> bool {
+        self.touched.contains(&group(field))
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        !self.touched.is_empty()
+    }
+
+    /// The placeholder of an untouched field.
+    pub fn placeholder(&self, field: FieldId) -> Option<&'static str> {
+        (!self.is_touched(field)).then_some(strings::BULK_UNCHANGED)
+    }
+
+    /// Whether `field` can be edited for the whole selection.
+    pub fn applies_to_all(&self, field: FieldId) -> bool {
+        let every = |has: fn(ProtocolKind) -> bool| self.kinds.iter().all(|&kind| has(kind));
+        let only = |kind: ProtocolKind| self.kinds == [kind];
+        match field {
+            FieldId::Name | FieldId::Protocol | FieldId::ForwardBinds => false,
+            FieldId::Folder
+            | FieldId::Credential
+            | FieldId::TabTitle
+            | FieldId::TabTitleTemplate => true,
+            FieldId::Host
+            | FieldId::Port
+            | FieldId::Jump
+            | FieldId::JumpSession
+            | FieldId::ProxyHost
+            | FieldId::ProxyPort
+            | FieldId::ProxyUser
+            | FieldId::ProxyCredential
+            | FieldId::ProxyVersion => every(ProtocolKind::is_network),
+            FieldId::TerminalColor
+            | FieldId::TerminalHighlight
+            | FieldId::TerminalKeepalive
+            | FieldId::SessionLogging => every(TerminalForm::applies_to),
+            FieldId::SshAuthMethod
+            | FieldId::SshProfile
+            | FieldId::Forwarding
+            | FieldId::AgentForwarding
+            | FieldId::X11
+            | FieldId::SshAlgorithms
+            | FieldId::SshDelegation
+            | FieldId::SshSmartCardKey
+            | FieldId::SshTransferMode => only(ProtocolKind::Ssh),
+            FieldId::TelnetTerminalType => only(ProtocolKind::Telnet),
+            FieldId::SerialDevice
+            | FieldId::SerialBaudRate
+            | FieldId::SerialDataBits
+            | FieldId::SerialParity
+            | FieldId::SerialStopBits
+            | FieldId::SerialFlowControl => only(ProtocolKind::Serial),
+            FieldId::VncSecurity
+            | FieldId::VncUsername
+            | FieldId::VncPlaintext
+            | FieldId::VncViewOnly
+            | FieldId::VncScale
+            | FieldId::VncClipboard => only(ProtocolKind::Vnc),
+            FieldId::RdpNla
+            | FieldId::RdpScale
+            | FieldId::RdpReconnects
+            | FieldId::RdpMonitors
+            | FieldId::RdpClipboard
+            | FieldId::RdpDrive
+            | FieldId::RdpDriveReadOnly
+            | FieldId::RdpSmartCard
+            | FieldId::RdpSmartCardSignIn => only(ProtocolKind::Rdp),
+        }
+    }
+
+    /// Applies an edit to the scratch form and marks its field touched, unless the field does
+    /// not apply to the whole selection or is locked.
+    pub fn edit(&mut self, edit: Edit) -> Result<(), Rejected> {
+        let field = edit.field();
+        if !self.applies_to_all(field) {
+            return Err(Rejected(field));
+        }
+        let touches = match &edit {
+            // Until the hop is a proxy, a proxy field edit changes nothing.
+            Edit::Proxy(_) if self.scratch.general().jump.proxy().is_none() => None,
+            // Accepting the drive warning goes with the drive change it accepts.
+            Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(_))) => None,
+            _ => Some(group(field)),
+        };
+        self.scratch.edit(edit)?;
+        self.touched.extend(touches);
+        Ok(())
+    }
+
+    /// Makes `field` unchanged again.
+    pub fn reset(&mut self, field: FieldId) {
+        self.touched.remove(&group(field));
+    }
+
+    /// What is wrong with the edits for the sessions as they were opened.
+    pub fn validate(&self, refs: &dyn References) -> Vec<FormError> {
+        self.prepare_all(&self.sessions, refs)
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// The sessions and the protocol each had when the form was opened.
+    pub fn targets(&self) -> impl Iterator<Item = (SessionId, ProtocolKind)> + '_ {
+        self.sessions
+            .iter()
+            .map(|session| (session.id, ProtocolKind::of(&session.protocol)))
+    }
+
+    /// `stored` with the edits written into each, in order, or every problem the edits cause.
+    /// A problem a stored session already had in a field nobody touched is not reported: the
+    /// bulk edit did not cause it and cannot fix it.
+    pub fn prepare_all(
+        &self,
+        stored: &[Session],
+        refs: &dyn References,
+    ) -> Result<Vec<Session>, Vec<FormError>> {
+        let mut edited = Vec::with_capacity(stored.len());
+        let mut errors: Vec<FormError> = Vec::new();
+        for session in stored {
+            match self.prepare(session, refs) {
+                Ok(session) => edited.push(session),
+                Err(found) => {
+                    for error in found {
+                        if !errors.contains(&error) {
+                            errors.push(error);
+                        }
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(edited)
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn prepare(&self, stored: &Session, refs: &dyn References) -> Result<Session, Vec<FormError>> {
+        let opened = SessionForm::from_session(stored, self.policy.clone());
+        let mut form = opened.clone();
+        self.copy_touched(&mut form);
+        let mut errors = form.validate(refs);
+        if !errors.is_empty() {
+            let known = opened.validate(refs);
+            errors.retain(|error| self.is_touched(error.field) || !known.contains(error));
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let mut session = stored.clone();
+        form.apply_to(&mut session);
+        Ok(session)
+    }
+
+    /// Copies the draft of every touched field from the scratch form into `form`. A locked
+    /// field is never touched, and `apply_to` would not write it anyway.
+    fn copy_touched(&self, form: &mut SessionForm) {
+        let (general, protocols) = form.drafts_mut();
+        let from = self.scratch.general();
+        let typed = self.scratch.protocols();
+        let terminal = from.terminal.settings();
+        let tab_title = from.tab_title.choice();
+        for &field in &self.touched {
+            match field {
+                FieldId::Folder => general.folder = from.folder,
+                FieldId::Host => general.host.clone_from(&from.host),
+                FieldId::Port => general.port.clone_from(&from.port),
+                FieldId::Credential => general.credential = from.credential,
+                FieldId::Jump => general.jump.clone_from(&from.jump),
+                FieldId::TerminalColor => general
+                    .terminal
+                    .edit(TerminalEdit::ColorProfile(terminal.color_profile)),
+                FieldId::TerminalHighlight => general
+                    .terminal
+                    .edit(TerminalEdit::HighlightProfile(terminal.highlight_profile)),
+                FieldId::TerminalKeepalive => general
+                    .terminal
+                    .edit(TerminalEdit::KeepaliveProfile(terminal.keepalive_profile)),
+                FieldId::SessionLogging => {
+                    general
+                        .terminal
+                        .edit(TerminalEdit::Logging(terminal.logging));
+                }
+                FieldId::TabTitle => general.tab_title.edit(TabTitleEdit::Mode(tab_title.mode)),
+                FieldId::TabTitleTemplate => general
+                    .tab_title
+                    .edit(TabTitleEdit::Template(tab_title.template.clone())),
+                FieldId::SshAuthMethod => {
+                    protocols.ssh.auth_method.clone_from(&typed.ssh.auth_method);
+                }
+                FieldId::SshProfile => {
+                    protocols.ssh.algorithm_profile = typed.ssh.algorithm_profile;
+                }
+                FieldId::SshAlgorithms => {
+                    protocols.ssh.algorithms.clone_from(&typed.ssh.algorithms);
+                }
+                FieldId::SshDelegation => {
+                    protocols.ssh.delegate_credentials = typed.ssh.delegate_credentials;
+                }
+                FieldId::SshSmartCardKey => {
+                    protocols
+                        .ssh
+                        .smartcard_key
+                        .clone_from(&typed.ssh.smartcard_key);
+                }
+                FieldId::SshTransferMode => {
+                    protocols.ssh.transfer_mode = typed.ssh.transfer_mode;
+                }
+                FieldId::Forwarding => {
+                    protocols
+                        .ssh
+                        .forwarding
+                        .rows
+                        .clone_from(&typed.ssh.forwarding.rows);
+                }
+                FieldId::AgentForwarding => {
+                    protocols.ssh.forwarding.agent = typed.ssh.forwarding.agent;
+                }
+                FieldId::X11 => {
+                    protocols
+                        .ssh
+                        .forwarding
+                        .x11
+                        .clone_from(&typed.ssh.forwarding.x11);
+                }
+                FieldId::TelnetTerminalType => {
+                    protocols
+                        .telnet
+                        .terminal_type
+                        .clone_from(&typed.telnet.terminal_type);
+                }
+                FieldId::SerialDevice => protocols.serial.device.clone_from(&typed.serial.device),
+                FieldId::SerialBaudRate => {
+                    protocols
+                        .serial
+                        .baud_rate
+                        .clone_from(&typed.serial.baud_rate);
+                }
+                FieldId::SerialDataBits => protocols.serial.data_bits = typed.serial.data_bits,
+                FieldId::SerialParity => protocols.serial.parity = typed.serial.parity,
+                FieldId::SerialStopBits => protocols.serial.stop_bits = typed.serial.stop_bits,
+                FieldId::SerialFlowControl => {
+                    protocols.serial.flow_control = typed.serial.flow_control;
+                }
+                FieldId::VncSecurity => protocols.vnc.security = typed.vnc.security,
+                FieldId::VncUsername => protocols.vnc.username.clone_from(&typed.vnc.username),
+                FieldId::VncPlaintext => {
+                    protocols.vnc.allow_plaintext_credentials =
+                        typed.vnc.allow_plaintext_credentials;
+                }
+                FieldId::VncViewOnly => protocols.vnc.view_only = typed.vnc.view_only,
+                FieldId::VncScale => protocols.vnc.scale = typed.vnc.scale,
+                FieldId::VncClipboard => protocols.vnc.clipboard = typed.vnc.clipboard,
+                FieldId::RdpNla => protocols.rdp.nla = typed.rdp.nla,
+                FieldId::RdpScale => protocols.rdp.scale.clone_from(&typed.rdp.scale),
+                FieldId::RdpReconnects => {
+                    protocols.rdp.reconnects.clone_from(&typed.rdp.reconnects);
+                }
+                FieldId::RdpMonitors => protocols.rdp.monitors.clone_from(&typed.rdp.monitors),
+                FieldId::RdpClipboard => protocols.rdp.clipboard = typed.rdp.clipboard,
+                // Each session checks the acceptance against its own stored share.
+                FieldId::RdpDrive => {
+                    protocols
+                        .rdp
+                        .drive
+                        .folder
+                        .clone_from(&typed.rdp.drive.folder);
+                    protocols.rdp.drive.accepted = typed.rdp.drive.accepted;
+                }
+                FieldId::RdpDriveReadOnly => {
+                    protocols.rdp.drive.read_only = typed.rdp.drive.read_only;
+                    protocols.rdp.drive.accepted = typed.rdp.drive.accepted;
+                }
+                FieldId::RdpSmartCard => {
+                    protocols.rdp.smartcard.clone_from(&typed.rdp.smartcard);
+                }
+                FieldId::RdpSmartCardSignIn => {
+                    protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
+                }
+                FieldId::Name
+                | FieldId::Protocol
+                | FieldId::ForwardBinds
+                | FieldId::JumpSession
+                | FieldId::ProxyHost
+                | FieldId::ProxyPort
+                | FieldId::ProxyUser
+                | FieldId::ProxyCredential
+                | FieldId::ProxyVersion => {}
+            }
+        }
+    }
+}
+
+/// The field a bulk edit tracks `field` under: the hop's fields go with the "connect through"
+/// choice, which is copied whole.
+const fn group(field: FieldId) -> FieldId {
+    match field {
+        FieldId::JumpSession
+        | FieldId::ProxyHost
+        | FieldId::ProxyPort
+        | FieldId::ProxyUser
+        | FieldId::ProxyCredential
+        | FieldId::ProxyVersion => FieldId::Jump,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use transitus_core::model::{
+        FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, SshAuthMethod, TabTitleMode,
+        TelnetSessionConfig,
+    };
+    use transitus_core::storage::TypedStore;
+
+    use super::super::form::ErrorKind;
+    use super::super::protocol_tabs::{SshEdit, blank_config};
+    use super::super::proxy_hop::{JumpKind, ProxyEdit};
+    use super::super::ssh_forwarding::{ForwardingEdit, RowEdit};
+    use super::super::store::test_support::*;
+    use super::*;
+    use crate::panels::session_tree::host_of;
+
+    fn stored(dir: &Path, id: SessionId) -> Session {
+        TypedStore::<Session>::open(dir, 5)
+            .expect("open")
+            .load(id)
+            .expect("load")
+            .into_value()
+    }
+
+    /// How often `id` was written over (each overwrite keeps a backup).
+    fn backups(dir: &Path, id: SessionId) -> usize {
+        let prefix = id.0.to_string();
+        std::fs::read_dir(dir.join("sessions").join(".backups"))
+            .expect("backups")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            })
+            .count()
+    }
+
+    fn telnet(name: &str, folder: FolderId, host: &str) -> Session {
+        Session {
+            protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                host: host.to_owned(),
+                port: 23,
+                terminal_type: "vt220".to_owned(),
+                credential: None,
+                proxy: None,
+            }),
+            ..ssh_session(name, folder, host)
+        }
+    }
+
+    fn of_kind(kind: ProtocolKind, folder: FolderId) -> Session {
+        Session {
+            protocol: blank_config(kind),
+            ..ssh_session("s", folder, "h")
+        }
+    }
+
+    fn with_port(mut session: Session, port: u16) -> Session {
+        if let ProtocolConfig::Ssh(config) = &mut session.protocol {
+            config.port = port;
+        }
+        session
+    }
+
+    fn form(sessions: &[Session]) -> BulkForm {
+        BulkForm::from_sessions(sessions, FieldPolicy::default())
+    }
+
+    #[test]
+    fn an_edit_changes_only_its_field_in_every_session() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", None);
+        let a = with_port(ssh_session("a", lab.id, "10.0.0.1"), 2201);
+        let b = with_port(ssh_session("b", lab.id, "10.0.0.2"), 2202);
+        let (dir, store) = store_with(&[lab, core.clone()], &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [a.id, b.id]);
+        for before in [a, b] {
+            let after = stored(dir.path(), before.id);
+            assert_eq!(
+                after,
+                Session {
+                    folder: Some(core.id),
+                    ..before
+                },
+                "everything but the folder is as it was, the differing hosts and ports included"
+            );
+        }
+    }
+
+    #[test]
+    fn an_untouched_field_shows_unchanged_and_a_reset_field_is_untouched_again() {
+        let lab = folder("Lab", None);
+        let mut bulk = form(&[ssh_session("a", lab.id, "10.0.0.1")]);
+        assert_eq!(
+            bulk.placeholder(FieldId::Host),
+            Some(strings::BULK_UNCHANGED)
+        );
+
+        bulk.edit(Edit::Host("10.9.9.9".to_owned())).expect("host");
+        assert_eq!(bulk.placeholder(FieldId::Host), None);
+        assert!(bulk.is_dirty());
+
+        bulk.reset(FieldId::Host);
+        assert_eq!(
+            bulk.placeholder(FieldId::Host),
+            Some(strings::BULK_UNCHANGED)
+        );
+        assert!(!bulk.is_dirty());
+    }
+
+    #[test]
+    fn a_locked_field_is_refused_and_stays_as_stored() {
+        let lab = folder("Lab", None);
+        let jump = ssh_session("jump", lab.id, "10.0.0.9");
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        if let ProtocolConfig::Ssh(config) = &mut a.protocol {
+            config.proxy = Some(ProxyRef::Session(jump.id));
+        }
+        let (dir, store) = store_with(&[lab], &[jump, a.clone()]);
+        let mut bulk = BulkForm::from_sessions(
+            std::slice::from_ref(&a),
+            FieldPolicy::locking([FieldId::Jump]),
+        );
+
+        assert_eq!(
+            bulk.edit(Edit::JumpKind(JumpKind::Direct)),
+            Err(Rejected(FieldId::Jump))
+        );
+        assert_eq!(
+            bulk.edit(Edit::Proxy(ProxyEdit::Host("proxy".to_owned()))),
+            Err(Rejected(FieldId::ProxyHost))
+        );
+        assert!(!bulk.is_touched(FieldId::Jump));
+        bulk.edit(Edit::Host("10.0.0.5".to_owned())).expect("host");
+        store.save_bulk(&bulk).expect("valid");
+
+        let after = stored(dir.path(), a.id);
+        assert_eq!(after.protocol.proxy(), a.protocol.proxy());
+        assert_eq!(host_of(&after), "10.0.0.5");
+    }
+
+    #[test]
+    fn a_mixed_selection_offers_only_the_fields_every_protocol_has() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        let tel = telnet("tel", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), tel.clone()]);
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+
+        for field in [
+            FieldId::Folder,
+            FieldId::Host,
+            FieldId::Port,
+            FieldId::Credential,
+            FieldId::Jump,
+            FieldId::TerminalColor,
+            FieldId::TabTitle,
+        ] {
+            assert!(bulk.applies_to_all(field), "{field:?}");
+        }
+        for field in [
+            FieldId::Name,
+            FieldId::Protocol,
+            FieldId::SshAuthMethod,
+            FieldId::TelnetTerminalType,
+        ] {
+            assert!(!bulk.applies_to_all(field), "{field:?}");
+        }
+        assert_eq!(
+            bulk.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+                SshAuthMethod::PublicKey
+            )))),
+            Err(Rejected(FieldId::SshAuthMethod))
+        );
+        assert_eq!(
+            bulk.edit(Edit::Name("x".to_owned())),
+            Err(Rejected(FieldId::Name))
+        );
+        bulk.edit(Edit::Host("10.0.0.7".to_owned())).expect("host");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [ssh, tel] {
+            let mut expected = before.clone();
+            match &mut expected.protocol {
+                ProtocolConfig::Ssh(c) => c.host = "10.0.0.7".to_owned(),
+                ProtocolConfig::Telnet(c) => c.host = "10.0.0.7".to_owned(),
+                other => panic!("unexpected {other:?}"),
+            }
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
+
+        let with = |kind| form(&[of_kind(ProtocolKind::Ssh, lab.id), of_kind(kind, lab.id)]);
+        let serial = with(ProtocolKind::Serial);
+        assert!(!serial.applies_to_all(FieldId::Host));
+        assert!(!serial.applies_to_all(FieldId::Jump));
+        assert!(serial.applies_to_all(FieldId::Credential));
+        assert!(serial.applies_to_all(FieldId::TerminalColor));
+        let rdp = with(ProtocolKind::Rdp);
+        assert!(rdp.applies_to_all(FieldId::Host));
+        assert!(!rdp.applies_to_all(FieldId::TerminalColor));
+        assert!(!rdp.applies_to_all(FieldId::RdpNla));
+        let only_ssh = with(ProtocolKind::Ssh);
+        assert!(only_ssh.applies_to_all(FieldId::SshAuthMethod));
+        assert!(!only_ssh.applies_to_all(FieldId::TelnetTerminalType));
+    }
+
+    #[test]
+    fn only_problems_the_edit_causes_are_reported_and_a_problem_writes_nothing() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", None);
+        let mut broken = ssh_session("broken", lab.id, "10.0.0.1");
+        if let ProtocolConfig::Ssh(config) = &mut broken.protocol {
+            config.proxy = Some(ProxyRef::Session(SessionId::random()));
+        }
+        let fine = ssh_session("fine", lab.id, "10.0.0.2");
+        let sessions = [broken.clone(), fine.clone()];
+        let (dir, store) = store_with(&[lab, core.clone()], &sessions);
+
+        let mut moved = form(&sessions);
+        moved.edit(Edit::Folder(Some(core.id))).expect("folder");
+        assert_eq!(
+            moved.validate(&store),
+            [],
+            "the missing jump host was there before and is not touched"
+        );
+        assert_eq!(store.save_bulk(&moved).expect("valid").saved.len(), 2);
+        let saved = [stored(dir.path(), broken.id), stored(dir.path(), fine.id)];
+
+        let mut bad = form(&sessions);
+        bad.edit(Edit::Host("bad host".to_owned())).expect("host");
+        let errors = store.save_bulk(&bad).expect_err("invalid");
+
+        assert_eq!(
+            errors,
+            [FormError::new(FieldId::Host, ErrorKind::HostInvalid)]
+        );
+        assert_eq!(
+            [stored(dir.path(), broken.id), stored(dir.path(), fine.id)],
+            saved,
+            "nothing is written"
+        );
+        assert_eq!(
+            backups(dir.path(), broken.id),
+            1,
+            "only the folder move wrote"
+        );
+        assert_eq!(backups(dir.path(), fine.id), 1);
+    }
+
+    #[test]
+    fn a_problem_the_edit_causes_in_an_untouched_field_is_reported() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(&[lab], std::slice::from_ref(&a));
+        let mut bulk = form(&[a]);
+
+        bulk.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Template)))
+            .expect("mode");
+        let errors = bulk.validate(&store);
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].field, FieldId::TabTitleTemplate);
+        assert!(store.save_bulk(&bulk).is_err());
+        bulk.edit(Edit::TabTitle(TabTitleEdit::Template("{host}".to_owned())))
+            .expect("template");
+        assert_eq!(bulk.validate(&store), []);
+    }
+
+    #[test]
+    fn a_session_gone_or_changed_meanwhile_is_reported_and_the_others_saved() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", None);
+        let kept = ssh_session("kept", lab.id, "10.0.0.1");
+        let gone = ssh_session("gone", lab.id, "10.0.0.2");
+        let changed = ssh_session("changed", lab.id, "10.0.0.3");
+        let sessions = [kept.clone(), gone.clone(), changed.clone()];
+        let (dir, store) = store_with(&[lab.clone(), core.clone()], &sessions);
+        let mut bulk = form(&sessions);
+        bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+
+        delete_session(&store, gone.id);
+        let changed_now = Session {
+            id: changed.id,
+            ..telnet("changed", lab.id, "10.0.0.3")
+        };
+        save_session(&store, &changed_now);
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [kept.id]);
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(g, EditorError::Gone), (c, EditorError::ProtocolChanged)]
+                    if *g == gone.id && *c == changed.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), kept.id).folder, Some(core.id));
+        assert_eq!(stored(dir.path(), changed.id), changed_now);
+        let message = result.message();
+        assert!(message.starts_with("Saved 1 session."), "{message}");
+        assert!(message.contains("2 sessions not saved"), "{message}");
+    }
+
+    #[test]
+    fn a_session_that_already_has_the_values_is_not_written() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", None);
+        let moving = ssh_session("moving", lab.id, "10.0.0.1");
+        let there = ssh_session("there", core.id, "10.0.0.2");
+        let (dir, store) = store_with(&[lab, core.clone()], &[moving.clone(), there.clone()]);
+        let mut bulk = form(&[moving.clone(), there.clone()]);
+        bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [moving.id]);
+        assert_eq!(result.unchanged, [there.id]);
+        assert_eq!(backups(dir.path(), moving.id), 1);
+        assert_eq!(backups(dir.path(), there.id), 0, "not written again");
+    }
+
+    #[test]
+    fn a_list_edit_replaces_each_sessions_list() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        if let ProtocolConfig::Ssh(config) = &mut a.protocol {
+            config.options.forwards = vec![PortForwardSpec::Local {
+                bind_addr: "127.0.0.1".to_owned(),
+                bind_port: 8000,
+                remote_host: "web".to_owned(),
+                remote_port: 80,
+                allow_non_loopback_bind: false,
+            }];
+        }
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(&[lab], &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        let forward = |edit| Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit)));
+        bulk.edit(forward(ForwardingEdit::Add)).expect("add");
+        for edit in [
+            RowEdit::BindPort("9000".to_owned()),
+            RowEdit::TargetHost("db".to_owned()),
+            RowEdit::TargetPort("5432".to_owned()),
+        ] {
+            bulk.edit(forward(ForwardingEdit::Row(0, edit)))
+                .expect("row");
+        }
+
+        store.save_bulk(&bulk).expect("valid");
+
+        let expected = vec![PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".to_owned(),
+            bind_port: 9000,
+            remote_host: "db".to_owned(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        }];
+        for id in [a.id, b.id] {
+            let ProtocolConfig::Ssh(config) = stored(dir.path(), id).protocol else {
+                panic!("ssh");
+            };
+            assert_eq!(config.options.forwards, expected);
+        }
+    }
+
+    #[test]
+    fn a_proxy_field_counts_once_the_hop_is_a_proxy() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(&[lab], &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(Edit::Proxy(ProxyEdit::Host("early".to_owned())))
+            .expect("inert");
+        assert!(
+            !bulk.is_touched(FieldId::Jump),
+            "no hop chosen, nothing changed"
+        );
+        bulk.edit(Edit::JumpKind(JumpKind::Http)).expect("kind");
+        bulk.edit(Edit::Proxy(ProxyEdit::Host("proxy.example".to_owned())))
+            .expect("host");
+        assert!(bulk.is_touched(FieldId::ProxyHost));
+        store.save_bulk(&bulk).expect("valid");
+
+        for id in [a.id, b.id] {
+            let proxy = stored(dir.path(), id).protocol.proxy().cloned();
+            assert!(
+                matches!(&proxy, Some(ProxyRef::Http { host, .. }) if host == "proxy.example"),
+                "{proxy:?}"
+            );
+        }
+    }
+}

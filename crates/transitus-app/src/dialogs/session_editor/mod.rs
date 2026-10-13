@@ -76,6 +76,7 @@ use self::form::{Edit, SessionForm};
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
+use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
@@ -94,6 +95,9 @@ pub use self::store::{EditorError, SessionInfo};
 
 const PADDING: f32 = 16.0;
 
+/// The kind of the discard question popup.
+const DISCARD_POPUP: &str = "session-editor-discard";
+
 /// The focus ids of one editor's controls. A focus operation reaches every open window, so each
 /// editor numbers its own and focusing one window's name field leaves the others alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +106,6 @@ pub struct EditorIds {
     name: Id,
     /// The Close button of a dialog that failed to load: its only control, focused on open.
     close: Id,
-    /// "Keep editing" of the discard question: focused when the question appears, and Enter's
-    /// answer to it.
-    keep: Id,
     /// Save, focused again once the discard question is answered with "keep editing".
     save: Id,
     /// "Manage credentials..." under the credential picker.
@@ -117,18 +118,16 @@ impl EditorIds {
         Self {
             name: id("name"),
             close: id("close"),
-            keep: id("keep-editing"),
             save: id("save"),
             manage_credentials: id("manage-credentials"),
         }
     }
 
     #[cfg(test)]
-    fn all(&self) -> [&Id; 5] {
+    fn all(&self) -> [&Id; 4] {
         [
             &self.name,
             &self.close,
-            &self.keep,
             &self.save,
             &self.manage_credentials,
         ]
@@ -428,14 +427,14 @@ impl SessionEditor {
             (DialogState::Ready(state), Message::CloseRequested)
                 if state.is_confirming_discard() =>
             {
-                focus = iced::widget::operation::focus(self.ids.keep.clone());
+                focus = popup::focus(DISCARD_POPUP);
                 false
             }
             (DialogState::Ready(state), Message::Cancel | Message::CloseRequested) => {
                 let outcome = state.request_cancel();
                 if outcome == CancelOutcome::Confirm {
                     // The question's safe answer takes focus; Discard needs a deliberate move.
-                    focus = iced::widget::operation::focus(self.ids.keep.clone());
+                    focus = popup::focus(DISCARD_POPUP);
                 }
                 outcome == CancelOutcome::Close
             }
@@ -815,38 +814,39 @@ fn ready_view<'a>(
         notes = notes.push(text(reason.to_owned()).style(text::danger));
     }
 
-    let buttons: Element<'_, Message> = if state.is_confirming_discard() {
-        row![
-            text(strings::EDITOR_DISCARD_PROMPT),
-            space::horizontal(),
-            key_button(text(strings::EDITOR_KEEP_EDITING))
-                .id(ids.keep.clone())
-                .on_press(Message::KeepEditing)
-                .style(style::button_primary),
-            key_button(text(strings::EDITOR_DISCARD))
-                .on_press(Message::Discard)
-                .style(style::button_danger),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
-    } else {
-        row![
-            space::horizontal(),
-            key_button(text(strings::EDITOR_CANCEL))
-                .on_press(Message::Cancel)
-                .style(style::button_secondary),
-            key_button(text(strings::EDITOR_SAVE))
-                .id(ids.save.clone())
-                .on_press(Message::Save)
-                .style(style::button_primary),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
-    };
-    column![body, notes, buttons]
+    let buttons = row![
+        space::horizontal(),
+        key_button(text(strings::EDITOR_CANCEL))
+            .on_press(Message::Cancel)
+            .style(style::button_secondary),
+        key_button(text(strings::EDITOR_SAVE))
+            .id(ids.save.clone())
+            .on_press(Message::Save)
+            .style(style::button_primary),
+    ]
+    .spacing(style::SPACE_SM);
+    let form = column![body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
-        .into()
+        .into();
+    if state.is_confirming_discard() {
+        popup::over(form, discard_question())
+    } else {
+        form
+    }
+}
+
+/// The discard question, over the form. "Keep editing" is its safe answer: focused first and
+/// what Enter and Escape do.
+fn discard_question() -> Popup<'static, Message> {
+    Popup::new(
+        DISCARD_POPUP,
+        strings::EDITOR_DISCARD_TITLE,
+        Message::KeepEditing,
+    )
+    .text(strings::EDITOR_DISCARD_PROMPT)
+    .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, Message::KeepEditing).safe())
+    .button(PopupButton::new(strings::EDITOR_DISCARD, Message::Discard).danger())
 }
 
 #[cfg(test)]
@@ -1183,10 +1183,10 @@ mod tests {
             // Focused on "keep editing", Enter presses it; the discard button is one Tab on and
             // only a press on it discards.
             let mut ui = view(&editor);
-            ui.focus(editor.ids.keep.clone());
+            ui.focus(popup::focus_id(DISCARD_POPUP));
             assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
             let mut ui = view(&editor);
-            ui.focus(editor.ids.keep.clone());
+            ui.focus(popup::focus_id(DISCARD_POPUP));
             ui.tab();
             assert_eq!(names(&ui.tap(Named::Enter)), ["Discard"]);
         }

@@ -20,6 +20,7 @@ use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
+use crate::dialogs::popup::{Popup, PopupButton};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -31,9 +32,9 @@ use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 const BODY_MAX_HEIGHT: f32 = 460.0;
 const LIST_WIDTH: f32 = 210.0;
 
-/// "Keep editing" of the discard and delete questions: focused when a question appears, and
-/// Enter's answer to it (Enter never discards or deletes).
-pub const KEEP_ID: &str = "profile-editors-keep-editing";
+/// The kind of the discard and delete question popups: their "keep editing" button is focused
+/// when a question appears, and is Enter's answer to it (Enter never discards or deletes).
+pub const QUESTION_POPUP: &str = "profile-editors-question";
 /// Save, focused again once a question is answered with "keep editing".
 pub const SAVE_ID: &str = "profile-editors-save";
 
@@ -665,60 +666,80 @@ impl<E: ProfileEditor> Shell<E> {
     }
 
     fn footer_view<'a>(&'a self, current: &'a Current<E>) -> Element<'a, MessageOf<E>> {
-        match &self.confirm {
-            Some(Confirm::Discard(_)) => row![
-                text(strings::PROFILES_DISCARD_PROMPT),
-                space::horizontal(),
-                key_button(text(strings::EDITOR_KEEP_EDITING))
-                    .id(KEEP_ID)
-                    .on_press(ShellMessage::KeepEditing)
-                    .style(style::button_primary),
-                key_button(text(strings::EDITOR_DISCARD))
-                    .on_press(ShellMessage::Discard)
-                    .style(style::button_danger),
-            ]
-            .spacing(8)
-            .into(),
-            Some(Confirm::Delete(ask)) => self.delete_view(ask),
-            None => {
-                let id = current.base.id();
-                let is_default = self.default == Some(id);
-                let default_label = if is_default {
-                    strings::PROFILES_CLEAR_DEFAULT
-                } else {
-                    strings::PROFILES_SET_DEFAULT
-                };
-                let mut actions = row![
-                    key_button(text(strings::EDITOR_SAVE))
-                        .id(SAVE_ID)
-                        .on_press(ShellMessage::Save),
-                    key_button(text(default_label))
-                        .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
-                        .style(style::button_secondary),
-                ]
-                .spacing(8);
-                if E::Profile::DUPLICABLE {
-                    actions = actions.push(
-                        key_button(text(strings::PROFILES_DUPLICATE))
-                            .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
-                            .style(style::button_secondary),
-                    );
-                }
-                actions
-                    .push(space::horizontal())
-                    .push(
-                        key_button(text(strings::PROFILES_DELETE))
-                            .on_press(ShellMessage::Delete)
-                            .style(style::button_danger),
-                    )
-                    .into()
-            }
+        let id = current.base.id();
+        let is_default = self.default == Some(id);
+        let default_label = if is_default {
+            strings::PROFILES_CLEAR_DEFAULT
+        } else {
+            strings::PROFILES_SET_DEFAULT
+        };
+        let mut actions = row![
+            key_button(text(strings::EDITOR_SAVE))
+                .id(SAVE_ID)
+                .on_press(ShellMessage::Save),
+            key_button(text(default_label))
+                .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
+                .style(style::button_secondary),
+        ]
+        .spacing(8);
+        if E::Profile::DUPLICABLE {
+            actions = actions.push(
+                key_button(text(strings::PROFILES_DUPLICATE))
+                    .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
+                    .style(style::button_secondary),
+            );
         }
+        actions
+            .push(space::horizontal())
+            .push(
+                key_button(text(strings::PROFILES_DELETE))
+                    .on_press(ShellMessage::Delete)
+                    .style(style::button_danger),
+            )
+            .into()
     }
 
-    fn delete_view<'a>(&'a self, ask: &'a DeleteAsk<IdOf<E>>) -> Element<'a, MessageOf<E>> {
+    /// The discard or delete question, while one is open. "Keep editing" is its safe answer:
+    /// focused first and the only thing Enter or Escape do.
+    pub fn question(&self) -> Option<Popup<'_, MessageOf<E>>> {
+        let keep =
+            || PopupButton::new(strings::EDITOR_KEEP_EDITING, ShellMessage::KeepEditing).safe();
+        Some(match self.confirm.as_ref()? {
+            Confirm::Discard(_) => Popup::new(
+                QUESTION_POPUP,
+                strings::EDITOR_DISCARD_TITLE,
+                ShellMessage::KeepEditing,
+            )
+            .text(strings::PROFILES_DISCARD_PROMPT)
+            .button(keep())
+            .button(PopupButton::new(strings::EDITOR_DISCARD, ShellMessage::Discard).danger()),
+            Confirm::Delete(ask) => {
+                let blocked = !ask.referrers.is_empty() && ask.replacement.is_none();
+                let confirm_label = if ask.referrers.is_empty() {
+                    strings::PROFILES_DELETE
+                } else {
+                    strings::PROFILES_REASSIGN_AND_DELETE
+                };
+                Popup::new(
+                    QUESTION_POPUP,
+                    strings::PROFILES_DELETE_TITLE,
+                    ShellMessage::KeepEditing,
+                )
+                .body(self.delete_body(ask))
+                .button(keep())
+                .button(
+                    PopupButton::new(confirm_label, ShellMessage::ConfirmDelete)
+                        .danger()
+                        .enabled(!blocked),
+                )
+            }
+        })
+    }
+
+    /// What the delete question says: the profile, the sessions that use it and, for those, the
+    /// profile they get instead.
+    fn delete_body<'a>(&'a self, ask: &'a DeleteAsk<IdOf<E>>) -> Element<'a, MessageOf<E>> {
         let mut content = column![text(strings::profile_delete_prompt(&ask.name))].spacing(8);
-        let blocked = !ask.referrers.is_empty() && ask.replacement.is_none();
         if !ask.referrers.is_empty() {
             let names: Vec<&str> = ask.referrers.iter().map(|r| r.name.as_str()).collect();
             content = content.push(text(strings::profile_in_use(&names)).style(text::warning));
@@ -750,26 +771,7 @@ impl<E: ProfileEditor> Shell<E> {
                 .spacing(12),
             );
         }
-        let confirm_label = if ask.referrers.is_empty() {
-            strings::PROFILES_DELETE
-        } else {
-            strings::PROFILES_REASSIGN_AND_DELETE
-        };
-        content
-            .push(
-                row![
-                    space::horizontal(),
-                    key_button(text(strings::EDITOR_KEEP_EDITING))
-                        .id(KEEP_ID)
-                        .on_press(ShellMessage::KeepEditing)
-                        .style(style::button_primary),
-                    key_button(text(confirm_label))
-                        .on_press_maybe((!blocked).then_some(ShellMessage::ConfirmDelete))
-                        .style(style::button_danger),
-                ]
-                .spacing(8),
-            )
-            .into()
+        content.into()
     }
 }
 
@@ -802,6 +804,12 @@ mod tests {
     use transitus_core::storage::TypedStore;
 
     use super::*;
+    use crate::dialogs::keys::harness::Ui;
+
+    /// How many controls Tab reaches in `view`.
+    fn tab_stops<M>(view: Element<'_, M>) -> usize {
+        Ui::new(view).focusables().len()
+    }
 
     /// A minimal editor over keepalive profiles: one number, the probe count.
     struct Counting {
@@ -977,12 +985,26 @@ mod tests {
         f.create("B");
         f.send(ShellMessage::Edit(Some(5)));
 
+        let stops = tab_stops(f.shell.view());
+        assert!(f.shell.question().is_none());
+
         assert_eq!(f.send(ShellMessage::Select(a)), Outcome::Stay);
         assert!(f.shell.is_confirming_discard());
         assert_eq!(f.shell.name(), Some("B"), "still on the changed profile");
+        assert_eq!(
+            tab_stops(f.shell.view()),
+            stops,
+            "the footer is not swapped for the question"
+        );
+        assert_eq!(
+            tab_stops(f.shell.question().expect("asks").view()),
+            2,
+            "keep editing and discard"
+        );
 
         f.send(ShellMessage::KeepEditing);
         assert!(!f.shell.is_confirming_discard());
+        assert!(f.shell.question().is_none());
         assert_eq!(f.shell.name(), Some("B"));
 
         f.send(ShellMessage::Select(a));
@@ -1153,11 +1175,22 @@ mod tests {
         sessions.save(&session).expect("save session");
 
         shell.update(SshMsg::Select(legacy), &mut env);
+        let stops = tab_stops(shell.view());
         shell.update(SshMsg::Delete, &mut env);
         let (referrers, choice) = shell.delete_question().expect("asks");
         assert_eq!(referrers.len(), 1);
         assert_eq!(referrers[0].name, "core-sw");
         assert_eq!(choice, None);
+        assert_eq!(
+            tab_stops(shell.view()),
+            stops,
+            "the footer is not swapped for the question"
+        );
+        assert_eq!(
+            tab_stops(shell.question().expect("asks").view()),
+            2,
+            "the replacement picker and keep editing; the disabled delete takes no focus"
+        );
 
         // No choice yet: the delete is blocked.
         shell.update(SshMsg::ConfirmDelete, &mut env);
@@ -1165,6 +1198,11 @@ mod tests {
         assert_eq!(shell.entries().len(), 2);
 
         shell.update(SshMsg::Replacement(Some(modern)), &mut env);
+        assert_eq!(
+            tab_stops(shell.question().expect("asks").view()),
+            3,
+            "the delete is enabled once a replacement is chosen"
+        );
         shell.update(SshMsg::ConfirmDelete, &mut env);
 
         let names: Vec<&str> = shell.entries().iter().map(|e| e.name.as_str()).collect();

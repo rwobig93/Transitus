@@ -28,7 +28,8 @@
 //! Tab walks the tabs, the list, the fields and the buttons, Escape closes (asking first when
 //! the open profile has unsaved changes, and answering that question or the delete question
 //! with "keep editing"), Enter saves the open profile, and closing gives focus back to what had
-//! it. Enter never discards or deletes.
+//! it. Enter never discards or deletes. Both questions are `dialogs::popup` popups over the
+//! dialog, with "keep editing" focused first.
 //!
 //! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
@@ -62,6 +63,7 @@ use iced::widget::{column, container, row, space, text};
 use iced::{Element, Task};
 
 use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
+use super::popup::{self, Popup};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
@@ -157,6 +159,15 @@ macro_rules! profile_types {
             fn view(&self) -> Element<'_, Message> {
                 match self {
                     $(Self::$variant(pane) => pane.shell.view().map(Message::$variant),)+
+                }
+            }
+
+            /// The open discard or delete question, if any.
+            fn question(&self) -> Option<Popup<'_, Message>> {
+                match self {
+                    $(Self::$variant(pane) => {
+                        pane.shell.question().map(|popup| popup.map(Message::$variant))
+                    })+
                 }
             }
 
@@ -310,7 +321,7 @@ impl ProfileEditors {
         let asking = self.is_asking();
         if asking && !was_asking {
             // The question's safe answer takes focus; discarding needs a deliberate move.
-            focus = iced::widget::operation::focus(shell::KEEP_ID);
+            focus = popup::focus(shell::QUESTION_POPUP);
         } else if was_asking && !asking {
             focus = iced::widget::operation::focus(shell::SAVE_ID);
         }
@@ -470,6 +481,14 @@ impl Dialog {
         .width(DIALOG_WIDTH)
         .style(style::card)
         .into();
+        let question = match &self.state {
+            State::Ready(open) => open.question(),
+            State::Failed(_) => None,
+        };
+        let dialog = match question {
+            Some(popup) => popup::over(dialog, popup),
+            None => dialog,
+        };
         self.keys().wrap(dialog)
     }
 }
@@ -833,10 +852,10 @@ mod tests {
         );
         {
             let mut ui = view(&editors);
-            ui.focus(shell::KEEP_ID);
+            ui.focus(popup::focus_id(shell::QUESTION_POPUP));
             assert_eq!(names(&ui.tap(Named::Enter)), ["Color(KeepEditing)"]);
             let mut ui = view(&editors);
-            ui.focus(shell::KEEP_ID);
+            ui.focus(popup::focus_id(shell::QUESTION_POPUP));
             ui.tab();
             assert_eq!(names(&ui.tap(Named::Enter)), ["Color(Discard)"]);
         }

@@ -521,6 +521,7 @@ pub fn sftp_rename_failed(reason: &str) -> String {
 
 // --- SFTP panel: delete (17-64) ---
 pub const SFTP_DELETE: &str = "Delete";
+pub const SFTP_DELETE_TITLE: &str = "Confirm delete";
 
 pub fn sftp_delete_checking(name: &str) -> String {
     format!("Checking {name}...")
@@ -992,6 +993,7 @@ pub const EDITOR_CLOSE: &str = "Close";
 pub const EDITOR_SAVE: &str = "Save";
 pub const EDITOR_CANCEL: &str = "Cancel";
 pub const EDITOR_DISCARD_PROMPT: &str = "Discard your changes?";
+pub const EDITOR_DISCARD_TITLE: &str = "Unsaved changes";
 pub const EDITOR_DISCARD: &str = "Discard";
 pub const EDITOR_KEEP_EDITING: &str = "Keep editing";
 pub const EDITOR_FIX_ERRORS: &str = "Fix the marked fields before saving";
@@ -1510,6 +1512,7 @@ pub const PROFILES_DISCARD_PROMPT: &str = "Discard your changes?";
 pub const PROFILES_SET_DEFAULT: &str = "Set as default";
 pub const PROFILES_CLEAR_DEFAULT: &str = "Remove default";
 pub const PROFILES_DELETE: &str = "Delete";
+pub const PROFILES_DELETE_TITLE: &str = "Delete profile";
 pub const PROFILES_DUPLICATE: &str = "Duplicate";
 pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
@@ -2313,6 +2316,7 @@ pub const COMMAND_NOT_MEMBER_MARK: &str = " ";
 pub const COMMAND_NO_TABS: &str = "No session tabs are open";
 pub const COMMAND_NO_TARGETS: &str = "No session to send to";
 pub const COMMAND_CONFIRM: &str = "Send";
+pub const COMMAND_CONFIRM_TITLE: &str = "Confirm send";
 pub const COMMAND_CANCEL: &str = "Cancel";
 pub const COMMAND_GROUP_NEEDS_NAME: &str = "Give the group a name first";
 pub const COMMAND_GROUP_NEEDS_SAVED: &str =
@@ -2528,6 +2532,7 @@ pub fn bar_too_many_buttons(limit: usize) -> String {
 pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
 pub const BUTTON_BARS_SEND: &str = "Send";
 pub const BUTTON_BARS_CANCEL: &str = "Cancel";
+pub const BUTTON_BARS_CONFIRM_HEADING: &str = "Confirm send";
 pub const BUTTON_BARS_EXPORTED: &str = "The bar was copied to the clipboard";
 pub const BUTTON_BARS_NO_SESSION: &str = "The active tab is not a connected session";
 pub const BUTTON_BARS_SEND_FAILED: &str = "The session did not accept the input";

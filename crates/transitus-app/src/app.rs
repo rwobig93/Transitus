@@ -641,7 +641,7 @@ impl App {
                 );
                 return self.session_effects(effects);
             }
-            Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::CommandPanel(message) => return self.route_command_panel(message),
             Message::ButtonBar(button_bar_panel::Message::EditBars) => {
                 return self.route(Message::ProfileEditors(profile_editors::Message::Open(
                     profile_editors::ProfileType::ButtonBar,
@@ -986,8 +986,9 @@ impl App {
 
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
     /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
-    /// against what is open now.
-    fn route_command_panel(&mut self, message: command_panel::Message) {
+    /// against what is open now. The task focuses the confirmation popup when the message
+    /// opened it.
+    fn route_command_panel(&mut self, message: command_panel::Message) -> Task<Message> {
         self.refresh_command_panel();
         let groups_change = matches!(
             message,
@@ -997,11 +998,17 @@ impl App {
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
         else {
-            return;
+            return Task::none();
         };
+        let was_asking = panel.is_asking();
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
         }
+        let focus = if panel.is_asking() && !was_asking {
+            CommandPanel::question_focus().map(Message::CommandPanel)
+        } else {
+            Task::none()
+        };
         self.mark_broadcast_members();
         if groups_change
             && let Some(bars) = self
@@ -1010,6 +1017,7 @@ impl App {
         {
             bars.refresh_groups();
         }
+        focus
     }
 
     /// Gives the send panel the session tabs that are open.
@@ -3863,6 +3871,49 @@ mod tests {
         let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
         assert_eq!(panel.notice(), Some(strings::command_sent(0, 1).as_str()));
         drop(app.view(app.windows.main_window()));
+    }
+
+    #[test]
+    fn a_send_that_needs_confirming_opens_a_popup_and_focuses_its_cancel_button() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        app.panels
+            .host_mut::<CommandPanel>(&id)
+            .expect("registered")
+            .open(dir.path(), &dir.path().join("data"));
+        for host in ["one", "two"] {
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol: session_tree::QuickProtocol::Telnet,
+                    username: None,
+                    host: host.into(),
+                    port: 23,
+                },
+            ));
+        }
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::SendThresholdEdited("1".to_owned()),
+        ));
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::SendThresholdSubmitted,
+        ));
+        let mut route = |message| app.update(Message::CommandPanel(message));
+        let _ = route(command_panel::Message::TargetChosen(
+            command_panel::TargetChoice::Window,
+        ));
+        let _ = route(command_panel::Message::InputChanged(command_panel::Typed(
+            "show".to_owned(),
+        )));
+        assert!(!app.panels.has_popup());
+
+        let task = app.update(Message::CommandPanel(command_panel::Message::Send));
+
+        assert!(app.panels.has_popup(), "the question is a popup");
+        assert_eq!(task.units(), 1, "its safe button takes focus");
+        let task = app.update(Message::CommandPanel(command_panel::Message::Cancel));
+        assert!(!app.panels.has_popup());
+        assert_eq!(task.units(), 0);
     }
 
     // ---- Settings rows owned by the panels ----

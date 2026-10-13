@@ -140,6 +140,7 @@ pub use self::typed::PathProblem;
 use self::typed::RemotePath;
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::dialogs::ModalKeys;
+use crate::dialogs::popup::{self, Popup};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::SelectMove;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
@@ -148,6 +149,8 @@ use crate::{app, strings, style, theme};
 
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
 const PANEL_ID_PREFIX: &str = "sftp:";
+/// The kind of the delete question popup; its Cancel button is focused when it opens.
+const DELETE_POPUP: &str = "sftp-delete-question";
 /// How often the panels redraw progress while transfers are unfinished.
 const TICK: Duration = Duration::from_millis(200);
 /// Most rows one pane draws; a bigger folder shows a note instead of thousands of widgets.
@@ -297,7 +300,8 @@ enum DeletePhase {
     Deleting,
 }
 
-/// The confirmation row under the server list: what is to be deleted and how far it has got.
+/// The pending delete under the server list: what is to be deleted and how far it has got. The
+/// question is a popup; counting and removing are a progress row.
 #[derive(Debug)]
 struct DeleteAsk {
     /// Tells the walk this row started from one an earlier, cancelled row started.
@@ -312,7 +316,14 @@ struct DeleteAsk {
 }
 
 impl DeleteAsk {
-    /// What the row says: the question naming what goes and how much of it, or the progress.
+    /// Whether the delete is counting or removing, which the panel shows as a row; the question
+    /// is a popup.
+    fn is_progress(&self) -> bool {
+        self.phase != DeletePhase::Asking
+    }
+
+    /// What the popup or row says: the question naming what goes and how much of it, or the
+    /// progress.
     fn words(&self) -> String {
         let name = display_safe(&self.name);
         match (self.phase, self.kind) {
@@ -1219,7 +1230,7 @@ impl SftpPanel {
         });
     }
 
-    /// Opens the confirmation row for the selected server entry and starts counting what the
+    /// Opens the delete for the selected server entry and starts counting what the
     /// delete would remove. Nothing is removed before [`Message::DeleteConfirm`].
     fn start_delete(&mut self, side: Side) -> Vec<Effect> {
         if side != Side::Remote || self.delete.is_some() || self.edit.is_some() {
@@ -1459,7 +1470,10 @@ impl SftpPanel {
         // The question starts on Cancel, so a stray Enter cannot delete; when it closes the
         // keyboard goes back to the list.
         let delete_focus = match (was_deleting, self.delete_phase()) {
-            (before, Some(now)) if before != Some(now) && now != DeletePhase::Planning => {
+            (before, Some(DeletePhase::Asking)) if before != Some(DeletePhase::Asking) => {
+                popup::focus(DELETE_POPUP)
+            }
+            (before, Some(DeletePhase::Deleting)) if before != Some(DeletePhase::Deleting) => {
                 widget::operation::focus(self.delete_cancel_id())
             }
             (Some(_), None) => widget::operation::focus(self.list_id(Side::Remote)),
@@ -1631,7 +1645,7 @@ impl SftpPanel {
         self.pane_id("chmod", Side::Remote)
     }
 
-    /// The id of the Cancel button in the delete row.
+    /// The id of the Cancel button in the delete progress row.
     fn delete_cancel_id(&self) -> widget::Id {
         self.pane_id("delete-cancel", Side::Remote)
     }
@@ -1934,7 +1948,7 @@ impl SftpPanel {
     }
 
     /// The create, rename and delete controls of the server pane: the three buttons, and the
-    /// name row or the delete row while one of them is open.
+    /// name row or the delete progress row while one of them is open.
     fn edit_bar(&self) -> Element<'_, Message> {
         let buttons = row![
             small_button(
@@ -1956,7 +1970,7 @@ impl SftpPanel {
         ]
         .spacing(GAP);
         let mut bar = column![buttons].spacing(GAP);
-        if let Some(ask) = &self.delete {
+        if let Some(ask) = self.delete.as_ref().filter(|ask| ask.is_progress()) {
             bar = bar.push(self.delete_row(ask));
         }
         if let Some(edit) = &self.edit {
@@ -1997,8 +2011,8 @@ impl SftpPanel {
         bar.into()
     }
 
-    /// The confirmation row of a delete: the question naming what goes, Cancel (first, and
-    /// focused when the question appears) and Delete. Escape cancels.
+    /// The progress row of a delete (counting, then removing) with a Cancel that stops it. The
+    /// question before it is [`Self::delete_popup`]. Escape cancels.
     fn delete_row<'a>(&self, ask: &'a DeleteAsk) -> Element<'a, Message> {
         let words = text(ask.words()).size(SMALL_TEXT_SIZE).width(Length::Fill);
         let cancel = key_button(text(strings::SFTP_CANCEL).size(SMALL_TEXT_SIZE))
@@ -2006,18 +2020,23 @@ impl SftpPanel {
             .style(style::button_secondary)
             .on_press(Message::DeleteCancel)
             .id(self.delete_cancel_id());
-        let line = match ask.phase {
-            DeletePhase::Asking => row![
-                words,
-                cancel,
-                small_button(strings::SFTP_DELETE, Some(Message::DeleteConfirm)),
-            ],
-            DeletePhase::Planning | DeletePhase::Deleting => row![words, cancel],
-        };
-        let line = line.spacing(GAP).align_y(Alignment::Center);
+        let line = row![words, cancel].spacing(GAP).align_y(Alignment::Center);
         ModalKeys::new("sftp-delete")
             .cancel(Message::DeleteCancel)
             .wrap(line.into())
+    }
+
+    /// The delete question, while the walk has finished and the answer is awaited.
+    fn delete_popup(&self) -> Option<Popup<'_, Message>> {
+        let ask = self.delete.as_ref().filter(|ask| !ask.is_progress())?;
+        Some(Popup::confirm(
+            DELETE_POPUP,
+            strings::SFTP_DELETE_TITLE,
+            ask.words(),
+            strings::SFTP_DELETE,
+            Message::DeleteConfirm,
+            Message::DeleteCancel,
+        ))
     }
 
     fn queue_view(&self) -> iced::widget::Container<'_, Message> {
@@ -2135,6 +2154,15 @@ impl PanelHost<app::Message> for SftpPanel {
         let id = self.id.clone();
         self.content()
             .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
+    }
+
+    fn popup(&self) -> Option<Element<'_, app::Message>> {
+        let id = self.id.clone();
+        self.delete_popup().map(|popup| {
+            popup
+                .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
+                .view()
+        })
     }
 
     /// F6 puts the cursor in the local path input, the first control of the panel.
@@ -4380,6 +4408,17 @@ mod tests {
         fn delete_words(&self) -> String {
             self.panel.delete.as_ref().expect("a delete row").words()
         }
+
+        /// Runs `keys` on the delete popup with its default control focused, as the popup's
+        /// focus task leaves it, and returns what the keys published.
+        fn popup_keys(
+            &self,
+            keys: impl FnOnce(&mut Ui<'_, Message>) -> Vec<Message>,
+        ) -> Vec<Message> {
+            let mut ui = Ui::new(self.panel.delete_popup().expect("asking").view());
+            ui.focus(popup::focus_id(DELETE_POPUP));
+            keys(&mut ui)
+        }
     }
 
     #[tokio::test]
@@ -4731,45 +4770,52 @@ mod tests {
         );
         assert_eq!(rig.delete_phase(), Some(DeletePhase::Asking));
 
-        // When the walk ends the keyboard lands on Cancel, never on Delete.
+        // When the walk ends the popup takes the keyboard on Cancel, never on Delete.
         rig.send(Message::DeleteCancel).await;
         let mut effects = rig.panel.step(Message::DeleteStart(Side::Remote));
         let planned = run_effect(effects.pop().unwrap(), rig.panel.remote.clone()).await;
         let focus = rig.panel.update(planned);
-        let mut probe = Probe::new(rig.panel.content());
+        let popup = rig.panel.delete_popup().expect("asking");
+        let mut probe = Probe::new(popup.view());
         assert_eq!(probe.apply(focus), 1);
-        assert_eq!(probe.focused(), Some(named(rig.panel.delete_cancel_id())));
+        assert_eq!(probe.focused(), Some(named(popup::focus_id(DELETE_POPUP))));
         drop(probe);
 
         // Enter on the focused Cancel cancels.
-        keys.focus_id(&rig, rig.panel.delete_cancel_id());
-        let sent = keys.send(&mut rig, &tap(Named::Enter)).await;
-        assert!(
-            matches!(sent.as_slice(), [Message::DeleteCancel]),
-            "{sent:?}"
-        );
+        let sent = rig.popup_keys(|ui| ui.tap(Named::Enter));
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(matches!(sent[0], Message::DeleteCancel), "{sent:?}");
+        for message in sent {
+            rig.send(message).await;
+        }
         assert!(rig.fs.exists("/srv/a.txt"));
+        assert_eq!(rig.delete_phase(), None);
 
         // Escape cancels too.
         rig.send(Message::DeleteStart(Side::Remote)).await;
-        let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
+        let sent = rig.popup_keys(|ui| ui.tap(Named::Escape));
         assert!(
             matches!(sent.as_slice(), [Message::DeleteCancel]),
             "{sent:?}"
         );
+        for message in sent {
+            rig.send(message).await;
+        }
         assert_eq!(rig.delete_phase(), None);
 
         // Tab from Cancel reaches Delete; Enter there deletes.
         rig.send(Message::DeleteStart(Side::Remote)).await;
-        keys.focus_id(&rig, rig.panel.delete_cancel_id());
-        let mut ui = keys.ui(&rig);
-        ui.tab();
-        keys.cache = ui.into_cache();
-        let sent = keys.send(&mut rig, &tap(Named::Enter)).await;
+        let sent = rig.popup_keys(|ui| {
+            ui.tab();
+            ui.tap(Named::Enter)
+        });
         assert!(
             matches!(sent.as_slice(), [Message::DeleteConfirm]),
             "{sent:?}"
         );
+        for message in sent {
+            rig.send(message).await;
+        }
         assert!(!rig.fs.exists("/srv/a.txt"));
         assert_eq!(rig.panel.notice(), Some("Deleted a.txt"));
     }
@@ -4806,7 +4852,18 @@ mod tests {
         let walk = rig.panel.step(Message::DeleteStart(Side::Remote));
         drop(rig.panel.content());
         rig.run(walk).await;
-        let asking = Probe::new(rig.panel.content())
+        let inline = Probe::new(rig.panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(
+            !inline
+                .iter()
+                .any(|m| matches!(m, Message::DeleteCancel | Message::DeleteConfirm)),
+            "the question is not a row of the panel: {inline:?}"
+        );
+        let asking = Probe::new(rig.panel.delete_popup().expect("asking").view())
             .activate_each(Named::Space)
             .into_iter()
             .flatten()
@@ -4820,7 +4877,19 @@ mod tests {
             "{asking:?}"
         );
         let _ = rig.panel.step(Message::DeleteConfirm);
-        drop(rig.panel.content());
+        let deleting = Probe::new(rig.panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(
+            deleting.iter().any(|m| matches!(m, Message::DeleteCancel)),
+            "removing keeps an inline Cancel: {deleting:?}"
+        );
+        assert!(
+            rig.panel.delete_popup().is_none(),
+            "removing is no question"
+        );
     }
 
     #[tokio::test]

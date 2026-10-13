@@ -336,6 +336,9 @@ pub struct Panels<M: Send + 'static> {
     /// What the hooks last reported, so `sync` only sends changes.
     notified_visible: BTreeSet<PanelId>,
     notified_focus: Option<PanelId>,
+    /// The panel that just took focus from a pointer press or an edit: one of its controls
+    /// already holds the cursor, so `sync` sends it no focus hook and unfocuses nothing.
+    claimed_focus: Option<PanelId>,
 }
 
 impl<M: Send + 'static> Default for Panels<M> {
@@ -348,6 +351,7 @@ impl<M: Send + 'static> Default for Panels<M> {
             notice: None,
             notified_visible: BTreeSet::new(),
             notified_focus: None,
+            claimed_focus: None,
         }
     }
 }
@@ -484,7 +488,7 @@ impl<M: Send + 'static> Panels<M> {
                     self.dock.hover_close();
                 }
             }
-            Message::PanelPressed(id) => self.dock.set_focus(Some(&id)),
+            Message::PanelPressed(id) => self.claim_focus(&id),
             Message::FocusNext => self.dock.cycle_focus(false),
             Message::FocusPrevious => self.dock.cycle_focus(true),
             Message::ResizeStarted(slot) => self.dock.begin_resize(slot),
@@ -539,6 +543,7 @@ impl<M: Send + 'static> Panels<M> {
         self.sync_pins();
         let visible = self.dock.visible_panels();
         let focus = self.dock.focus().cloned();
+        let claimed = self.claimed_focus.take();
         let mut events: Vec<(PanelId, Event)> = Vec::new();
 
         events.extend(
@@ -559,7 +564,12 @@ impl<M: Send + 'static> Panels<M> {
                 .map(|id| (id.clone(), Event::Visible(true))),
         );
         if self.notified_focus != focus {
-            events.extend(focus.clone().map(|id| (id, Event::Focused(true))));
+            events.extend(
+                focus
+                    .clone()
+                    .filter(|id| claimed.as_ref() != Some(id))
+                    .map(|id| (id, Event::Focused(true))),
+            );
         }
         self.notified_visible = visible;
         self.notified_focus = focus;
@@ -582,7 +592,11 @@ impl<M: Send + 'static> Panels<M> {
         }
         // The old panel's widgets are unfocused before the new panel's focus lands: run side by
         // side the two could finish the other way round and leave nothing focused.
-        let unfocus = if lost { unfocus_all() } else { Task::none() };
+        let unfocus = if lost && claimed.is_none() {
+            unfocus_all()
+        } else {
+            Task::none()
+        };
         hooks.push(unfocus.chain(Task::batch(gained)));
         Task::batch(hooks)
     }
@@ -594,6 +608,25 @@ impl<M: Send + 'static> Panels<M> {
         self.dock.open_drawer(id);
         self.persist();
         self.sync()
+    }
+
+    /// Gives the keys to the visible panel `id` because something in it is being used (a name
+    /// field was opened): the panel's control already holds the cursor, so unlike F6 the panel
+    /// is not asked to place one. Does nothing for a panel that is not shown.
+    pub fn take_focus(&mut self, id: &PanelId) -> Task<M> {
+        if self.dock.visible_panels().contains(id) {
+            self.claim_focus(id);
+        }
+        self.persist();
+        self.sync()
+    }
+
+    /// Focuses `id` for the pointer or an edit and has the next `sync` leave the cursor alone.
+    fn claim_focus(&mut self, id: &PanelId) {
+        if self.dock.focus() != Some(id) {
+            self.claimed_focus = Some(id.clone());
+        }
+        self.dock.set_focus(Some(id));
     }
 
     /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
@@ -1152,8 +1185,63 @@ mod tests {
         assert_eq!(panels.dock().focus(), None);
         assert_eq!(
             log(&panels, "cmd"),
-            vec!["visible=true", "focus=true", "visible=false", "focus=false"]
+            vec!["visible=true", "visible=false", "focus=false"]
         );
+    }
+
+    #[test]
+    fn a_press_takes_focus_without_the_focus_hook_so_the_pressed_field_keeps_the_cursor() {
+        use super::focus_probe::{Probe, named};
+
+        let mut panels = Panels::<()>::default();
+        for name in ["a", "b"] {
+            panels
+                .register(Field::new(name), Slot::Left)
+                .expect("register");
+        }
+        let first = panels.update(Message::FocusNext);
+        let pressed = panels.update(Message::PanelPressed(id("b")));
+        let again = panels.update(Message::PanelPressed(id("b")));
+        let fields = |name| panels.host::<Field>(&id(name)).expect("field").view();
+        let mut probe = Probe::new(iced::widget::column![fields("a"), fields("b")].into());
+
+        assert_eq!(probe.apply(first), 1);
+        assert_eq!(probe.focused(), Some(named("a")));
+
+        assert_eq!(panels.dock().focus(), Some(&id("b")));
+        assert_eq!(
+            probe.apply(pressed),
+            0,
+            "no hook, no unfocus of the pressed field"
+        );
+        assert_eq!(
+            probe.focused(),
+            Some(named("a")),
+            "the press moved no cursor"
+        );
+        assert_eq!(probe.apply(again), 0);
+    }
+
+    #[test]
+    fn taking_focus_by_message_moves_the_keys_to_a_visible_panel_without_the_focus_hook() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+        assert_eq!(panels.dock().focus(), None);
+
+        let _ = panels.take_focus(&id("cmd"));
+
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "it stays open");
+        assert_eq!(log(&panels, "cmd"), vec!["visible=true"]);
+
+        let _ = panels.focus_workspace();
+        let _ = panels.take_focus(&id("cmd"));
+        assert_eq!(
+            panels.dock().focus(),
+            None,
+            "a closed drawer is not a panel in use"
+        );
+        assert_eq!(panels.dock().drawer(), None);
     }
 
     #[test]

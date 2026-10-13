@@ -1,5 +1,5 @@
-//! A transparent wrapper that reports a left-button press inside it, whatever the content did
-//! with the press.
+//! A transparent wrapper that reports a left or right button press inside it, whatever the
+//! content did with the press.
 //!
 //! iced's `mouse_area` only sees presses that nothing inside it captured, and buttons, rows and
 //! text inputs capture theirs. [`press_observer`] runs the wrapped widget first, then publishes
@@ -18,7 +18,7 @@ use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, mouse};
 
-/// Wraps `content` so a left-button press over it publishes `message`.
+/// Wraps `content` so a left or right button press over it publishes `message`.
 pub fn press_observer<'a, Message, Renderer>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     message: Message,
@@ -117,7 +117,9 @@ where
 
         if matches!(
             event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left | mouse::Button::Right
+            ))
         ) && cursor.is_over(layout.bounds())
         {
             shell.publish(self.message.clone());
@@ -234,12 +236,22 @@ mod tests {
     }
 
     #[test]
-    fn a_press_elsewhere_and_other_buttons_are_not_reported() {
+    fn a_right_press_is_reported_but_a_middle_one_is_not() {
         let mut ui = view();
         let right = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        let middle = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle));
+
+        let messages = send(&mut ui, &[right], Some(Point::new(10.0, 60.0)));
+
+        assert_eq!(messages, [Msg::Observed]);
+        assert!(send(&mut ui, &[middle], Some(Point::new(10.0, 60.0))).is_empty());
+    }
+
+    #[test]
+    fn a_press_elsewhere_is_not_reported() {
+        let mut ui = view();
 
         assert!(send(&mut ui, &[press()], Some(Point::new(200.0, 60.0))).is_empty());
-        assert!(send(&mut ui, &[right], Some(Point::new(10.0, 60.0))).is_empty());
         assert!(send(&mut ui, &[press()], None).is_empty());
     }
 }

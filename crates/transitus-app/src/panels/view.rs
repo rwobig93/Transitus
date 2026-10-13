@@ -69,13 +69,20 @@ impl<M: Clone + Send + 'static> Panels<M> {
         }
     }
 
-    /// The left slot's persistent area: the docked panels stacked, and the resize handle.
+    /// The left slot's persistent area: the docked panels stacked, and the resize handle. A press
+    /// inside a panel gives it the keyboard, as in the overlay.
     fn docked_area<'a>(&'a self, plan: &SlotPlan, wrap: fn(Message) -> M) -> Element<'a, M> {
         let frames = plan
             .docked
             .iter()
             .filter_map(|id| self.host_ref(id))
-            .map(|host| self.frame(host, true, wrap));
+            .map(|host| {
+                let frame = self.frame(host, true, wrap);
+                Element::from(press_observer(
+                    frame,
+                    wrap(Message::PanelPressed(host.id())),
+                ))
+            });
         container(with_handle(column(frames), plan.slot, wrap))
             .width(plan.size)
             .height(Length::Fill)
@@ -955,6 +962,22 @@ mod tests {
             debug(vec![outside]).concat().contains("DismissOverlay"),
             "a press outside still dismisses"
         );
+    }
+
+    #[test]
+    fn a_left_or_right_press_inside_a_docked_panel_is_reported() {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+
+        for event in [press(), right] {
+            let mut docked = Probe::new(slots_of(&panels).left.take().expect("docked"));
+            let (moved, at) = pointer(100.0, 300.0);
+            assert_eq!(
+                debug(vec![docked.send_at(&[moved, event], at)]),
+                ["[PanelPressed(PanelId(\"tree\"))]"]
+            );
+        }
     }
 
     /// Bottom panels `log` and `cmd`, both closed drawer tabs.

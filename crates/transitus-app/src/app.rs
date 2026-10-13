@@ -739,7 +739,10 @@ impl App {
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
             }
-            Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
+            Message::Sftp(event) => {
+                let task = self.sftp.update(&mut self.panels, event);
+                return Task::batch([task, self.after_windows_changed()]);
+            }
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
                 let task = self.session_sftp.toggle(
                     tab,
@@ -4939,6 +4942,69 @@ mod tests {
         assert_eq!(app.panels.dock().slot_of(&id), None);
         drop(app.view(main));
         assert!(app.close_sftp_for_session(&key).is_none());
+    }
+
+    #[tokio::test]
+    async fn starting_a_name_edit_in_the_sftp_drawer_takes_the_keys_from_the_terminal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let id = key.panel_id();
+        let remote: std::sync::Arc<dyn transitus_ssh::sftp::RemoteFs> =
+            std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
+        let _ = app
+            .open_sftp_for_session(sftp_panel::OpenSpec {
+                key,
+                session_name: "prod".to_owned(),
+                remote,
+                queue: transitus_ssh::transfer::TransferQueue::current(),
+                protocol: transitus_ssh::transfer::TransferProtocol::Sftp,
+                local_start: Some(dir.path().to_owned()),
+            })
+            .expect("registers");
+        let keyboard = |app: &App| {
+            app.windows
+                .main_workspace()
+                .map(crate::workspace::Workspace::has_keyboard_focus)
+        };
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "the drawer is open");
+        assert_eq!(app.panels.dock().focus(), None, "opening it takes no focus");
+        assert_eq!(keyboard(&app), Some(true));
+
+        let click_workspace = |app: &mut App| {
+            let main = app.windows.main_window();
+            let pane = app
+                .windows
+                .main_workspace()
+                .expect("central")
+                .focused_pane();
+            let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+                main,
+                crate::workspace::Message::Focus(pane),
+            )));
+        };
+
+        for start in [
+            sftp_panel::Message::NewFolderStart(sftp_panel::Side::Remote),
+            sftp_panel::Message::RenameStart(sftp_panel::Side::Remote),
+            sftp_panel::Message::ChmodFocus,
+        ] {
+            click_workspace(&mut app);
+            let _ = app.panels.open_drawer(&id);
+            assert_eq!(keyboard(&app), Some(true), "keys are back before {start:?}");
+
+            let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(id.clone(), start)));
+
+            assert_eq!(app.panels.dock().focus(), Some(&id));
+            assert_eq!(keyboard(&app), Some(false));
+        }
+
+        click_workspace(&mut app);
+        assert_eq!(
+            keyboard(&app),
+            Some(true),
+            "a click in the workspace returns the keys"
+        );
     }
 
     #[tokio::test]

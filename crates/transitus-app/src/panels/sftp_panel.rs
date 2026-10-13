@@ -476,6 +476,17 @@ impl Message {
     }
 }
 
+impl Message {
+    /// Whether the message puts the cursor in a text field of the panel, which then owns the
+    /// keyboard: a context menu entry or a key starts these without any press inside the panel.
+    fn starts_text_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::NewFolderStart(Side::Remote) | Self::RenameStart(Side::Remote) | Self::ChmodFocus
+        )
+    }
+}
+
 /// What the app routes to [`SftpHost::update`].
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -2669,7 +2680,15 @@ impl SftpHost {
         event: Event,
     ) -> Task<app::Message> {
         match event {
-            Event::Panel(id, message) => Self::deliver(panels, &id, message),
+            Event::Panel(id, message) => {
+                let edits = message.starts_text_edit();
+                let task = Self::deliver(panels, &id, message);
+                if edits {
+                    Task::batch([task, panels.take_focus(&id)])
+                } else {
+                    task
+                }
+            }
             Event::Tick => self.broadcast(panels, &Message::Tick),
             Event::Released => self.broadcast(panels, &Message::DragReleased),
             Event::FileDropped(path) => match self.drop_target(panels) {
@@ -5749,6 +5768,32 @@ mod tests {
             probe.focused(),
             Some(named(rig.panel.list_id(Side::Remote)))
         );
+    }
+
+    #[tokio::test]
+    async fn pointer_focus_in_the_drawer_leaves_the_open_name_field_with_the_cursor() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut rig = Rig::new().await;
+        rig.open_remote("/srv").await;
+        let mut panels = Panels::<app::Message>::default();
+        let id = rig.panel.id();
+        panels.register(rig.panel, Slot::Bottom).expect("registers");
+        let _ = panels.open_drawer(&id);
+        let panel = panels.host_mut::<SftpPanel>(&id).expect("the panel");
+        let start = panel.update(Message::NewFolderStart(Side::Remote));
+        let claimed = panels.take_focus(&id);
+        let pressed = panels.update(panels::Message::PanelPressed(id.clone()));
+        let panel = panels.host::<SftpPanel>(&id).expect("the panel");
+        let edit = named(panel.edit_input_id());
+
+        let mut probe = Probe::new(panel.content());
+        probe.apply(start);
+        probe.apply(claimed);
+        probe.apply(pressed);
+
+        assert_eq!(panels.dock().focus(), Some(&id));
+        assert_eq!(probe.focused(), Some(edit), "no hook moved the cursor away");
     }
 
     #[tokio::test]

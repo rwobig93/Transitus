@@ -23,7 +23,8 @@
 //!   (X11 has none to show).
 //! - Windows 11 shows its Snap Layouts flyout over the maximize button: `snap_layouts` answers
 //!   the OS hit test there from [`maximize_button`], which must match where [`TitleBar::frame`]
-//!   draws the button.
+//!   draws the button. A mouse click on it is then the OS maximize or restore
+//!   (`snap_layouts::MaximizeClick`), not the button's message; Enter or Space still send it.
 //! - Wayland draws no border or shadow around an undecorated window, hence the border here.
 //!
 //! # Keyboard

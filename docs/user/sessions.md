@@ -2,11 +2,11 @@
 
 Audience: end users who save connections and open them as terminal tabs
 
-A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the top level of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
 
 ## Quickstart: connect over SSH
 
-1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the top level
+1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the root
 2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
 3. Choose **Save**
 4. Double-click the session in the tree. A tab opens and asks for your user name
@@ -53,7 +53,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Field | Applies to | Notes |
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
-| Folder | all | **Top level** or a folder that exists |
+| Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
@@ -224,7 +224,7 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | `{port}` | The port, empty for a serial session |
 | `{user}` | The user name the connection uses, empty when none is known |
 | `{protocol}` | `ssh`, `telnet`, `serial`, `rdp` or `vnc` |
-| `{folder}` | The name of the folder that holds the session, empty at the top level |
+| `{folder}` | The name of the folder that holds the session, empty at the root |
 | `{title}` | The title the remote host set |
 
 - Write `{{` and `}}` for a literal brace

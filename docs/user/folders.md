@@ -2,7 +2,7 @@
 
 Audience: end users who organise and find their saved sessions
 
-The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the top level. The panel also has a quick connect bar and a search box
+The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the root. The panel also has a quick connect bar and a search box
 
 ## Quickstart: organise sessions
 
@@ -19,15 +19,15 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then press Enter, or right-click one of them and choose **Connect**. Each selected session opens, in the order of the list |
 | Open or close a folder | Double-click it, or use the arrow. The **Expand all** and **Collapse all** icon buttons at the top act on the whole tree |
 | Search | Type in **Search name, host or tag**. Matching sessions are shown with the folders that hold them. **Clear** resets it |
-| Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the top level when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
+| Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the root when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
 | Edit | Right-click a session and choose **Properties...** |
 | Rename | Right-click and choose **Rename**, type the name, choose **OK** |
 | Duplicate | Right-click and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
-| Copy and paste | Right-click a session and choose **Copy**, then right-click a folder and choose **Paste** (or right-click empty space to paste at the top level). Ctrl+C and Ctrl+V do the same. A pasted copy keeps its name unless the folder already has an item with that name, then it is named `name (copy)`. The copied row shows `(copied)` after its name, and the copy can be pasted again and again until you press Escape |
+| Copy and paste | Right-click a session and choose **Copy**, then right-click a folder and choose **Paste** (or right-click empty space to paste at the root). Ctrl+C and Ctrl+V do the same. A pasted copy keeps its name unless the folder already has an item with that name, then it is named `name (copy)`. The copied row shows `(copied)` after its name, and the copy can be pasted again and again until you press Escape |
 | Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
-| Move | Drag a row onto the middle of a folder to move it into the folder. While you drag a folder or a session, a **Drop here for the top level** strip appears below the list once the pointer leaves the row you pressed |
-| Drag to reorder | Drag a row onto the upper or lower edge of another row. A line along that edge and the words `(insert above)` or `(insert below)` show where it lands, and the row is placed there among that row's siblings, in the folder the other row is in (or at the top level). For a session the upper half of a row is above and the lower half below. For a folder the top quarter is above, the bottom quarter below and the middle is into the folder. The bottom quarter of an open folder that has content means into it, because the rows under it are its content. A drop that would not change anything shows nothing. To move several rows at once, select them with Ctrl+click or Shift+click, then press the last row again with Ctrl or Shift held and drag it: they land in the order they have in the list. A folder cannot be dropped on or next to a row inside itself, and the row shows `(not allowed)` |
-| Move to a folder | Right-click a session and choose **Move to folder...**. The dialog lists **Top level** and every folder by its path (`Lab / Core`). Pick one and choose **Move**. Escape or **Cancel** leaves the session where it is. The place it is in now is shown and cannot be picked. With several sessions selected, all of them move |
+| Move | Drag a row onto the middle of a folder to move it into the folder. While you drag a folder or a session, a **Drop here for / (Root)** strip appears below the list once the pointer leaves the row you pressed |
+| Drag to reorder | Drag a row onto the upper or lower edge of another row. A line along that edge and the words `(insert above)` or `(insert below)` show where it lands, and the row is placed there among that row's siblings, in the folder the other row is in (or at the root). For a session the upper half of a row is above and the lower half below. For a folder the top quarter is above, the bottom quarter below and the middle is into the folder. The bottom quarter of an open folder that has content means into it, because the rows under it are its content. A drop that would not change anything shows nothing. To move several rows at once, select them with Ctrl+click or Shift+click, then press the last row again with Ctrl or Shift held and drag it: they land in the order they have in the list. A folder cannot be dropped on or next to a row inside itself, and the row shows `(not allowed)` |
+| Move to a folder | Right-click a session and choose **Move to folder...**. The dialog lists **/ (Root)** and every folder by its path (`/Lab/Core`). Pick one and choose **Move**. Escape or **Cancel** leaves the session where it is. The place it is in now is shown and cannot be picked. With several sessions selected, all of them move |
 | Reorder with the keyboard | Select a row, then press Alt+Up or Alt+Down in the list, or right-click it and choose **Move up** or **Move down**. The row swaps places with its neighbour |
 
 ### Menus
@@ -38,7 +38,7 @@ Right-click a row, or empty space in the panel, to open a menu. The actions that
 | --- | --- |
 | A session | **Connect**, **Properties...**, **Copy**, **Duplicate**, **Move to folder...**, **Move up**, **Move down**, **Rename**, **Delete...** |
 | A folder | **New session here...**, **New folder here**, **Paste** (into this folder), **Rename**, **Expand** and **Collapse** (the folder and every folder in it), **Move up**, **Move down**, **Duplicate**, **Delete...** |
-| Empty space (below the rows, or over the empty-list text) | **New folder**, **New session...** (both at the top level), **Paste** (at the top level), **Expand all**, **Collapse all** |
+| Empty space (below the rows, or over the empty-list text) | **New folder**, **New session...** (both at the root), **Paste** (at the root), **Expand all**, **Collapse all** |
 
 **Paste** is greyed out until something is copied or cut
 
@@ -71,7 +71,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Menu key, Shift+F10 | Open the menu below the current row with its first action highlighted. The list keeps the keyboard focus and gets it back when the menu closes. Escape closes it |
 | Ctrl+X, then Ctrl+V | Cut the selected rows (the current row when it is not selected), then move them into the current folder, or next to the current session |
 | Ctrl+C, then Ctrl+V | Copy the selected rows, then paste the copies into the current folder, or next to the current session |
-| Ctrl+X or Ctrl+C, then Ctrl+Shift+V | Move or copy to the top level |
+| Ctrl+X or Ctrl+C, then Ctrl+Shift+V | Move or copy to the root |
 | Escape | Close the menu, the delete question or a rename, or forget a cut or copy |
 
 Nothing connects except Enter on a session (or **Connect** in the menu). A cut row shows `(cut)` after its name and a copied row `(copied)`
@@ -86,7 +86,7 @@ The bar at the bottom of the panel opens an ad hoc connection without saving any
 
 ### Changes from outside
 
-The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, sessions whose folder is missing, and folder loops are shown at the top level instead of failing. If the order of a folder's items was changed elsewhere while you reorder, nothing is saved: the tree reloads and a notice says "the order was changed elsewhere", then you can move the row again
+The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, sessions whose folder is missing, and folder loops are shown at the root instead of failing. If the order of a folder's items was changed elsewhere while you reorder, nothing is saved: the tree reloads and a notice says "the order was changed elsewhere", then you can move the row again
 
 ## Where sessions are stored
 

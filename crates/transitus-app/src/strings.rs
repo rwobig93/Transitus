@@ -624,7 +624,7 @@ pub const TREE_COLLAPSED: &str = ">";
 pub const TREE_LOADING: &str = "Loading sessions...";
 pub const TREE_EMPTY: &str = "No sessions yet. Create a session or folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
-pub const TREE_DROP_TOP_LEVEL: &str = "Drop here for the top level";
+pub const TREE_DROP_ROOT: &str = "Drop here for / (Root)";
 pub const TREE_DROP_ACCEPT: &str = " (move here)";
 pub const TREE_DROP_REFUSE: &str = " (not allowed)";
 pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
@@ -702,7 +702,8 @@ pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
 pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
 
 // Move to folder picker (19-7)
-pub const FOLDER_PICKER_TOP_LEVEL: &str = "Top level";
+/// The root, where a session or folder sits outside any folder.
+pub const FOLDER_ROOT: &str = "/ (Root)";
 pub const FOLDER_PICKER_FILTER_PLACEHOLDER: &str = "Filter folders";
 pub const FOLDER_PICKER_NO_MATCHES: &str = "No folder matches";
 pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
@@ -714,6 +715,18 @@ pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
 pub const TREE_DROP_ABOVE: &str = " (insert above)";
 /// Said after a row's label while a drag is over its lower edge.
 pub const TREE_DROP_BELOW: &str = " (insert below)";
+
+/// The path of a folder from the names above it, root first: `/Lab/Core`. A folder name may
+/// itself contain `/`, so the path is for display only.
+pub fn folder_path<'a>(names_root_first: impl IntoIterator<Item = &'a str>) -> String {
+    names_root_first
+        .into_iter()
+        .fold(String::new(), |mut path, name| {
+            path.push('/');
+            path.push_str(name);
+            path
+        })
+}
 
 /// The question the move picker asks: `Move "alpha" to` or `Move 3 items to`. `name` is set when
 /// exactly one node moves.
@@ -1014,7 +1027,6 @@ pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
-pub const EDITOR_FOLDER_TOP_LEVEL: &str = "Top level";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -3797,6 +3809,17 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_folder_path_starts_at_the_root_and_joins_names_with_slashes() {
+        assert_eq!(folder_path(["Lab"]), "/Lab");
+        assert_eq!(folder_path(["Lab", "Core", "Rack 1"]), "/Lab/Core/Rack 1");
+        assert_eq!(
+            folder_path(["a/b", "c"]),
+            "/a/b/c",
+            "a name keeps its slash"
+        );
+    }
 
     #[test]
     fn enum_labels_are_non_empty_and_distinct() {

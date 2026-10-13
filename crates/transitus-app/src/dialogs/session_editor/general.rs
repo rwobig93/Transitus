@@ -506,7 +506,7 @@ pub fn view<'a>(
     let name = general.name.clone();
     let top_level = Choice {
         value: None,
-        label: strings::EDITOR_FOLDER_TOP_LEVEL.to_owned(),
+        label: strings::FOLDER_ROOT.to_owned(),
     };
     let folders: Vec<Choice<Option<FolderId>>> = std::iter::once(top_level)
         .chain(context.folders.iter().map(|folder| Choice {

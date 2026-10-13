@@ -49,7 +49,7 @@
 //!   The row under the pointer is split by the pointer's height (see
 //!   [`model::DropTarget::in_row`]): the middle of a folder moves into it, the top or bottom of
 //!   any row places the node above or below it, among that row's siblings, with a line along
-//!   the edge. A "top level" strip appears below the list once the pointer leaves the pressed
+//!   the edge. A "/ (Root)" strip appears below the list once the pointer leaves the pressed
 //!   row. The pressed node moves, or every selected row in display order when it is one of
 //!   several, keeping their relative order. Alt+Up and Alt+Down (see
 //!   [`model::TreeModel::move_within_parent`]) still swap with a neighbour.
@@ -1828,7 +1828,7 @@ impl SessionTree {
         mouse_area(
             container(
                 row![
-                    text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE),
+                    text(strings::TREE_DROP_ROOT).size(SMALL_TEXT_SIZE),
                     text(row_cues::drop_label(hint).unwrap_or_default()).size(SMALL_TEXT_SIZE),
                 ]
                 .align_y(Alignment::Center),
@@ -4892,9 +4892,9 @@ mod tests {
         assert_eq!(
             request.folders(),
             [
-                (lab.id, "Lab".to_owned()),
-                (core.id, "Lab / Core".to_owned()),
-                (other.id, "Other".to_owned()),
+                (lab.id, "/Lab".to_owned()),
+                (core.id, "/Lab/Core".to_owned()),
+                (other.id, "/Other".to_owned()),
             ]
         );
         assert_eq!(request.here(), Some(Some(core.id)));
@@ -4911,7 +4911,7 @@ mod tests {
             MenuCommand::MoveToFolder,
         ));
 
-        assert_eq!(request.folders(), [(other.id, "Other".to_owned())]);
+        assert_eq!(request.folders(), [(other.id, "/Other".to_owned())]);
         assert_eq!(request.here(), Some(None), "Lab is at the top level");
     }
 

@@ -31,6 +31,7 @@ use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
 use crate::session_lock::CredentialName;
+use crate::strings;
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -39,7 +40,7 @@ const MAX_BACKUPS: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderInfo {
     pub id: FolderId,
-    /// The names from the top level down, for example `Lab / Core`.
+    /// The path from the root, for example `/Lab/Core`.
     pub path: String,
 }
 
@@ -393,7 +394,7 @@ fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
             names.reverse();
             FolderInfo {
                 id: folder.id,
-                path: names.join(" / "),
+                path: strings::folder_path(names),
             }
         })
         .collect();
@@ -478,7 +479,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_paths_run_from_the_top_level_down_and_sort() {
+    fn folder_paths_run_from_the_root_down_and_sort() {
         let lab = folder("Lab", None);
         let core = folder("Core", Some(lab.id));
         let cloud = folder("Cloud", None);
@@ -492,7 +493,7 @@ mod tests {
             .iter()
             .map(|f| f.path.as_str())
             .collect();
-        assert_eq!(paths, ["Cloud", "Lab", "Lab / Core"]);
+        assert_eq!(paths, ["/Cloud", "/Lab", "/Lab/Core"]);
     }
 
     #[test]

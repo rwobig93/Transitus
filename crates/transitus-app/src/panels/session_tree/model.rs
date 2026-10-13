@@ -1023,7 +1023,7 @@ impl TreeModel {
         }
     }
 
-    /// The names from the top level down to `folder`, joined with ` / `.
+    /// The path of `folder` from the root, for example `/Lab/Core`.
     fn path_of(&self, folder: FolderId) -> String {
         let mut names = Vec::new();
         let mut current = Some(folder);
@@ -1036,7 +1036,7 @@ impl TreeModel {
             current = entry.parent;
         }
         names.reverse();
-        names.join(" / ")
+        strings::folder_path(names)
     }
 
     /// A new folder under `parent` with a name no sibling folder has.
@@ -2488,16 +2488,16 @@ mod tests {
         assert_eq!(
             sessions.folders(),
             [
-                (f.cloud.id, "Cloud".to_owned()),
-                (f.lab.id, "Lab".to_owned()),
-                (f.core.id, "Lab / core".to_owned()),
-                (f.edge.id, "Lab / Edge".to_owned()),
+                (f.cloud.id, "/Cloud".to_owned()),
+                (f.lab.id, "/Lab".to_owned()),
+                (f.core.id, "/Lab/core".to_owned()),
+                (f.edge.id, "/Lab/Edge".to_owned()),
             ]
         );
         assert_eq!(sessions.here(), Some(Some(f.core.id)));
 
         let folder = f.model.move_request(vec![NodeId::Folder(f.lab.id)]);
-        assert_eq!(folder.folders(), [(f.cloud.id, "Cloud".to_owned())]);
+        assert_eq!(folder.folders(), [(f.cloud.id, "/Cloud".to_owned())]);
         assert_eq!(folder.here(), Some(None));
 
         let apart = f

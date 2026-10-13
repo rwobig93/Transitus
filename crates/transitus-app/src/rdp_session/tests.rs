@@ -1646,13 +1646,15 @@ fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
     assert!((slot(None) - cued).abs() < 0.01, "a tab without a bar");
 }
 
-/// The username the account dialog for `target` opens with; the dialog is cancelled again.
+/// The username the account dialog for `target` opens with, asked for again with `force_password`;
+/// the dialog is cancelled again.
 fn prefilled_username(
     rdp: &mut RdpSessions,
     windows: &mut WindowModes,
     target: RdpTarget,
+    force_password: bool,
 ) -> String {
-    let _ = rdp.ask_account(Ok(target), None, false);
+    let _ = rdp.ask_account(Ok(target), None, force_password);
     let name = rdp
         .prompts
         .account_username()
@@ -1680,11 +1682,11 @@ fn a_quick_connect_user_starts_the_account_dialog_and_names_the_tab() {
 
     assert_eq!(target(Some("alice")).title, "alice@win:3389");
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, target(Some("alice"))),
+        prefilled_username(&mut rdp, &mut windows, target(Some("alice")), false),
         "alice"
     );
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, target(None)),
+        prefilled_username(&mut rdp, &mut windows, target(None), false),
         "",
         "the same host without a user is another key"
     );
@@ -1715,18 +1717,18 @@ fn the_account_dialog_prefills_the_credential_username_before_a_name_typed_this_
     rdp.usernames.insert(base.key.to_string(), "bob".into());
 
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        prefilled_username(&mut rdp, &mut windows, using(named.id), true),
         "alice",
         "the credential's username beats the one typed this run"
     );
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, using(bare.id)),
+        prefilled_username(&mut rdp, &mut windows, using(bare.id), false),
         "bob",
         "the typed one is the fallback"
     );
 
     // Signing in as somebody else is for this connect only; the credential keeps its name.
-    let _ = rdp.ask_account(Ok(using(named.id)), None, false);
+    let _ = rdp.ask_account(Ok(using(named.id)), None, true);
     let _ = rdp.update(
         Message::Prompt(prompt::Message::Username("dave".into())),
         &mut windows,
@@ -1739,19 +1741,235 @@ fn the_account_dialog_prefills_the_credential_username_before_a_name_typed_this_
         .expect("read the username");
     assert_eq!(stored.as_deref(), Some("alice"));
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        prefilled_username(&mut rdp, &mut windows, using(named.id), true),
         "alice"
     );
 
     // A locked vault reads nothing: the name typed this run, else an empty field.
     vault.lock().expect("vault").lock();
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        prefilled_username(&mut rdp, &mut windows, using(named.id), false),
         "dave"
     );
     rdp.usernames.clear();
     assert_eq!(
-        prefilled_username(&mut rdp, &mut windows, using(named.id)),
+        prefilled_username(&mut rdp, &mut windows, using(named.id), false),
         ""
+    );
+}
+
+/// The messages `task` yields without waiting for a timer.
+fn outputs(task: Task<Message>) -> Vec<Message> {
+    use std::task::{Context, Poll, Waker};
+
+    use iced::futures::StreamExt;
+
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let mut context = Context::from_waker(Waker::noop());
+    let mut messages = Vec::new();
+    let mut idle = 0;
+    loop {
+        let next = std::pin::pin!(stream.next());
+        match std::future::Future::poll(next, &mut context) {
+            Poll::Ready(Some(iced_runtime::Action::Output(message))) => messages.push(message),
+            Poll::Ready(Some(_)) => {}
+            Poll::Ready(None) => return messages,
+            Poll::Pending if idle < 8 => idle += 1,
+            Poll::Pending => return messages,
+        }
+    }
+}
+
+/// An unlocked vault with a named password, a bare password and a key file credential.
+struct VaultFixture {
+    dir: tempfile::TempDir,
+    vault: Arc<Mutex<Vault>>,
+    named: CredentialRef,
+    bare: CredentialRef,
+    key_file: CredentialRef,
+}
+
+impl VaultFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kek =
+            transitus_vault::MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned()))
+                .expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+        let password = || EntryKind::Password(Secret::new("pw".into()));
+        let named = transitus_vault::VaultEntry::new(password())
+            .with_username("alice")
+            .expect("a valid username");
+        let bare = transitus_vault::VaultEntry::new(password());
+        let key_file = transitus_vault::VaultEntry::new(EntryKind::KeyFileRef("/keys/id".into()))
+            .with_username("alice")
+            .expect("a valid username");
+        for entry in [&named, &bare, &key_file] {
+            vault.put_entry(entry).expect("store the credential");
+        }
+        Self {
+            dir,
+            vault: Arc::new(Mutex::new(vault)),
+            named: named.id,
+            bare: bare.id,
+            key_file: key_file.id,
+        }
+    }
+
+    fn sessions(&self) -> RdpSessions {
+        let mut rdp = RdpSessions::default();
+        rdp.open_system(self.dir.path(), Some(self.vault.clone()), false);
+        rdp
+    }
+}
+
+/// Runs the task of `effects` and feeds the messages it yields back in.
+fn settle(rdp: &mut RdpSessions, windows: &mut WindowModes, effects: Effects) {
+    for message in outputs(effects.task) {
+        let _ = rdp.update(message, windows);
+    }
+}
+
+fn connect_with(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    target: RdpTarget,
+    force_password: bool,
+) {
+    let effects = rdp.ask_account(Ok(target), None, force_password);
+    settle(rdp, windows, effects);
+}
+
+fn with_credential(base: &RdpTarget, credential: Option<CredentialRef>) -> RdpTarget {
+    RdpTarget {
+        credential,
+        ..base.clone()
+    }
+}
+
+fn first_tab(windows: &WindowModes) -> TabId {
+    windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened")
+}
+
+#[test]
+fn a_credential_with_a_username_and_a_password_connects_without_the_account_dialog() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+    let base = local(target(RdpSecurity::Nla));
+
+    connect_with(
+        &mut rdp,
+        &mut windows,
+        with_credential(&base, Some(fixture.named)),
+        false,
+    );
+
+    assert!(rdp.prompts.account_request().is_none(), "no account dialog");
+    assert!(!rdp.has_prompt());
+    let tab = first_tab(&windows);
+    let waiting = rdp.entries[&tab]
+        .waiting
+        .as_ref()
+        .expect("waiting to start");
+    assert_eq!(waiting.username(), "alice");
+    assert_eq!(rdp.usernames[&base.key.to_string()], "alice");
+}
+
+#[test]
+fn the_account_dialog_still_asks_when_the_credential_does_not_answer_everything() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+    let base = local(target(RdpSecurity::Nla));
+
+    // Edit credentials, and Retry after a refused sign in, force the password.
+    connect_with(
+        &mut rdp,
+        &mut windows,
+        with_credential(&base, Some(fixture.named)),
+        true,
+    );
+    let request = rdp.prompts.account_request().expect("the dialog");
+    assert!(request.needs_password);
+    assert_eq!(rdp.prompts.account_username(), Some("alice"));
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    // No username on the credential, no credential, a credential without a password.
+    for (credential, username) in [
+        (Some(fixture.bare), ""),
+        (None, ""),
+        (Some(fixture.key_file), "alice"),
+    ] {
+        connect_with(
+            &mut rdp,
+            &mut windows,
+            with_credential(&base, credential),
+            false,
+        );
+        assert!(
+            rdp.prompts.account_request().is_some(),
+            "{credential:?} asks"
+        );
+        assert_eq!(rdp.prompts.account_username(), Some(username));
+        let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+    }
+
+    // A locked vault reads neither the username nor the password.
+    fixture.vault.lock().expect("vault").lock();
+    connect_with(
+        &mut rdp,
+        &mut windows,
+        with_credential(&base, Some(fixture.named)),
+        false,
+    );
+    assert!(
+        rdp.prompts.account_request().is_some(),
+        "a locked vault asks"
+    );
+    assert!(rdp.entries.is_empty(), "nothing connected");
+}
+
+#[test]
+fn a_reconnect_connects_directly_unless_the_sign_in_was_refused() {
+    let fixture = VaultFixture::new();
+    let mut windows = windows();
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.credential = Some(fixture.named);
+    }
+    let mut rdp = fixture.sessions();
+    TypedStore::<Session>::open(fixture.dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = local(
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+    connect_with(&mut rdp, &mut windows, target, false);
+    let tab = first_tab(&windows);
+    assert!(!rdp.has_prompt());
+
+    let effects = rdp.reconnect(tab);
+    settle(&mut rdp, &mut windows, effects);
+    assert!(!rdp.has_prompt(), "a manual reconnect connects directly");
+    assert_eq!(rdp.entries[&tab].generation, 2);
+
+    rdp.entries.get_mut(&tab).expect("entry").auth_failed = true;
+    let effects = rdp.reconnect(tab);
+    settle(&mut rdp, &mut windows, effects);
+    assert!(
+        rdp.prompts
+            .account_request()
+            .is_some_and(|request| request.needs_password),
+        "after a refused sign in the password is asked for"
     );
 }

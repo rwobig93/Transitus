@@ -42,13 +42,13 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
-The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. The connect dialog's user name starts with the username of the session's vault credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
 
 ### When the connection fails
 
 Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
 
-- **Retry** opens the connect dialog with your user name filled in and uses the vault password
+- **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; after a refused sign-in it opens the connect dialog and asks for the password
 - **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
 
 While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Tab moves between the buttons and Enter or Space presses the focused one

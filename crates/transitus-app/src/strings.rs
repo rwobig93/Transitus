@@ -3409,11 +3409,19 @@ pub fn vault_delete_question(name: &str, uses: &Uses) -> String {
     question
 }
 
+/// "Never", or the time in the largest whole unit: days, hours, else minutes.
 pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
+    const HOUR: u32 = 60;
+    const DAY: u32 = 24 * HOUR;
+    let unit = |count: u32, name: &str| match count {
+        1 => format!("1 {name}"),
+        count => format!("{count} {name}s"),
+    };
     match minutes {
         None => "Never".to_owned(),
-        Some(1) => "1 minute".to_owned(),
-        Some(minutes) => format!("{minutes} minutes"),
+        Some(minutes) if minutes >= DAY && minutes % DAY == 0 => unit(minutes / DAY, "day"),
+        Some(minutes) if minutes >= HOUR && minutes % HOUR == 0 => unit(minutes / HOUR, "hour"),
+        Some(minutes) => unit(minutes, "minute"),
     }
 }
 
@@ -3842,6 +3850,24 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_idle_lock_label_uses_the_largest_whole_unit() {
+        let label = |minutes| vault_idle_lock_label(Some(minutes));
+        assert_eq!(vault_idle_lock_label(None), "Never");
+        assert_eq!(label(1), "1 minute");
+        assert_eq!(label(5), "5 minutes");
+        assert_eq!(label(59), "59 minutes");
+        assert_eq!(label(60), "1 hour");
+        assert_eq!(label(90), "90 minutes");
+        assert_eq!(label(120), "2 hours");
+        assert_eq!(label(720), "12 hours");
+        assert_eq!(label(1_440), "1 day");
+        assert_eq!(label(1_500), "25 hours");
+        assert_eq!(label(1_501), "1501 minutes");
+        assert_eq!(label(2_880), "2 days");
+        assert_eq!(label(10_080), "7 days");
+    }
 
     #[test]
     fn the_connect_bar_texts_name_the_chord() {

@@ -292,7 +292,23 @@ impl UpdateModeKind {
 pub struct IdleLockChoice(Option<u32>);
 
 impl IdleLockChoice {
-    const OFFERED: [Option<u32>; 5] = [None, Some(5), Some(15), Some(30), Some(60)];
+    const OFFERED: [Option<u32>; 13] = [
+        None,
+        Some(5),
+        Some(15),
+        Some(30),
+        Some(Self::HOUR),
+        Some(2 * Self::HOUR),
+        Some(4 * Self::HOUR),
+        Some(8 * Self::HOUR),
+        Some(12 * Self::HOUR),
+        Some(Self::DAY),
+        Some(2 * Self::DAY),
+        Some(3 * Self::DAY),
+        Some(7 * Self::DAY),
+    ];
+    const HOUR: u32 = 60;
+    const DAY: u32 = 24 * Self::HOUR;
 
     /// The offered times, plus `current` when it is not one of them (a value written by hand
     /// into the settings file stays selectable).
@@ -2514,17 +2530,56 @@ mod tests {
             &path,
             text.replace(
                 "vault_idle_lock_minutes = 60",
-                "vault_idle_lock_minutes = 999",
+                "vault_idle_lock_minutes = 99999",
             ),
         )
         .expect("write");
         let clamped = SettingsModel::load(dir.path());
-        assert_eq!(clamped.effective().vault_idle_lock_minutes, Some(240));
-        assert_eq!(find(&clamped, RowId::VaultIdleLock).value, "240 minutes");
+        assert_eq!(clamped.effective().vault_idle_lock_minutes, Some(10_080));
+        assert_eq!(find(&clamped, RowId::VaultIdleLock).value, "7 days");
+
+        let odd = IdleLockChoice(Some(90));
         assert!(
-            IdleLockChoice::options_with(IdleLockChoice(Some(240)))
-                .contains(&IdleLockChoice(Some(240))),
+            IdleLockChoice::options_with(odd).contains(&odd),
             "an unoffered value stays selectable"
+        );
+    }
+
+    #[test]
+    fn every_offered_idle_lock_value_saves_and_reloads() {
+        assert_eq!(IdleLockChoice::OFFERED.len(), 13);
+        let (mut model, dir) = saving_model();
+        for minutes in IdleLockChoice::OFFERED {
+            model.update(Message::VaultIdleLockSelected(IdleLockChoice(minutes)));
+            let reloaded = SettingsModel::load(dir.path());
+            assert_eq!(reloaded.effective().vault_idle_lock_minutes, minutes);
+            assert_eq!(
+                find(&reloaded, RowId::VaultIdleLock).value,
+                strings::vault_idle_lock_label(minutes)
+            );
+        }
+
+        let mut value_of = |minutes| {
+            model.update(Message::VaultIdleLockSelected(IdleLockChoice(Some(
+                minutes,
+            ))));
+            find(&SettingsModel::load(dir.path()), RowId::VaultIdleLock).value
+        };
+        assert_eq!(value_of(60), "1 hour");
+        assert_eq!(value_of(120), "2 hours");
+        assert_eq!(value_of(1_440), "1 day");
+        assert_eq!(value_of(10_080), "7 days");
+    }
+
+    #[test]
+    fn the_offered_idle_lock_values_are_in_ascending_order() {
+        let offered: Vec<u32> = IdleLockChoice::OFFERED
+            .iter()
+            .map(|minutes| minutes.unwrap_or(0))
+            .collect();
+        assert!(
+            offered.windows(2).all(|pair| pair[0] < pair[1]),
+            "{offered:?}"
         );
     }
 

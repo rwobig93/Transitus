@@ -389,7 +389,7 @@ pub struct UserSettings {
     pub update_checks: bool,
     /// Minutes without keyboard or mouse input after which the app locks the credential vault;
     /// `None` never locks on idle. Stored as a number with `0` for never; a file written before
-    /// this setting existed loads with 15. Resolution clamps it to 1-240
+    /// this setting existed loads with 15. Resolution clamps it to 1-10080 (7 days)
     /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
@@ -795,7 +795,7 @@ mod tests {
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
         assert_eq!(UserSettings::default().vault_idle_lock_minutes, Some(15));
         let path = dir.path().join("settings.toml");
-        for minutes in [None, Some(30)] {
+        for minutes in [None, Some(60), Some(10_080), Some(30)] {
             store
                 .save(&UserSettings {
                     vault_idle_lock_minutes: minutes,

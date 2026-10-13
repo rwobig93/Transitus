@@ -17,7 +17,7 @@ use super::user_settings::{
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 
 /// The range the vault idle lock is clamped to, in minutes.
-const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 240);
+const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
@@ -86,7 +86,7 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
-    /// Minutes without user input before the vault locks, the user's value clamped to 1-240;
+    /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days);
     /// `None` never locks on idle. No admin policy sets it.
     pub vault_idle_lock_minutes: Option<u32>,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_240_minutes() {
+    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_10080_minutes() {
         let policy = AdminPolicy::default();
         let default = UserSettings::default();
         let resolve = |minutes| {
@@ -382,7 +382,10 @@ mod tests {
 
         assert_eq!(resolve(Some(30)), Some(30));
         assert_eq!(resolve(None), None, "never stays never");
-        assert_eq!(resolve(Some(999)), Some(240));
+        assert_eq!(resolve(Some(999)), Some(999));
+        assert_eq!(resolve(Some(10_080)), Some(10_080));
+        assert_eq!(resolve(Some(20_000)), Some(10_080));
+        assert_eq!(resolve(Some(u32::MAX)), Some(10_080));
         assert_eq!(resolve(Some(1)), Some(1));
         assert_eq!(resolve(Some(240)), Some(240));
         assert_eq!(

@@ -156,6 +156,10 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         text_on("text on panel fill", Derived::panel_fill(theme)),
         text_on("text on raised fill", Derived::raised_fill(theme)),
         text_on("text on hover fill", Derived::hover_fill(theme)),
+        text_on(
+            "text on section title bar",
+            Derived::section_title(theme).color,
+        ),
         secondary_on("secondary text on panel fill", Derived::panel_fill(theme)),
         secondary_on("secondary text on raised fill", Derived::raised_fill(theme)),
         secondary_on("secondary text on hover fill", Derived::hover_fill(theme)),

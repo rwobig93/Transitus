@@ -429,6 +429,21 @@ impl Derived {
         })
     }
 
+    /// The fill of a settings section title bar, paired with the body text color: `primary.weak`
+    /// moved toward the page until the body text reaches the text floor on it. The bar keeps a
+    /// primary tint where the floor allows and falls toward the page where it does not, as in a
+    /// high-contrast theme.
+    pub fn section_title(theme: &iced::Theme) -> palette::Pair {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        let fill = Self::toward(
+            theme.extended_palette().primary.weak.color,
+            palette.background,
+            |color| palette.text.relative_contrast(color) >= min,
+        );
+        palette::Pair::new(fill, palette.text)
+    }
+
     /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
     /// moved toward `background.strongest`, and on past it toward the text color, until it is
     /// [`floor::TAB`] apart from the inactive fill. In a high-contrast theme the active tab is

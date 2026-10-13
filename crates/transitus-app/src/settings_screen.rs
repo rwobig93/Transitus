@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use iced::font::Weight;
-use iced::widget::{Column, column, container, row, text};
-use iced::{Element, Font, Length};
+use iced::widget::{Column, column, container, row, space, text};
+use iced::{Element, Font, Length, Pixels};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::settings::{
@@ -1625,24 +1625,18 @@ impl SettingsModel {
 /// Space between the cards of the screen.
 const SECTION_GAP: f32 = 16.0;
 
-/// One section of the screen: a bold heading above its content in a bordered block. Layout only,
-/// it adds no focusable widget.
+/// One section of the screen: a colored title bar with a centered bold title above its content
+/// in a bordered block. Layout only, it adds no focusable widget.
 struct SectionCard<'a> {
-    #[cfg(test)]
     title: &'static str,
     body: Column<'a, Message>,
 }
 
 impl<'a> SectionCard<'a> {
     fn new(title: &'static str) -> Self {
-        let heading = text(title).size(18).font(Font {
-            weight: Weight::Bold,
-            ..Font::DEFAULT
-        });
         Self {
-            #[cfg(test)]
             title,
-            body: column![heading].spacing(style::SPACE_SM),
+            body: column![].spacing(style::SPACE_SM),
         }
     }
 
@@ -1652,11 +1646,31 @@ impl<'a> SectionCard<'a> {
     }
 
     fn into_element(self) -> Element<'a, Message> {
-        container(self.body)
-            .padding(style::SPACE_MD)
+        let heading = text(self.title)
+            .size(18)
+            .line_height(Pixels(24.0))
+            .font(Font {
+                weight: Weight::Bold,
+                ..Font::DEFAULT
+            });
+        let bar = container(heading)
+            .center_x(Length::Fill)
+            .padding([style::SPACE_SM, style::SPACE_MD])
+            .style(style::card_title);
+        let divider = container(space::horizontal())
             .width(Length::Fill)
-            .style(style::card)
-            .into()
+            .height(style::BORDER)
+            .style(style::card_divider);
+        container(column![
+            bar,
+            divider,
+            container(self.body).padding(style::SPACE_MD)
+        ])
+        .padding(style::BORDER)
+        .width(Length::Fill)
+        .style(style::card)
+        .clip(true)
+        .into()
     }
 }
 
@@ -3406,6 +3420,99 @@ mod tests {
                 "{}: secondary text on the card is {ratio:.2} < {:.2}",
                 app_theme.id,
                 floors.text
+            );
+        }
+    }
+
+    #[test]
+    fn a_section_title_bar_keeps_body_text_above_the_text_floor() {
+        use crate::contrast::Floors;
+        use crate::theme::Derived;
+
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let high = app_theme.id.starts_with("high-contrast");
+            let floors = if high {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            let bar = Derived::section_title(&theme);
+            let ratio = theme.palette().text.relative_contrast(bar.color);
+            assert!(
+                ratio >= floors.text,
+                "{}: text on the title bar is {ratio:.2} < {:.2}",
+                app_theme.id,
+                floors.text
+            );
+            if !high {
+                assert_ne!(
+                    bar.color,
+                    Derived::raised_fill(&theme),
+                    "{}: the title bar is not colored",
+                    app_theme.id
+                );
+            }
+        }
+    }
+
+    /// A rendered section card with nothing in it, 400 px wide.
+    fn rendered_card(theme: &iced::Theme) -> crate::panels::row_cues::paint::Image {
+        crate::panels::row_cues::paint::render(
+            SectionCard::new(strings::SECTION_UPDATES).into_element(),
+            theme,
+            iced::Size::new(400, 120),
+            theme.palette().background,
+        )
+    }
+
+    #[test]
+    fn a_section_title_is_centered_in_its_bar() {
+        use crate::theme::Derived;
+
+        let theme = ThemeCatalog::builtin()
+            .themes()
+            .iter()
+            .find(|t| t.id == "dark")
+            .expect("the dark theme")
+            .iced();
+        let image = rendered_card(&theme);
+        let bar = crate::panels::row_cues::paint::rgb8(Derived::section_title(&theme).color);
+        assert_eq!(image.rgb(20, 4), bar, "the bar is filled edge to edge");
+        let (mut left, mut right) = (u32::MAX, 0);
+        for y in 4..30 {
+            for x in 4..396 {
+                if image.rgb(x, y) != bar {
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+        }
+        assert!(left < right, "the title was not drawn");
+        let (margin_left, margin_right) = (left, 399 - right);
+        assert!(
+            margin_left.abs_diff(margin_right) <= 2,
+            "title margins {margin_left} and {margin_right}"
+        );
+    }
+
+    #[test]
+    fn a_section_title_bar_is_closed_by_a_divider_in_the_border_color() {
+        use crate::panels::row_cues::paint::rgb8;
+        use crate::theme::Derived;
+
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let image = rendered_card(&theme);
+            let bar = rgb8(Derived::section_title(&theme).color);
+            let below = (4..60)
+                .find(|&y| image.rgb(20, y) != bar)
+                .expect("the bar ends");
+            assert_eq!(
+                image.rgb(20, below),
+                rgb8(Derived::border(&theme)),
+                "{}: the row under the bar is not the divider",
+                app_theme.id
             );
         }
     }

@@ -84,6 +84,30 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// The title bar across the top of a card: the primary-tinted fill with the body text, rounded
+/// to sit inside the card outline.
+pub fn card_title(theme: &Theme) -> container::Style {
+    let pair = Derived::section_title(theme);
+    container::Style {
+        text_color: Some(pair.text),
+        background: fill(pair.color),
+        border: Border {
+            radius: border::top(RADIUS_MD - BORDER),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The 1 px line under a card title bar, in the border color, so the bar still reads where its
+/// fill is close to the page.
+pub fn card_divider(theme: &Theme) -> container::Style {
+    container::Style {
+        background: fill(Derived::border(theme)),
+        ..container::Style::default()
+    }
+}
+
 /// One setting row of a form: the raised fill and outline on the page, so neighbouring rows
 /// read as separate blocks.
 pub fn form_row(theme: &Theme) -> container::Style {

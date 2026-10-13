@@ -15,7 +15,7 @@ use transitus_core::model::{
 };
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP};
 use super::form::{Edit, FieldId, FieldPolicy};
 use super::profiles::{ProfileInfo, profile_options};
 use super::protocol_tabs::ProtocolKind;
@@ -149,9 +149,12 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             FieldId::SessionLogging,
             strings::EDITOR_LABEL_SESSION_LOGGING,
             strings::session_logging_label(logging).to_owned(),
-            move || choice_list(logging_options(), Some(&logging), |value| {
-                Message::Edit(Edit::Terminal(TerminalEdit::Logging(value)))
-            }),
+            move || fields.choice(
+                FieldId::SessionLogging,
+                logging_options(),
+                Some(&logging),
+                |value| { Message::Edit(Edit::Terminal(TerminalEdit::Logging(value))) }
+            ),
         ),
     ]
     .spacing(ROW_GAP)
@@ -174,7 +177,7 @@ fn profile_row<'a, Id: Copy + PartialEq + 'a>(
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
     fields.row(field, label, shown, move || {
-        choice_list(options, Some(&selected), move |id| {
+        fields.choice(field, options, Some(&selected), move |id| {
             Message::Edit(Edit::Terminal(edit(id)))
         })
     })

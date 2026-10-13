@@ -17,3 +17,4 @@ pub mod remote_display;
 pub mod selection_cue;
 pub mod tab_strip;
 pub mod terminal;
+pub mod tri_state;

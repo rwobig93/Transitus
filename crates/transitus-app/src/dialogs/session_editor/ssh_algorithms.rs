@@ -255,7 +255,7 @@ pub fn view<'a>(
     form: &'a AlgorithmsForm,
     start: InlineAlgorithms,
 ) -> Element<'a, Message> {
-    let custom = form.is_custom();
+    let custom = form.is_custom() && !fields.unchanged(FieldId::SshAlgorithms);
     let notes: &[&'static str] = if custom {
         &[strings::EDITOR_SSH_CUSTOM_NOTE]
     } else {
@@ -649,6 +649,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         Ui::new(view(&fields, form, InlineAlgorithms::default()))
             .focusables()
@@ -666,6 +667,7 @@ mod tests {
             let fields = FieldView {
                 form: &session_form,
                 errors: &[],
+                bulk: None,
             };
             let mut ui = Ui::new(view(&fields, &form, InlineAlgorithms::default()));
             let mut seen = Vec::new();

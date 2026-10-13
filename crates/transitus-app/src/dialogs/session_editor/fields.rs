@@ -1,19 +1,27 @@
 //! The widgets the editor's tabs share: labelled field rows (each its own framed block) that
 //! apply the settings screen's lock pattern, toggle rows with the box at the far right, and a
 //! pick list over choices with owned labels.
+//!
+//! The rows also draw a bulk edit (several sessions at once): [`FieldView::bulk`] makes a field
+//! nobody touched read `<unchanged>`, a changed one carry a reset button, and a field the whole
+//! selection does not have disappear. The tabs build their rows the same way in both cases.
 
 use std::fmt;
 
-use iced::widget::{Column, Row, column, container, row, text};
+use iced::widget::{Column, Row, TextInput, column, container, row, space, text};
 use iced::{Alignment, Element, Length};
 
 use super::Message;
+use super::bulk::BulkForm;
 use super::form::{FieldId, FormError, SessionForm};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
+use crate::widgets::annotated::annotate;
+use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
+use crate::widgets::tri_state::tri_state;
 
 /// Width of the label column of a field row; the control takes the rest of the line.
 pub const LABEL_WIDTH: f32 = 240.0;
@@ -50,11 +58,24 @@ pub fn choice_list<'a, T>(
 where
     T: Clone + PartialEq + 'a,
 {
+    choice_list_as(strings::EDITOR_CHOOSE, options, current, on_select)
+}
+
+/// A [`choice_list`] that reads `placeholder` while nothing is selected.
+fn choice_list_as<'a, T>(
+    placeholder: &'static str,
+    options: Vec<Choice<T>>,
+    current: Option<&T>,
+    on_select: impl Fn(T) -> Message + 'a,
+) -> Element<'a, Message>
+where
+    T: Clone + PartialEq + 'a,
+{
     let selected = current.and_then(|value| options.iter().find(|c| &c.value == value).cloned());
     key_select(options, selected, move |choice: Choice<T>| {
         on_select(choice.value)
     })
-    .placeholder(strings::EDITOR_CHOOSE)
+    .placeholder(placeholder)
     .width(Length::Fill)
     .into()
 }
@@ -105,15 +126,94 @@ pub fn check_block<'a>(
     framed(block)
 }
 
+/// Reported by the block of a bulk row that is still `<unchanged>`, for tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unchanged(pub FieldId);
+
+/// Fields that are edited as a whole (a list, a display choice): a bulk row shows
+/// `<unchanged>` and a Change button for them until the user starts editing, because their
+/// control cannot show a missing value.
+const fn edited_as_whole(field: FieldId) -> bool {
+    matches!(field, FieldId::Forwarding | FieldId::RdpMonitors)
+}
+
 /// What the tabs need to draw a field: the form (its values and each field's lock state) and
-/// the errors to show.
+/// the errors to show. For a bulk edit `bulk` is the edit and `form` its scratch form: a field
+/// the user has not touched is drawn empty as `<unchanged>`, and a field that does not apply to
+/// every selected session is not drawn.
+#[derive(Clone, Copy)]
 pub struct FieldView<'f> {
     pub form: &'f SessionForm,
     /// Empty until the user first tries to save.
     pub errors: &'f [FormError],
+    pub bulk: Option<&'f BulkForm>,
 }
 
-impl FieldView<'_> {
+impl<'f> FieldView<'f> {
+    /// Whether `field` is drawn: always, except in a bulk edit of sessions that do not all have
+    /// it.
+    pub fn applies(&self, field: FieldId) -> bool {
+        self.bulk.is_none_or(|bulk| bulk.applies_to_all(field))
+    }
+
+    pub fn is_bulk(&self) -> bool {
+        self.bulk.is_some()
+    }
+
+    /// Whether a bulk edit leaves `field` as each session has it.
+    pub fn unchanged(&self, field: FieldId) -> bool {
+        self.bulk.is_some_and(|bulk| !bulk.is_touched(field))
+    }
+
+    /// These rows without the bulk look and the reset button: for the rows below a field that
+    /// is already changed, which belong to its group.
+    pub fn dependent(&self) -> Self {
+        Self {
+            bulk: None,
+            ..*self
+        }
+    }
+
+    /// `placeholder`, or `<unchanged>` while a bulk edit leaves `field` as each session has it.
+    pub fn placeholder(&self, field: FieldId, placeholder: &'static str) -> &'static str {
+        self.bulk
+            .and_then(|bulk| bulk.placeholder(field))
+            .unwrap_or(placeholder)
+    }
+
+    /// A text field for `field`: empty with the `<unchanged>` placeholder while a bulk edit
+    /// leaves it as each session has it.
+    pub fn input<'a>(
+        &self,
+        field: FieldId,
+        placeholder: &'static str,
+        value: &str,
+    ) -> TextInput<'a, Message> {
+        let value = if self.unchanged(field) { "" } else { value };
+        style::text_field(self.placeholder(field, placeholder), value)
+    }
+
+    /// A pick list for `field`: nothing selected and `<unchanged>` as its placeholder while a
+    /// bulk edit leaves it as each session has it.
+    pub fn choice<'a, T>(
+        &self,
+        field: FieldId,
+        options: Vec<Choice<T>>,
+        current: Option<&T>,
+        on_select: impl Fn(T) -> Message + 'a,
+    ) -> Element<'a, Message>
+    where
+        T: Clone + PartialEq + 'a,
+    {
+        let current = current.filter(|_| !self.unchanged(field));
+        choice_list_as(
+            self.placeholder(field, strings::EDITOR_CHOOSE),
+            options,
+            current,
+            on_select,
+        )
+    }
+
     /// One labelled row. An editable field shows `control()`; a locked or fixed one shows
     /// `shown` as plain text with no way to edit it, like the settings screen, and a locked one
     /// adds the lock badge and note.
@@ -136,11 +236,16 @@ impl FieldView<'_> {
         notes: &[&'static str],
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
+        if !self.applies(field) {
+            return space().into();
+        }
         let state = self.form.field_state(field);
-        let control = if state == RowState::Editable {
-            control()
+        let control = if state != RowState::Editable {
+            text(self.fixed_text(shown)).into()
+        } else if self.unchanged(field) && edited_as_whole(field) {
+            self.change_prompt(field)
         } else {
-            text(shown).into()
+            control()
         };
         let line = row![
             text(label).width(LABEL_WIDTH),
@@ -152,7 +257,8 @@ impl FieldView<'_> {
 
     /// A row for an on/off setting: `label` on the left and the checkbox at the far right. A
     /// locked or fixed field shows `shown_on` instead of the box, and a `None` `on_toggle`
-    /// leaves the box disabled.
+    /// leaves the box disabled. A bulk edit draws a three-way box instead (unchanged, on,
+    /// off).
     pub fn toggle_row<'a>(
         &self,
         field: FieldId,
@@ -162,20 +268,57 @@ impl FieldView<'_> {
         on: bool,
         on_toggle: Option<impl Fn(bool) -> Message + 'a>,
     ) -> Element<'a, Message> {
+        if !self.applies(field) {
+            return space().into();
+        }
         let state = self.form.field_state(field);
         let line = row![text(label).width(Length::Fill)]
             .spacing(LABEL_GAP)
             .align_y(Alignment::Center);
-        let line = if state == RowState::Editable {
-            line.push(key_check(on).on_toggle_maybe(on_toggle))
-        } else {
-            line.push(text(shown_on))
+        let line = match (state, self.bulk, on_toggle) {
+            (RowState::Editable, Some(bulk), Some(on_toggle)) => {
+                let value = bulk.is_touched(field).then_some(on);
+                line.push(tri_state(value, move |next| {
+                    next.map_or(Message::Reset(field), &on_toggle)
+                }))
+            }
+            (RowState::Editable, None, on_toggle) => {
+                line.push(key_check(on).on_toggle_maybe(on_toggle))
+            }
+            _ => line.push(text(self.fixed_text(shown_on))),
         };
         self.block(field, state, line, notes)
     }
 
+    /// What a locked or fixed field shows: its value, or `<unchanged>` in a bulk edit, which
+    /// has no value of its own to show.
+    fn fixed_text(&self, shown: String) -> String {
+        if self.is_bulk() {
+            strings::BULK_UNCHANGED.to_owned()
+        } else {
+            shown
+        }
+    }
+
+    /// The stand-in for the control of a field edited as a whole: `<unchanged>` and a button
+    /// that starts changing it.
+    fn change_prompt<'a>(&self, field: FieldId) -> Element<'a, Message> {
+        row![
+            text(strings::BULK_UNCHANGED)
+                .style(crate::theme::secondary_text)
+                .width(Length::Fill),
+            key_button(text(strings::BULK_CHANGE))
+                .style(style::button_secondary)
+                .on_press(Message::Touch(field)),
+        ]
+        .spacing(LABEL_GAP)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     /// The framed block of one field: its `line` (with the lock badge when an administrator
-    /// locked it), the `notes`, the lock note and the field's error.
+    /// locked it, or the reset button of a changed bulk field), the `notes`, the lock note and
+    /// the field's error.
     fn block<'a>(
         &self,
         field: FieldId,
@@ -185,6 +328,13 @@ impl FieldView<'_> {
     ) -> Element<'a, Message> {
         if state == RowState::AdminLocked {
             line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
+        }
+        if state == RowState::Editable && self.bulk.is_some_and(|bulk| bulk.is_touched(field)) {
+            line = line.push(
+                key_button(text(strings::BULK_RESET))
+                    .style(style::button_secondary)
+                    .on_press(Message::Reset(field)),
+            );
         }
         let mut cell: Column<'a, Message> = column![line].spacing(2);
         for line in notes {
@@ -204,7 +354,12 @@ impl FieldView<'_> {
                     .style(text::danger),
             );
         }
-        framed(cell)
+        let block = framed(cell);
+        if self.unchanged(field) {
+            annotate(block, Unchanged(field))
+        } else {
+            block
+        }
     }
 }
 
@@ -308,6 +463,7 @@ mod tests {
         let fields = FieldView {
             form: &form,
             errors: &[],
+            bulk: None,
         };
 
         let bounds = Bounds::of(fields.row(FieldId::Name, "Name", String::new(), marker));
@@ -335,6 +491,7 @@ mod tests {
         let fields = FieldView {
             form: &form,
             errors: &[],
+            bulk: None,
         };
 
         let bounds = Bounds::of(fields.toggle_row(
@@ -378,7 +535,11 @@ mod tests {
         let locked = form(FieldPolicy::locking([FieldId::AgentForwarding]));
         let open = form(FieldPolicy::default());
         let checkboxes = |form: &SessionForm, on_toggle: Option<fn(bool) -> Message>| {
-            let fields = FieldView { form, errors: &[] };
+            let fields = FieldView {
+                form,
+                errors: &[],
+                bulk: None,
+            };
             Bounds::of(fields.toggle_row(
                 FieldId::AgentForwarding,
                 "Forward the SSH agent",
@@ -402,6 +563,7 @@ mod tests {
         let fields = FieldView {
             form: &form,
             errors: &[],
+            bulk: None,
         };
         let stacked = column![
             fields.row(FieldId::Name, "Name", String::new(), marker),
@@ -424,6 +586,7 @@ mod tests {
         let fields = FieldView {
             form: &form,
             errors: &[],
+            bulk: None,
         };
         let stacked = column![
             fields.noted_row(FieldId::Name, "Name", String::new(), &["A note"], marker),
@@ -437,5 +600,211 @@ mod tests {
             panic!("two blocks, found {frames:?}");
         };
         assert!(noted.height > plain.height);
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use iced::keyboard::key::Named;
+    use iced::widget::space;
+    use transitus_core::model::Session;
+
+    use super::super::form::{Edit, FieldPolicy};
+    use super::super::protocol_tabs::{ProtocolKind, blank_config};
+    use super::super::store::test_support::{folder, ssh_session};
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::annotated::probe::collect;
+
+    fn bulk_of(sessions: &[Session]) -> BulkForm {
+        BulkForm::from_sessions(sessions, FieldPolicy::default())
+    }
+
+    fn ssh_pair() -> Vec<Session> {
+        let lab = folder("Lab", None);
+        vec![
+            ssh_session("a", lab.id, "10.0.0.1"),
+            ssh_session("b", lab.id, "10.0.0.2"),
+        ]
+    }
+
+    fn marker<'a>() -> Element<'a, Message> {
+        container(space::horizontal()).height(10).into()
+    }
+
+    fn view_of<'a>(bulk: &'a BulkForm, errors: &'a [FormError]) -> FieldView<'a> {
+        FieldView {
+            form: bulk.scratch(),
+            errors,
+            bulk: Some(bulk),
+        }
+    }
+
+    fn unchanged_fields(view: Element<'_, Message>) -> Vec<FieldId> {
+        collect::<Unchanged, Message>(view)
+            .into_iter()
+            .map(|Unchanged(field)| field)
+            .collect()
+    }
+
+    #[test]
+    fn an_unchanged_row_is_marked_and_a_changed_one_has_a_reset_that_clears_it() {
+        let mut bulk = bulk_of(&ssh_pair());
+        let host =
+            |bulk: &BulkForm| view_of(bulk, &[]).row(FieldId::Host, "Host", String::new(), marker);
+
+        assert_eq!(unchanged_fields(host(&bulk)), [FieldId::Host]);
+        assert!(Ui::new(host(&bulk)).focusables().is_empty());
+
+        bulk.edit(Edit::Host("10.9.9.9".to_owned())).expect("host");
+
+        assert!(unchanged_fields(host(&bulk)).is_empty());
+        let mut ui = Ui::new(host(&bulk));
+        assert_eq!(ui.focusables().len(), 1, "the reset button");
+        ui.tab();
+        let pressed = ui.tap(Named::Space);
+        assert!(
+            matches!(pressed[..], [Message::Reset(FieldId::Host)]),
+            "{pressed:?}"
+        );
+    }
+
+    #[test]
+    fn a_plain_editor_row_has_neither_the_mark_nor_a_reset() {
+        let form = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &form,
+            errors: &[],
+            bulk: None,
+        };
+
+        let row = fields.row(FieldId::Host, "Host", String::new(), marker);
+
+        assert!(unchanged_fields(row).is_empty());
+        let row = fields.row(FieldId::Host, "Host", String::new(), marker);
+        assert!(Ui::new(row).focusables().is_empty());
+    }
+
+    #[test]
+    fn a_row_for_a_field_not_every_session_has_is_not_drawn() {
+        let lab = folder("Lab", None);
+        let serial = Session {
+            protocol: blank_config(ProtocolKind::Serial),
+            ..ssh_session("s", lab.id, "h")
+        };
+        let bulk = bulk_of(&[ssh_session("a", lab.id, "10.0.0.1"), serial]);
+        let fields = view_of(&bulk, &[]);
+        assert!(!fields.applies(FieldId::Host));
+
+        let host = fields.row(FieldId::Host, "Host", String::new(), marker);
+        let agent = fields.toggle_row(
+            FieldId::AgentForwarding,
+            "Agent",
+            &[],
+            String::new(),
+            false,
+            Some(|_| Message::Save),
+        );
+
+        for row in [host, agent] {
+            assert!(unchanged_fields(row).is_empty());
+        }
+        let folder_row = fields.row(FieldId::Folder, "Folder", String::new(), marker);
+        assert_eq!(unchanged_fields(folder_row), [FieldId::Folder]);
+    }
+
+    #[test]
+    fn a_toggle_is_a_three_way_box_that_cycles_and_can_go_back_to_unchanged() {
+        let mut bulk = bulk_of(&ssh_pair());
+        let toggle = |bulk: &BulkForm| {
+            view_of(bulk, &[]).toggle_row(
+                FieldId::AgentForwarding,
+                "Agent",
+                &[],
+                String::new(),
+                false,
+                Some(|on| if on { Message::Save } else { Message::Cancel }),
+            )
+        };
+        let space_pressed = |bulk: &BulkForm| {
+            let mut ui = Ui::new(toggle(bulk));
+            ui.tab();
+            ui.tap(Named::Space)
+        };
+
+        assert_eq!(
+            unchanged_fields(toggle(&bulk)),
+            [FieldId::AgentForwarding],
+            "starts unchanged"
+        );
+        let first = space_pressed(&bulk);
+        assert!(matches!(first[..], [Message::Save]), "on first: {first:?}");
+
+        bulk.touch(FieldId::AgentForwarding).expect("touch");
+        assert!(unchanged_fields(toggle(&bulk)).is_empty());
+        let off = space_pressed(&bulk);
+        assert!(
+            matches!(off[..], [Message::Reset(FieldId::AgentForwarding)]),
+            "an off box goes back to unchanged: {off:?}"
+        );
+    }
+
+    #[test]
+    fn a_field_edited_as_a_whole_offers_change_until_it_is_touched() {
+        let mut bulk = bulk_of(&ssh_pair());
+        let forwards = |bulk: &BulkForm| {
+            view_of(bulk, &[]).row(FieldId::Forwarding, "Forwards", String::new(), marker)
+        };
+        let mut ui = Ui::new(forwards(&bulk));
+
+        ui.tab();
+        let pressed = ui.tap(Named::Enter);
+
+        assert!(
+            matches!(pressed[..], [Message::Touch(FieldId::Forwarding)]),
+            "{pressed:?}"
+        );
+        assert_eq!(unchanged_fields(forwards(&bulk)), [FieldId::Forwarding]);
+        bulk.touch(FieldId::Forwarding).expect("touch");
+        assert!(unchanged_fields(forwards(&bulk)).is_empty());
+        let mut ui = Ui::new(forwards(&bulk));
+        ui.tab();
+        let reset = ui.tap(Named::Space);
+        assert!(
+            matches!(reset[..], [Message::Reset(FieldId::Forwarding)]),
+            "the control shows and the reset button is the only stop: {reset:?}"
+        );
+    }
+
+    #[test]
+    fn a_locked_field_reads_unchanged_and_cannot_be_edited() {
+        let sessions = ssh_pair();
+        let bulk = BulkForm::from_sessions(&sessions, FieldPolicy::locking([FieldId::Jump]));
+        let fields = view_of(&bulk, &[]);
+
+        let row = fields.row(FieldId::Jump, "Connect through", "shown".to_owned(), marker);
+
+        assert_eq!(unchanged_fields(row), [FieldId::Jump]);
+        let row = fields.row(FieldId::Jump, "Connect through", "shown".to_owned(), marker);
+        assert!(Ui::new(row).focusables().is_empty());
+    }
+
+    #[test]
+    fn a_text_field_is_empty_with_the_unchanged_placeholder_until_it_is_edited() {
+        let mut bulk = bulk_of(&ssh_pair());
+
+        assert_eq!(
+            view_of(&bulk, &[]).placeholder(FieldId::Port, "22"),
+            strings::BULK_UNCHANGED
+        );
+        bulk.edit(Edit::Port("2222".to_owned())).expect("port");
+        assert_eq!(view_of(&bulk, &[]).placeholder(FieldId::Port, "22"), "22");
+        let plain = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &plain,
+            errors: &[],
+            bulk: None,
+        };
+        assert_eq!(fields.placeholder(FieldId::Port, "22"), "22");
     }
 }

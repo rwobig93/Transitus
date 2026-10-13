@@ -36,6 +36,9 @@ pub enum ChildKind {
     /// The profile editors; at most one is open. Its close button asks the app first, so an
     /// open profile with unsaved changes is not lost.
     Profiles,
+    /// The properties of several saved sessions at once; its close button asks the app first,
+    /// so typed changes are not lost.
+    BulkProperties,
 }
 
 impl ChildKind {
@@ -45,6 +48,7 @@ impl ChildKind {
             Self::SessionProperties => WindowRole::SessionProperties,
             Self::Credentials => WindowRole::Credentials,
             Self::Profiles => WindowRole::Profiles,
+            Self::BulkProperties => WindowRole::BulkProperties,
         }
     }
 
@@ -54,13 +58,16 @@ impl ChildKind {
             Self::SessionProperties => WindowKey::SessionProperties,
             Self::Credentials => WindowKey::Credentials,
             Self::Profiles => WindowKey::Profiles,
+            Self::BulkProperties => WindowKey::BulkProperties,
         }
     }
 
     /// The size the first window of this kind opens at.
     pub fn default_size(self) -> Size {
         match self {
-            Self::Settings | Self::SessionProperties => Size::new(720.0, 640.0),
+            Self::Settings | Self::SessionProperties | Self::BulkProperties => {
+                Size::new(720.0, 640.0)
+            }
             Self::Credentials => Size::new(640.0, 560.0),
             Self::Profiles => Size::new(980.0, 720.0),
         }
@@ -70,7 +77,7 @@ impl ChildKind {
     pub fn min_size(self) -> Size {
         match self {
             Self::Settings | Self::Credentials => Size::new(480.0, 360.0),
-            Self::SessionProperties => Size::new(560.0, 420.0),
+            Self::SessionProperties | Self::BulkProperties => Size::new(560.0, 420.0),
             Self::Profiles => Size::new(720.0, 480.0),
         }
     }
@@ -80,7 +87,7 @@ impl ChildKind {
     pub fn asks_before_close(self) -> bool {
         matches!(
             self,
-            Self::SessionProperties | Self::Credentials | Self::Profiles
+            Self::SessionProperties | Self::Credentials | Self::Profiles | Self::BulkProperties
         )
     }
 
@@ -199,11 +206,12 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 4] = [
+    const KINDS: [ChildKind; 5] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
         ChildKind::Profiles,
+        ChildKind::BulkProperties,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -311,6 +319,7 @@ mod tests {
         assert!(asks(ChildKind::SessionProperties));
         assert!(asks(ChildKind::Credentials));
         assert!(asks(ChildKind::Profiles));
+        assert!(asks(ChildKind::BulkProperties));
         assert!(!asks(ChildKind::Settings));
     }
 

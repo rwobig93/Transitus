@@ -16,7 +16,7 @@ use transitus_ssh::smartcard::{
 };
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::strings;
@@ -186,9 +186,14 @@ pub fn view<'a>(
         &notes,
         move || {
             row![
-                choice_list(choices, Some(&selected), |choice| Message::Edit(
-                    Edit::Protocol(ProtocolEdit::Ssh(SshEdit::SmartCardKey(choice)))
-                )),
+                fields.choice(
+                    FieldId::SshSmartCardKey,
+                    choices,
+                    Some(&selected),
+                    |choice| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(
+                        SshEdit::SmartCardKey(choice)
+                    )))
+                ),
                 key_button(text(button)).on_press_maybe(idle.then_some(Message::ListCardKeys)),
             ]
             .spacing(8)

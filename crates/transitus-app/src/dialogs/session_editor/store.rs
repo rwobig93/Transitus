@@ -187,6 +187,23 @@ impl fmt::Debug for EditorData {
     }
 }
 
+/// What opening the bulk window loads: the pickers' choices and the selected sessions as stored
+/// now.
+#[derive(Clone)]
+pub struct BulkData {
+    pub context: EditorContext,
+    pub sessions: Vec<Session>,
+}
+
+impl fmt::Debug for BulkData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BulkData")
+            .field("context", &self.context)
+            .field("sessions", &self.sessions.len())
+            .finish()
+    }
+}
+
 /// Why loading or saving failed.
 #[derive(Debug)]
 pub enum EditorError {
@@ -310,6 +327,29 @@ impl EditorStore {
         })
     }
 
+    /// Reads what the pickers offer and the sessions `ids` as stored now. A session that cannot
+    /// be read is left out; with none left the selection is gone.
+    pub fn load_bulk(
+        &self,
+        ids: &[SessionId],
+        index: Option<Vec<SessionInfo>>,
+    ) -> Result<BulkData, EditorError> {
+        let mut sessions = Vec::with_capacity(ids.len());
+        for &id in ids {
+            match self.sessions.load(id) {
+                Ok(loaded) => sessions.push(loaded.into_value()),
+                Err(err) => tracing::warn!(error = %err, "a selected session could not be read"),
+            }
+        }
+        if sessions.is_empty() {
+            return Err(EditorError::Gone);
+        }
+        Ok(BulkData {
+            context: self.load_data(None, index)?.context,
+            sessions,
+        })
+    }
+
     /// Every readable session as the jump host picker needs it; a file that cannot be read is
     /// left out.
     fn read_session_infos(&self) -> Result<Vec<SessionInfo>, EditorError> {
@@ -360,7 +400,6 @@ impl EditorStore {
     /// Then each session that changed is written on its own (atomic, with a backup); a session
     /// that is gone, changed protocol or failed to write is reported in the result's `failed`,
     /// and the others stay saved: nothing is rolled back.
-    #[allow(dead_code, reason = "the bulk properties window saves through it")]
     pub fn save_bulk(
         &self,
         form: &super::bulk::BulkForm,

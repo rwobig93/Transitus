@@ -771,7 +771,8 @@ impl WindowModes {
             WindowRole::SessionProperties
             | WindowRole::Settings
             | WindowRole::Credentials
-            | WindowRole::Profiles => {
+            | WindowRole::Profiles
+            | WindowRole::BulkProperties => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -862,6 +863,8 @@ impl WindowModes {
             Some(WindowRole::Settings) => strings::settings_window_title(),
             Some(WindowRole::Credentials) => strings::credentials_window_title(),
             Some(WindowRole::Profiles) => strings::profiles_window_title(),
+            // The app titles it from the selection (`BulkEditors::title`).
+            Some(WindowRole::BulkProperties) => strings::secondary_window_title(None),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }

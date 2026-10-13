@@ -13,7 +13,12 @@
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
 //! - this file is the thin shell: [`SessionEditor`] owns one editor, loads its data without
 //!   blocking the window and draws it to fill its window; [`SessionEditors`] holds one editor
-//!   per properties window (`WindowRole::SessionProperties`).
+//!   per properties window (`WindowRole::SessionProperties`);
+//! - [`bulk`] is the model of one edit applied to several sessions (a scratch form plus the
+//!   fields touched), [`bulk_state`] the loaded bulk window and [`bulk_editor`] its shell:
+//!   [`BulkEditors`] holds one per bulk properties window (`WindowRole::BulkProperties`). The
+//!   bulk window reuses the tab views: `fields::FieldView::bulk` makes a row read
+//!   `<unchanged>` until touched, and hides rows the whole selection does not have.
 //!
 //! # How the app uses it
 //!
@@ -47,6 +52,8 @@
 //! the profile editors (4-9), and deep per-protocol validation (the protocol crates).
 
 mod bulk;
+mod bulk_editor;
+mod bulk_state;
 mod fields;
 mod form;
 mod general;
@@ -85,6 +92,7 @@ use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
+pub use self::bulk_editor::BulkEditors;
 #[cfg(test)]
 pub use self::form::FieldId;
 pub use self::form::{ErrorKind, FieldPolicy};
@@ -110,6 +118,8 @@ pub struct EditorIds {
     save: Id,
     /// "Manage credentials..." under the credential picker.
     manage_credentials: Id,
+    /// The selected tab, focused when a window without a name field (bulk properties) opens.
+    tab: Id,
 }
 
 impl EditorIds {
@@ -120,16 +130,18 @@ impl EditorIds {
             close: id("close"),
             save: id("save"),
             manage_credentials: id("manage-credentials"),
+            tab: id("tab"),
         }
     }
 
     #[cfg(test)]
-    fn all(&self) -> [&Id; 4] {
+    fn all(&self) -> [&Id; 5] {
         [
             &self.name,
             &self.close,
             &self.save,
             &self.manage_credentials,
+            &self.tab,
         ]
     }
 }
@@ -178,6 +190,15 @@ pub enum Message {
     Discard,
     /// Answer "no" to the discard question.
     KeepEditing,
+    /// Bulk properties: the field goes back to `<unchanged>`.
+    Reset(form::FieldId),
+    /// Bulk properties: start changing a field that is edited as a whole.
+    Touch(form::FieldId),
+    /// The data for the bulk window opened as `generation` was read.
+    BulkLoaded {
+        generation: u64,
+        result: Arc<Result<store::BulkData, EditorError>>,
+    },
     /// The window's OS close button: closes like Cancel, but while the discard question is
     /// showing it keeps asking.
     CloseRequested,
@@ -790,6 +811,7 @@ fn ready_view<'a>(
     let fields = FieldView {
         form: state.form(),
         errors: &errors,
+        bulk: None,
     };
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),

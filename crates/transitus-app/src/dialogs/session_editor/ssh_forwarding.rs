@@ -434,8 +434,8 @@ fn message(edit: ForwardingEdit) -> Message {
 pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
     let quiet = FieldView {
-        form: fields.form,
         errors: &[],
+        ..*fields
     };
     let forwards = quiet.row(
         FieldId::Forwarding,
@@ -612,15 +612,17 @@ fn x11_view<'a>(
         FieldId::X11,
         strings::EDITOR_LABEL_X11,
         strings::x11_mode_label(mode).to_owned(),
-        move || choice_list(modes, Some(&mode), |value| message(
+        move || quiet.choice(FieldId::X11, modes, Some(&mode), |value| message(
             ForwardingEdit::X11Mode(value)
         )),
     )]
     .spacing(ROW_GAP);
-    if let Some(warning) = x11.warning() {
+    let shown = !fields.unchanged(FieldId::X11);
+    if shown && let Some(warning) = x11.warning() {
         content = content.push(text(warning).style(text::danger));
     }
-    if mode != X11Mode::Off {
+    if shown && mode != X11Mode::Off {
+        let (fields, quiet) = (fields.dependent(), quiet.dependent());
         let (screen, display) = (x11.screen.clone(), x11.display.clone());
         content = content
             .push(fields.row(
@@ -1141,6 +1143,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let forwarding = ForwardingForm::from_options(&populated());
         let mut ui = Ui::new(view(&fields, &forwarding));
@@ -1161,6 +1164,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let forwarding = ForwardingForm::default();
 
@@ -1176,6 +1180,7 @@ mod tests {
         let fields = FieldView {
             form: &session_form,
             errors: &[],
+            bulk: None,
         };
         let mut forwarding = ForwardingForm::default();
         for _ in 0..MAX_FORWARDS {

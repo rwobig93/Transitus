@@ -1,0 +1,1281 @@
+//! The bulk properties window: one edit applied to several saved sessions at once, opened from
+//! the session tree's "Bulk properties..." entry (`WindowRole::BulkProperties`).
+//!
+//! [`BulkEditors`] holds one editor per window, like [`SessionEditors`](super::SessionEditors);
+//! the editor shell loads the selected sessions without blocking the window and draws the same
+//! tabs as the session editor over a [`BulkForm`]: a field left as `<unchanged>` keeps each
+//! session's own value and only the fields the user changed are saved, to every session.
+//!
+//! # How the app uses it
+//!
+//! The app opens the window (a `child_window::ChildKind::BulkProperties` dialog window, whose
+//! close button asks the app first), then [`BulkEditors::open`]; the editor's messages come back
+//! through `Message::BulkProperties(window, ..)` and the app closes the window when
+//! [`BulkEditors::update`] reports the editor closed. Asking again for the same set of sessions
+//! focuses the window ([`BulkEditors::window_for`]). A session deleted elsewhere leaves the
+//! selection ([`BulkEditors::session_deleted`]); with none left the window closes. Saving needs
+//! no message to the session tree: its store watcher sees the writes.
+//!
+//! # Keyboard
+//!
+//! The contract of the session editor: the selected tab is focused when the form appears (there
+//! is no name field), Tab walks the tabs, fields and buttons inside the window, Escape cancels
+//! (asking first when anything was changed) and Enter saves.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::widget::{column, container, row, space, text};
+use iced::{Element, Length, Task, window};
+use transitus_core::model::{SessionId, TabTitle};
+
+use super::bulk::BulkForm;
+use super::bulk_state::BulkState;
+use super::fields::FieldView;
+use super::ssh_smartcard::{KeyLister, KeyListing};
+use super::state::{CancelOutcome, SaveOutcome, Tab};
+use super::store::{EditorError, EditorStore, SessionInfo};
+use super::{
+    EditorIds, FieldPolicy, Message, PADDING, ReaderSource, Updated, general, protocol_tabs,
+};
+use crate::dialogs::popup::{self, Popup, PopupButton};
+use crate::dialogs::{FocusRestore, ModalKeys};
+use crate::session_lock::CredentialName;
+use crate::strings;
+use crate::style;
+use crate::widgets::key_button::key_button;
+use crate::widgets::tab_strip::{tab_pane, tab_strip};
+
+/// The kind of the discard question popup.
+const DISCARD_POPUP: &str = "bulk-properties-discard";
+
+/// A bulk window that lost a session because it was deleted elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkDeleted {
+    pub window: window::Id,
+    /// The session's name, when the editor had read it.
+    pub name: Option<String>,
+    /// No session is left, so the app closes the window.
+    pub closed: bool,
+}
+
+enum State {
+    Loading,
+    Failed(String),
+    Ready(Box<BulkState>),
+}
+
+struct BulkEditor {
+    /// The sessions still being edited.
+    selection: HashSet<SessionId>,
+    /// Which opening this is, so a load that finishes after the window was reopened is ignored.
+    generation: u64,
+    credentials: Vec<CredentialName>,
+    app_tab_title: TabTitle,
+    policy: FieldPolicy,
+    data_dir: Option<PathBuf>,
+    pkcs11_module: Option<PathBuf>,
+    readers: ReaderSource,
+    card_keys: KeyLister,
+    /// What had focus before the window opened; given back on close.
+    restore: FocusRestore,
+    ids: EditorIds,
+    state: State,
+}
+
+impl BulkEditor {
+    /// Starts loading the selected sessions and the pickers' choices on the runtime's worker
+    /// threads. `index` is the saved sessions the app holds, which spares reading every file
+    /// for the jump host picker.
+    fn open(&mut self, index: Option<Vec<SessionInfo>>) -> Task<Message> {
+        // Ask what has focus before the window is drawn.
+        let capture = FocusRestore::capture().map(Message::Remembered);
+        let Some(dir) = self.data_dir.clone() else {
+            self.state = State::Failed(strings::SESSION_STORE_UNAVAILABLE.to_owned());
+            return capture.chain(self.initial_focus());
+        };
+        let generation = self.generation;
+        let ids: Vec<SessionId> = self.selection.iter().copied().collect();
+        let load = Task::perform(
+            async move {
+                Arc::new(
+                    EditorStore::open(&dir)
+                        .map_err(EditorError::from)
+                        .and_then(|store| store.load_bulk(&ids, index))
+                        .map(|mut data| {
+                            data.context.monitors = crate::monitors::local_monitors();
+                            data
+                        }),
+                )
+            },
+            move |result| Message::BulkLoaded { generation, result },
+        );
+        Task::batch([capture, load])
+    }
+
+    /// The keyboard focus the window starts with: the selected tab, since there is no name
+    /// field; the Close button when there is no form.
+    fn initial_focus(&self) -> Task<Message> {
+        match &self.state {
+            State::Loading => Task::none(),
+            State::Failed(_) => iced::widget::operation::focus(self.ids.close.clone()),
+            State::Ready(_) => iced::widget::operation::focus(self.ids.tab.clone()),
+        }
+    }
+
+    /// Builds the form from what was read.
+    fn loaded(&mut self, result: &Result<super::store::BulkData, EditorError>) {
+        self.state = match result {
+            Err(error) => State::Failed(strings::editor_error(error)),
+            Ok(data) => {
+                let mut context = data.context.clone();
+                context.credentials.clone_from(&self.credentials);
+                context.app_tab_title = self.app_tab_title.clone();
+                // A session deleted since the window opened is not edited.
+                self.selection = data.sessions.iter().map(|session| session.id).collect();
+                let form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
+                State::Ready(Box::new(BulkState::new(form, context)))
+            }
+        };
+    }
+
+    /// What Escape and Enter do now. Escape always backs out: closes (asking first when
+    /// anything was changed), or answers the discard question with "keep editing". Enter saves,
+    /// except that it never discards: on the question it keeps editing, and a failed window
+    /// closes.
+    fn keys(&self) -> ModalKeys<Message> {
+        let keys = ModalKeys::new("bulk-properties").with_tab_traversal();
+        match &self.state {
+            State::Loading => keys.cancel(Message::Cancel),
+            State::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
+            State::Ready(state) if state.is_confirming_discard() => keys
+                .cancel(Message::KeepEditing)
+                .default_action(Message::KeepEditing),
+            State::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let body: Element<'_, Message> = match &self.state {
+            State::Loading => text(strings::EDITOR_LOADING).into(),
+            State::Failed(reason) => column![
+                text(reason).style(text::danger),
+                key_button(text(strings::EDITOR_CLOSE))
+                    .id(self.ids.close.clone())
+                    .style(style::button_secondary)
+                    .on_press(Message::Cancel),
+            ]
+            .spacing(style::SPACE_MD)
+            .into(),
+            State::Ready(state) => ready_view(state, &self.ids),
+        };
+        let window: Element<'_, Message> = container(body)
+            .padding(PADDING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        self.keys().wrap(window)
+    }
+
+    fn title(&self) -> String {
+        match &self.state {
+            State::Ready(state) => state.form().title(),
+            State::Loading | State::Failed(_) => strings::bulk_title(self.selection.len()),
+        }
+    }
+
+    /// Applies `message`; the task puts keyboard focus where the state calls for it. The flag
+    /// is set when the editor is finished and its window should close.
+    fn update(&mut self, message: Message) -> (Task<Message>, bool) {
+        match message {
+            Message::Remembered(id) => {
+                self.restore.remember(id);
+                return (Task::none(), false);
+            }
+            Message::BulkLoaded { generation, result } => {
+                if generation != self.generation {
+                    return (Task::none(), false);
+                }
+                self.loaded(&result);
+                return (self.initial_focus(), false);
+            }
+            Message::RefreshReaders => {
+                let State::Ready(_) = self.state else {
+                    return (Task::none(), false);
+                };
+                let generation = self.generation;
+                let task =
+                    Task::perform(self.readers.list(), move |readers| Message::ReadersListed {
+                        generation,
+                        readers,
+                    });
+                return (task, false);
+            }
+            Message::ReadersListed {
+                generation,
+                readers,
+            } => {
+                if generation == self.generation
+                    && let State::Ready(state) = &mut self.state
+                {
+                    state.set_readers(readers);
+                }
+                return (Task::none(), false);
+            }
+            Message::ListCardKeys => {
+                let generation = self.generation;
+                let State::Ready(state) = &mut self.state else {
+                    return (Task::none(), false);
+                };
+                if state.context().smartcard_keys.is_listing() {
+                    return (Task::none(), false);
+                }
+                state.set_card_keys(KeyListing::Listing);
+                let task = Task::perform(
+                    self.card_keys.list(self.pkcs11_module.clone()),
+                    move |result| Message::CardKeysListed { generation, result },
+                );
+                return (task, false);
+            }
+            Message::CardKeysListed { generation, result } => {
+                if generation == self.generation
+                    && let State::Ready(state) = &mut self.state
+                {
+                    state.set_card_keys(KeyListing::of(result));
+                }
+                return (Task::none(), false);
+            }
+            _ => {}
+        }
+        let mut focus = Task::none();
+        let close = match (&mut self.state, message) {
+            (State::Ready(state), Message::Tab(tab)) => {
+                state.select_tab(tab);
+                false
+            }
+            (State::Ready(state), Message::Edit(edit)) => {
+                state.edit(edit);
+                false
+            }
+            (State::Ready(state), Message::Reset(field)) => {
+                state.reset(field);
+                false
+            }
+            (State::Ready(state), Message::Touch(field)) => {
+                state.touch(field);
+                false
+            }
+            (State::Ready(state), Message::JumpFilter(filter)) => {
+                state.set_jump_filter(filter);
+                false
+            }
+            (State::Ready(state), Message::Save) => match self.data_dir.as_deref() {
+                Some(dir) => match EditorStore::open(dir) {
+                    Ok(store) => state.save(&store) == SaveOutcome::Saved,
+                    Err(err) => {
+                        state.fail(&EditorError::from(err));
+                        false
+                    }
+                },
+                None => {
+                    state.fail(&EditorError::Failed(
+                        strings::SESSION_STORE_UNAVAILABLE.to_owned(),
+                    ));
+                    false
+                }
+            },
+            (State::Ready(state), Message::CloseRequested) if state.is_confirming_discard() => {
+                focus = popup::focus(DISCARD_POPUP);
+                false
+            }
+            (State::Ready(state), Message::Cancel | Message::CloseRequested) => {
+                let outcome = state.request_cancel();
+                if outcome == CancelOutcome::Confirm {
+                    // The question's safe answer takes focus; Discard needs a deliberate move.
+                    focus = popup::focus(DISCARD_POPUP);
+                }
+                outcome == CancelOutcome::Close
+            }
+            (State::Ready(state), Message::KeepEditing) => {
+                state.keep_editing();
+                focus = iced::widget::operation::focus(self.ids.save.clone());
+                false
+            }
+            // Nothing to lose while loading or after a failure, or after a confirmed discard.
+            (_, Message::Cancel | Message::Discard | Message::CloseRequested) => true,
+            (_, _) => false,
+        };
+        if close {
+            return (self.restore.restore(), true);
+        }
+        (focus, false)
+    }
+
+    /// Drops the deleted session `id` from the selection; the name it had, once read.
+    fn remove(&mut self, id: SessionId) -> Option<String> {
+        self.selection.remove(&id);
+        match &mut self.state {
+            State::Ready(state) => state.remove_session(id),
+            State::Loading | State::Failed(_) => None,
+        }
+    }
+}
+
+/// The loaded form: the tab strip, the scrolling fields of the selected tab and, fixed at the
+/// bottom, the notes, errors and buttons (or the discard question).
+fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message> {
+    let tabs = tab_strip(
+        state.tabs().into_iter().map(|tab| {
+            let label = match tab {
+                Tab::General => strings::EDITOR_TAB_GENERAL,
+                Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+            };
+            (tab, label.to_owned())
+        }),
+        state.tab(),
+        Message::Tab,
+    )
+    .selected_id(ids.tab.clone());
+
+    let errors = state.errors();
+    let fields = FieldView {
+        form: state.scratch(),
+        errors: &errors,
+        bulk: Some(state.form()),
+    };
+    let content: Element<'_, Message> = match state.tab() {
+        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
+        Tab::Protocol(_) => protocol_tabs::view(&fields, state.scratch(), state.context()),
+    };
+    let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
+        .height(Length::Fill);
+    let body = tab_pane(tabs, body);
+
+    let mut intro = column![
+        text(strings::BULK_INTRO)
+            .size(style::TEXT_SM)
+            .style(crate::theme::secondary_text)
+    ]
+    .spacing(style::SPACE_XS);
+    if state.is_mixed() {
+        intro = intro.push(
+            text(strings::BULK_PROTOCOL_NOTE)
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text),
+        );
+    }
+
+    let mut notes = column![].spacing(style::SPACE_XS);
+    if !errors.is_empty() {
+        notes = notes.push(text(strings::EDITOR_FIX_ERRORS).style(text::danger));
+    }
+    if let Some(reason) = state.save_error() {
+        notes = notes.push(text(reason.to_owned()).style(text::danger));
+    }
+    if !state.failed().is_empty() {
+        notes = notes.push(text(strings::BULK_NOT_SAVED));
+        for line in state.failed() {
+            notes = notes.push(text(line.clone()).size(style::TEXT_SM).style(text::danger));
+        }
+    }
+
+    let buttons = row![
+        space::horizontal(),
+        key_button(text(strings::EDITOR_CANCEL))
+            .on_press(Message::Cancel)
+            .style(style::button_secondary),
+        key_button(text(strings::EDITOR_SAVE))
+            .id(ids.save.clone())
+            .on_press(Message::Save)
+            .style(style::button_primary),
+    ]
+    .spacing(style::SPACE_SM);
+    let form = column![intro, body, notes, buttons]
+        .spacing(style::SPACE_MD)
+        .height(Length::Fill)
+        .into();
+    if state.is_confirming_discard() {
+        popup::over(form, discard_question())
+    } else {
+        form
+    }
+}
+
+/// The discard question, over the form. "Keep editing" is its safe answer: focused first and
+/// what Enter and Escape do.
+fn discard_question() -> Popup<'static, Message> {
+    Popup::new(
+        DISCARD_POPUP,
+        strings::EDITOR_DISCARD_TITLE,
+        Message::KeepEditing,
+    )
+    .text(strings::EDITOR_DISCARD_PROMPT)
+    .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, Message::KeepEditing).safe())
+    .button(PopupButton::new(strings::EDITOR_DISCARD, Message::Discard).danger())
+}
+
+/// One [`BulkEditor`] per bulk properties window. See the module docs.
+#[derive(Default)]
+pub struct BulkEditors {
+    data_dir: Option<std::path::PathBuf>,
+    pkcs11_module: Option<PathBuf>,
+    app_tab_title: TabTitle,
+    editors: BTreeMap<window::Id, BulkEditor>,
+    /// How many editors were opened; numbers each one's focus ids and loads.
+    opened: u64,
+}
+
+impl BulkEditors {
+    /// Tells the editors where the stores are; until then an editor shows an error.
+    pub fn set_data_dir(&mut self, data_dir: &std::path::Path) {
+        self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
+    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
+        self.pkcs11_module = module;
+    }
+
+    /// The app-wide tab text choice that "Use the app setting" names in editors opened from now
+    /// on.
+    pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
+        self.app_tab_title = tab_title;
+    }
+
+    /// The window already editing exactly the sessions `sessions`.
+    pub fn window_for(&self, sessions: &[SessionId]) -> Option<window::Id> {
+        let wanted: HashSet<SessionId> = sessions.iter().copied().collect();
+        self.editors
+            .iter()
+            .find(|(_, editor)| editor.selection == wanted)
+            .map(|(window, _)| *window)
+    }
+
+    /// Opens a fresh editor for `sessions` in the just opened `window`. `credentials` are the
+    /// vault's credential ids for the picker, `policy` the fields the administrator locks and
+    /// `index` the saved sessions the caller holds (`None` makes the editor read them).
+    pub fn open(
+        &mut self,
+        window: window::Id,
+        sessions: &[SessionId],
+        credentials: Vec<CredentialName>,
+        policy: FieldPolicy,
+        index: Option<Vec<SessionInfo>>,
+    ) -> Task<Message> {
+        self.opened += 1;
+        let mut editor = BulkEditor {
+            selection: sessions.iter().copied().collect(),
+            generation: self.opened,
+            credentials,
+            app_tab_title: self.app_tab_title.clone(),
+            policy,
+            data_dir: self.data_dir.clone(),
+            pkcs11_module: self.pkcs11_module.clone(),
+            readers: ReaderSource::default(),
+            card_keys: KeyLister::default(),
+            restore: FocusRestore::default(),
+            ids: EditorIds::numbered(self.opened),
+            state: State::Loading,
+        };
+        let task = editor.open(index);
+        self.editors.insert(window, editor);
+        task
+    }
+
+    /// Applies `message` to the editor in `window`. A close request for a window without an
+    /// editor reports it closed too, so such a window can always be closed.
+    pub fn update(&mut self, window: window::Id, message: Message) -> Updated {
+        let Some(editor) = self.editors.get_mut(&window) else {
+            return Updated {
+                task: Task::none(),
+                closed: matches!(message, Message::CloseRequested),
+            };
+        };
+        let (task, closed) = editor.update(message);
+        if closed {
+            self.editors.remove(&window);
+        }
+        Updated { task, closed }
+    }
+
+    /// The editor of `window`; nothing once it closed.
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        self.editors
+            .get(&window)
+            .map_or_else(|| space().into(), BulkEditor::view)
+    }
+
+    /// The title of bulk properties window `window`.
+    pub fn title(&self, window: window::Id) -> String {
+        self.editors
+            .get(&window)
+            .map_or_else(|| strings::bulk_title(0), BulkEditor::title)
+    }
+
+    /// Gives every editor the vault's credentials again (they changed).
+    pub fn set_credentials(&mut self, credentials: &[CredentialName]) {
+        for editor in self.editors.values_mut() {
+            editor.credentials = credentials.to_vec();
+            if let State::Ready(state) = &mut editor.state {
+                state.set_credentials(credentials.to_vec());
+            }
+        }
+    }
+
+    /// Takes the deleted session `session` out of every selection that has it. An editor with
+    /// no session left is dropped; the app closes its window.
+    pub fn session_deleted(&mut self, session: SessionId) -> Vec<BulkDeleted> {
+        let windows: Vec<window::Id> = self
+            .editors
+            .iter()
+            .filter(|(_, editor)| editor.selection.contains(&session))
+            .map(|(window, _)| *window)
+            .collect();
+        windows
+            .into_iter()
+            .filter_map(|window| {
+                let editor = self.editors.get_mut(&window)?;
+                let name = editor.remove(session);
+                let closed = editor.selection.is_empty();
+                if closed {
+                    self.editors.remove(&window);
+                }
+                Some(BulkDeleted {
+                    window,
+                    name,
+                    closed,
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps only the editors whose window `open` says still exists.
+    pub fn retain_open(&mut self, open: impl Fn(window::Id) -> bool) {
+        self.editors.retain(|window, _| open(*window));
+    }
+
+    /// Whether no bulk window is open.
+    pub fn is_empty(&self) -> bool {
+        self.editors.is_empty()
+    }
+
+    /// Whether `window` has an editor.
+    #[cfg(test)]
+    pub fn is_open(&self, window: window::Id) -> bool {
+        self.editors.contains_key(&window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::operation::text_input::TextInput;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::keyboard::key::Named;
+    use iced::{Rectangle, Theme};
+    use transitus_core::model::{Folder, ProtocolConfig, RdpDriveShare, Session, TabTitleMode};
+    use transitus_core::storage::TypedStore;
+
+    use super::super::fields::Unchanged;
+    use super::super::form::{Edit, ErrorKind, FieldId};
+    use super::super::protocol_tabs::{
+        DriveProblem, ProtocolEdit, ProtocolKind, RdpEdit, SshEdit, blank_config,
+    };
+    use super::super::ssh_forwarding::ForwardingEdit;
+    use super::super::store::test_support::{delete_session, folder, ssh_session, store_with};
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::panels::focus_probe::Probe;
+    use crate::widgets::annotated::probe::collect;
+
+    /// What every drawn row of the General tab of SSH sessions is, in tree order.
+    const SSH_GENERAL: [FieldId; 10] = [
+        FieldId::Folder,
+        FieldId::Host,
+        FieldId::Port,
+        FieldId::Credential,
+        FieldId::Jump,
+        FieldId::TerminalColor,
+        FieldId::TerminalHighlight,
+        FieldId::TerminalKeepalive,
+        FieldId::SessionLogging,
+        FieldId::TabTitle,
+    ];
+
+    fn of_kind(kind: ProtocolKind, name: &str, folder: &Folder) -> Session {
+        Session {
+            protocol: blank_config(kind),
+            ..ssh_session(name, folder.id, "h")
+        }
+    }
+
+    fn stored(dir: &std::path::Path, id: SessionId) -> Session {
+        TypedStore::<Session>::open(dir, 5)
+            .expect("open")
+            .load(id)
+            .expect("load")
+            .into_value()
+    }
+
+    /// An editor opened in a new window over `sessions`; its load is still to be answered.
+    fn opening(dir: &std::path::Path, sessions: &[Session]) -> (BulkEditors, window::Id, u64) {
+        let mut editors = BulkEditors::default();
+        editors.set_data_dir(dir);
+        let window = window::Id::unique();
+        let ids: Vec<SessionId> = sessions.iter().map(|session| session.id).collect();
+        let _load = editors.open(window, &ids, Vec::new(), FieldPolicy::default(), None);
+        let generation = editors.editors[&window].generation;
+        (editors, window, generation)
+    }
+
+    fn ids_of(sessions: &[Session]) -> Vec<SessionId> {
+        sessions.iter().map(|session| session.id).collect()
+    }
+
+    /// A bulk editor over `sessions`, saved in a store, with its data loaded.
+    fn opened(
+        folders: &[Folder],
+        sessions: &[Session],
+    ) -> (tempfile::TempDir, BulkEditors, window::Id) {
+        let (dir, store) = store_with(folders, sessions);
+        let (mut editors, window, generation) = opening(dir.path(), sessions);
+        let result = Arc::new(store.load_bulk(&ids_of(sessions), None));
+        let _ = editors.update(window, Message::BulkLoaded { generation, result });
+        (dir, editors, window)
+    }
+
+    fn state(editors: &BulkEditors, window: window::Id) -> &BulkState {
+        match &editors.editors[&window].state {
+            State::Ready(state) => state,
+            State::Loading | State::Failed(_) => panic!("the editor is not ready"),
+        }
+    }
+
+    fn send(editors: &mut BulkEditors, window: window::Id, messages: Vec<Message>) {
+        for message in messages {
+            let _ = editors.update(window, message);
+        }
+    }
+
+    fn unchanged(editors: &BulkEditors, window: window::Id) -> Vec<FieldId> {
+        collect::<Unchanged, Message>(editors.view(window))
+            .into_iter()
+            .map(|Unchanged(field)| field)
+            .collect()
+    }
+
+    /// The text of every text field: its value, or its placeholder while it is empty.
+    #[derive(Default)]
+    struct Inputs(Vec<String>);
+
+    impl Operation for Inputs {
+        fn text_input(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn TextInput) {
+            self.0.push(state.text().to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn inputs(view: Element<'_, Message, Theme, iced::Renderer>) -> Vec<String> {
+        let mut shown = Inputs::default();
+        Probe::new(view).operate(&mut shown);
+        shown.0
+    }
+
+    /// Every text a view shows.
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn texts(view: Element<'_, Message, Theme, iced::Renderer>) -> Vec<String> {
+        let mut shown = Texts::default();
+        Probe::new(view).operate(&mut shown);
+        shown.0
+    }
+
+    fn two_ssh() -> (Folder, Vec<Session>) {
+        let lab = folder("Lab", None);
+        let sessions = vec![
+            ssh_session("a", lab.id, "10.0.0.1"),
+            ssh_session("b", lab.id, "10.0.0.2"),
+        ];
+        (lab, sessions)
+    }
+
+    #[test]
+    fn every_drawn_field_of_an_untouched_bulk_view_reads_unchanged() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, editors, window) = opened(&[lab], &sessions);
+
+        assert_eq!(unchanged(&editors, window), SSH_GENERAL);
+        let shown = inputs(editors.view(window));
+        assert_eq!(shown.len(), 2, "the host and port fields");
+        assert!(
+            shown.iter().all(|text| text == strings::BULK_UNCHANGED),
+            "{shown:?}"
+        );
+        assert!(!state(&editors, window).form().is_dirty());
+    }
+
+    #[test]
+    fn a_changed_field_shows_its_value_and_a_reset_that_makes_it_unchanged_again() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        let drawn = |editors: &BulkEditors| Ui::new(editors.view(window)).focusables().len();
+        let before = drawn(&editors);
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Host("10.9.9.9".to_owned()))],
+        );
+
+        let changed: Vec<FieldId> = SSH_GENERAL
+            .into_iter()
+            .filter(|&field| field != FieldId::Host)
+            .collect();
+        assert_eq!(unchanged(&editors, window), changed);
+        assert!(inputs(editors.view(window)).contains(&"10.9.9.9".to_owned()));
+        assert_eq!(drawn(&editors), before + 1, "the reset button");
+        assert!(state(&editors, window).form().is_dirty());
+
+        send(&mut editors, window, vec![Message::Reset(FieldId::Host)]);
+
+        assert_eq!(unchanged(&editors, window), SSH_GENERAL);
+        assert!(!state(&editors, window).form().is_dirty());
+        assert_eq!(drawn(&editors), before);
+    }
+
+    #[test]
+    fn mixed_protocols_have_no_protocol_tab_and_draw_only_the_rows_all_of_them_have() {
+        let lab = folder("Lab", None);
+        let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
+        let serial = of_kind(ProtocolKind::Serial, "b", &lab);
+        let (_dir, editors, window) = opened(std::slice::from_ref(&lab), &[ssh, serial]);
+
+        let tabs = state(&editors, window).tabs();
+
+        assert_eq!(tabs, [Tab::General], "no protocol tab");
+        assert_eq!(
+            unchanged(&editors, window),
+            [
+                FieldId::Folder,
+                FieldId::Credential,
+                FieldId::TerminalColor,
+                FieldId::TerminalHighlight,
+                FieldId::TerminalKeepalive,
+                FieldId::SessionLogging,
+                FieldId::TabTitle,
+            ],
+            "no host, port or jump host (a serial line has none), and no name or protocol"
+        );
+        assert!(texts(editors.view(window)).contains(&strings::BULK_PROTOCOL_NOTE.to_owned()));
+    }
+
+    #[test]
+    fn a_remote_desktop_in_the_selection_takes_the_terminal_rows_away() {
+        let lab = folder("Lab", None);
+        let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
+        let rdp = of_kind(ProtocolKind::Rdp, "b", &lab);
+        let (_dir, editors, window) = opened(std::slice::from_ref(&lab), &[ssh, rdp]);
+
+        assert_eq!(
+            unchanged(&editors, window),
+            [
+                FieldId::Folder,
+                FieldId::Host,
+                FieldId::Port,
+                FieldId::Credential,
+                FieldId::Jump,
+                FieldId::TabTitle,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selection_with_one_protocol_has_its_tab_and_the_tab_reads_unchanged_too() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        assert_eq!(
+            state(&editors, window).tabs(),
+            [Tab::General, Tab::Protocol(ProtocolKind::Ssh)]
+        );
+        assert!(!texts(editors.view(window)).contains(&strings::BULK_PROTOCOL_NOTE.to_owned()));
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Tab(Tab::Protocol(ProtocolKind::Ssh))],
+        );
+
+        let fields = unchanged(&editors, window);
+        for expected in [
+            FieldId::SshAuthMethod,
+            FieldId::SshAlgorithms,
+            FieldId::Forwarding,
+            FieldId::AgentForwarding,
+            FieldId::X11,
+        ] {
+            assert!(fields.contains(&expected), "{expected:?} in {fields:?}");
+        }
+        assert!(!fields.contains(&FieldId::Host), "the General tab's rows");
+    }
+
+    #[test]
+    fn a_selection_of_two_network_protocols_offers_the_host_and_port() {
+        let lab = folder("Lab", None);
+        let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
+        let telnet = of_kind(ProtocolKind::Telnet, "b", &lab);
+        let (_dir, editors, window) = opened(std::slice::from_ref(&lab), &[ssh, telnet]);
+
+        let fields = unchanged(&editors, window);
+
+        assert!(fields.contains(&FieldId::Host) && fields.contains(&FieldId::Port));
+        assert_eq!(state(&editors, window).tabs(), [Tab::General]);
+    }
+
+    #[test]
+    fn a_boolean_is_a_three_way_box_that_starts_unchanged() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        send(
+            &mut editors,
+            window,
+            vec![Message::Tab(Tab::Protocol(ProtocolKind::Ssh))],
+        );
+        let agent = |on| {
+            Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(
+                ForwardingEdit::Agent(on),
+            ))))
+        };
+
+        send(&mut editors, window, vec![agent(true)]);
+        assert!(!unchanged(&editors, window).contains(&FieldId::AgentForwarding));
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Reset(FieldId::AgentForwarding)],
+        );
+        assert!(unchanged(&editors, window).contains(&FieldId::AgentForwarding));
+        assert!(!state(&editors, window).form().is_dirty());
+    }
+
+    #[test]
+    fn escape_closes_at_once_until_a_field_is_changed_and_then_asks() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+
+        let pressed = Ui::new(editors.view(window)).tap(Named::Escape);
+        assert!(matches!(pressed[..], [Message::Cancel]), "{pressed:?}");
+        let untouched = editors.update(window, Message::Cancel);
+        assert!(untouched.closed, "nothing to lose");
+
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Port("2222".to_owned()))],
+        );
+        let asked = editors.update(window, Message::Cancel);
+        assert!(!asked.closed);
+        assert!(state(&editors, window).is_confirming_discard());
+        let again = Ui::new(editors.view(window)).tap(Named::Escape);
+        assert!(
+            matches!(again[..], [Message::KeepEditing]),
+            "Escape answers the question with keep editing: {again:?}"
+        );
+
+        send(&mut editors, window, vec![Message::KeepEditing]);
+        assert!(!state(&editors, window).is_confirming_discard());
+        let discarded = editors.update(window, Message::Discard);
+        assert!(discarded.closed && !editors.is_open(window));
+    }
+
+    #[test]
+    fn enter_saves_and_tab_reaches_every_drawn_control() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, editors, window) = opened(&[lab], &sessions);
+        let rows = unchanged(&editors, window).len();
+        let mut ui = Ui::new(editors.view(window));
+
+        // A control for each row, the two tabs, "Manage credentials...", Cancel and Save.
+        let controls = ui.focusables().len();
+        assert_eq!(controls, rows + 5);
+        for position in 0..controls {
+            ui.tab();
+            assert_eq!(ui.focused_position(), Some(position));
+        }
+        let entered = Ui::new(editors.view(window)).tap(Named::Enter);
+        assert!(matches!(entered[..], [Message::Save]), "{entered:?}");
+    }
+
+    #[test]
+    fn the_first_focus_goes_to_the_selected_tab() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, editors, window) = opened(&[lab], &sessions);
+        let mut ui = Ui::new(editors.view(window));
+
+        ui.focus(editors.editors[&window].ids.tab.clone());
+
+        assert_eq!(ui.focused_position(), Some(0), "the tab strip comes first");
+    }
+
+    #[test]
+    fn saving_changes_only_the_edited_field_of_every_session() {
+        let (lab, sessions) = two_ssh();
+        let (dir, mut editors, window) = opened(&[lab], &sessions);
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Port("2222".to_owned()))],
+        );
+
+        let saved = editors.update(window, Message::Save);
+
+        assert!(saved.closed, "a saved window closes");
+        assert!(!editors.is_open(window));
+        for before in sessions {
+            let after = stored(dir.path(), before.id);
+            let ProtocolConfig::Ssh(mut expected) = before.protocol.clone() else {
+                panic!("ssh");
+            };
+            expected.port = 2222;
+            assert_eq!(
+                after,
+                Session {
+                    protocol: ProtocolConfig::Ssh(expected),
+                    ..before
+                },
+                "the hosts differ and stay different"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_value_blocks_the_save_and_writes_nothing() {
+        let (lab, sessions) = two_ssh();
+        let (dir, mut editors, window) = opened(&[lab], &sessions);
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Port("many".to_owned()))],
+        );
+
+        let saved = editors.update(window, Message::Save);
+
+        assert!(!saved.closed);
+        let state = state(&editors, window);
+        assert_eq!(
+            state.errors().first().map(|error| error.field),
+            Some(FieldId::Port)
+        );
+        for session in &sessions {
+            assert_eq!(&stored(dir.path(), session.id), session);
+        }
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_saved_is_listed_and_the_others_keep_the_change() {
+        let (lab, sessions) = two_ssh();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+        let result = Arc::new(store.load_bulk(&ids_of(&sessions), None));
+        let _ = editors.update(window, Message::BulkLoaded { generation, result });
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Port("2222".to_owned()))],
+        );
+        // Deleted by another process after the window read it.
+        delete_session(&store, sessions[1].id);
+
+        let saved = editors.update(window, Message::Save);
+
+        assert!(!saved.closed, "the window stays open");
+        let state = state(&editors, window);
+        let [line] = state.failed() else {
+            panic!("one session failed: {:?}", state.failed());
+        };
+        assert!(line.starts_with("b: "), "{line}");
+        assert!(state.save_error().is_some());
+        assert!(texts(editors.view(window)).contains(line));
+        let ProtocolConfig::Ssh(config) = stored(dir.path(), sessions[0].id).protocol else {
+            panic!("ssh");
+        };
+        assert_eq!(config.port, 2222, "the other session was saved");
+    }
+
+    #[test]
+    fn asking_again_for_the_same_sessions_finds_the_window_whatever_the_order() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, editors, window) = opened(&[lab], &sessions);
+        let [first, second] = [sessions[0].id, sessions[1].id];
+
+        assert_eq!(editors.window_for(&[second, first]), Some(window));
+        assert_eq!(editors.window_for(&[first]), None, "another selection");
+        assert_eq!(editors.window_for(&[]), None);
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_selection_and_the_window_closes_with_the_last_one() {
+        let lab = folder("Lab", None);
+        let sessions = vec![
+            ssh_session("a", lab.id, "10.0.0.1"),
+            of_kind(ProtocolKind::Serial, "b", &lab),
+        ];
+        let (_dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
+        assert_eq!(state(&editors, window).tabs(), [Tab::General]);
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Folder(None))],
+        );
+
+        let left = editors.session_deleted(sessions[1].id);
+
+        assert_eq!(
+            left,
+            [BulkDeleted {
+                window,
+                name: Some("b".to_owned()),
+                closed: false
+            }]
+        );
+        assert_eq!(editors.title(window), strings::bulk_title(1));
+        assert_eq!(
+            state(&editors, window).tabs(),
+            [Tab::General, Tab::Protocol(ProtocolKind::Ssh)],
+            "the SSH sessions' tab appears when the odd one leaves"
+        );
+        assert!(
+            state(&editors, window).form().is_dirty(),
+            "the change survives"
+        );
+        assert!(editors.session_deleted(SessionId::random()).is_empty());
+
+        let last = editors.session_deleted(sessions[0].id);
+
+        assert_eq!(last.len(), 1);
+        assert!(last[0].closed);
+        assert!(!editors.is_open(window));
+    }
+
+    #[test]
+    fn a_load_that_finishes_for_an_earlier_opening_is_ignored() {
+        let (lab, sessions) = two_ssh();
+        let (dir, store) = store_with(&[lab], &sessions);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+
+        let _ = editors.update(
+            window,
+            Message::BulkLoaded {
+                generation: generation + 1,
+                result: Arc::new(store.load_bulk(&ids_of(&sessions), None)),
+            },
+        );
+
+        assert!(matches!(editors.editors[&window].state, State::Loading));
+    }
+
+    #[test]
+    fn a_selection_that_no_longer_exists_shows_a_failure_that_closes() {
+        let (lab, sessions) = two_ssh();
+        let (dir, store) = store_with(&[lab], &[]);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+
+        let _ = editors.update(
+            window,
+            Message::BulkLoaded {
+                generation,
+                result: Arc::new(store.load_bulk(&ids_of(&sessions), None)),
+            },
+        );
+        assert!(matches!(editors.editors[&window].state, State::Failed(_)));
+
+        let closed = editors.update(window, Message::Cancel);
+        assert!(closed.closed);
+    }
+
+    #[test]
+    fn without_a_data_dir_the_window_reports_the_store_as_unavailable() {
+        let mut editors = BulkEditors::default();
+        let window = window::Id::unique();
+
+        let _task = editors.open(
+            window,
+            &[SessionId::random()],
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
+
+        assert!(matches!(editors.editors[&window].state, State::Failed(_)));
+    }
+
+    #[test]
+    fn the_title_counts_the_selected_sessions() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, editors, window) = opened(&[lab], &sessions);
+
+        assert_eq!(editors.title(window), strings::bulk_title(2));
+        assert!(editors.title(window).contains('2'));
+    }
+
+    #[test]
+    fn a_window_without_an_editor_can_always_be_closed() {
+        let mut editors = BulkEditors::default();
+
+        let updated = editors.update(window::Id::unique(), Message::CloseRequested);
+
+        assert!(updated.closed);
+    }
+
+    /// A full path that exists on no machine; the tests never touch it.
+    fn shared_folder() -> std::path::PathBuf {
+        std::path::PathBuf::from(if cfg!(windows) {
+            "C:\\transitus-share"
+        } else {
+            "/transitus-share"
+        })
+    }
+
+    fn rdp_sharing(name: &str, folder: &Folder, read_only: bool) -> Session {
+        let mut session = of_kind(ProtocolKind::Rdp, name, folder);
+        let ProtocolConfig::Rdp(config) = &mut session.protocol else {
+            panic!("rdp");
+        };
+        config.channels.drive = Some(RdpDriveShare {
+            read_only,
+            ..RdpDriveShare::new(shared_folder())
+        });
+        session
+    }
+
+    #[test]
+    fn making_a_read_only_drive_writable_in_bulk_asks_for_the_warning_to_be_accepted() {
+        let lab = folder("Lab", None);
+        let sessions = vec![rdp_sharing("a", &lab, true), rdp_sharing("b", &lab, true)];
+        let (dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
+        let rdp = |edit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+        send(
+            &mut editors,
+            window,
+            vec![
+                Message::Tab(Tab::Protocol(ProtocolKind::Rdp)),
+                rdp(RdpEdit::DriveReadOnly(false)),
+            ],
+        );
+        let accept = strings::EDITOR_RDP_DRIVE_ACCEPT.to_owned();
+        assert!(
+            texts(editors.view(window)).contains(&accept),
+            "the accept tick is offered"
+        );
+
+        let blocked = editors.update(window, Message::Save);
+
+        assert!(!blocked.closed);
+        let errors = state(&editors, window).errors();
+        assert_eq!(
+            errors.first().map(|error| (error.field, error.kind)),
+            Some((
+                FieldId::RdpDrive,
+                ErrorKind::RdpDrive(DriveProblem::NotAccepted)
+            ))
+        );
+        for session in &sessions {
+            assert_eq!(&stored(dir.path(), session.id), session, "nothing written");
+        }
+
+        send(
+            &mut editors,
+            window,
+            vec![rdp(RdpEdit::DriveAccepted(true))],
+        );
+        let saved = editors.update(window, Message::Save);
+
+        assert!(saved.closed);
+        for before in &sessions {
+            let ProtocolConfig::Rdp(config) = stored(dir.path(), before.id).protocol else {
+                panic!("rdp");
+            };
+            assert_eq!(
+                config.channels.drive,
+                Some(RdpDriveShare::new(shared_folder())),
+                "writable now, same folder"
+            );
+        }
+    }
+
+    #[test]
+    fn the_drive_access_can_be_changed_without_naming_a_folder() {
+        let lab = folder("Lab", None);
+        let sessions = vec![rdp_sharing("a", &lab, false), rdp_sharing("b", &lab, false)];
+        let (dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
+        let rdp = |edit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+        send(
+            &mut editors,
+            window,
+            vec![
+                Message::Tab(Tab::Protocol(ProtocolKind::Rdp)),
+                rdp(RdpEdit::DriveReadOnly(true)),
+            ],
+        );
+
+        let saved = editors.update(window, Message::Save);
+
+        assert!(saved.closed, "making a share read-only needs no warning");
+        for before in &sessions {
+            let ProtocolConfig::Rdp(config) = stored(dir.path(), before.id).protocol else {
+                panic!("rdp");
+            };
+            assert_eq!(
+                config.channels.drive,
+                Some(RdpDriveShare {
+                    read_only: true,
+                    ..RdpDriveShare::new(shared_folder())
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_mixed_remote_desktop_and_terminal_selection_offers_only_the_shared_tab_text_modes() {
+        let lab = folder("Lab", None);
+        let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
+        let rdp = of_kind(ProtocolKind::Rdp, "b", &lab);
+        let (_dir, editors, window) = opened(std::slice::from_ref(&lab), &[ssh, rdp]);
+        let modes = |editors: &BulkEditors| {
+            let State::Ready(state) = &editors.editors[&window].state else {
+                panic!("ready");
+            };
+            super::super::tab_title::shared_mode_options(
+                state.form().kinds(),
+                &state.context().app_tab_title,
+            )
+            .into_iter()
+            .map(|choice| choice.value)
+            .collect::<Vec<_>>()
+        };
+
+        let shared = modes(&editors);
+
+        assert!(
+            !shared.contains(&TabTitleMode::Host),
+            "no host title on a remote desktop"
+        );
+        assert!(shared.contains(&TabTitleMode::Name) && shared.contains(&TabTitleMode::Template));
+    }
+}

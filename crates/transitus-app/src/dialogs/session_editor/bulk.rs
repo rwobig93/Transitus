@@ -11,11 +11,6 @@
 //! protocol of a saved session is fixed. A General field is offered when every selected
 //! protocol has it, a protocol tab field only when all sessions share that protocol.
 
-#![allow(
-    dead_code,
-    reason = "the bulk properties window is built on this model"
-)]
-
 use std::collections::HashSet;
 
 use transitus_core::model::{Session, SessionId};
@@ -25,6 +20,7 @@ use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
 use super::store::{EditorError, References};
 use super::tab_title::TabTitleEdit;
 use super::terminal::{TerminalEdit, TerminalForm};
+use crate::settings_screen::RowState;
 use crate::strings;
 
 /// The draft of a bulk edit over the selected sessions as they were opened.
@@ -63,14 +59,7 @@ impl BulkResult {
 
 impl BulkForm {
     pub fn from_sessions(sessions: &[Session], policy: FieldPolicy) -> Self {
-        let kinds: Vec<ProtocolKind> = ProtocolKind::ALL
-            .into_iter()
-            .filter(|&kind| {
-                sessions
-                    .iter()
-                    .any(|session| ProtocolKind::of(&session.protocol) == kind)
-            })
-            .collect();
+        let kinds = kinds_of(sessions);
         let mut scratch = SessionForm::new_session(None, policy.clone());
         if let Some(&kind) = kinds.first() {
             // The scratch form is new, so its protocol can still change.
@@ -92,6 +81,37 @@ impl BulkForm {
 
     pub fn kinds(&self) -> &[ProtocolKind] {
         &self.kinds
+    }
+
+    /// The name of selected session `id`, as it was when the form was opened.
+    pub fn name_of(&self, id: SessionId) -> Option<&str> {
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.name.as_str())
+    }
+
+    /// Drops `id` from the selection, for a session deleted elsewhere; the name it had.
+    /// Fields that no longer apply to the rest (the protocol tab, when the odd one out left)
+    /// are untouched again.
+    pub fn remove(&mut self, id: SessionId) -> Option<String> {
+        let at = self.sessions.iter().position(|session| session.id == id)?;
+        let name = self.sessions.remove(at).name;
+        self.kinds = kinds_of(&self.sessions);
+        if let Some(&kind) = self.kinds.first()
+            && !self.kinds.contains(&self.scratch.kind())
+        {
+            // The scratch form is new, so its protocol can still change.
+            let _ = self.scratch.edit(Edit::Kind(kind));
+        }
+        let applies: HashSet<FieldId> = self
+            .touched
+            .iter()
+            .copied()
+            .filter(|&field| self.applies_to_all(field))
+            .collect();
+        self.touched = applies;
+        Some(name)
     }
 
     /// The values typed so far; the view shows them for touched fields only.
@@ -191,6 +211,16 @@ impl BulkForm {
     /// Makes `field` unchanged again.
     pub fn reset(&mut self, field: FieldId) {
         self.touched.remove(&group(field));
+    }
+
+    /// Marks `field` changed without an edit, for a field that is edited as a whole: the
+    /// scratch form's value (the default one) is then what is saved, until the user edits it.
+    pub fn touch(&mut self, field: FieldId) -> Result<(), Rejected> {
+        if !self.applies_to_all(field) || self.scratch.field_state(field) != RowState::Editable {
+            return Err(Rejected(field));
+        }
+        self.touched.insert(group(field));
+        Ok(())
     }
 
     /// What is wrong with the edits for the sessions as they were opened.
@@ -390,6 +420,18 @@ impl BulkForm {
             }
         }
     }
+}
+
+/// The protocols among `sessions`, in [`ProtocolKind::ALL`] order.
+fn kinds_of(sessions: &[Session]) -> Vec<ProtocolKind> {
+    ProtocolKind::ALL
+        .into_iter()
+        .filter(|&kind| {
+            sessions
+                .iter()
+                .any(|session| ProtocolKind::of(&session.protocol) == kind)
+        })
+        .collect()
 }
 
 /// The field a bulk edit tracks `field` under: the hop's fields go with the "connect through"
@@ -807,5 +849,89 @@ mod tests {
                 "{proxy:?}"
             );
         }
+    }
+
+    #[test]
+    fn touching_a_field_marks_it_changed_with_the_scratch_value_and_a_locked_one_is_refused() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let mut bulk = form(std::slice::from_ref(&a));
+
+        bulk.touch(FieldId::Forwarding)
+            .expect("a field of the selection");
+        assert!(bulk.is_touched(FieldId::Forwarding) && bulk.is_dirty());
+        bulk.reset(FieldId::Forwarding);
+        assert!(!bulk.is_dirty());
+
+        assert_eq!(bulk.touch(FieldId::Name), Err(Rejected(FieldId::Name)));
+        let mut locked =
+            BulkForm::from_sessions(&[a], FieldPolicy::locking([FieldId::AgentForwarding]));
+        assert_eq!(
+            locked.touch(FieldId::AgentForwarding),
+            Err(Rejected(FieldId::AgentForwarding))
+        );
+    }
+
+    #[test]
+    fn a_touched_list_with_nothing_in_it_empties_the_forwards_of_every_session() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        let ProtocolConfig::Ssh(config) = &mut a.protocol else {
+            panic!("ssh");
+        };
+        config.options.forwards.push(PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".to_owned(),
+            bind_port: 8080,
+            remote_host: "web".to_owned(),
+            remote_port: 80,
+            allow_non_loopback_bind: false,
+        });
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        let mut bulk = form(std::slice::from_ref(&a));
+
+        bulk.touch(FieldId::Forwarding).expect("touch");
+        store.save_bulk(&bulk).expect("valid");
+
+        let ProtocolConfig::Ssh(config) = stored(dir.path(), a.id).protocol else {
+            panic!("ssh");
+        };
+        assert!(config.options.forwards.is_empty());
+    }
+
+    #[test]
+    fn removing_a_session_drops_the_fields_the_rest_no_longer_share_and_keeps_the_others() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("a", lab.id, "10.0.0.1");
+        let serial = of_kind(ProtocolKind::Serial, lab.id);
+        let mut bulk = form(&[ssh.clone(), serial.clone()]);
+        bulk.edit(Edit::Folder(None)).expect("folder");
+        assert_eq!(bulk.kinds(), [ProtocolKind::Ssh, ProtocolKind::Serial]);
+        assert!(!bulk.applies_to_all(FieldId::Host));
+
+        assert_eq!(bulk.remove(serial.id), Some(serial.name.clone()));
+
+        assert_eq!(bulk.kinds(), [ProtocolKind::Ssh]);
+        assert!(bulk.applies_to_all(FieldId::Host));
+        assert!(bulk.is_touched(FieldId::Folder), "the change survives");
+        assert_eq!(bulk.remove(serial.id), None, "already gone");
+        assert_eq!(bulk.name_of(ssh.id), Some("a"));
+        assert_eq!(bulk.name_of(serial.id), None);
+    }
+
+    #[test]
+    fn removing_the_odd_session_makes_the_scratch_form_the_protocol_of_the_rest() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("a", lab.id, "10.0.0.1");
+        let rdp = of_kind(ProtocolKind::Rdp, lab.id);
+        let mut bulk = form(&[ssh.clone(), rdp.clone()]);
+        assert_eq!(bulk.scratch().kind(), ProtocolKind::Ssh);
+
+        bulk.remove(ssh.id);
+
+        assert_eq!(bulk.scratch().kind(), ProtocolKind::Rdp);
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::Scale(
+            "150".into(),
+        ))))
+        .expect("an RDP field now applies");
     }
 }

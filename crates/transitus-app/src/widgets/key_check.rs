@@ -37,7 +37,7 @@ use iced::advanced::renderer;
 use iced::advanced::text;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::widget::checkbox::{Checkbox, Status, Style};
+use iced::widget::checkbox::{self, Checkbox, Status, Style};
 use iced::{
     Element, Event, Length, Pixels, Rectangle, Renderer as IcedRenderer, Size, Theme, Vector,
     keyboard, mouse, window,
@@ -132,6 +132,12 @@ where
 
     pub fn font(mut self, font: impl Into<Renderer::Font>) -> Self {
         self.checkbox = self.checkbox.font(font);
+        self
+    }
+
+    /// The glyph drawn in a checked box, in place of the checkmark.
+    pub fn icon(mut self, icon: checkbox::Icon<Renderer::Font>) -> Self {
+        self.checkbox = self.checkbox.icon(icon);
         self
     }
 

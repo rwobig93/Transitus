@@ -501,7 +501,8 @@ pub fn view<'a>(
     let name_id = ids.name.clone();
     let form = fields.form;
     let general = form.general();
-    let is_network = general.protocol.is_network();
+    // In a bulk edit, only when every selected session has a host.
+    let is_network = general.protocol.is_network() && fields.applies(FieldId::Host);
 
     let name = general.name.clone();
     let top_level = Choice {
@@ -529,34 +530,47 @@ pub fn view<'a>(
         .collect();
     let current_kind = general.protocol;
 
-    let mut content = column![
+    // A bulk edit has neither: names are unique and the protocol of a saved session is fixed.
+    let name_row = fields.applies(FieldId::Name).then(|| {
         fields.row(
             FieldId::Name,
             strings::EDITOR_LABEL_NAME,
             general.name.clone(),
             move || {
-                style::text_field(strings::EDITOR_PLACEHOLDER_NAME, &name)
+                fields
+                    .input(FieldId::Name, strings::EDITOR_PLACEHOLDER_NAME, &name)
                     .id(name_id)
                     .on_input(|v| Message::Edit(Edit::Name(v)))
                     .into()
             },
-        ),
-        fields.row(
-            FieldId::Folder,
-            strings::EDITOR_LABEL_FOLDER,
-            shown_folder,
-            move || choice_list(folders, Some(&current_folder), |v| {
-                Message::Edit(Edit::Folder(v))
-            }),
-        ),
+        )
+    });
+    let protocol_row = fields.applies(FieldId::Protocol).then(|| {
         fields.row(
             FieldId::Protocol,
             strings::EDITOR_LABEL_PROTOCOL,
             strings::protocol_kind_label(current_kind).to_owned(),
-            move || choice_list(kinds, Some(&current_kind), |v| Message::Edit(Edit::Kind(v))),
-        ),
-    ]
-    .spacing(ROW_GAP);
+            move || {
+                fields.choice(FieldId::Protocol, kinds, Some(&current_kind), |v| {
+                    Message::Edit(Edit::Kind(v))
+                })
+            },
+        )
+    });
+    let mut content = column![]
+        .spacing(ROW_GAP)
+        .extend(name_row)
+        .push(fields.row(
+            FieldId::Folder,
+            strings::EDITOR_LABEL_FOLDER,
+            shown_folder,
+            move || {
+                fields.choice(FieldId::Folder, folders, Some(&current_folder), |v| {
+                    Message::Edit(Edit::Folder(v))
+                })
+            },
+        ))
+        .extend(protocol_row);
 
     if is_network {
         let host = general.host.clone();
@@ -567,7 +581,8 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_HOST,
                 general.host.clone(),
                 move || {
-                    style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &host)
+                    fields
+                        .input(FieldId::Host, strings::EDITOR_PLACEHOLDER_HOST, &host)
                         .on_input(|v| Message::Edit(Edit::Host(v)))
                         .into()
                 },
@@ -577,7 +592,8 @@ pub fn view<'a>(
                 strings::EDITOR_LABEL_PORT,
                 general.port.clone(),
                 move || {
-                    style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &port)
+                    fields
+                        .input(FieldId::Port, strings::EDITOR_PLACEHOLDER_PORT, &port)
                         .on_input(|v| Message::Edit(Edit::Port(v)))
                         .into()
                 },
@@ -596,9 +612,12 @@ pub fn view<'a>(
         strings::EDITOR_LABEL_CREDENTIAL,
         shown_credential,
         move || {
-            choice_list(credentials, Some(&current_credential), |v| {
-                Message::Edit(Edit::Credential(v))
-            })
+            fields.choice(
+                FieldId::Credential,
+                credentials,
+                Some(&current_credential),
+                |v| Message::Edit(Edit::Credential(v)),
+            )
         },
     ));
     if context.credentials.is_empty() {
@@ -616,7 +635,7 @@ pub fn view<'a>(
         content = content.push(connect_through(fields, context, jump_filter));
     }
 
-    if TerminalForm::applies_to(general.protocol) {
+    if TerminalForm::applies_to(general.protocol) && fields.applies(FieldId::TerminalColor) {
         content = content.push(terminal::view(fields, context));
     }
     content = content.push(tab_title::view(fields, context));
@@ -656,20 +675,25 @@ fn connect_through<'a>(
         FieldId::Jump,
         strings::EDITOR_LABEL_JUMP,
         strings::editor_jump_summary(kind, &detail),
-        move || choice_list(kinds, Some(&kind), |v| Message::Edit(Edit::JumpKind(v))),
+        move || fields.choice(FieldId::Jump, kinds, Some(&kind), |v| Message::Edit(
+            Edit::JumpKind(v)
+        )),
     )]
     .spacing(ROW_GAP);
     if form.field_state(FieldId::Jump) != RowState::Editable {
         return block.into();
     }
 
+    // The rows below belong to the choice: a bulk edit draws them once it is changed.
+    let below = fields.dependent();
     match &general.jump {
+        _ if fields.unchanged(FieldId::Jump) => {}
         JumpDraft::None => {}
         JumpDraft::Unchosen | JumpDraft::Session(_) => {
             let hidden = jumps.hidden;
             let current = general.jump.clone();
             let filter = jump_filter.to_owned();
-            block = block.push(fields.row(
+            block = block.push(below.row(
                 FieldId::JumpSession,
                 strings::EDITOR_LABEL_JUMP_SESSION,
                 detail,
@@ -693,9 +717,9 @@ fn connect_through<'a>(
                 );
             }
         }
-        JumpDraft::Http(draft) => block = block.push(proxy_hop::view(fields, context, draft, None)),
+        JumpDraft::Http(draft) => block = block.push(proxy_hop::view(&below, context, draft, None)),
         JumpDraft::Socks(draft, version) => {
-            block = block.push(proxy_hop::view(fields, context, draft, Some(*version)));
+            block = block.push(proxy_hop::view(&below, context, draft, Some(*version)));
         }
     }
     block.into()
@@ -1414,6 +1438,7 @@ mod tests {
         let fields = FieldView {
             form: &form,
             errors: &[],
+            bulk: None,
         };
         let ids = EditorIds::default();
         let mut ui = Ui::new(view(&fields, &ctx, "", &ids));

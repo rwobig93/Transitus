@@ -118,6 +118,9 @@ pub enum WindowRole {
     /// The profile editors, in a window of their own; at most one is open. Its close button
     /// asks the app first.
     Profiles,
+    /// The properties of several saved sessions at once, in a window of its own; its close
+    /// button asks the app first.
+    BulkProperties,
 }
 
 impl WindowRole {
@@ -134,6 +137,7 @@ impl WindowRole {
             Self::Settings => Some(ChildKind::Settings),
             Self::Credentials => Some(ChildKind::Credentials),
             Self::Profiles => Some(ChildKind::Profiles),
+            Self::BulkProperties => Some(ChildKind::BulkProperties),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1298,6 +1302,7 @@ mod tests {
             WindowRole::Settings,
             WindowRole::Credentials,
             WindowRole::Profiles,
+            WindowRole::BulkProperties,
         ];
         for role in titled {
             assert!(

@@ -1255,6 +1255,26 @@ pub fn bulk_title(count: usize) -> String {
     format!("Properties of {}", count_noun(count, "session"))
 }
 
+pub const BULK_INTRO: &str = "Only the fields you change are saved, in every selected session. A field left as <unchanged> keeps each session's own value.";
+pub const BULK_PROTOCOL_NOTE: &str =
+    "Protocol options appear when all selected sessions use the same protocol";
+/// Starts a field that is edited as a whole (the port forwards, the display choice): it turns
+/// the field from `<unchanged>` into a value to type.
+pub const BULK_CHANGE: &str = "Change";
+/// Puts a changed field back to `<unchanged>`.
+pub const BULK_RESET: &str = "Reset";
+pub const BULK_NOT_SAVED: &str = "These sessions were not saved:";
+
+/// One session the bulk save could not write, and why.
+pub fn bulk_failed_line(name: &str, error: &EditorError) -> String {
+    format!("{name}: {}", editor_error(error))
+}
+
+/// Shown when a selected session was deleted while the window was open.
+pub fn bulk_session_gone(name: &str) -> String {
+    format!("\"{name}\" was deleted and left the selection")
+}
+
 /// What a bulk save did; `failed` is the number not saved and the first reason. Each session is
 /// written on its own, so the ones saved keep the change when another fails.
 pub fn bulk_result(

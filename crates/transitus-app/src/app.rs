@@ -30,11 +30,13 @@
 //! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
 //! Everything window-related routes through [`Message::Windows`]. Session properties windows
 //! (the session editor, one per saved session) are not modal: their state lives in
-//! `session_editors` and their messages route through [`Message::SessionProperties`]. The
+//! `session_editors` and their messages route through [`Message::SessionProperties`]; the bulk
+//! properties windows of several sessions ([`App::open_bulk_properties`]) are the same, with
+//! `bulk_editors` and [`Message::BulkProperties`]. The
 //! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
 //! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
 //! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`);
-//! [`App::update`] keeps each window and its state in step. All four are dialog windows
+//! [`App::update`] keeps each window and its state in step. All of them are dialog windows
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
 //!
@@ -80,7 +82,7 @@ use crate::chrome_keys::{self, Chord};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
-use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
+use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout;
@@ -140,6 +142,8 @@ pub enum Message {
     SystemThemeMode(Mode),
     /// The session editor of a session properties window, and that window's close button.
     SessionProperties(window::Id, session_editor::Message),
+    /// The bulk editor of a bulk properties window, and that window's close button.
+    BulkProperties(window::Id, session_editor::Message),
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
@@ -215,6 +219,8 @@ pub struct App {
     windows: WindowModes,
     /// The create/edit session editors, one per session properties window.
     session_editors: SessionEditors,
+    /// The bulk properties editors, one per bulk properties window.
+    bulk_editors: BulkEditors,
     /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
@@ -279,6 +285,7 @@ impl App {
             bars.set_unlock(app.session_lock.unlock_hub());
         }
         app.session_editors.set_data_dir(paths.data_dir());
+        app.bulk_editors.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         if let Some(panel) = app
             .panels
@@ -392,6 +399,7 @@ impl App {
             session_lock,
             panels,
             session_editors: SessionEditors::default(),
+            bulk_editors: BulkEditors::default(),
             profile_editors: ProfileEditors::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
@@ -652,7 +660,8 @@ impl App {
             }
             // The credential manager has a window of its own; the editor stays open and gets the
             // changed credentials when it closes (`refresh_editor_credentials`).
-            Message::SessionProperties(_, session_editor::Message::ManageCredentials) => {
+            Message::SessionProperties(_, session_editor::Message::ManageCredentials)
+            | Message::BulkProperties(_, session_editor::Message::ManageCredentials) => {
                 return self.open_vault_manager();
             }
             // The credential manager's close button asks the manager first, like the editor's.
@@ -666,6 +675,15 @@ impl App {
                 if self.windows.role(window) == Some(WindowRole::Profiles) =>
             {
                 return self.route(Message::ProfileEditors(profile_editors::Message::Close));
+            }
+            // And the bulk properties window's: it asks when a field was changed.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+                if self.windows.role(window) == Some(WindowRole::BulkProperties) =>
+            {
+                return self.route(Message::BulkProperties(
+                    window,
+                    session_editor::Message::CloseRequested,
+                ));
             }
             // With keyboard focus in the connect bar, the divider chord sizes the bar.
             Message::Panels(panels::Message::ResizeDivider(heading))
@@ -698,7 +716,10 @@ impl App {
             )) if matches!(
                 self.windows.role(window),
                 Some(
-                    WindowRole::SessionProperties | WindowRole::Credentials | WindowRole::Profiles
+                    WindowRole::SessionProperties
+                        | WindowRole::Credentials
+                        | WindowRole::Profiles
+                        | WindowRole::BulkProperties
                 )
             ) =>
             {
@@ -729,6 +750,17 @@ impl App {
                 if updated.closed
                     && self.windows.role(window) == Some(WindowRole::SessionProperties)
                 {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
+            }
+            Message::BulkProperties(window, message) => {
+                let updated = self.bulk_editors.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::BulkProperties(window, message));
+                if updated.closed && self.windows.role(window) == Some(WindowRole::BulkProperties) {
                     let close = self.windows.close_window(window).map(Message::Windows);
                     return Task::batch([task, close]);
                 }
@@ -1466,6 +1498,14 @@ impl App {
                     .map(move |message| Message::SessionProperties(window, message));
                 ChildWindows::frame(slim, editor)
             }
+            // The bulk editor's own keys keep Tab inside the window; it is empty while closing.
+            Some(WindowRole::BulkProperties) => {
+                let editor = self
+                    .bulk_editors
+                    .view(window)
+                    .map(move |message| Message::BulkProperties(window, message));
+                ChildWindows::frame(slim, editor)
+            }
             // Tab stays inside the window's own content, not the main window's widgets.
             Some(WindowRole::Settings) => {
                 let settings = ModalKeys::new("settings")
@@ -1677,6 +1717,7 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         match self.windows.role(window) {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
+            Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
             _ => self.windows.title(window),
         }
     }
@@ -1955,8 +1996,7 @@ impl App {
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
-            // The bulk properties window is not built yet.
-            session_tree::Action::BulkEdit(_) => Task::none(),
+            session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions),
             session_tree::Action::NewSession { folder } => {
                 self.open_properties_window(session_editor::Target::New(folder))
             }
@@ -1971,12 +2011,23 @@ impl App {
                 self.automation.publish_store_change(events);
                 let mut tasks = Vec::new();
                 for closed in deleted
-                    .into_iter()
-                    .flat_map(|session| self.session_editors.session_deleted(session))
+                    .iter()
+                    .flat_map(|&session| self.session_editors.session_deleted(session))
                 {
                     self.sessions
                         .notify(strings::session_properties_deleted(closed.name.as_deref()));
                     tasks.push(self.windows.close_window(closed.window));
+                }
+                for left in deleted
+                    .iter()
+                    .flat_map(|&session| self.bulk_editors.session_deleted(session))
+                {
+                    if let Some(name) = &left.name {
+                        self.sessions.notify(strings::bulk_session_gone(name));
+                    }
+                    if left.closed {
+                        tasks.push(self.windows.close_window(left.window));
+                    }
                 }
                 Task::batch(tasks).map(Message::Windows)
             }
@@ -1994,6 +2045,30 @@ impl App {
             Some(window) => self.windows.focus_window(window).map(Message::Windows),
             None => self.open_properties_window(session_editor::Target::Edit(session)),
         }
+    }
+
+    /// Opens the bulk properties window of the saved sessions `sessions`, or focuses the one
+    /// already open for exactly that selection.
+    fn open_bulk_properties(&mut self, sessions: &[SessionId]) -> Task<Message> {
+        // A window the OS closed behind the app's back must not keep its editor.
+        let windows = &self.windows;
+        self.bulk_editors
+            .retain_open(|window| windows.role(window) == Some(WindowRole::BulkProperties));
+        if let Some(window) = self.bulk_editors.window_for(sessions) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        let (credentials, policy, index) = self.session_editor_inputs();
+        self.bulk_editors
+            .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+        self.bulk_editors
+            .set_app_tab_title(self.settings.effective().tab_title.clone());
+        let (window, open) = self.open_child(ChildKind::BulkProperties);
+        let load = self
+            .bulk_editors
+            .open(window, sessions, credentials, policy, index)
+            .map(move |message| Message::BulkProperties(window, message));
+        // The editor's first focus request has to find the window's widgets.
+        open.chain(load)
     }
 
     /// Opens a new session properties window with an editor for `target`.
@@ -2140,6 +2215,10 @@ impl App {
     fn refresh_editor_credentials(&mut self) {
         if !self.session_editors.is_empty() {
             self.session_editors
+                .set_credentials(&self.session_lock.credential_names());
+        }
+        if !self.bulk_editors.is_empty() {
+            self.bulk_editors
                 .set_credentials(&self.session_lock.credential_names());
         }
     }
@@ -3820,6 +3899,128 @@ mod tests {
             !heard_chords(&app, main, "p").is_empty(),
             "chords are still heard"
         );
+    }
+
+    // ---- Bulk properties windows (20-11c) ----
+
+    fn bulk_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::BulkProperties)
+            .collect()
+    }
+
+    fn app_with_bulk(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.bulk_editors.set_data_dir(dir.path());
+        app
+    }
+
+    #[test]
+    fn bulk_edit_opens_one_window_per_selection_and_focuses_the_one_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let [first, second, third] = [(); 3].map(|()| SessionId::random());
+        assert!(bulk_windows(&app).is_empty());
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![first, second]));
+        let opened = bulk_windows(&app);
+        assert_eq!(opened.len(), 1);
+        let window = opened[0];
+        assert_eq!(
+            app.bulk_editors.window_for(&[second, first]),
+            Some(window),
+            "the same sessions in another order"
+        );
+        drop(app.view(window));
+        assert_eq!(app.title(window), strings::bulk_title(2));
+        assert!(
+            app.windows
+                .registry()
+                .role(window)
+                .is_some_and(WindowRole::has_title_bar)
+        );
+
+        let again = app.session_tree_action(session_tree::Action::BulkEdit(vec![second, first]));
+        assert_eq!(bulk_windows(&app), opened, "no second window");
+        assert_eq!(again.units(), 1, "the open one is focused");
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![first, third]));
+        assert_eq!(
+            bulk_windows(&app).len(),
+            2,
+            "another selection, another window"
+        );
+        assert!(
+            properties_windows(&app).is_empty(),
+            "a bulk window is not a properties window"
+        );
+    }
+
+    #[test]
+    fn a_bulk_windows_close_buttons_go_through_its_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+        let [title_bar, os_bar] = bulk_windows(&app)[..] else {
+            panic!("two windows");
+        };
+
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            title_bar,
+            title_bar::Message::Close,
+        )));
+        let _ = app.update(Message::SessionProperties(
+            os_bar,
+            session_editor::Message::CloseRequested,
+        ));
+
+        for window in [title_bar, os_bar] {
+            assert!(!app.bulk_editors.is_open(window), "the editor decided");
+            assert!(closing(&app, window), "nothing to lose: it closes");
+        }
+    }
+
+    #[test]
+    fn deleting_the_last_selected_session_closes_the_bulk_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let [deleted, kept, other] = [(); 3].map(|()| SessionId::random());
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![deleted, kept]));
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![other]));
+        let window = app.bulk_editors.window_for(&[deleted, kept]).expect("open");
+        let alone = app.bulk_editors.window_for(&[other]).expect("open");
+
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionDeleted { session: deleted },
+        ]));
+        assert!(app.bulk_editors.is_open(window), "one session is left");
+        assert!(!closing(&app, window));
+        assert_eq!(app.bulk_editors.window_for(&[kept]), Some(window));
+
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionDeleted { session: kept },
+        ]));
+        assert!(!app.bulk_editors.is_open(window));
+        assert!(closing(&app, window), "none are left");
+        assert!(
+            app.bulk_editors.is_open(alone),
+            "another selection is not touched"
+        );
+    }
+
+    #[test]
+    fn the_main_window_stays_usable_behind_a_bulk_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_bulk(&dir);
+        let main = app.windows.main_window();
+
+        let _ = app.session_tree_action(session_tree::Action::BulkEdit(vec![SessionId::random()]));
+
+        assert!(!app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        drop(app.view(main));
     }
 
     #[test]

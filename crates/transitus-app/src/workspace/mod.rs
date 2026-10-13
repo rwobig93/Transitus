@@ -64,8 +64,8 @@
 //! again. Picking a session or entering a host closes it too and reports
 //! [`Event::OpenSession`] or [`Event::ConnectRequested`] with that tile focused, so the host
 //! opens the new tab where the prompt was. The host answers the prompt's searches
-//! ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). Splitting a tile still
-//! opens an empty terminal in the new tile.
+//! ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). A new window and a new
+//! split tile start with no tab and show the empty-tile view with its New connection button.
 //!
 //! # The tab menu
 //!
@@ -353,8 +353,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// A workspace with one tile holding one terminal that has no transport yet (5-11 opens
-    /// real sessions). Debug builds with `TRANSITUS_DEV_TERMINAL_DEMO=1` start with two tiles
+    /// A workspace with one tile and no tabs: the tile shows its empty state with the New
+    /// connection button. Debug builds with `TRANSITUS_DEV_TERMINAL_DEMO=1` start with two tiles
     /// and three tabs instead, each showing the terminal demo stream.
     pub fn new(escape_policy: SharedEscapePolicy) -> Self {
         Self::with_tracker(escape_policy, LiveTracker::default())
@@ -362,17 +362,21 @@ impl Workspace {
 
     /// Like [`new`](Self::new), counting its tabs with `tracker` (shared by every window).
     pub fn with_tracker(escape_policy: SharedEscapePolicy, tracker: LiveTracker) -> Self {
-        let mut workspace = Self::empty(escape_policy, tracker);
-        let first = workspace.tiling.focus();
-        workspace.open_new_terminal(first);
         #[cfg(debug_assertions)]
-        if dev_demo_enabled() {
-            workspace.open_new_terminal(first);
-            if let Some(second) = workspace.tiling.split(first, Axis::Vertical) {
-                workspace.open_new_terminal(second);
+        {
+            let mut workspace = Self::empty(escape_policy, tracker);
+            if dev_demo_enabled() {
+                let first = workspace.tiling.focus();
+                workspace.open_new_terminal(first);
+                workspace.open_new_terminal(first);
+                if let Some(second) = workspace.tiling.split(first, Axis::Vertical) {
+                    workspace.open_new_terminal(second);
+                }
             }
+            workspace
         }
-        workspace
+        #[cfg(not(debug_assertions))]
+        Self::empty(escape_policy, tracker)
     }
 
     /// A workspace with one empty tile, for a window that receives its tabs from elsewhere (a
@@ -1071,6 +1075,7 @@ impl Workspace {
             .is_some_and(|prompt| prompt.bar.is_focused())
     }
 
+    #[cfg(any(test, debug_assertions))]
     fn open_new_terminal(&mut self, pane: Pane) -> TabId {
         self.tabs_opened += 1;
         let title = strings::workspace_tab_title(self.tabs_opened);
@@ -1094,9 +1099,7 @@ impl Workspace {
     }
 
     fn split(&mut self, pane: Pane, axis: Axis) {
-        if let Some(new) = self.tiling.split(pane, axis) {
-            self.open_new_terminal(new);
-        }
+        self.tiling.split(pane, axis);
     }
 
     fn route_terminal(&mut self, message: terminal::Message) {
@@ -1996,16 +1999,53 @@ mod tests {
         workspace
     }
 
+    /// How many controls in the workspace view open a new tab in `pane`: the tile's `+`, plus
+    /// the New connection button when the tile is empty.
+    fn new_tab_controls(workspace: &Workspace, pane: Pane) -> usize {
+        use crate::panels::focus_probe::Probe;
+
+        Probe::new(workspace.view(TerminalTheme::default()))
+            .activate_each(Named::Enter)
+            .iter()
+            .flatten()
+            .filter(|message| matches!(message, Message::NewTab(target) if *target == pane))
+            .count()
+    }
+
     #[test]
-    fn a_new_workspace_has_a_terminal_tab_that_is_focused() {
-        let workspace = Workspace::new(policy());
-        assert!(workspace.tabs().count() >= 1);
-        assert!(
-            workspace
-                .active_tab()
-                .is_some_and(|tab| tab.content().terminal().is_some())
+    fn a_new_workspace_has_no_tab_and_offers_a_new_connection() {
+        let mut workspace = Workspace::new(policy());
+        let pane = workspace.focused_pane();
+
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(workspace.tile_count(), 1);
+        assert!(workspace.active_tab().is_none());
+        assert_eq!(workspace.live_tracker().live(), 0);
+        assert_eq!(
+            new_tab_controls(&workspace, pane),
+            2,
+            "the tile's + and the empty-tile button"
         );
-        assert_eq!(workspace.live_tracker().live(), workspace.tabs().count());
+
+        let task = workspace.update(Message::NewTab(pane));
+        assert_eq!(workspace.prompt_pane(), Some(pane));
+        assert_eq!(task.units(), 1, "the prompt takes the keyboard");
+    }
+
+    #[test]
+    fn the_keyboard_actions_on_the_empty_tile_do_nothing() {
+        let mut workspace = Workspace::new(policy());
+
+        for action in [Action::CloseTab, Action::NextTab, Action::PreviousTab] {
+            send(&mut workspace, Message::Action(action));
+        }
+
+        assert_eq!(workspace.tile_count(), 1);
+        assert_eq!(workspace.tabs().count(), 0);
+        assert!(workspace.take_events().is_empty());
+
+        send(&mut workspace, Message::Action(Action::NewTab));
+        assert_eq!(workspace.prompt_pane(), Some(workspace.focused_pane()));
     }
 
     // ---- Teardown (the Tabby-class leak) ----
@@ -2482,6 +2522,7 @@ mod tests {
         send(&mut workspace, Message::Split(display_pane, Axis::Vertical));
         let terminal_pane = workspace.tiling.focus();
         assert_ne!(terminal_pane, display_pane);
+        workspace.open_new_terminal(terminal_pane);
         let terminal_focused = |workspace: &Workspace| {
             workspace
                 .active_tab()
@@ -2597,20 +2638,65 @@ mod tests {
     }
 
     #[test]
-    fn splitting_opens_a_terminal_in_the_new_tile() {
+    fn splitting_leaves_the_new_tile_empty() {
+        for how in ["message", "action"] {
+            let mut workspace = empty();
+            let pane = workspace.tiling.focus();
+
+            send(
+                &mut workspace,
+                if how == "message" {
+                    Message::Split(pane, Axis::Vertical)
+                } else {
+                    Message::Action(Action::Split(Axis::Vertical))
+                },
+            );
+
+            let new = workspace.focused_pane();
+            assert_ne!(new, pane, "{how}: the new tile is focused");
+            assert_eq!(workspace.tile_count(), 2, "{how}");
+            assert_eq!(workspace.tabs().count(), 0, "{how}");
+            assert!(workspace.active_tab().is_none(), "{how}");
+            assert_eq!(workspace.live_tracker().live(), 0, "{how}");
+            assert_eq!(new_tab_controls(&workspace, new), 2, "{how}: empty view");
+            assert_eq!(workspace.tiling.splits()[0].ratio, 0.5, "{how}");
+        }
+    }
+
+    #[test]
+    fn splitting_a_tile_with_a_tab_leaves_only_that_tab() {
         let mut workspace = empty();
+        open(&mut workspace, "router");
         let pane = workspace.tiling.focus();
 
         send(&mut workspace, Message::Split(pane, Axis::Vertical));
 
         assert_eq!(workspace.tile_count(), 2);
         assert_eq!(workspace.tabs().count(), 1);
-        assert!(
-            workspace
-                .active_tab()
-                .is_some_and(|tab| tab.content().terminal().is_some())
+        let mut all = titles(&workspace).concat();
+        all.sort();
+        assert_eq!(all, ["router"], "no Terminal tab appears");
+        assert_eq!(
+            new_tab_controls(&workspace, pane),
+            1,
+            "the tab keeps its tile"
         );
-        assert_eq!(workspace.tiling.splits()[0].ratio, 0.5);
+    }
+
+    #[test]
+    fn closing_the_empty_split_tile_returns_to_the_original_tile() {
+        let mut workspace = empty();
+        open(&mut workspace, "router");
+        let original = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(original, Axis::Vertical));
+        let new = workspace.focused_pane();
+        assert_ne!(new, original);
+
+        send(&mut workspace, Message::CloseTile(new));
+
+        assert_eq!(workspace.tile_count(), 1);
+        assert_eq!(workspace.focused_pane(), original);
+        assert_eq!(workspace.tabs().count(), 1);
     }
 
     #[test]
@@ -2736,7 +2822,7 @@ mod tests {
 
     // ---- Persistence ----
 
-    /// A workspace with two tiles, four tabs (one terminal, one of an unknown kind), a label,
+    /// A workspace with two tiles, three tabs (one of an unknown kind), a label,
     /// session keys and a moved divider.
     fn arranged(dir: &Path) -> Workspace {
         let mut workspace = empty();
@@ -2744,7 +2830,6 @@ mod tests {
         let left = workspace.tiling.focus();
         workspace.open_content("router", Some("session-1".into()), placeholder());
         workspace.open_content("switch", Some("session-2".into()), placeholder());
-        // The split opens a terminal in the new (focused) tile; "desk" joins it.
         send(&mut workspace, Message::Split(left, Axis::Vertical));
         workspace.open_content("desk", None, Content::Placeholder { kind: "rdp".into() });
         send(&mut workspace, Message::BeginRename(left));
@@ -2764,7 +2849,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let before = arranged(dir.path());
         let expected = SavedLayout::capture(&before.tiling);
-        assert_eq!(expected.tab_count(), 4);
+        assert_eq!(expected.tab_count(), 3);
         assert_eq!(expected.tile_count(), 2);
 
         let mut relaunched = Workspace::new(policy());
@@ -3419,6 +3504,7 @@ mod tests {
         send(&mut workspace, Message::Split(display_pane, Axis::Vertical));
         let terminal_pane = workspace.tiling.focus();
         assert_ne!(display_pane, terminal_pane);
+        workspace.open_new_terminal(terminal_pane);
         (workspace, tab, display_pane, terminal_pane, gained)
     }
 

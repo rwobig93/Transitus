@@ -993,6 +993,16 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_central_main_workspace_has_no_tabs() {
+        let (modes, _) =
+            WindowModes::with_title_bar(WindowMode::Central, TitleBarStyle::Native, policy());
+
+        let workspace = modes.main_workspace().expect("a central workspace");
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(workspace.tile_count(), 1);
+    }
+
+    #[test]
     fn the_title_bar_closes_its_window_and_arms_a_drag_per_window() {
         let mut h = Harness::new(WindowMode::SessionList);
         let main = h.modes.main_window();

@@ -6,7 +6,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 ## Quickstart: two sessions side by side
 
-1. Connect to a session. It opens in a tab in the only tile
+1. Connect to a session. A new window starts with no tabs and a **New connection** button; the session opens in a tab in the only tile
 2. Press Ctrl+Shift+E to split the tile side by side, or drag a tab onto the edge of the tile
 3. Connect to a second session. It opens in the focused tile
 4. Drag the divider between the tiles to resize them
@@ -61,7 +61,7 @@ Each session tab shows the state of its session as a colored stripe on its left 
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
 | Close a tile | **X** button at the right end of the tab bar, shown while there is more than one tile. It closes the tile and all its tabs. Close the last tab to empty a single tile |
 
-A split always makes two equal halves. A tile whose last tab closes is closed too, except the last remaining tile, so the workspace never disappears. Only the active tab of each tile is drawn; the others keep running
+A split always makes two equal halves, and its new tile starts with no tabs and a **New connection** button. A tile whose last tab closes is closed too, except the last remaining tile, so the workspace never disappears. Only the active tab of each tile is drawn; the others keep running
 
 RDP and VNC tabs sit in tiles like terminal tabs. [Multi-session send](broadcast.md) can target all tabs of a window, or the tab showing in each tile
 

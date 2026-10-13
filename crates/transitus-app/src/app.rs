@@ -1961,7 +1961,15 @@ mod tests {
             locked,
             Vec::new(),
         );
-        App::with_parts(settings, ThemeCatalog::builtin(), None).0
+        let mut app = App::with_parts(settings, ThemeCatalog::builtin(), None).0;
+        // The main workspace starts empty; most tests need a terminal that holds the keyboard.
+        let main = app.windows.main_window();
+        let terminal = crate::widgets::terminal::Terminal::interim(app.escape_policy.clone());
+        app.windows
+            .workspace_mut(main)
+            .expect("main workspace")
+            .open_terminal("Terminal 1", None, terminal);
+        app
     }
 
     fn background(app: &App) -> Color {

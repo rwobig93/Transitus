@@ -3771,7 +3771,7 @@ mod tests {
 
         let policy = SharedEscapePolicy::new(EscapePolicy::default());
         let mut workspace = Workspace::new(policy.clone());
-        let a = workspace.active_tab().expect("a terminal tab").id();
+        let a = workspace.open_terminal("a", None, Terminal::interim(policy.clone()));
         let b = workspace.open_terminal("b", None, Terminal::interim(policy));
         let _ = workspace.update(workspace::Message::Action(Action::PreviousTab));
         let terminal = workspace.terminal_mut(a).expect("terminal a");

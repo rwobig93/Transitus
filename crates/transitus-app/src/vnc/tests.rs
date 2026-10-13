@@ -486,6 +486,7 @@ async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_ti
             .any(Terminal::is_focused)
     };
     let _ = workspace.update(WorkspaceMessage::Action(Action::Split(Axis::Vertical)));
+    workspace.open_terminal("terminal", None, Terminal::interim(policy()));
     assert!(
         terminal_focused(workspace),
         "the new terminal tile has focus"

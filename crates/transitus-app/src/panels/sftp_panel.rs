@@ -38,15 +38,15 @@
 //!
 //! # Keyboard
 //!
-//! Each pane's list is a focusable region ([`pane_keys`]), reached with Tab between the path box
-//! and the transfer buttons. With it focused: Up, Down, Home and End move the selection (the
-//! panel scrolls to keep it in view), Enter opens a folder, Backspace goes up, Left and Right
-//! move focus to the local or the server list, and F5 or Ctrl+Enter send the selection to the
-//! other pane. Every key becomes a [`Message`] the mouse paths use too (`Transfer` is the
-//! Upload and Download button's message and what a drag release sends), so a keyboard transfer
-//! is planned by the same `plan_upload`/`plan_download` and the same conflict policy as a
-//! dragged one. The buttons (including the queue's Cancel, Retry and Remove) are focusable
-//! `key_button`s and the conflict policy a `key_select`.
+//! Each pane's list is a focusable region ([`pane_keys`]), reached with Tab after its path box.
+//! With it focused: Up, Down, Home and End move the selection (the panel scrolls to keep it in
+//! view), Enter opens a folder, Backspace goes up, Left and Right move focus to the local or
+//! the server list, and F5 or Ctrl+Enter send the selection to the other pane. Every key
+//! becomes a [`Message`] the mouse paths use too (`Transfer` is the context menu's Upload and
+//! Download message and what a drag release sends), so a keyboard transfer is planned by the
+//! same `plan_upload`/`plan_download` and the same conflict policy as a dragged one. The
+//! buttons (including the queue's Cancel, Retry and Remove) are focusable `key_button`s. There
+//! is no button between the panes: the context menu, the keys and drag and drop transfer.
 //!
 //! The Menu key or Shift+F10 on a list opens the context menu of the selected entry (see
 //! `menu`).
@@ -95,7 +95,7 @@
 //! selection into the typed folder. Both go through `typed`, which checks the path
 //! ([`RemotePath`]), names the local file from the last component through the same sanitizer as
 //! every server name, and makes one request per item (no planning round trip). The queue,
-//! progress, cancel and conflict choice are the ones of the browsing panel, minus *Resume*, which
+//! progress, cancel and conflict policy are the ones of the browsing panel, minus *Resume*, which
 //! SCP cannot do. Create, rename, delete and permissions are disabled with the reason.
 //!
 //! # Security
@@ -141,7 +141,7 @@ use self::typed::RemotePath;
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::dialogs::ModalKeys;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_select::{SelectMove, key_select};
+use crate::widgets::key_select::SelectMove;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::windows::FromWindow;
 use crate::{app, strings, style, theme};
@@ -160,7 +160,6 @@ const GAP: f32 = 4.0;
 const SIZE_WIDTH: f32 = 70.0;
 const PERMISSIONS_WIDTH: f32 = 84.0;
 const MODIFIED_WIDTH: f32 = 116.0;
-const ACTIONS_WIDTH: f32 = 130.0;
 
 /// Identifies one connected session's panel. Any string that is unique per connection and stays
 /// the same while it lives (the tab or connection id 5-11 uses).
@@ -408,6 +407,10 @@ pub enum Message {
     DeleteCancel,
     /// The removal ended, completely or not.
     Deleted(DeleteReport),
+    #[allow(
+        dead_code,
+        reason = "the per-conflict prompt sets the policy through it"
+    )]
     ConflictChosen(PolicyChoice),
     Tick,
     Cancel(TransferId),
@@ -1565,13 +1568,9 @@ fn pane_style(theme: &Theme, target: bool) -> container::Style {
 
 impl SftpPanel {
     fn content(&self) -> Element<'_, Message> {
-        let panes = row![
-            self.pane_view(Side::Local),
-            self.actions_view(),
-            self.server_view(),
-        ]
-        .spacing(GAP)
-        .height(Length::Fill);
+        let panes = row![self.pane_view(Side::Local), self.server_view(),]
+            .spacing(GAP)
+            .height(Length::Fill);
 
         let body = row![
             container(panes).width(Length::FillPortion(3)),
@@ -2019,37 +2018,6 @@ impl SftpPanel {
         ModalKeys::new("sftp-delete")
             .cancel(Message::DeleteCancel)
             .wrap(line.into())
-    }
-
-    /// The buttons between the panes and the choice of what to do with existing files.
-    fn actions_view(&self) -> Element<'_, Message> {
-        let can_upload = self.local.selected().is_some() && !self.server.path().is_empty();
-        let can_download = self.server.selected().is_some();
-        let mut actions = column![].spacing(GAP).width(ACTIONS_WIDTH);
-        // The typed view carries its own transfer buttons.
-        if !self.is_typed() {
-            actions = actions
-                .push(small_button(
-                    strings::SFTP_UPLOAD,
-                    can_upload.then_some(Message::Transfer(Side::Local)),
-                ))
-                .push(small_button(
-                    strings::SFTP_DOWNLOAD,
-                    can_download.then_some(Message::Transfer(Side::Remote)),
-                ));
-        }
-        actions
-            .push(text(strings::SFTP_CONFLICT_LABEL).size(SMALL_TEXT_SIZE))
-            .push(
-                key_select(
-                    PolicyChoice::offered(self.protocol),
-                    Some(PolicyChoice(self.conflict)),
-                    Message::ConflictChosen,
-                )
-                .text_size(SMALL_TEXT_SIZE)
-                .width(Length::Fill),
-            )
-            .into()
     }
 
     fn queue_view(&self) -> iced::widget::Container<'_, Message> {
@@ -3692,6 +3660,97 @@ mod tests {
         assert!(remote_path < remote_list);
     }
 
+    /// Every text a view shows.
+    struct Texts(Vec<String>);
+
+    impl iced::advanced::widget::Operation for Texts {
+        fn text(&mut self, _: Option<&widget::Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn texts(panel: &SftpPanel) -> Vec<String> {
+        use crate::panels::focus_probe::Probe;
+
+        let mut texts = Texts(Vec::new());
+        Probe::new(panel.content()).operate(&mut texts);
+        texts.0
+    }
+
+    #[tokio::test]
+    async fn no_widget_sits_between_the_panes_and_every_transfer_route_stays() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/hello.txt", b"from the server");
+        std::fs::write(rig.local_file("up.txt"), b"from here").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "hello.txt".to_owned()))
+            .await;
+        rig.send(Message::Pressed(Side::Local, "up.txt".to_owned()))
+            .await;
+        rig.send(Message::DragCancelled).await;
+
+        let words = texts(&rig.panel);
+        assert!(words.iter().any(|t| t == strings::SFTP_QUEUE_HEADING));
+        for gone in ["Upload >", "< Download", "If a file exists"] {
+            assert!(!words.iter().any(|t| t == gone), "{gone}: {words:?}");
+        }
+
+        let sent = shown(
+            &Probe::new(rig.panel.content())
+                .activate_each(Named::Space)
+                .concat(),
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|m| m.starts_with("Transfer(") || m.starts_with("ConflictChosen(")),
+            "{sent:?}"
+        );
+
+        // The transfers are still planned from the messages the menu, keys and drag send.
+        rig.send(Message::Transfer(Side::Remote)).await;
+        rig.send(Message::Transfer(Side::Local)).await;
+        rig.finish_transfers().await;
+        let directions: Vec<_> = jobs(&rig).iter().map(|job| job.direction).collect();
+        assert_eq!(
+            directions,
+            [TransferDirection::Download, TransferDirection::Upload]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_panel_without_sftp_keeps_its_own_transfer_buttons_and_has_no_policy_choice() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/srv/f.bin").await;
+
+        let mut words = Texts(Vec::new());
+        Probe::new(rig.panel.content()).operate(&mut words);
+        for kept in [strings::SFTP_TYPED_DOWNLOAD, strings::SFTP_TYPED_UPLOAD] {
+            assert!(words.0.iter().any(|t| t == kept), "{kept}: {:?}", words.0);
+        }
+        for gone in ["Upload >", "< Download", "If a file exists"] {
+            assert!(!words.0.iter().any(|t| t == gone), "{gone}: {:?}", words.0);
+        }
+        let sent = shown(
+            &Probe::new(rig.panel.content())
+                .activate_each(Named::Space)
+                .concat(),
+        );
+        assert!(sent.iter().any(|m| m == "Transfer(Remote)"), "{sent:?}");
+    }
+
     #[tokio::test]
     async fn f5_and_ctrl_enter_transfer_the_selection_through_the_normal_plan() {
         let mut rig = Rig::new().await;
@@ -5276,7 +5335,6 @@ mod tests {
                 .concat(),
         );
         for button in [
-            "Transfer(Remote)",
             "RenameStart(Remote)",
             "DeleteStart(Remote)",
             "NewFolderStart(Remote)",

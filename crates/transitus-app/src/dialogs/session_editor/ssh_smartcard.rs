@@ -16,7 +16,7 @@ use transitus_ssh::smartcard::{
 };
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list, note};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::strings;
@@ -170,10 +170,20 @@ pub fn view<'a>(
     };
     let idle = !listing.is_listing();
     let selected = current.clone();
-    let mut rows = column![fields.row(
+    let mut notes = Vec::new();
+    match listing {
+        KeyListing::Listing => notes.push(strings::EDITOR_SSH_SMARTCARD_LISTING),
+        KeyListing::Listed(keys) if keys.is_empty() => {
+            notes.push(strings::EDITOR_SSH_SMARTCARD_EMPTY);
+        }
+        _ => {}
+    }
+    notes.push(strings::EDITOR_SSH_SMARTCARD_NOTE);
+    let mut rows = column![fields.noted_row(
         FieldId::SshSmartCardKey,
         strings::EDITOR_LABEL_SSH_SMARTCARD_KEY,
         shown,
+        &notes,
         move || {
             row![
                 choice_list(choices, Some(&selected), |choice| Message::Edit(
@@ -185,16 +195,11 @@ pub fn view<'a>(
             .into()
         },
     )]
-    .spacing(4);
-    rows = match listing {
-        KeyListing::Listing => rows.push(note(strings::EDITOR_SSH_SMARTCARD_LISTING)),
-        KeyListing::Listed(keys) if keys.is_empty() => {
-            rows.push(note(strings::EDITOR_SSH_SMARTCARD_EMPTY))
-        }
-        KeyListing::Failed(reason) => rows.push(text(reason.clone()).size(12).style(text::danger)),
-        KeyListing::NotListed | KeyListing::Listed(_) => rows,
-    };
-    rows.push(note(strings::EDITOR_SSH_SMARTCARD_NOTE)).into()
+    .spacing(ROW_GAP);
+    if let KeyListing::Failed(reason) = listing {
+        rows = rows.push(text(reason.clone()).size(12).style(text::danger));
+    }
+    rows.into()
 }
 
 #[cfg(test)]

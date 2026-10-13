@@ -12,7 +12,7 @@ use transitus_core::model::{Session, TabTitle, TabTitleMode};
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list, note};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
@@ -128,23 +128,20 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             }),
         ),
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if mode == TabTitleMode::Template {
         let template = form.choice().template.clone();
-        group = group
-            .push(fields.row(
-                FieldId::TabTitleTemplate,
-                strings::EDITOR_LABEL_TAB_TITLE_TEMPLATE,
-                template.clone(),
-                move || {
-                    style::text_field(strings::TAB_TITLE_TEMPLATE_PLACEHOLDER, &template)
-                        .on_input(|value| {
-                            Message::Edit(Edit::TabTitle(TabTitleEdit::Template(value)))
-                        })
-                        .into()
-                },
-            ))
-            .push(note(strings::TAB_TITLE_TEMPLATE_HELP));
+        group = group.push(fields.noted_row(
+            FieldId::TabTitleTemplate,
+            strings::EDITOR_LABEL_TAB_TITLE_TEMPLATE,
+            template.clone(),
+            &[strings::TAB_TITLE_TEMPLATE_HELP],
+            move || {
+                style::text_field(strings::TAB_TITLE_TEMPLATE_PLACEHOLDER, &template)
+                    .on_input(|value| Message::Edit(Edit::TabTitle(TabTitleEdit::Template(value))))
+                    .into()
+            },
+        ));
         if let Some(error) = form.template_error()
             && !form.choice().template.trim().is_empty()
         {

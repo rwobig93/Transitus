@@ -1233,7 +1233,6 @@ pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
 // Session editor: forwarding (17-71)
 pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
 pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
-pub const EDITOR_LABEL_AGENT_FORWARDING: &str = "Agent forwarding";
 pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
 pub const EDITOR_LABEL_X11_SCREEN: &str = "X11 screen";
 pub const EDITOR_LABEL_X11_DISPLAY: &str = "X server";
@@ -1311,10 +1310,8 @@ pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
 
 // Session editor: algorithms, Kerberos delegation and file transfer (17-73)
-pub const EDITOR_LABEL_SSH_ALGORITHMS: &str = "Custom algorithms";
 pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
 pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
-pub const EDITOR_LABEL_SSH_DELEGATION: &str = "Kerberos delegation";
 pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
 pub const EDITOR_SSH_DELEGATION_NOTE: &str =
     "Lets the server use your Kerberos ticket; enable only for hosts you trust";
@@ -2988,7 +2985,6 @@ pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to 
 pub const EDITOR_RDP_DRIVE_WARNING_READ_ONLY: &str = "The server, and anyone signed in to it, \
      can read every file in this folder and its subfolders while the session is connected. \
      Share only a folder made for this.";
-pub const EDITOR_RDP_DRIVE_ACCESS: &str = "Folder access";
 pub const EDITOR_RDP_DRIVE_READ_ONLY: &str = "Read-only (the server cannot change files)";
 
 pub const fn editor_rdp_drive_access(read_only: bool) -> &'static str {

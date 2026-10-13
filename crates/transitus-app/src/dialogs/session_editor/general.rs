@@ -30,7 +30,7 @@ use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
 
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
@@ -556,7 +556,7 @@ pub fn view<'a>(
             move || choice_list(kinds, Some(&current_kind), |v| Message::Edit(Edit::Kind(v))),
         ),
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
 
     if is_network {
         let host = general.host.clone();
@@ -658,7 +658,7 @@ fn connect_through<'a>(
         strings::editor_jump_summary(kind, &detail),
         move || choice_list(kinds, Some(&kind), |v| Message::Edit(Edit::JumpKind(v))),
     )]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if form.field_state(FieldId::Jump) != RowState::Editable {
         return block.into();
     }

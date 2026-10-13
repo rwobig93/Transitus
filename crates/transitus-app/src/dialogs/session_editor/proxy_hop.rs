@@ -10,7 +10,7 @@ use iced::widget::column;
 use transitus_core::model::{CredentialRef, ProxyRef, ProxyRefError, SocksVersion};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FormError};
 use super::general::{credential_options, host_error};
 use super::store::EditorContext;
@@ -241,7 +241,7 @@ pub fn view<'a>(
             },
         ),
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if let Some(version) = version {
         let versions: Vec<Choice<SocksVersion>> =
             [SocksVersion::V5, SocksVersion::V4a, SocksVersion::V4]

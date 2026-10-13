@@ -84,6 +84,17 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// One setting row of a form: the raised fill and outline on the page, so neighbouring rows
+/// read as separate blocks.
+pub fn form_row(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::raised_fill(theme)),
+        border: outline(theme, RADIUS_SM),
+        ..container::Style::default()
+    }
+}
+
 /// A button in its disabled look: the fixed disabled colors, since a custom style bypasses
 /// iced's alpha halving of a disabled button. It has no border of its own: the key widgets
 /// draw a dashed outline on its edge, which a solid border would fill in.
@@ -397,6 +408,7 @@ mod tests {
             for (name, style, radius) in [
                 ("panel", panel(&theme), RADIUS_MD),
                 ("card", card(&theme), RADIUS_MD),
+                ("form row", form_row(&theme), RADIUS_SM),
                 ("chip", chip(&theme), RADIUS_SM),
             ] {
                 assert_eq!(style.border.width, BORDER, "{id} {name}");

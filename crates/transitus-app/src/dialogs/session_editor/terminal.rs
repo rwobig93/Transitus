@@ -15,7 +15,7 @@ use transitus_core::model::{
 };
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
 use super::form::{Edit, FieldId, FieldPolicy};
 use super::profiles::{ProfileInfo, profile_options};
 use super::protocol_tabs::ProtocolKind;
@@ -154,7 +154,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             }),
         ),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 

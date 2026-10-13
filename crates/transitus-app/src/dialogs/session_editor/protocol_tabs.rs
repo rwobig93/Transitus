@@ -42,7 +42,7 @@ use transitus_core::model::{
 use transitus_display::Monitor;
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list, note};
+use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list, framed};
 use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
@@ -55,7 +55,6 @@ use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_check::key_check;
 
 /// The protocols a session can use, one tab each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1065,7 +1064,7 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
             )),
         ),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 
@@ -1117,21 +1116,22 @@ fn ssh_view<'a>(
     let transfer = form.transfer_mode;
     let delegate = form.delegate_credentials;
 
-    let mut transfer_rows = column![
-        fields.row(
-            FieldId::SshTransferMode,
-            strings::EDITOR_LABEL_SSH_TRANSFER,
-            strings::transfer_mode_label(transfer).to_owned(),
-            move || choice_list(transfer_modes, Some(&transfer), move |mode| ssh(
-                SshEdit::Transfer(mode)
-            )),
-        ),
-        note(strings::transfer_mode_note(transfer)),
-    ]
-    .spacing(4);
-    if transfer == TransferMode::Scp {
-        transfer_rows = transfer_rows.push(note(strings::EDITOR_SSH_TRANSFER_SCP_NOTE));
-    }
+    let transfer_notes = [
+        strings::transfer_mode_note(transfer),
+        strings::EDITOR_SSH_TRANSFER_SCP_NOTE,
+    ];
+    let shown_notes = if transfer == TransferMode::Scp { 2 } else { 1 };
+    let transfer_row = fields.noted_row(
+        FieldId::SshTransferMode,
+        strings::EDITOR_LABEL_SSH_TRANSFER,
+        strings::transfer_mode_label(transfer).to_owned(),
+        &transfer_notes[..shown_notes],
+        move || {
+            choice_list(transfer_modes, Some(&transfer), move |mode| {
+                ssh(SshEdit::Transfer(mode))
+            })
+        },
+    );
 
     column![
         fields.row(
@@ -1151,24 +1151,19 @@ fn ssh_view<'a>(
             }),
         ),
         ssh_algorithms::view(fields, &form.algorithms, start),
-        column![
-            fields.row(
-                FieldId::SshDelegation,
-                strings::EDITOR_LABEL_SSH_DELEGATION,
-                strings::on_off_label(delegate).to_owned(),
-                move || key_check(delegate)
-                    .label(strings::EDITOR_SSH_DELEGATION_CHECK)
-                    .on_toggle(move |on| ssh(SshEdit::Delegate(on)))
-                    .into(),
-            ),
-            note(strings::EDITOR_SSH_DELEGATION_NOTE),
-        ]
-        .spacing(4),
+        fields.toggle_row(
+            FieldId::SshDelegation,
+            strings::EDITOR_SSH_DELEGATION_CHECK,
+            &[strings::EDITOR_SSH_DELEGATION_NOTE],
+            strings::on_off_label(delegate).to_owned(),
+            delegate,
+            Some(move |on| ssh(SshEdit::Delegate(on))),
+        ),
         ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
-        transfer_rows,
+        transfer_row,
         ssh_forwarding::view(fields, &form.forwarding),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 
@@ -1182,21 +1177,21 @@ fn rdp_view<'a>(
     let scale = form.scale.clone();
     let reconnects = form.reconnects.clone();
     let mut content = column![
-        fields.row(
+        fields.toggle_row(
             FieldId::RdpNla,
             strings::EDITOR_RDP_NLA,
+            &[],
             strings::rdp_security_label(if nla {
                 RdpSecurity::Nla
             } else {
                 RdpSecurity::TlsOnly
             })
             .to_owned(),
-            move || key_check(nla)
-                .on_toggle(move |on| rdp(RdpEdit::Nla(on)))
-                .into(),
+            nla,
+            Some(move |on| rdp(RdpEdit::Nla(on))),
         )
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
         let notice = if nla {
             strings::EDITOR_RDP_NLA_REQUIRED
@@ -1306,20 +1301,17 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
             },
         ),
     ]
-    .spacing(10);
+    .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
     let read_only = form.drive.read_only;
     let has_folder = !form.drive.folder.trim().is_empty();
-    rows = rows.push(fields.row(
+    rows = rows.push(fields.toggle_row(
         FieldId::RdpDriveReadOnly,
-        strings::EDITOR_RDP_DRIVE_ACCESS,
+        strings::EDITOR_RDP_DRIVE_READ_ONLY,
+        &[],
         strings::editor_rdp_drive_access(read_only).to_owned(),
-        move || {
-            key_check(read_only)
-                .label(strings::EDITOR_RDP_DRIVE_READ_ONLY)
-                .on_toggle_maybe(has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))))
-                .into()
-        },
+        read_only,
+        has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))),
     ));
     if editable && form.drive.needs_acceptance() {
         let warning = if read_only {
@@ -1327,11 +1319,17 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
         } else {
             strings::EDITOR_RDP_DRIVE_WARNING
         };
-        rows = rows.push(text(warning).style(text::danger)).push(
-            key_check(form.drive.accepted)
-                .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
-                .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
-        );
+        rows = rows.push(framed(
+            column![
+                text(warning).style(text::danger),
+                check_line(
+                    strings::EDITOR_RDP_DRIVE_ACCEPT,
+                    form.drive.accepted,
+                    move |on| { rdp(RdpEdit::DriveAccepted(on)) }
+                ),
+            ]
+            .spacing(2),
+        ));
     }
     rows.into()
 }
@@ -1384,7 +1382,7 @@ fn rdp_smartcard_rows<'a>(
             .into()
         },
     )]
-    .spacing(10);
+    .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
     if editable && form.smartcard.is_some() {
         rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger));
@@ -1402,17 +1400,15 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
     let editable = fields.form.field_state(FieldId::RdpSmartCardSignIn) == RowState::Editable;
     let on = form.smartcard_sign_in && editable;
-    let mut rows = column![fields.row(
+    let mut rows = column![fields.toggle_row(
         FieldId::RdpSmartCardSignIn,
         strings::EDITOR_RDP_SMARTCARD_SIGN_IN,
+        &[],
         strings::vnc_yes_no(on).to_owned(),
-        move || {
-            key_check(on)
-                .on_toggle(move |on| rdp(RdpEdit::SmartCardSignIn(on)))
-                .into()
-        },
+        on,
+        Some(move |on| rdp(RdpEdit::SmartCardSignIn(on))),
     )]
-    .spacing(10);
+    .spacing(ROW_GAP);
     if on {
         rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger));
     }
@@ -1438,7 +1434,7 @@ fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Mes
             },
         ),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 
@@ -1541,7 +1537,7 @@ fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Mes
             )),
         ),
     ]
-    .spacing(10)
+    .spacing(ROW_GAP)
     .into()
 }
 

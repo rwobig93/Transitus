@@ -119,6 +119,10 @@ The **File system** section lists the folders Transitus reads and writes, each w
 
 A folder that does not exist yet (the vault folder before a vault is created, session logs before the first transcript) has its **Open** button disabled; hover it for the reason. Nothing in this section creates a folder. If the file manager cannot be started, the reason is shown above the section. In portable mode a note says that everything is kept in the `data` folder next to the program
 
+### Import and export
+
+The **Import and export** section has an **Export...** button that opens the Import and export window, where you choose what to export, see what the file will hold, set a passphrase and save one encrypted file. [Import and export](import-export.md#export-to-a-file) describes the window. **Import...** is disabled until import is available in the app; hover it for the reason
+
 ### Settings that only exist in the file
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
@@ -165,7 +169,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 
-To back up Transitus, copy the config and data folders while it is not running. A built-in [export and import](import-export.md) for moving sessions between installs is not yet reachable from the app
+To back up Transitus, copy the config and data folders while it is not running, or [export](import-export.md#export-to-a-file) your sessions, profiles and button bars to one encrypted file from **Settings > Import and export**. Importing that file is not yet available in the app
 
 ## Administrator policy
 

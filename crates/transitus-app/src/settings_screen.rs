@@ -38,6 +38,7 @@ use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use crate::dialogs::popup::{self, Popup};
+use crate::import_export::Direction;
 use crate::local_time::LocalTime;
 use crate::opener::{Opener, SystemOpener};
 use crate::panels::command_panel::SendDefaults;
@@ -411,6 +412,8 @@ pub enum SettingsRequest {
     OpenThemeEditor(Option<String>),
     /// Delete the custom theme with this id, after the user confirmed.
     DeleteTheme(String),
+    /// Open the import and export window in this mode, or switch the open one to it.
+    OpenImportExport(Direction),
 }
 
 /// What the screen shows for one setting.
@@ -546,6 +549,7 @@ settings_sections! {
     SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
     CustomThemes => strings::SECTION_CUSTOM_THEMES,
     FileSystem => strings::SECTION_FILE_SYSTEM,
+    ImportExport => strings::SECTION_IMPORT_EXPORT,
 }
 
 impl SettingsSection {
@@ -575,6 +579,8 @@ pub enum Message {
     SectionStepped(ArrowKey),
     /// The Open button of a folder in the File system section.
     OpenFolder(FolderKind),
+    /// The Export... or Import... button; the app opens the import and export window.
+    OpenImportExport(Direction),
     ThemeSelected(ThemeChoice),
     /// A custom theme was picked, by id.
     CustomThemeSelected(String),
@@ -1477,6 +1483,13 @@ impl SettingsModel {
                 self.open_folder(kind);
                 return;
             }
+            Message::OpenImportExport(direction) => {
+                if direction.is_available() {
+                    self.requests
+                        .push(SettingsRequest::OpenImportExport(direction));
+                }
+                return;
+            }
             Message::ThemeSelected(theme) => Edit::Theme(theme),
             Message::CustomThemeSelected(id) => {
                 if !self.knows_custom_theme(&id) {
@@ -1873,6 +1886,7 @@ impl SettingsModel {
             ),
             SettingsSection::CustomThemes => self.custom_themes_card(themes),
             SettingsSection::FileSystem => self.file_system_card(),
+            SettingsSection::ImportExport => import_export_card(),
         })
     }
 
@@ -2179,6 +2193,32 @@ fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
     .spacing(style::SPACE_SM)
     .align_y(iced::Alignment::Center)
     .into()
+}
+
+/// The Import and export section: what it does and a button per mode, each saying why it is
+/// unavailable while its mode is.
+fn import_export_card<'a>() -> SectionCard<'a, Message> {
+    let button = |direction: Direction, label: &'static str| {
+        let available = direction.is_available();
+        let button = key_button(text(label))
+            .style(style::button_secondary)
+            .on_press_maybe(available.then_some(Message::OpenImportExport(direction)));
+        let reason = (!available).then_some(strings::IMPORT_NOT_AVAILABLE);
+        with_reason(button, reason, Position::Top)
+    };
+    SectionCard::new(SettingsSection::ImportExport.title())
+        .push(
+            text(strings::IMPORT_EXPORT_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        )
+        .push(
+            row![
+                button(Direction::Export, strings::BUTTON_EXPORT),
+                button(Direction::Import, strings::BUTTON_IMPORT),
+            ]
+            .spacing(style::SPACE_SM),
+        )
 }
 
 /// The Default / Yes / No list of a host key row, showing the user's own choice.
@@ -4141,7 +4181,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 12] = [
+    const LISTED_TITLES: [&str; 13] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
@@ -4154,6 +4194,7 @@ mod tests {
         strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_CUSTOM_THEMES,
         strings::SECTION_FILE_SYSTEM,
+        strings::SECTION_IMPORT_EXPORT,
     ];
 
     #[test]
@@ -4443,7 +4484,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 12] = [
+        const CONTROLS: [(SettingsSection, usize); 13] = [
             // Theme, window mode and title bar lists.
             (SettingsSection::Appearance, 3),
             // The OSC 52 list.
@@ -4469,6 +4510,8 @@ mod tests {
             (SettingsSection::CustomThemes, 1),
             // No folders are listed until the app hands them over, so no Open buttons.
             (SettingsSection::FileSystem, 0),
+            // The Export button; Import is disabled until the import mode exists.
+            (SettingsSection::ImportExport, 1),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -4542,6 +4585,27 @@ mod tests {
             for (section, controls) in CONTROLS {
                 assert_eq!(stops(&mut model, section), controls, "{section:?}");
             }
+        }
+
+        #[test]
+        fn the_export_button_asks_for_the_export_window_and_import_is_not_offered_yet() {
+            let (mut model, _dir) = first_options();
+            let sent = tap_section(&mut model, SettingsSection::ImportExport, Named::Space, 1);
+            assert!(
+                matches!(&sent[..], [one] if matches!(
+                    &one[..],
+                    [Message::OpenImportExport(Direction::Export)]
+                )),
+                "{sent:?}"
+            );
+            for message in sent.into_iter().flatten() {
+                model.update(message);
+            }
+            model.update(Message::OpenImportExport(Direction::Import));
+            assert_eq!(
+                model.take_requests(),
+                [SettingsRequest::OpenImportExport(Direction::Export)]
+            );
         }
 
         #[test]

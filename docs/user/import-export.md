@@ -4,16 +4,34 @@ Audience: end users who move sessions between Transitus installs or bring them o
 
 ## Status
 
-The export and import engine is built and tested, but nothing in the app calls it yet. Not yet implemented: there is no menu item, dialog, command-line option or script call for exporting or importing. This page describes what the engine does, so you know what to expect when it is connected, and lists what you can do today
+Export works from **Settings > Import and export**. Import is not available in the app yet: the **Import...** button is disabled, and there is no command-line option or script call for either direction. The [Importing](#importing) part of this page describes what the import engine does, so you know what to expect when it is connected
 
-What works today:
+Until import is available:
 
 | Goal | How |
 | --- | --- |
-| Back up everything | Copy the [config and data folders](settings.md#where-files-live) while Transitus is not running |
+| Back up everything | [Export](#export-to-a-file) everything, or copy the [config and data folders](settings.md#where-files-live) while Transitus is not running |
 | Move sessions to another install | Copy the `sessions`, `folders` and `profiles` folders into the other install's data folder |
 | Share a button bar | **Export** and **Import** in the [Button bars](button-bars.md) panel, through the clipboard |
 | Bring in many sessions from a spreadsheet | A [script](../scripting-examples.md) that calls `transitus.sessions.create`; the examples include a CSV import |
+
+## Export to a file
+
+1. Open **Settings**, select **Import and export** and press **Export...**. The Import and export window opens; pressing the button again brings it to the front
+2. Under **What to export**, untick what you want to leave out. Everything is ticked at first: **Folders and sessions**, **Color profiles**, **Highlight profiles**, **Keepalive profiles**, **SSH config profiles**, **Button bars** and **Credentials**
+3. Check **In the file**. It lists, per kind, how many items the file will hold; press a line to show or hide their names. The list is worked out again after every change
+4. Type a passphrase twice under **Passphrase**. **Show** displays it for 20 seconds
+5. Press **Export...** (or Enter in a passphrase field), choose where to save in your system's save dialog and confirm. A name without an extension gets `.txexport`
+6. When the file is written, the window shows its path and the counts. **Export again** goes back to the choices with the passphrase cleared
+
+Good to know:
+
+- **Credentials** go in only while the [vault](vault.md) is unlocked. With a locked vault the box is unticked and offers **Unlock**, which opens the vault unlock dialog on the main window. Without a vault the box is unavailable and says so. Only the credentials the exported sessions, proxies and button strings use are included, not the whole vault
+- An unticked category can still appear in **In the file**: sessions bring the SSH config profile they use, marked "Unticked, but included because exported sessions use them". Color, highlight and keepalive profiles are never brought along this way
+- Cancelling the save dialog changes nothing
+- The file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export
+- Closing the window while the file is being written asks first. **Close and stop** stops the export before it writes anything; **Keep waiting** (also Escape and Enter) keeps the window open
+- The passphrase cannot be recovered. Without it the file cannot be opened
 
 ## Native export file
 
@@ -76,5 +94,8 @@ The file is refused when it is not text, has a line that does not start with a k
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Nothing to click | The engine is not connected to the app yet | Use the options in [Status](#status) |
+| **Import...** is disabled | Import is not connected to the app yet | Use the options in [Status](#status) |
+| The **Credentials** box cannot be ticked | The vault is locked, or there is no vault | Press **Unlock** next to it, or [create a vault](vault.md) |
+| Export says the vault is locked | The vault locked (idle time, sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
+| No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity` |
 | Imported sessions ask for a user name | Third-party importers do not carry user names into sessions | Enter it when you connect |

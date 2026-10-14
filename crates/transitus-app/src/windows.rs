@@ -121,6 +121,9 @@ pub enum WindowRole {
     /// The properties of several saved sessions at once, in a window of its own; its close
     /// button asks the app first.
     BulkProperties,
+    /// Import and export, in a window of its own; at most one is open. Its close button asks
+    /// the app first.
+    ImportExport,
     /// The custom theme editor, in a window of its own; at most one is open. Its close button
     /// asks the app first.
     ThemeEditor,
@@ -141,6 +144,7 @@ impl WindowRole {
         match self {
             Self::SessionProperties => Some(ChildKind::SessionProperties),
             Self::Settings => Some(ChildKind::Settings),
+            Self::ImportExport => Some(ChildKind::ImportExport),
             Self::Credentials => Some(ChildKind::Credentials),
             Self::Profiles => Some(ChildKind::Profiles),
             Self::BulkProperties => Some(ChildKind::BulkProperties),
@@ -1308,6 +1312,7 @@ mod tests {
             WindowRole::Workspace,
             WindowRole::SessionProperties,
             WindowRole::Settings,
+            WindowRole::ImportExport,
             WindowRole::Credentials,
             WindowRole::Profiles,
             WindowRole::BulkProperties,

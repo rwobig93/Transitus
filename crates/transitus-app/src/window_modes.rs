@@ -809,6 +809,11 @@ impl WindowModes {
                 Task::none()
             }
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
+            // The app drops the window's state when it asks for the close.
+            WindowRole::ImportExport => {
+                self.children.remember(&closed);
+                Task::none()
+            }
             // The app keeps no other state for them (a properties editor is dropped when the
             // app asks for the close); only the size is remembered for the next one.
             WindowRole::SessionProperties
@@ -916,6 +921,8 @@ impl WindowModes {
             // The app titles it from the edited session (`SessionEditors::title`).
             Some(WindowRole::SessionProperties) => strings::secondary_window_title(None),
             Some(WindowRole::Settings) => strings::settings_window_title(),
+            // The app titles it from the mode it shows (`ImportExportWindow::title`).
+            Some(WindowRole::ImportExport) => strings::import_export_title(None),
             Some(WindowRole::Credentials) => strings::credentials_window_title(),
             Some(WindowRole::Profiles) => strings::profiles_window_title(),
             // The app titles it from the selection (`BulkEditors::title`).

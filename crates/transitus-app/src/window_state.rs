@@ -44,6 +44,7 @@ const FIT_MARGIN: f32 = 48.0;
 pub enum WindowKey {
     Main,
     Settings,
+    ImportExport,
     SessionProperties,
     Profiles,
     Credentials,
@@ -58,6 +59,7 @@ impl WindowKey {
         match self {
             Self::Main => "main",
             Self::Settings => "settings",
+            Self::ImportExport => "import-export",
             Self::SessionProperties => "session-properties",
             Self::Profiles => "profiles",
             Self::Credentials => "credentials",

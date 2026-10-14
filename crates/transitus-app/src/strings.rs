@@ -138,6 +138,116 @@ pub const FOLDER_DATA: &str = "Data";
 pub const FOLDER_LOGS: &str = "Logs";
 pub const FOLDER_BACKUPS: &str = "Backups";
 pub const FOLDER_VAULT: &str = "Vault";
+
+// Import and export: the settings section and its window
+pub const SECTION_IMPORT_EXPORT: &str = "Import and export";
+pub const IMPORT_EXPORT_INTRO: &str = "Export saves sessions, folders, profiles, button bars and, if you choose, credentials to one encrypted file. Import brings them into this install";
+pub const BUTTON_EXPORT: &str = "Export...";
+pub const BUTTON_IMPORT: &str = "Import...";
+pub const IMPORT_NOT_AVAILABLE: &str = "Import is not available yet";
+pub const IMPORT_EXPORT_CLOSE_TITLE: &str = "Export running";
+pub const IMPORT_EXPORT_CLOSE_PROMPT: &str =
+    "The export file has not been written yet. Closing stops the export";
+pub const IMPORT_EXPORT_KEEP_WAITING: &str = "Keep waiting";
+pub const IMPORT_EXPORT_CLOSE: &str = "Close";
+pub const IMPORT_EXPORT_CLOSE_ANYWAY: &str = "Close and stop";
+
+/// The title of the import and export window, after the mode it shows.
+pub fn import_export_title(mode: Option<crate::import_export::Direction>) -> String {
+    match mode {
+        Some(direction) => format!("{} - {APP_NAME}", import_export_mode(direction)),
+        None => format!("{SECTION_IMPORT_EXPORT} - {APP_NAME}"),
+    }
+}
+
+pub const fn import_export_mode(direction: crate::import_export::Direction) -> &'static str {
+    match direction {
+        crate::import_export::Direction::Export => "Export",
+        crate::import_export::Direction::Import => "Import",
+    }
+}
+
+pub const EXPORT_INTRO: &str =
+    "Choose what goes into the file. It is always encrypted with a passphrase you choose for it";
+pub const EXPORT_CATEGORIES: &str = "What to export";
+pub const EXPORT_CREDENTIALS_NOTE: &str =
+    "The passwords and keys the exported sessions and button bars use";
+pub const EXPORT_CREDENTIALS_LOCKED: &str = "The vault is locked. Unlock it to include credentials";
+pub const EXPORT_CREDENTIALS_NO_VAULT: &str = "Unavailable: there is no credential vault";
+pub const EXPORT_UNLOCK: &str = "Unlock";
+pub const EXPORT_PREVIEW: &str = "In the file";
+pub const EXPORT_PREVIEW_LOADING: &str = "Reading what will be exported...";
+pub const EXPORT_PREVIEW_EMPTY: &str = "Nothing to export";
+pub const EXPORT_REFERENCED: &str = "Unticked, but included because exported sessions use them";
+pub const EXPORT_UNNAMED: &str = "(no name)";
+pub const EXPORT_PASSPHRASE: &str = "Passphrase";
+pub const EXPORT_PASSPHRASE_NOTE: &str =
+    "Needed to import the file. It cannot be recovered, and it is not your vault master password";
+pub const EXPORT_PASSPHRASE_PLACEHOLDER: &str = "Passphrase";
+pub const EXPORT_CONFIRM_PLACEHOLDER: &str = "Passphrase again";
+pub const EXPORT_BUTTON: &str = "Export...";
+pub const EXPORT_SAVE_TITLE: &str = "Save the export file";
+pub const EXPORT_FILE_NAME: &str = "transitus-export.txexport";
+pub const EXPORT_FILE_FILTER: &str = "Transitus export";
+pub const EXPORT_PICKING: &str = "Choose where to save the file";
+pub const EXPORT_RUNNING: &str = "Encrypting and writing the file...";
+pub const EXPORT_NOTHING_SELECTED: &str = "Nothing is selected to export";
+pub const EXPORT_PREVIEW_PENDING: &str = "Wait until the list of what will be exported is ready";
+pub const EXPORT_PASSPHRASE_EMPTY: &str = "Enter a passphrase";
+pub const EXPORT_PASSPHRASE_MISMATCH: &str = "The two passphrases differ";
+pub const EXPORT_VAULT_LOCKED: &str =
+    "The vault is locked, so credentials cannot be exported. Unlock it or untick Credentials";
+pub const EXPORT_CANCELLED: &str = "The export was stopped before the file was written";
+pub const EXPORT_INTERRUPTED: &str = "The export stopped unexpectedly. Nothing was written";
+pub const EXPORT_NO_DATA_FOLDER: &str = "the data folder is not known";
+pub const EXPORT_DONE: &str = "Export finished";
+pub const EXPORT_ANOTHER: &str = "Export again";
+
+pub fn export_failed(reason: &str) -> String {
+    format!("The export failed: {reason}")
+}
+
+pub fn export_done(path: &Path, total: usize) -> String {
+    let items = if total == 1 { "item" } else { "items" };
+    format!("Saved {total} {items} to {}", path.display())
+}
+
+pub const fn export_category(category: crate::import_export::service::Category) -> &'static str {
+    use crate::import_export::service::Category;
+    match category {
+        Category::FoldersAndSessions => "Folders and sessions",
+        Category::ColorProfiles => "Color profiles",
+        Category::HighlightProfiles => "Highlight profiles",
+        Category::KeepaliveProfiles => "Keepalive profiles",
+        Category::SshConfigProfiles => "SSH config profiles",
+        Category::ButtonBars => "Button bars",
+        Category::Credentials => "Credentials",
+    }
+}
+
+const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
+    use transitus_import::ItemKind;
+    match kind {
+        ItemKind::Folder => "Folders",
+        ItemKind::Session => "Sessions",
+        ItemKind::ColorProfile => "Color profiles",
+        ItemKind::HighlightProfile => "Highlight profiles",
+        ItemKind::KeepaliveProfile => "Keepalive profiles",
+        ItemKind::SshConfigProfile => "SSH config profiles",
+        ItemKind::ButtonBar => "Button bars",
+        ItemKind::Credential => "Credentials",
+    }
+}
+
+/// A preview group's header; the marker says whether its names are shown.
+pub fn export_group(kind: transitus_import::ItemKind, count: usize, expanded: bool) -> String {
+    let marker = if expanded { "\u{25BE}" } else { "\u{25B8}" };
+    format!("{marker} {}", export_group_count(kind, count))
+}
+
+pub fn export_group_count(kind: transitus_import::ItemKind, count: usize) -> String {
+    format!("{}: {count}", item_kind_plural(kind))
+}
 pub const FOLDER_SCRIPTS: &str = "Scripts";
 pub const FOLDER_SESSION_LOGS: &str = "Session logs";
 pub const FOLDER_THEMES: &str = "Themes";

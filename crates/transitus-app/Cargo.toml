@@ -87,6 +87,9 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
 png = "0.18.1"
+# Native open and save dialogs (import and export window); MIT. The default Linux backend is the
+# XDG desktop portal, no GTK.
+rfd = "0.17.2"
 # 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -104,6 +107,8 @@ transitus-cli = { version = "0.1.0", path = "../transitus-cli" }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 # 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
+# Settings > Import and export: native export files.
+transitus-import = { version = "0.1.0", path = "../transitus-import" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
 # 7-2: RDP sessions (rdp_session) on the IronRDP client core.

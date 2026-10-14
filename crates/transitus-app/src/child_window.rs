@@ -27,6 +27,9 @@ use crate::windows::{ClosedWindow, WindowRequest, WindowRole};
 pub enum ChildKind {
     /// The settings; at most one is open. The OS or the title bar closes it directly.
     Settings,
+    /// Import and export; at most one is open. Its close button asks the app first, so a
+    /// running export is not stopped by accident.
+    ImportExport,
     /// The properties of one saved session, or of a new one; its close button asks the app
     /// first.
     SessionProperties,
@@ -50,6 +53,7 @@ impl ChildKind {
     pub fn role(self) -> WindowRole {
         match self {
             Self::Settings => WindowRole::Settings,
+            Self::ImportExport => WindowRole::ImportExport,
             Self::SessionProperties => WindowRole::SessionProperties,
             Self::Credentials => WindowRole::Credentials,
             Self::Profiles => WindowRole::Profiles,
@@ -62,6 +66,7 @@ impl ChildKind {
     pub fn key(self) -> WindowKey {
         match self {
             Self::Settings => WindowKey::Settings,
+            Self::ImportExport => WindowKey::ImportExport,
             Self::SessionProperties => WindowKey::SessionProperties,
             Self::Credentials => WindowKey::Credentials,
             Self::Profiles => WindowKey::Profiles,
@@ -75,6 +80,7 @@ impl ChildKind {
     pub fn default_size(self) -> Size {
         match self {
             Self::Settings => Size::new(1040.0, 780.0),
+            Self::ImportExport => Size::new(900.0, 700.0),
             Self::SessionProperties | Self::BulkProperties => Size::new(720.0, 640.0),
             Self::Credentials => Size::new(640.0, 560.0),
             Self::Profiles => Size::new(980.0, 720.0),
@@ -87,6 +93,7 @@ impl ChildKind {
     pub fn min_size(self) -> Size {
         match self {
             Self::Settings => Size::new(720.0, 500.0),
+            Self::ImportExport => Size::new(640.0, 480.0),
             Self::Credentials => Size::new(480.0, 360.0),
             Self::SessionProperties | Self::BulkProperties => Size::new(560.0, 420.0),
             Self::Profiles => Size::new(720.0, 480.0),
@@ -101,6 +108,7 @@ impl ChildKind {
         matches!(
             self,
             Self::SessionProperties
+                | Self::ImportExport
                 | Self::Credentials
                 | Self::Profiles
                 | Self::BulkProperties
@@ -264,6 +272,18 @@ mod tests {
         }
         assert_ne!(KINDS[0].key(), KINDS[1].key());
         assert_eq!(WindowRole::Workspace.child_kind(), None);
+    }
+
+    #[test]
+    fn the_import_export_window_has_its_own_role_and_key_and_asks_before_closing() {
+        let kind = ChildKind::ImportExport;
+        assert_eq!(kind.role().child_kind(), Some(kind));
+        assert!(kind.role().has_title_bar());
+        assert!(KINDS.iter().all(|other| other.key() != kind.key()));
+        assert_eq!(kind.default_size(), Size::new(900.0, 700.0));
+        let request = ChildWindows::default().request(kind, None, Some(MONITOR));
+        assert!(!request.settings().exit_on_close_request);
+        assert_eq!(request.settings().min_size, Some(kind.min_size()));
     }
 
     #[test]

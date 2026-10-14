@@ -15,6 +15,7 @@ mod console;
 mod contrast;
 mod dialogs;
 mod file_browser;
+mod import_export;
 mod keyboard_layout;
 mod layout;
 mod local_time;

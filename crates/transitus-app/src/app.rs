@@ -89,6 +89,7 @@ use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEdit
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
+use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
@@ -152,6 +153,8 @@ pub enum Message {
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
+    /// The import and export window, opened from the settings.
+    ImportExport(import_export::Message),
     /// The profile editors (color, highlight, keepalive, ...), a window opened from the toolbar.
     ProfileEditors(profile_editors::Message),
     /// The custom theme editor, a window opened from the settings.
@@ -232,6 +235,8 @@ pub struct App {
     session_editors: SessionEditors,
     /// The bulk properties editors, one per bulk properties window.
     bulk_editors: BulkEditors,
+    /// Import and export, drawn in its own window (`WindowRole::ImportExport`).
+    import_export: ImportExportWindow,
     /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
     /// The custom theme editor, drawn in its own window (`WindowRole::ThemeEditor`).
@@ -302,6 +307,9 @@ impl App {
         }
         app.session_editors.set_data_dir(paths.data_dir());
         app.bulk_editors.set_data_dir(paths.data_dir());
+        app.import_export
+            .service_mut()
+            .set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         if let Some(panel) = app
             .panels
@@ -416,6 +424,7 @@ impl App {
             panels,
             session_editors: SessionEditors::default(),
             bulk_editors: BulkEditors::default(),
+            import_export: ImportExportWindow::default(),
             profile_editors: ProfileEditors::default(),
             theme_editors: ThemeEditors::default(),
             viewers: Viewers::default(),
@@ -444,6 +453,7 @@ impl App {
         }
         Task::batch([
             task,
+            self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
             self.sync_theme_editor_window(),
@@ -747,6 +757,17 @@ impl App {
             )) if self.windows.role(window) == Some(WindowRole::Main) => {
                 return self.request_exit();
             }
+            // The import and export window's close buttons ask while an export runs.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+            | Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::ImportExport) => {
+                return self.route(Message::ImportExport(
+                    import_export::Message::CloseRequested,
+                ));
+            }
+            Message::ImportExport(message) => return self.route_import_export(message),
             // The credential manager's close button asks the manager first, like the editor's.
             Message::SessionProperties(window, session_editor::Message::CloseRequested)
                 if self.windows.role(window) == Some(WindowRole::Credentials) =>
@@ -1242,6 +1263,9 @@ impl App {
                     tasks.push(self.open_theme_editor(id.as_deref()));
                 }
                 SettingsRequest::DeleteTheme(id) => self.delete_theme(&id),
+                SettingsRequest::OpenImportExport(direction) => {
+                    tasks.push(self.open_import_export(direction));
+                }
             }
         }
         Task::batch(tasks)
@@ -1629,6 +1653,14 @@ impl App {
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
                 ChildWindows::frame(slim, settings)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::ImportExport) => {
+                let content = self
+                    .import_export
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ImportExport));
+                ChildWindows::frame(slim, content)
+            }
             // The manager's own keys keep Tab inside the window; it is empty while closing.
             Some(WindowRole::Credentials) => {
                 let manager = self
@@ -1849,6 +1881,7 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         match self.windows.role(window) {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
+            Some(WindowRole::ImportExport) => self.import_export.title(),
             Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             Some(WindowRole::FileViewer) => self.viewers.title(window),
@@ -2451,6 +2484,76 @@ impl App {
             .focus_window(main)
             .map(Message::Windows)
             .chain(task)
+    }
+
+    /// The import and export window, unless it is closing.
+    fn import_export_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry
+            .ids_with_role(WindowRole::ImportExport)
+            .find(|&id| {
+                registry
+                    .info(id)
+                    .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+            })
+    }
+
+    /// Opens the import and export window in `direction`; an open one comes forward and switches
+    /// to it (unless its current mode is busy).
+    fn open_import_export(&mut self, direction: import_export::Direction) -> Task<Message> {
+        let window = self.import_export_window();
+        let vault = self.session_lock.state();
+        let sync = self
+            .import_export
+            .set_vault(vault, self.session_lock.vault())
+            .map(Message::ImportExport);
+        let Some(task) = self.import_export.show(direction) else {
+            return sync;
+        };
+        let task = Task::batch([sync, task.map(Message::ImportExport)]);
+        match window {
+            Some(window) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            None => self.open_child(ChildKind::ImportExport).1.chain(task),
+        }
+    }
+
+    /// Hands a message to the import and export window and carries out what it asks for.
+    fn route_import_export(&mut self, message: import_export::Message) -> Task<Message> {
+        let window = self.import_export_window();
+        let update = self.import_export.update(message, window);
+        let task = update.task.map(Message::ImportExport);
+        match update.request {
+            Some(import_export::Request::UnlockVault) => {
+                let unlock = self
+                    .session_lock
+                    .update(session_lock::Message::OpenUnlock)
+                    .map(Message::VaultUnlock);
+                Task::batch([task, self.on_main_window(unlock)])
+            }
+            None => task,
+        }
+    }
+
+    /// Keeps the import and export window and its state together (the window closes once the
+    /// state is gone, and a window that went away takes the state with it) and hands the open
+    /// window the vault's state.
+    fn sync_import_export_window(&mut self) -> Task<Message> {
+        match (self.import_export.is_open(), self.import_export_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.import_export.close();
+                Task::none()
+            }
+            (true, Some(_)) => self
+                .import_export
+                .set_vault(self.session_lock.state(), self.session_lock.vault())
+                .map(Message::ImportExport),
+            (false, None) => Task::none(),
+        }
     }
 
     /// Gives every open session editor the vault's credentials again (they changed).
@@ -4754,6 +4857,122 @@ mod tests {
         for window in app.windows.registry().ids().collect::<Vec<_>>() {
             drop(app.view(window));
         }
+    }
+
+    // ---- Import and export window ----
+
+    fn import_export_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::ImportExport)
+            .collect()
+    }
+
+    fn ask_for_import_export(app: &mut App, direction: import_export::Direction) -> Task<Message> {
+        app.update(Message::Settings(
+            settings_screen::Message::OpenImportExport(direction),
+        ))
+    }
+
+    fn export_message(message: import_export::export_view::Message) -> Message {
+        Message::ImportExport(import_export::Message::Export(message))
+    }
+
+    #[test]
+    fn the_export_button_opens_one_import_export_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let export = import_export::Direction::Export;
+
+        let opened = ask_for_import_export(&mut app, export);
+        let windows = import_export_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(app.import_export.direction(), Some(export));
+        assert_eq!(
+            app.title(window),
+            strings::import_export_title(Some(export))
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let _ = ask_for_import_export(&mut app, export);
+        assert_eq!(import_export_windows(&app), [window], "no second window");
+
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Import);
+        assert_eq!(import_export_windows(&app), [window]);
+        assert_eq!(
+            app.import_export.direction(),
+            Some(export),
+            "import is not available yet"
+        );
+
+        title_bar_close(&mut app, window);
+        assert!(closing(&app, window), "an idle window closes at once");
+        assert!(!app.import_export.is_open());
+        close_window(&mut app, window);
+        assert!(import_export_windows(&app).is_empty());
+    }
+
+    #[test]
+    fn closing_the_import_export_window_while_an_export_runs_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Export);
+        let window = import_export_windows(&app)[0];
+        let generation = app
+            .import_export
+            .export_state()
+            .expect("export mode")
+            .generation();
+        use import_export::export_view::Message as Export;
+        let preview = import_export::service::Preview::of_sessions(&["web"]);
+        let _ = app.update(export_message(Export::Previewed(generation, Ok(preview))));
+        let _ = app.update(export_message(Export::Passphrase("phrase".to_owned())));
+        let _ = app.update(export_message(Export::Confirm("phrase".to_owned())));
+        let _ = app.update(export_message(Export::Export));
+        let path = dir.path().join("out.txexport");
+        let _ = app.update(export_message(Export::SavePicked(Some(path.clone()))));
+        assert!(app.import_export.is_busy());
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.import_export.is_asking());
+        let _ = app.update(Message::ImportExport(import_export::Message::KeepOpen));
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ImportExport(import_export::Message::CloseAnyway));
+        assert!(closing(&app, window));
+        assert!(!app.import_export.is_open());
+        assert!(!path.exists(), "the export never ran here");
+    }
+
+    #[test]
+    fn the_export_window_follows_the_vault_and_unlock_opens_the_unlock_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Export);
+        let plan = |app: &App| {
+            app.import_export
+                .export_state()
+                .expect("export mode")
+                .plan()
+        };
+        assert!(plan(&app).includes_credentials(), "unlocked and ticked");
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert!(
+            !plan(&app).credentials_available,
+            "the lock reaches the window"
+        );
+        assert!(!app.session_lock.is_dialog_open());
+        let _ = app.update(export_message(import_export::export_view::Message::Unlock));
+        assert!(app.session_lock.is_dialog_open(), "the unlock dialog opens");
     }
 
     // ---- Tab focus traversal (12-40) ----

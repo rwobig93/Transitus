@@ -612,6 +612,7 @@ pub const fn sftp_name_problem(problem: crate::panels::sftp_panel::NameProblem) 
         NameProblem::Dots => "A name cannot be . or ..",
         NameProblem::Control => "A name cannot contain control characters",
         NameProblem::TooLong => "A name can be at most 255 bytes",
+        NameProblem::Reserved => "A name on this computer cannot contain \\ < > : \" | ? *",
     }
 }
 
@@ -760,6 +761,15 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
 
 pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
     format!("{name} cannot be sent over SCP: {reason}")
+}
+
+// --- File browser: New folder, Rename and Delete on this computer ---
+pub const LOCAL_MENU_NO_FOLDER: &str = "No local folder yet";
+
+pub fn local_delete_stopped(name: &str, removed: usize, total: usize, reason: &str) -> String {
+    format!(
+        "Deleted {removed} of {total} items of {name}, then stopped: {reason}. The rest is still on this computer"
+    )
 }
 
 // --- Session tree panel (4-5) ---

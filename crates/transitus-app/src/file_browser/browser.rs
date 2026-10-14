@@ -1,13 +1,13 @@
-//! The state of one file pane (local or remote) of the SFTP panel, without any UI or I/O of its
+//! The state of one file pane (local or remote) of the file browser, without any UI or I/O of its
 //! own: which folder it shows, the sorted entries, the selection and whether a listing is loading.
-//! The panel loads listings asynchronously and hands the results back through
+//! The browser loads listings asynchronously and hands the results back through
 //! [`Pane::finish_load`], which drops results from loads that have been superseded.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use transitus_ssh::sftp::{EntryKind, FileEntry};
-use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
+use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
 use crate::widgets::key_select::SelectMove;
 
@@ -218,26 +218,12 @@ pub fn sorted(mut entries: Vec<FileEntry>) -> Vec<FileEntry> {
     entries
 }
 
-/// The user's home folder, or the current one when it cannot be told.
-pub fn home_dir() -> String {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_dir());
-    home.or_else(|| std::env::current_dir().ok())
-        .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
-}
-
-fn io_message(err: &std::io::Error) -> String {
-    display_safe(&err.to_string())
-}
-
 /// Lists a local folder. Names that are not valid text cannot be transferred and are left out.
-pub fn list_local(path: &str) -> Result<Listing, String> {
-    let absolute = std::path::absolute(path).map_err(|err| io_message(&err))?;
+pub fn list_local(path: &Path) -> std::io::Result<Listing> {
+    let absolute = std::path::absolute(path)?;
     let mut entries = Vec::new();
-    for item in std::fs::read_dir(&absolute).map_err(|err| io_message(&err))? {
-        let item = item.map_err(|err| io_message(&err))?;
+    for item in std::fs::read_dir(&absolute)? {
+        let item = item?;
         let Ok(name) = item.file_name().into_string() else {
             continue;
         };
@@ -590,7 +576,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("zdir")).unwrap();
         std::fs::write(dir.path().join("a.txt"), b"12345").unwrap();
 
-        let listing = list_local(&dir.path().to_string_lossy()).unwrap();
+        let listing = list_local(dir.path()).unwrap();
 
         let seen: Vec<_> = listing
             .entries
@@ -616,7 +602,8 @@ mod tests {
     #[test]
     fn listing_a_missing_folder_is_a_readable_error() {
         let dir = tempfile::tempdir().unwrap();
-        let message = list_local(&dir.path().join("nope").to_string_lossy()).unwrap_err();
+        let message =
+            super::super::local_fs::io_message(&list_local(&dir.path().join("nope")).unwrap_err());
         assert!(!message.is_empty());
         assert!(!message.chars().any(char::is_control));
     }

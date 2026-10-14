@@ -1,0 +1,239 @@
+//! The browser's messages and the work they ask for.
+
+use std::path::PathBuf;
+
+use iced::Point;
+use transitus_ssh::sftp::{DeleteReport, PlanSkip};
+use transitus_ssh::transfer::{CancelToken, TransferId, TransferRequest};
+
+use super::PlannedDelete;
+use super::action::{Folder, PlanItem};
+use super::browser::{Listing, Side};
+use super::conflict::Answer;
+use super::lookup::{CheckTarget, Found, Lookup};
+use super::typed::RemotePath;
+use crate::widgets::key_select::SelectMove;
+
+/// What planning a transfer produced, delivered back to the browser.
+#[derive(Clone, Debug, Default)]
+pub struct Planned {
+    pub(super) requests: Vec<TransferRequest>,
+    pub(super) skipped: Vec<PlanSkip>,
+}
+
+/// The browser's own messages (from its view, its tasks and the host's events).
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// The server's start folder, resolved on open.
+    HomeResolved(Result<String, String>),
+    PathEdited(Side, String),
+    PathSubmitted(Side),
+    Up(Side),
+    Refresh(Side),
+    /// A listing finished: the pane, the load's ticket and the result.
+    Listed(Side, u64, Result<Listing, String>),
+    /// A row was pressed (selects it and starts a drag).
+    Pressed(Side, String),
+    /// A row was double-clicked (opens a folder).
+    Activated(Side, String),
+    /// The keyboard moved the selection of this pane.
+    Moved(Side, SelectMove),
+    /// The keyboard opened the selected entry of this pane (a folder opens, a file does not).
+    OpenSelected(Side),
+    /// The keyboard moved focus to this pane's list (handled by `update`: it is a widget task).
+    FocusPane(Side),
+    /// A pane's list scrolled: its offset and visible height.
+    Scrolled(Side, f32, f32),
+    /// Send the selection of this pane to the other one.
+    Transfer(Side),
+    DragEntered(Side),
+    DragExited(Side),
+    /// The left button was released somewhere.
+    DragReleased,
+    /// A modal dialog opened mid-drag: the drag ends without a transfer.
+    DragCancelled,
+    /// A file or folder was dropped on the window from the file manager.
+    Dropped(PathBuf),
+    /// The burst of dropped files that started the wait has ended: they are one action.
+    DropBatchReady,
+    Planned(Result<Planned, String>),
+    ChmodEdited(String),
+    ChmodApply,
+    /// Move keyboard focus to the permissions field (handled by `update`: it is a widget task).
+    ChmodFocus,
+    /// A right press on the row of this entry of the pane (or, with no entry, on the pane of a
+    /// server without SFTP): selects the row and opens the context menu at the point, relative
+    /// to the row.
+    ContextOpen(Side, Option<String>, Point),
+    /// The Menu key or Shift+F10 in this pane's list: open the context menu of the selection.
+    ContextKey(Side),
+    /// The context menu closed (handled by `update`: it gives keyboard focus back).
+    ContextClose,
+    /// A chmod finished: the entry's name and the new octal mode, or the failure.
+    Chmodded(Result<(String, String), String>),
+    /// Open the name row under this pane's list to create a folder.
+    NewFolderStart(Side),
+    /// Open the name row under this pane's list to rename its selected entry.
+    RenameStart(Side),
+    EditEdited(String),
+    EditApply,
+    EditCancel,
+    /// A folder was created in this pane: its name, or the failure.
+    NewFolderDone(Side, Result<String, String>),
+    /// An entry of this pane was renamed: the old and the new name, or the failure.
+    RenameDone(Side, Result<(String, String), String>),
+    /// Ask to delete the selected entry of this pane.
+    DeleteStart(Side),
+    /// The walk with this ticket finished: what it would remove, or why it cannot.
+    DeletePlanned(u64, Result<PlannedDelete, String>),
+    /// The question was answered with Delete.
+    DeleteConfirm,
+    /// The question was answered with Cancel (or Escape); while removing, stops the removal.
+    DeleteCancel,
+    /// The removal ended, completely or not.
+    Deleted(DeleteReport),
+    /// The destinations of the action with this ticket were looked at, in item order.
+    DestinationsChecked {
+        ticket: u64,
+        found: Vec<Found>,
+    },
+    /// A button of the name-already-exists popup of the action with this ticket.
+    ConflictAnswered(u64, Answer),
+    /// The free names for the items of the action with this ticket that are renamed.
+    RenamesResolved {
+        ticket: u64,
+        names: Vec<(usize, Option<String>)>,
+    },
+    Tick,
+    Cancel(TransferId),
+    /// Starts a failed or cancelled transfer again from zero.
+    Retry(TransferId),
+    /// Continues a failed transfer from the temporary file it left.
+    Resume(TransferId),
+    /// The temporary files of removed transfers were cleaned up (best effort).
+    PartsDiscarded,
+    Remove(TransferId),
+    ClearFinished,
+    DismissNotice,
+}
+
+impl Message {
+    /// Whether the message acts on a listing of the server, which a browser without SFTP does not
+    /// have (its server pane is only the box for the typed path).
+    pub(super) fn needs_listing(&self) -> bool {
+        matches!(
+            self,
+            Self::HomeResolved(_)
+                | Self::PathSubmitted(Side::Remote)
+                | Self::Up(Side::Remote)
+                | Self::Refresh(Side::Remote)
+                | Self::Listed(Side::Remote, ..)
+                | Self::Pressed(Side::Remote, _)
+                | Self::Activated(Side::Remote, _)
+                | Self::Moved(Side::Remote, _)
+                | Self::OpenSelected(Side::Remote)
+                | Self::ChmodEdited(_)
+                | Self::ChmodApply
+                | Self::ChmodFocus
+                | Self::ContextOpen(Side::Remote, Some(_), _)
+                | Self::ContextKey(Side::Remote)
+                | Self::NewFolderStart(Side::Remote)
+                | Self::RenameStart(Side::Remote)
+                | Self::DeleteStart(Side::Remote)
+        )
+    }
+}
+
+impl Message {
+    /// Whether the message puts the cursor in a text field of the browser, which then needs the
+    /// keyboard: a context menu entry or a key starts these without any press inside it, so the
+    /// host must hand the keys over.
+    pub fn claims_keyboard(&self) -> bool {
+        matches!(
+            self,
+            Self::NewFolderStart(_) | Self::RenameStart(_) | Self::ChmodFocus
+        )
+    }
+}
+
+/// Work a state change asks for. Run with [`Filesystems::run`](super::Filesystems::run).
+#[derive(Debug)]
+pub enum Effect {
+    ResolveHome,
+    ListRemote {
+        path: String,
+        ticket: u64,
+    },
+    ListLocal {
+        path: String,
+        ticket: u64,
+    },
+    PlanUpload {
+        items: Vec<PlanItem<PathBuf>>,
+        remote_dir: String,
+    },
+    PlanDownload {
+        items: Vec<PlanItem<String>>,
+        local_dir: PathBuf,
+    },
+    /// Looks at what is at the destination of each item of an action (and, for an upload, what
+    /// the item is).
+    CheckDestinations {
+        ticket: u64,
+        targets: Vec<CheckTarget>,
+        lookup: Lookup,
+    },
+    /// Finds the next free `name (n)` in `folder` for each `(item, name)` of `wanted`, avoiding
+    /// the names in `claimed`.
+    ResolveRenames {
+        ticket: u64,
+        folder: Folder,
+        wanted: Vec<(usize, String)>,
+        claimed: Vec<String>,
+        lookup: Lookup,
+    },
+    /// Waits for the rest of a burst of dropped files, which arrive one event each.
+    CollectDrops,
+    /// Looks at local items for an upload into the typed folder of a browser without SFTP.
+    PlanTypedUpload {
+        items: Vec<PlanItem<PathBuf>>,
+        remote_dir: RemotePath,
+    },
+    Chmod {
+        path: String,
+        name: String,
+        bits: u32,
+    },
+    /// Creates the folder `name` at `path` in the pane on `side`.
+    CreateDir {
+        side: Side,
+        path: String,
+        name: String,
+    },
+    /// Renames `from` (called `old`) to `to` (called `name`) in the pane on `side`.
+    Rename {
+        side: Side,
+        from: String,
+        to: String,
+        old: String,
+        name: String,
+    },
+    /// Walks the entry `name` of `folder` on `side` to find everything a delete would remove.
+    PlanDelete {
+        side: Side,
+        folder: String,
+        name: String,
+        ticket: u64,
+        cancel: CancelToken,
+    },
+    /// Removes what `plan` lists.
+    Delete {
+        plan: PlannedDelete,
+        cancel: CancelToken,
+    },
+    /// Removes the temporary files that removed transfers left, local ones and server ones.
+    DiscardParts {
+        local: Vec<PathBuf>,
+        remote: Vec<String>,
+    },
+}

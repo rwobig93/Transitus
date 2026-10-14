@@ -14,6 +14,7 @@ mod chrome_keys;
 mod console;
 mod contrast;
 mod dialogs;
+mod file_browser;
 mod keyboard_layout;
 mod layout;
 mod local_time;

@@ -1,0 +1,738 @@
+//! What the browser draws: both panes, the transfer queue, the notice and the popups.
+
+use iced::widget::{self, column, container, mouse_area, progress_bar, row, space, text};
+use iced::{Alignment, Element, Length, Task, Theme, mouse};
+use transitus_ssh::sftp::mode;
+use transitus_ssh::sftp::{EntryKind, FileEntry};
+use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name};
+use transitus_ssh::transfer::{TransferDirection, TransferJob, TransferProtocol, TransferState};
+
+use super::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Side, format_mtime};
+use super::conflict::Answer;
+use super::message::Message;
+use super::typed::{PathProblem, RemotePath};
+use super::{
+    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FileBrowser, GAP, MAX_ROWS,
+    MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, SIZE_WIDTH, SMALL_TEXT_SIZE, TEXT_SIZE,
+};
+use crate::dialogs::ModalKeys;
+use crate::dialogs::popup::{Popup, PopupButton};
+use crate::panels::row_cues;
+use crate::widgets::key_button::key_button;
+use crate::widgets::pane_keys::{PaneCommand, pane_keys};
+use crate::{strings, style, theme};
+
+/// A small button the keyboard reaches: Tab focuses it and Enter or Space press it.
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
+        .padding([1.0, 6.0])
+        .style(style::button_secondary)
+        .on_press_maybe(on_press)
+        .into()
+}
+
+/// The message a pane's key command stands for. Transfers, opening and going up are the
+/// messages the mouse paths send, so the keyboard cannot reach anything they do not.
+fn command_message(side: Side, command: PaneCommand) -> Message {
+    match command {
+        PaneCommand::Step(step) => Message::Moved(side, step),
+        PaneCommand::Open => Message::OpenSelected(side),
+        PaneCommand::Parent => Message::Up(side),
+        PaneCommand::Transfer => Message::Transfer(side),
+        PaneCommand::ToPane(target) => Message::FocusPane(target),
+        PaneCommand::Rename => Message::RenameStart(side),
+        PaneCommand::NewFolder => Message::NewFolderStart(side),
+        PaneCommand::Delete => Message::DeleteStart(side),
+        PaneCommand::Menu => Message::ContextKey(side),
+    }
+}
+
+pub(super) fn row_style(theme: &Theme, selected: bool) -> container::Style {
+    container::Style {
+        background: selected.then_some(iced::Background::Color(
+            theme::Derived::selected_row(theme).color,
+        )),
+        ..container::Style::default()
+    }
+}
+
+/// The line under a pane's list. While `target` (a dragged entry would land here) it says so in
+/// words, so the drop target is not marked by its fill alone; otherwise it reports the load.
+pub(super) fn status_words(pane: &Pane, target: bool) -> String {
+    if let Some(words) = row_cues::pane_drop_label(target) {
+        return words.to_owned();
+    }
+    match pane.load() {
+        Load::Loading => strings::SFTP_LOADING.to_owned(),
+        Load::Failed(reason) => reason.clone(),
+        Load::Idle if pane.entries().is_empty() => strings::SFTP_EMPTY_FOLDER.to_owned(),
+        Load::Idle => strings::sftp_item_count(pane.entries().len()),
+    }
+}
+
+/// [`status_words`] as the line under a pane's list.
+pub(super) fn status_line<'a>(pane: &Pane, target: bool) -> Element<'a, Message> {
+    text(status_words(pane, target))
+        .size(SMALL_TEXT_SIZE)
+        .style(match pane.load() {
+            _ if target => text::base,
+            Load::Failed(_) => text::danger,
+            _ => theme::secondary_text,
+        })
+        .into()
+}
+
+pub(super) fn pane_style(theme: &Theme, target: bool) -> container::Style {
+    let mut pane = style::card(theme);
+    if target {
+        pane.background = Some(iced::Background::Color(theme::Derived::drop_fill(
+            theme, true,
+        )));
+    }
+    pane
+}
+
+impl FileBrowser {
+    /// Both panes, the transfer queue and the notice. The popup is drawn by the host (see
+    /// [`popup`](Self::popup)).
+    pub fn view(&self) -> Element<'_, Message> {
+        let panes = row![self.pane_view(Side::Local), self.server_view(),]
+            .spacing(GAP)
+            .height(Length::Fill);
+
+        let body = row![
+            container(panes).width(Length::FillPortion(3)),
+            self.queue_view().width(Length::FillPortion(2)),
+        ]
+        .spacing(GAP)
+        .height(Length::Fill);
+        // The notice slot is always the first child, empty or not: the widget tree keeps its
+        // shape when a notice appears, so the focused list or button keeps its focus (an F5
+        // transfer posts a notice at once). The empty slot must not be zero-sized: a column
+        // drops void children, which would shift every other child's widget state by one.
+        let notice: Element<'_, Message> = match &self.notice {
+            Some(notice) => container(self.notice_bar(notice))
+                .padding(iced::Padding::ZERO.bottom(GAP))
+                .into(),
+            None => space::vertical().height(Length::Shrink).into(),
+        };
+        container(column![notice, body]).padding(GAP).into()
+    }
+
+    pub(super) fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
+        container(
+            row![
+                text(notice).size(SMALL_TEXT_SIZE).width(Length::Fill),
+                small_button(strings::SFTP_DISMISS, Some(Message::DismissNotice)),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center),
+        )
+        .padding(GAP)
+        .width(Length::Fill)
+        .style(style::card)
+        .into()
+    }
+
+    /// The id of `side`'s path input; per browser, since several can be on screen.
+    pub(super) fn path_input_id(&self, side: Side) -> widget::Id {
+        self.pane_id("path", side)
+    }
+
+    /// The id of `side`'s focusable file list.
+    pub(super) fn list_id(&self, side: Side) -> widget::Id {
+        self.pane_id("list", side)
+    }
+
+    /// The id of the scrollable inside `side`'s file list.
+    pub(super) fn scroll_id(&self, side: Side) -> widget::Id {
+        self.pane_id("scroll", side)
+    }
+
+    /// The id of the input of the name row under `side`'s list.
+    pub(super) fn edit_input_id(&self, side: Side) -> widget::Id {
+        self.pane_id("edit", side)
+    }
+
+    /// The id of the permissions field.
+    pub(super) fn chmod_input_id(&self) -> widget::Id {
+        self.pane_id("chmod", Side::Remote)
+    }
+
+    /// The id of the Cancel button in the delete progress row under `side`'s list.
+    pub(super) fn delete_cancel_id(&self, side: Side) -> widget::Id {
+        self.pane_id("delete-cancel", side)
+    }
+
+    pub(super) fn pane_id(&self, part: &str, side: Side) -> widget::Id {
+        let side = match side {
+            Side::Local => "local",
+            Side::Remote => "remote",
+        };
+        widget::Id::from(format!("sftp-{part}-{side}-{}", self.scope))
+    }
+
+    /// Whether a drag is over `side` that started in the other pane.
+    pub(super) fn is_drop_target(&self, side: Side) -> bool {
+        self.drag
+            .is_some_and(|drag| drag.hover == Some(side) && drag.from != side)
+    }
+
+    /// The right-hand side: the server's list, or the box for a typed path when there is none.
+    pub(super) fn server_view(&self) -> Element<'_, Message> {
+        if self.is_typed() {
+            self.typed_view()
+        } else {
+            self.pane_view(Side::Remote)
+        }
+    }
+
+    /// The server side of a browser without SFTP: the remote path box, the transfer buttons and
+    /// the area a dragged or dropped file lands on. What needs a listing is shown disabled, with
+    /// the reason.
+    pub(super) fn typed_view(&self) -> Element<'_, Message> {
+        let side = Side::Remote;
+        let target = self.is_drop_target(side);
+        let typed = RemotePath::parse(self.server.input());
+        let problem = match typed {
+            Err(PathProblem::Empty) | Ok(_) => None,
+            Err(problem) => Some(strings::sftp_typed_path_problem(problem)),
+        };
+        let usable = typed.is_ok();
+        let path = style::text_field(strings::SFTP_TYPED_PLACEHOLDER, self.server.input())
+            .id(self.path_input_id(side))
+            .on_input(move |input| Message::PathEdited(side, input))
+            .size(TEXT_SIZE)
+            .padding(2.0)
+            .width(Length::Fill);
+        let transfers = row![
+            small_button(
+                strings::SFTP_TYPED_DOWNLOAD,
+                usable.then_some(Message::Transfer(Side::Remote))
+            ),
+            small_button(
+                strings::SFTP_TYPED_UPLOAD,
+                (usable && self.local.selected().is_some())
+                    .then_some(Message::Transfer(Side::Local))
+            ),
+        ]
+        .spacing(GAP);
+        let disabled = row![
+            small_button(strings::SFTP_NEW_FOLDER, None),
+            small_button(strings::SFTP_RENAME, None),
+            small_button(strings::SFTP_DELETE, None),
+            small_button(strings::SFTP_COLUMN_PERMISSIONS, None),
+        ]
+        .spacing(GAP);
+        let mut content = column![
+            text(strings::SFTP_TYPED_HEADING)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+            path,
+            transfers,
+            text(row_cues::pane_drop_label(target).unwrap_or(strings::SFTP_TYPED_HELP))
+                .size(SMALL_TEXT_SIZE)
+                .style(if target {
+                    text::base
+                } else {
+                    theme::secondary_text
+                }),
+        ]
+        .spacing(GAP);
+        if let Some(problem) = problem {
+            content = content.push(text(problem).size(SMALL_TEXT_SIZE).style(text::danger));
+        }
+        let content = content.push(disabled).push(
+            text(strings::SFTP_TYPED_DISABLED)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+        );
+        let framed = container(content)
+            .padding(GAP)
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(move |theme: &Theme| pane_style(theme, target));
+        let mut area = mouse_area(framed);
+        if self.drag.is_some() {
+            area = area
+                .on_enter(Message::DragEntered(side))
+                .on_exit(Message::DragExited(side));
+        }
+        self.with_typed_menu(area.into())
+    }
+
+    pub(super) fn pane_view(&self, side: Side) -> Element<'_, Message> {
+        let pane = self.pane(side);
+        let heading = match side {
+            Side::Local => strings::SFTP_LOCAL_HEADING,
+            Side::Remote => strings::SFTP_REMOTE_HEADING,
+        };
+        let bar = row![
+            small_button(strings::SFTP_UP, pane.parent().map(|_| Message::Up(side))),
+            style::text_field(strings::SFTP_PATH_PLACEHOLDER, pane.input())
+                .id(self.path_input_id(side))
+                .on_input(move |input| Message::PathEdited(side, input))
+                .on_submit(Message::PathSubmitted(side))
+                .size(TEXT_SIZE)
+                .padding(2.0)
+                .width(Length::Fill),
+            small_button(strings::SFTP_REFRESH, Some(Message::Refresh(side))),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+
+        let header = row![
+            text(strings::SFTP_COLUMN_NAME)
+                .size(SMALL_TEXT_SIZE)
+                .width(Length::Fill),
+            text(strings::SFTP_COLUMN_SIZE)
+                .size(SMALL_TEXT_SIZE)
+                .width(SIZE_WIDTH),
+            text(strings::SFTP_COLUMN_PERMISSIONS)
+                .size(SMALL_TEXT_SIZE)
+                .width(PERMISSIONS_WIDTH),
+            text(strings::SFTP_COLUMN_MODIFIED)
+                .size(SMALL_TEXT_SIZE)
+                .width(MODIFIED_WIDTH),
+        ]
+        .spacing(GAP)
+        // The rows start with the selection bar, so the headings start that far in too.
+        .padding(iced::Padding {
+            left: GAP + row_cues::SELECTION_BAR_WIDTH,
+            right: GAP,
+            ..iced::Padding::ZERO
+        });
+
+        let shown = pane.entries().len().min(MAX_ROWS);
+        let rows = pane.entries()[..shown]
+            .iter()
+            .map(|entry| self.entry_row(side, entry))
+            .collect::<Vec<_>>();
+        let mut list = column(rows);
+        if pane.entries().len() > shown {
+            list = list.push(
+                text(strings::sftp_rows_hidden(pane.entries().len() - shown))
+                    .size(SMALL_TEXT_SIZE)
+                    .style(theme::secondary_text),
+            );
+        }
+
+        // The pane a dragged entry would land in says so in words, not only in the fill.
+        let target = self.is_drop_target(side);
+        let status = status_line(pane, target);
+
+        let list = pane_keys(
+            style::scroll(list)
+                .id(self.scroll_id(side))
+                .on_scroll(move |viewport| {
+                    Message::Scrolled(side, viewport.absolute_offset().y, viewport.bounds().height)
+                })
+                .height(Length::Fill)
+                .width(Length::Fill),
+            move |command| command_message(side, command),
+        )
+        .id(self.list_id(side));
+
+        let mut content = column![
+            text(heading)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+            bar,
+            header,
+            list,
+            status,
+        ]
+        .spacing(GAP)
+        .height(Length::Fill);
+        if side == Side::Remote {
+            content = content.push(self.chmod_bar());
+        }
+        content = content.push(self.edit_bar(side));
+
+        let framed = container(content)
+            .padding(GAP)
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(move |theme: &Theme| pane_style(theme, target));
+        let mut area = mouse_area(framed);
+        if self.drag.is_some() {
+            area = area
+                .on_enter(Message::DragEntered(side))
+                .on_exit(Message::DragExited(side));
+        }
+        area.into()
+    }
+
+    pub(super) fn entry_row(&self, side: Side, entry: &FileEntry) -> Element<'_, Message> {
+        let mark = match entry.kind {
+            EntryKind::Dir => strings::SFTP_MARK_FOLDER,
+            EntryKind::Symlink => strings::SFTP_MARK_LINK,
+            EntryKind::File | EntryKind::Other => strings::SFTP_MARK_FILE,
+        };
+        let size = match (entry.kind, entry.size) {
+            (EntryKind::File, Some(bytes)) => format_size(bytes),
+            _ => String::new(),
+        };
+        let symbolic = entry
+            .mode
+            .map(|bits| mode::symbolic(entry.kind, bits))
+            .unwrap_or_default();
+        let permissions = match side {
+            Side::Remote if entry.mode.is_some() => symbolic,
+            Side::Remote => strings::SFTP_PERMISSIONS_UNKNOWN.to_owned(),
+            Side::Local => {
+                strings::sftp_local_permissions(entry.mode, LOCAL_HAS_POSIX_MODES, &symbolic)
+            }
+        };
+        let selected = self.pane(side).selected() == Some(entry.name.as_str());
+        let line = row![
+            text(mark).size(TEXT_SIZE),
+            text(display_safe(&entry.name))
+                .size(TEXT_SIZE)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::None),
+            text(size).size(SMALL_TEXT_SIZE).width(SIZE_WIDTH),
+            text(permissions)
+                .size(SMALL_TEXT_SIZE)
+                .width(PERMISSIONS_WIDTH),
+            text(format_mtime(entry.modified))
+                .size(SMALL_TEXT_SIZE)
+                .width(MODIFIED_WIDTH),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        // A selected row also carries a bar at its left edge, not only the fill.
+        let line = row![
+            row_cues::selection_bar(selected),
+            container(line)
+                .padding([0.0, GAP])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        ];
+        let row = mouse_area(
+            container(line)
+                .height(ROW_HEIGHT)
+                .width(Length::Fill)
+                .clip(true)
+                .style(move |theme: &Theme| row_style(theme, selected)),
+        )
+        .on_press(Message::Pressed(side, entry.name.clone()))
+        .on_double_click(Message::Activated(side, entry.name.clone()))
+        .interaction(mouse::Interaction::Pointer);
+        self.with_row_menu(side, &entry.name, selected, row.into())
+    }
+
+    /// The chmod controls of the server pane: shown for the selected entry.
+    pub(super) fn chmod_bar(&self) -> Element<'_, Message> {
+        let Some(entry) = self.server.selected_entry() else {
+            return space::vertical().height(0.0).into();
+        };
+        let mut bar = column![
+            row![
+                text(strings::SFTP_CHMOD_LABEL).size(SMALL_TEXT_SIZE),
+                style::text_field(strings::SFTP_CHMOD_PLACEHOLDER, &self.chmod)
+                    .id(self.chmod_input_id())
+                    .on_input(Message::ChmodEdited)
+                    .on_submit(Message::ChmodApply)
+                    .size(TEXT_SIZE)
+                    .padding(2.0)
+                    .width(64.0),
+                small_button(strings::SFTP_CHMOD_APPLY, Some(Message::ChmodApply)),
+                text(
+                    entry
+                        .mode
+                        .map(|bits| mode::symbolic(entry.kind, bits))
+                        .unwrap_or_default()
+                )
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(GAP);
+        if let Some(problem) = self.chmod_problem {
+            bar = bar.push(
+                text(strings::sftp_chmod_problem(problem))
+                    .size(SMALL_TEXT_SIZE)
+                    .style(text::danger),
+            );
+        }
+        bar.into()
+    }
+
+    /// The create, rename and delete controls under `side`'s list: the three buttons, and the
+    /// name row or the delete progress row while one of them is open for this pane.
+    pub(super) fn edit_bar(&self, side: Side) -> Element<'_, Message> {
+        let pane = self.pane(side);
+        let buttons = row![
+            small_button(
+                strings::SFTP_NEW_FOLDER,
+                (!pane.path().is_empty()).then_some(Message::NewFolderStart(side))
+            ),
+            small_button(
+                strings::SFTP_RENAME,
+                pane.selected().map(|_| Message::RenameStart(side))
+            ),
+            small_button(
+                strings::SFTP_DELETE,
+                pane.selected().map(|_| Message::DeleteStart(side))
+            ),
+        ]
+        .spacing(GAP);
+        let mut bar = column![buttons].spacing(GAP);
+        if let Some(ask) = self
+            .delete
+            .as_ref()
+            .filter(|ask| ask.side == side && ask.is_progress())
+        {
+            bar = bar.push(self.delete_row(ask));
+        }
+        if let Some(edit) = self.edit.as_ref().filter(|edit| edit.side == side) {
+            let (label, apply) = match edit.kind {
+                EditKind::New => (strings::SFTP_NEW_FOLDER_LABEL, strings::SFTP_CREATE),
+                EditKind::Rename(_) => (strings::SFTP_RENAME_LABEL, strings::SFTP_RENAME),
+            };
+            let name_row = row![
+                text(label).size(SMALL_TEXT_SIZE),
+                style::text_field(strings::SFTP_NAME_PLACEHOLDER, &edit.text)
+                    .id(self.edit_input_id(side))
+                    .on_input(Message::EditEdited)
+                    .on_submit(Message::EditApply)
+                    .size(TEXT_SIZE)
+                    .padding(2.0)
+                    .width(Length::Fill),
+                small_button(apply, Some(Message::EditApply)),
+                small_button(strings::SFTP_CANCEL, Some(Message::EditCancel)),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center);
+            // Escape works from inside the text input too, which would only unfocus itself.
+            let mut rows = column![
+                ModalKeys::new("sftp-name")
+                    .cancel(Message::EditCancel)
+                    .wrap(name_row.into())
+            ]
+            .spacing(GAP);
+            if let Some(problem) = edit.problem {
+                rows = rows.push(
+                    text(strings::sftp_name_problem(problem))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(text::danger),
+                );
+            }
+            bar = bar.push(rows);
+        }
+        bar.into()
+    }
+
+    /// The progress row of a delete (counting, then removing) with a Cancel that stops it. The
+    /// question before it is [`Self::delete_popup`]. Escape cancels.
+    pub(super) fn delete_row<'a>(&self, ask: &'a DeleteAsk) -> Element<'a, Message> {
+        let words = text(ask.words()).size(SMALL_TEXT_SIZE).width(Length::Fill);
+        let cancel = key_button(text(strings::SFTP_CANCEL).size(SMALL_TEXT_SIZE))
+            .padding([1.0, 6.0])
+            .style(style::button_secondary)
+            .on_press(Message::DeleteCancel)
+            .id(self.delete_cancel_id(ask.side));
+        let line = row![words, cancel].spacing(GAP).align_y(Alignment::Center);
+        ModalKeys::new("sftp-delete")
+            .cancel(Message::DeleteCancel)
+            .wrap(line.into())
+    }
+
+    /// The blocking question, if one is open: the delete confirmation or the name-already-exists
+    /// question. The host draws it over what it blocks.
+    pub fn popup(&self) -> Option<Popup<'_, Message>> {
+        self.delete_popup().or_else(|| self.conflict_popup())
+    }
+
+    /// Puts the cursor in the local path input, the browser's first control (the host's focus
+    /// hook, such as F6 on the drawer).
+    pub fn focus_first(&self) -> Task<Message> {
+        widget::operation::focus(self.path_input_id(Side::Local))
+    }
+
+    /// The delete question, while the walk has finished and the answer is awaited.
+    pub(super) fn delete_popup(&self) -> Option<Popup<'_, Message>> {
+        let ask = self.delete.as_ref().filter(|ask| !ask.is_progress())?;
+        Some(Popup::confirm(
+            DELETE_POPUP,
+            strings::SFTP_DELETE_TITLE,
+            ask.words(),
+            strings::SFTP_DELETE,
+            Message::DeleteConfirm,
+            Message::DeleteCancel,
+        ))
+    }
+
+    /// The question about the destination that exists: Replace, Rename and Cancel, and when more
+    /// than one is waiting a second row that answers for all of them. Escape is Cancel.
+    pub(super) fn conflict_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.action.as_ref()?;
+        let ActionPhase::Asking(queue) = &pending.phase else {
+            return None;
+        };
+        let conflict = queue.current()?;
+        let item = pending.action.items.get(conflict.index)?;
+        let ticket = pending.action.ticket;
+        let button = |label: &str, answer: Answer| {
+            PopupButton::new(label, Message::ConflictAnswered(ticket, answer))
+        };
+
+        let name = display_safe(item.dest_name.as_deref().unwrap_or(&item.name));
+        let mut body = column![
+            text(strings::sftp_conflict_body(pending.action.direction, &name))
+                .size(style::TEXT_BASE)
+        ]
+        .spacing(GAP);
+        if conflict.existing == EntryKind::Dir {
+            body = body.push(text(strings::SFTP_CONFLICT_FOLDER_HINT).size(style::TEXT_BASE));
+        }
+        if queue.total() > 1 {
+            body = body.push(
+                text(strings::sftp_conflict_count(
+                    queue.conflicts(),
+                    queue.total(),
+                ))
+                .size(style::TEXT_BASE)
+                .style(theme::secondary_text),
+            );
+        }
+
+        let mut popup = Popup::new(
+            CONFLICT_POPUP,
+            strings::SFTP_CONFLICT_TITLE,
+            Message::ConflictAnswered(ticket, Answer::Cancel),
+        )
+        .body(body.into());
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        if queue.offers_replace() {
+            first.push(button(strings::SFTP_CONFLICT_REPLACE, Answer::Replace).danger());
+            second.push(button(strings::SFTP_CONFLICT_REPLACE_ALL, Answer::ReplaceAll).danger());
+        }
+        first.push(button(strings::SFTP_CONFLICT_RENAME, Answer::Rename));
+        first.push(button(strings::SFTP_CONFLICT_CANCEL, Answer::Cancel).safe());
+        second.push(button(strings::SFTP_CONFLICT_RENAME_ALL, Answer::RenameAll));
+        second.push(button(strings::SFTP_CONFLICT_CANCEL_ALL, Answer::CancelAll).safe());
+        for answer in first {
+            popup = popup.button(answer);
+        }
+        if queue.offers_all() {
+            popup = popup.button_row(second);
+        }
+        Some(popup)
+    }
+
+    pub(super) fn queue_view(&self) -> iced::widget::Container<'_, Message> {
+        let jobs = self.queue.snapshot();
+        let finished = jobs.iter().any(|job| job.state.is_finished());
+        let heading = row![
+            text(strings::SFTP_QUEUE_HEADING)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text)
+                .width(Length::Fill),
+            small_button(
+                strings::SFTP_CLEAR_FINISHED,
+                finished.then_some(Message::ClearFinished)
+            ),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        let list: Element<'_, Message> = if jobs.is_empty() {
+            text(strings::SFTP_QUEUE_EMPTY)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text)
+                .into()
+        } else {
+            style::scroll(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into()
+        };
+        container(column![heading, list].spacing(GAP).height(Length::Fill))
+            .padding(GAP)
+            .height(Length::Fill)
+            .style(style::card)
+    }
+}
+
+/// One line pair of the transfer list: what and how far, and the buttons that fit its state.
+pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
+    let name = match job.direction {
+        TransferDirection::Upload => job
+            .local_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        TransferDirection::Download => remote_file_name(&job.remote_path)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    let done = format_size(job.bytes_done);
+    let total = job.bytes_total.map(format_size);
+    let buttons: Vec<Element<'static, Message>> = match &job.state {
+        TransferState::Queued | TransferState::Running => {
+            vec![small_button(
+                strings::SFTP_CANCEL,
+                Some(Message::Cancel(job.id)),
+            )]
+        }
+        TransferState::Cancelling => Vec::new(),
+        TransferState::Failed(_) | TransferState::Cancelled => {
+            let resumable = job.resumable();
+            // SCP has no temporary file to continue from, so it can only start over.
+            let again = if resumable || job.protocol == TransferProtocol::Scp {
+                strings::SFTP_RESTART
+            } else {
+                strings::SFTP_RETRY
+            };
+            let mut buttons = Vec::new();
+            if resumable {
+                buttons.push(small_button(
+                    strings::SFTP_RESUME,
+                    Some(Message::Resume(job.id)),
+                ));
+            }
+            buttons.push(small_button(again, Some(Message::Retry(job.id))));
+            buttons.push(small_button(
+                strings::SFTP_REMOVE,
+                Some(Message::Remove(job.id)),
+            ));
+            buttons
+        }
+        TransferState::Completed | TransferState::Skipped => {
+            vec![small_button(
+                strings::SFTP_REMOVE,
+                Some(Message::Remove(job.id)),
+            )]
+        }
+    };
+    let first = row![
+        text(strings::sftp_direction_label(job.direction)).size(SMALL_TEXT_SIZE),
+        text(display_safe(&name))
+            .size(TEXT_SIZE)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::None),
+        row(buttons).spacing(GAP),
+    ]
+    .spacing(GAP)
+    .align_y(Alignment::Center);
+    let second = row![
+        progress_bar(0.0..=1.0, job.fraction().unwrap_or(0.0))
+            .length(Length::Fixed(90.0))
+            .girth(6.0),
+        text(strings::sftp_progress(&done, total.as_deref())).size(SMALL_TEXT_SIZE),
+        text(strings::sftp_state_label(&job.state))
+            .size(SMALL_TEXT_SIZE)
+            .style(match job.state {
+                TransferState::Failed(_) => text::danger,
+                _ => theme::secondary_text,
+            }),
+    ]
+    .spacing(GAP)
+    .align_y(Alignment::Center);
+    column![first, second].spacing(2.0).into()
+}

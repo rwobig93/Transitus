@@ -1,6 +1,6 @@
-//! The typed-path side of the SFTP panel, for a server that offers SCP but no SFTP.
+//! The typed-path side of the file browser, for a server that offers SCP but no SFTP.
 //!
-//! SCP cannot list or stat, so the panel has nothing to browse and plans nothing by asking the
+//! SCP cannot list or stat, so the browser has nothing to browse and plans nothing by asking the
 //! server. What it knows is a remote path the user typed ([`RemotePath`]) and the local folder
 //! and selection; this module turns those into [`TransferRequest`]s:
 //!
@@ -26,8 +26,8 @@ use transitus_ssh::transfer::paths::{
 };
 use transitus_ssh::transfer::{TransferOptions, TransferProtocol, TransferRequest};
 
-use super::Planned;
 use super::action::{ActionItem, PlanItem};
+use super::message::Planned;
 use crate::strings;
 
 /// Longest remote path accepted, in bytes (`PATH_MAX` on common systems).

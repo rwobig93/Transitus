@@ -2,7 +2,7 @@
 //! drop from the file manager) sends, as N items going to one destination folder, in either
 //! direction.
 //!
-//! The action holds no secrets and does no I/O. The panel looks at every item's destination
+//! The action holds no secrets and does no I/O. The browser looks at every item's destination
 //! before anything is planned ([`TransferAction::targets`], [`TransferAction::record_found`]);
 //! the ones that exist go through the [`ConflictQueue`](super::conflict::ConflictQueue); the
 //! answers come back as [`TransferAction::apply`], and what is left is handed to the planners as

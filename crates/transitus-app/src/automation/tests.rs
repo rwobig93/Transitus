@@ -611,7 +611,9 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
     let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
     let mut events = automation.api.as_ref().expect("api").events().subscribe();
 
-    let started = std::time::Instant::now();
+    // Nobody drains the subscriber, so a publisher that waited for it would never return: getting
+    // past this call is the proof. How long it takes (a file stat per event) is not asserted, it
+    // varies with the load of the host.
     automation.publish_store_change(
         (0..1_000)
             .map(|_| api::Event::SessionCreated {
@@ -620,7 +622,6 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
             .collect(),
     );
 
-    assert!(started.elapsed() < Duration::from_secs(5));
     // The subscriber was not draining, so it is told how many it missed; the rest are there.
     let missed = match events.try_recv() {
         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => missed,

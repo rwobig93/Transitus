@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Condvar;
 use std::sync::atomic::AtomicUsize;
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 
 use serde_json::json;
 use transitus_core::settings::{TimeWindow, Weekday};
@@ -352,9 +352,11 @@ impl InstallPlatform for FakePlatform {
     }
 }
 
-/// Real time shifted by an offset the test can move, and a fixed local time of day.
+/// Real time (or a frozen instant) shifted by an offset the test can move, and a fixed local
+/// time of day.
 struct TestClock {
     offset: Mutex<Duration>,
+    frozen: Mutex<Option<SystemTime>>,
     local: Mutex<WallClock>,
 }
 
@@ -362,6 +364,7 @@ impl TestClock {
     fn new() -> Self {
         Self {
             offset: Mutex::new(Duration::ZERO),
+            frozen: Mutex::new(None),
             local: Mutex::new(WallClock::at(Weekday::Wednesday, 12, 0).expect("noon")),
         }
     }
@@ -369,11 +372,17 @@ impl TestClock {
     fn advance(&self, by: Duration) {
         *self.offset.lock().unwrap() += by;
     }
+
+    /// Stops real time: `now` is `at` plus the offset until the test says otherwise.
+    fn freeze(&self, at: SystemTime) {
+        *self.frozen.lock().unwrap() = Some(at);
+    }
 }
 
 impl ServiceClock for TestClock {
     fn now(&self) -> SystemTime {
-        SystemTime::now() + *self.offset.lock().unwrap()
+        let base = (*self.frozen.lock().unwrap()).unwrap_or_else(SystemTime::now);
+        base + *self.offset.lock().unwrap()
     }
 
     fn local_time(&self) -> WallClock {
@@ -676,6 +685,10 @@ fn disabling_updates_by_policy_mid_download_stops_everything() {
 #[test]
 fn a_manual_check_reports_up_to_date_and_persists_the_check() {
     let fx = Fixture::new(Kind::Portable);
+    // A frozen clock with a fractional second: the check time is exactly this, and the state
+    // file keeps whole seconds, so the saved time is exactly this cut to the second.
+    let checked_at = UNIX_EPOCH + Duration::from_millis(1_790_000_000_500);
+    fx.clock.freeze(checked_at);
     let (service, events) = fx.start(settings(), UpdateMode::Notify);
     assert_eq!(events.next(), UpdateStatus::Idle { last_check: None });
 
@@ -684,12 +697,16 @@ fn a_manual_check_reports_up_to_date_and_persists_the_check() {
     assert_eq!(shape(&statuses), ["Checking", "UpToDate"]);
     let last = service.last_check().expect("a last check");
     assert_eq!(last.result, Some(CheckSummary::UpToDate));
+    assert_eq!(last.at, checked_at);
     service.shutdown();
 
+    // Shutdown waits for the worker only for a bounded time; wait for the file itself.
+    eventually("the check to be saved", || {
+        fx.state().last_result == Some(CheckSummary::UpToDate)
+    });
     let state = fx.state();
-    assert_eq!(state.last_result, Some(CheckSummary::UpToDate));
     let saved = state.last_check_at.expect("saved check time");
-    assert!(saved <= last.at && last.at.duration_since(saved).unwrap() < Duration::from_secs(2));
+    assert_eq!(saved, UNIX_EPOCH + Duration::from_secs(1_790_000_000));
 
     // The next start shows the persisted check.
     let (service, events) = fx.start(settings(), UpdateMode::Notify);

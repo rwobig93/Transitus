@@ -1,0 +1,789 @@
+//! The app side of `transitus-import`: which stores and vault an export reads and an import
+//! writes, what the user's category choice selects, and the work that runs off the UI thread.
+//!
+//! The stores are opened under the app's data folder with the app's backup count for each
+//! piece of work, so an export or import always sees what is saved at that moment. A credential
+//! export holds the shared vault for the whole export: the vault cannot lock halfway through,
+//! and a lock request waits for the export to end. An import holds it the same way while it
+//! checks and writes.
+//!
+//! An import is read ([`ImportExport::read`]), checked against the stores
+//! ([`ImportExport::prepare`]) and applied ([`ImportExport::apply`]). Credentials in a source
+//! need an unlocked vault: while it is not, [`Prepared`] keeps them aside, so the user can
+//! unlock and check again or import without them.
+
+use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use iced::Task;
+use transitus_core::button_bar::{HookError, ScriptHookId, ScriptHooks};
+use transitus_core::storage::{AtomicWriteError, AtomicWriter};
+use transitus_import::{
+    Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
+    ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PreviewItem, PuttyDir,
+    PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret, Resolutions,
+    SecureCrtImporter, Selection, SshConfigImporter, Stores, UnmappedField, format,
+};
+use transitus_script::host::{EngineRegistry, ScriptLibrary};
+use transitus_script::python::PythonRunner;
+use transitus_vault::Vault;
+use zeroize::Zeroize;
+
+use crate::session_lock::STORE_BACKUPS;
+use crate::strings;
+
+/// The extension of native export files, without the dot.
+pub const EXPORT_EXTENSION: &str = "txexport";
+
+/// A group of items the user ticks on or off for an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Category {
+    FoldersAndSessions,
+    ColorProfiles,
+    HighlightProfiles,
+    KeepaliveProfiles,
+    SshConfigProfiles,
+    ButtonBars,
+    Credentials,
+}
+
+impl Category {
+    /// Every category in the order the window lists them.
+    pub const ALL: [Self; 7] = [
+        Self::FoldersAndSessions,
+        Self::ColorProfiles,
+        Self::HighlightProfiles,
+        Self::KeepaliveProfiles,
+        Self::SshConfigProfiles,
+        Self::ButtonBars,
+        Self::Credentials,
+    ];
+
+    /// The category an exported item belongs to.
+    pub fn of(kind: ItemKind) -> Self {
+        match kind {
+            ItemKind::Folder | ItemKind::Session => Self::FoldersAndSessions,
+            ItemKind::ColorProfile => Self::ColorProfiles,
+            ItemKind::HighlightProfile => Self::HighlightProfiles,
+            ItemKind::KeepaliveProfile => Self::KeepaliveProfiles,
+            ItemKind::SshConfigProfile => Self::SshConfigProfiles,
+            ItemKind::ButtonBar => Self::ButtonBars,
+            ItemKind::Credential => Self::Credentials,
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Which categories are ticked. All of them by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Categories([bool; Category::ALL.len()]);
+
+impl Default for Categories {
+    fn default() -> Self {
+        Self([true; Category::ALL.len()])
+    }
+}
+
+impl Categories {
+    pub fn contains(self, category: Category) -> bool {
+        self.0[category.index()]
+    }
+
+    pub fn set(&mut self, category: Category, on: bool) {
+        self.0[category.index()] = on;
+    }
+
+    /// `everything` narrowed to the ticked categories: an unticked one selects nothing (the
+    /// export may still bring some of its items, see [`Selection`]). Credentials are included
+    /// only when ticked and `credentials_available` (the vault is unlocked).
+    pub fn selection(self, everything: Selection, credentials_available: bool) -> Selection {
+        Selection {
+            folders: self.pick(Category::FoldersAndSessions, everything.folders),
+            sessions: self.pick(Category::FoldersAndSessions, everything.sessions),
+            color_profiles: self.pick(Category::ColorProfiles, everything.color_profiles),
+            highlight_profiles: self
+                .pick(Category::HighlightProfiles, everything.highlight_profiles),
+            keepalive_profiles: self
+                .pick(Category::KeepaliveProfiles, everything.keepalive_profiles),
+            ssh_config_profiles: self
+                .pick(Category::SshConfigProfiles, everything.ssh_config_profiles),
+            button_bars: self.pick(Category::ButtonBars, everything.button_bars),
+            include_credentials: credentials_available && self.contains(Category::Credentials),
+        }
+    }
+
+    /// `ids` when `category` is ticked, none otherwise.
+    fn pick<T>(self, category: Category, ids: Vec<T>) -> Vec<T> {
+        if self.contains(category) {
+            ids
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// What one export holds: the ticked categories and whether credentials can go in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportPlan {
+    pub categories: Categories,
+    /// The vault is unlocked, so ticked credentials are included.
+    pub credentials_available: bool,
+}
+
+impl ExportPlan {
+    /// Whether the file gets credentials: ticked, and the vault is unlocked.
+    pub fn includes_credentials(self) -> bool {
+        self.credentials_available && self.categories.contains(Category::Credentials)
+    }
+}
+
+/// The items of one kind an export holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewGroup {
+    pub kind: ItemKind,
+    /// Display names, sorted; control characters removed.
+    pub names: Vec<String>,
+    /// The category is unticked: these are in the file only because exported items use them.
+    pub referenced: bool,
+}
+
+/// What an export holds, by kind, after the selection is closed over what it needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preview {
+    groups: Vec<PreviewGroup>,
+}
+
+impl Preview {
+    /// Kinds in the order the window lists them.
+    const KINDS: [ItemKind; 8] = [
+        ItemKind::Folder,
+        ItemKind::Session,
+        ItemKind::ColorProfile,
+        ItemKind::HighlightProfile,
+        ItemKind::KeepaliveProfile,
+        ItemKind::SshConfigProfile,
+        ItemKind::ButtonBar,
+        ItemKind::Credential,
+    ];
+
+    fn of(bundle: &ImportBundle, categories: Categories) -> Self {
+        let entities = &bundle.entities;
+        let names = |kind: ItemKind| -> Vec<&str> {
+            match kind {
+                ItemKind::Folder => entities.folders.iter().map(|i| i.name.as_str()).collect(),
+                ItemKind::Session => entities.sessions.iter().map(|i| i.name.as_str()).collect(),
+                ItemKind::ColorProfile => entities
+                    .color_profiles
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::HighlightProfile => entities
+                    .highlight_profiles
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::KeepaliveProfile => entities
+                    .keepalive_profiles
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::SshConfigProfile => entities
+                    .ssh_config_profiles
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::ButtonBar => entities
+                    .button_bars
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::Credential => bundle
+                    .credentials
+                    .iter()
+                    .map(|entry| entry.label.as_deref().unwrap_or(strings::EXPORT_UNNAMED))
+                    .collect(),
+            }
+        };
+        let groups = Self::KINDS
+            .into_iter()
+            .map(|kind| {
+                let mut names: Vec<String> = names(kind)
+                    .into_iter()
+                    .map(|name| name.chars().filter(|c| !c.is_control()).collect())
+                    .collect();
+                names.sort_by_key(|name: &String| name.to_lowercase());
+                PreviewGroup {
+                    kind,
+                    referenced: !names.is_empty() && !categories.contains(Category::of(kind)),
+                    names,
+                }
+            })
+            .collect();
+        Self { groups }
+    }
+
+    /// Every kind, empty ones included.
+    pub fn groups(&self) -> &[PreviewGroup] {
+        &self.groups
+    }
+
+    /// A preview of sessions by name only.
+    #[cfg(test)]
+    pub fn of_sessions(names: &[&str]) -> Self {
+        Self {
+            groups: vec![PreviewGroup {
+                kind: ItemKind::Session,
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                referenced: false,
+            }],
+        }
+    }
+
+    #[cfg(test)]
+    pub fn count(&self, kind: ItemKind) -> usize {
+        self.groups
+            .iter()
+            .find(|group| group.kind == kind)
+            .map_or(0, |group| group.names.len())
+    }
+
+    pub fn total(&self) -> usize {
+        self.groups.iter().map(|group| group.names.len()).sum()
+    }
+}
+
+/// Stops an export before it writes its file. Clones share the flag.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// One export to run.
+pub struct ExportJob {
+    pub plan: ExportPlan,
+    pub passphrase: Passphrase,
+    pub path: PathBuf,
+    pub cancel: Cancel,
+}
+
+/// A written export file and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub preview: Preview,
+}
+
+/// Why an export did not happen.
+#[derive(Debug)]
+pub enum ExportError {
+    Import(ImportError),
+    Write(AtomicWriteError),
+    /// The window closed before the file was written.
+    Cancelled,
+}
+
+impl From<ImportError> for ExportError {
+    fn from(error: ImportError) -> Self {
+        Self::Import(error)
+    }
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Import(ImportError::VaultRequired) => f.write_str(strings::EXPORT_VAULT_LOCKED),
+            Self::Import(error) => f.write_str(&strings::export_failed(&error.to_string())),
+            Self::Write(error) => f.write_str(&strings::export_failed(&error.to_string())),
+            Self::Cancelled => f.write_str(strings::EXPORT_CANCELLED),
+        }
+    }
+}
+
+/// Export and import over the app's stores and vault. Cheap to clone: background work takes a
+/// clone with it.
+#[derive(Clone, Default)]
+pub struct ImportExport {
+    data_dir: Option<PathBuf>,
+    vault: Option<Arc<Mutex<Vault>>>,
+}
+
+impl ImportExport {
+    pub fn set_data_dir(&mut self, data_dir: &Path) {
+        self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The vault credentials are read from; `None` without one.
+    pub fn set_vault(&mut self, vault: Option<Arc<Mutex<Vault>>>) {
+        self.vault = vault;
+    }
+
+    fn data_dir(&self) -> Result<&Path, ImportError> {
+        self.data_dir.as_deref().ok_or_else(|| {
+            ImportError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                strings::EXPORT_NO_DATA_FOLDER,
+            ))
+        })
+    }
+
+    fn stores(&self) -> Result<Stores, ImportError> {
+        Ok(Stores::open(self.data_dir()?, STORE_BACKUPS)?)
+    }
+
+    /// Runs `work` with an exporter over the stores and the plan's selection; with credentials
+    /// it holds the vault meanwhile.
+    fn with_exporter<T>(
+        &self,
+        plan: ExportPlan,
+        work: impl FnOnce(&Exporter<'_>, &Selection) -> Result<T, ImportError>,
+    ) -> Result<T, ImportError> {
+        let stores = self.stores()?;
+        let selection = plan
+            .categories
+            .selection(Selection::everything(&stores)?, plan.credentials_available);
+        if !selection.include_credentials {
+            return work(&Exporter::new(&stores), &selection);
+        }
+        let vault = self.vault.as_deref().ok_or(ImportError::VaultRequired)?;
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        work(&Exporter::new(&stores).with_vault(&vault), &selection)
+    }
+
+    /// What an export of `plan` would hold now.
+    pub fn preview(&self, plan: ExportPlan) -> Result<Preview, ExportError> {
+        Ok(self.with_exporter(plan, |exporter, selection| {
+            Ok(Preview::of(&exporter.bundle(selection)?, plan.categories))
+        })?)
+    }
+
+    /// Encrypts the plan's selection and writes it to the job's path, atomically: an existing
+    /// file there is replaced only by a complete export. Nothing is written once the job was
+    /// cancelled.
+    pub fn export(&self, job: &ExportJob) -> Result<Exported, ExportError> {
+        if job.cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        let (file, preview) = self.with_exporter(job.plan, |exporter, selection| {
+            let preview = Preview::of(&exporter.bundle(selection)?, job.plan.categories);
+            Ok((exporter.export(selection, &job.passphrase)?, preview))
+        })?;
+        if job.cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        AtomicWriter::write(&job.path, &file).map_err(ExportError::Write)?;
+        Ok(Exported {
+            path: job.path.clone(),
+            preview,
+        })
+    }
+
+    /// [`Self::preview`] off the UI thread; the error is the text the window shows.
+    pub fn preview_task(&self, plan: ExportPlan) -> Task<Result<Preview, String>> {
+        let service = self.clone();
+        Self::background(move || service.preview(plan), strings::EXPORT_INTERRUPTED)
+    }
+
+    /// [`Self::export`] off the UI thread; the error is the text the window shows.
+    pub fn export_task(&self, job: ExportJob) -> Task<Result<Exported, String>> {
+        let service = self.clone();
+        Self::background(move || service.export(&job), strings::EXPORT_INTERRUPTED)
+    }
+
+    /// Reads what `source` holds. Nothing is written.
+    pub fn read(&self, source: ImportSource) -> Result<Loaded, ImportFailure> {
+        let loaded = match source {
+            ImportSource::Native { path, passphrase } => read_bounded(&path, format::MAX_FILE_LEN)
+                .and_then(|bytes| NativeImporter::new(passphrase).parse(&bytes))
+                .map(Loaded::new),
+            ImportSource::SecureCrt(path) if path.is_dir() => {
+                SecureCrtImporter::new().import_dir(&path).map(Loaded::new)
+            }
+            ImportSource::SecureCrt(path) => {
+                SecureCrtImporter::new().import_file(&path).map(Loaded::new)
+            }
+            ImportSource::PuttyRegistry => Self::putty_registry().map(Loaded::putty),
+            ImportSource::PuttyRegFile(path) => read_bounded(&path, MAX_REG_EXPORT_BYTES)
+                .and_then(|bytes| PuttyImporter::reg_export().read(&bytes))
+                .map(Loaded::putty),
+            ImportSource::PuttyFolder(path) => {
+                PuttyImport::from_source(&PuttyDir::new(path)).map(Loaded::putty)
+            }
+            ImportSource::Remmina { path, secret } => {
+                Self::remmina(&path, secret.as_deref()).map(Loaded::new)
+            }
+            ImportSource::SshConfig(path) => {
+                SshConfigImporter::new().import_file(&path).map(Loaded::new)
+            }
+        };
+        loaded.map_err(ImportFailure::Read)
+    }
+
+    #[cfg(windows)]
+    fn putty_registry() -> Result<PuttyImport, ImportError> {
+        PuttyImport::from_source(&transitus_import::PuttyRegistry::new())
+    }
+
+    #[cfg(not(windows))]
+    fn putty_registry() -> Result<PuttyImport, ImportError> {
+        Err(ImportError::Invalid(
+            strings::IMPORT_REGISTRY_WINDOWS.to_owned(),
+        ))
+    }
+
+    /// Remmina profiles from a folder or one file; with `secret` (a `remmina.pref`) their saved
+    /// passwords too.
+    fn remmina(path: &Path, secret: Option<&Path>) -> Result<ImportBundle, ImportError> {
+        let mut importer = RemminaImporter::new();
+        if let Some(pref) = secret {
+            let mut bytes = read_bounded(pref, MAX_PREF_BYTES)?;
+            let secret = RemminaSecret::from_pref(&bytes);
+            bytes.zeroize();
+            importer = importer.with_password_decryption(secret?);
+        }
+        if path.is_dir() {
+            importer.import_dir(path)
+        } else {
+            importer.import_files(&[path.to_owned()])
+        }
+    }
+
+    /// Checks what was read against the stores. Credentials wait aside while the vault is not
+    /// unlocked; everything else is checked either way.
+    pub fn prepare(&self, loaded: Loaded) -> Result<Prepared, ImportFailure> {
+        let stores = self.stores().map_err(ImportFailure::Check)?;
+        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Check)?);
+        let Loaded { bundle, host_keys } = loaded;
+        let mut vault = self.lock_vault();
+        let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
+        if bundle.credentials.is_empty() || unlocked {
+            let target = Self::target(&stores, &hooks, vault.as_deref_mut());
+            let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
+            return Ok(Prepared {
+                preview,
+                waiting: None,
+                host_keys,
+            });
+        }
+        let rest = ImportBundle {
+            entities: bundle.entities.clone(),
+            credentials: Vec::new(),
+            unmapped: bundle.unmapped.clone(),
+        };
+        let preview = ImportPreview::new(rest, &ImportTarget::new(&stores, &hooks))
+            .map_err(ImportFailure::Check)?;
+        Ok(Prepared {
+            preview,
+            waiting: Some(bundle),
+            host_keys,
+        })
+    }
+
+    /// Writes a checked import with the user's resolutions, all or nothing. Nothing is written
+    /// once the job was cancelled; a write that has started finishes.
+    pub fn apply(&self, job: ApplyJob) -> Result<ImportReport, ImportFailure> {
+        if job.cancel.is_cancelled() {
+            return Err(ImportFailure::Cancelled);
+        }
+        let stores = self.stores().map_err(ImportFailure::Apply)?;
+        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Apply)?);
+        let mut vault = self.lock_vault();
+        let mut target = Self::target(&stores, &hooks, vault.as_deref_mut());
+        job.preview
+            .apply(&job.resolutions, &mut target)
+            .map_err(ImportFailure::Apply)
+    }
+
+    /// The shared vault, held until the guard drops; `None` without one.
+    fn lock_vault(&self) -> Option<MutexGuard<'_, Vault>> {
+        self.vault
+            .as_deref()
+            .map(|vault| vault.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn target<'a>(
+        stores: &'a Stores,
+        hooks: &'a ImportHooks,
+        vault: Option<&'a mut Vault>,
+    ) -> ImportTarget<'a> {
+        let target = ImportTarget::new(stores, hooks);
+        match vault {
+            Some(vault) => target.with_vault(vault),
+            None => target,
+        }
+    }
+
+    /// [`Self::read`] then [`Self::prepare`] off the UI thread; the error is the text the
+    /// window shows.
+    pub fn read_task(&self, source: ImportSource) -> Task<Result<Handoff<Prepared>, String>> {
+        let service = self.clone();
+        Self::background(
+            move || {
+                let loaded = service.read(source)?;
+                service.prepare(loaded).map(Handoff::new)
+            },
+            strings::IMPORT_INTERRUPTED,
+        )
+    }
+
+    /// [`Self::prepare`] off the UI thread.
+    pub fn prepare_task(&self, loaded: Loaded) -> Task<Result<Handoff<Prepared>, String>> {
+        let service = self.clone();
+        Self::background(
+            move || service.prepare(loaded).map(Handoff::new),
+            strings::IMPORT_INTERRUPTED,
+        )
+    }
+
+    /// [`Self::apply`] off the UI thread.
+    pub fn apply_task(&self, job: ApplyJob) -> Task<Result<ImportReport, String>> {
+        let service = self.clone();
+        Self::background(move || service.apply(job), strings::IMPORT_INTERRUPTED)
+    }
+
+    /// Runs `work` on a blocking thread (key derivation and file access take a while);
+    /// `interrupted` is the error when it ends without an answer.
+    fn background<T: Send + 'static, E: fmt::Display + Send + 'static>(
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+        interrupted: &'static str,
+    ) -> Task<Result<T, String>> {
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(work).await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(_) => Err(interrupted.to_owned()),
+                }
+            },
+            std::convert::identity,
+        )
+    }
+}
+
+/// The largest `remmina.pref` read for its secret.
+const MAX_PREF_BYTES: usize = 1024 * 1024;
+
+/// Where an import reads from.
+pub enum ImportSource {
+    /// A Transitus export file and its passphrase.
+    Native {
+        path: PathBuf,
+        passphrase: Passphrase,
+    },
+    /// A SecureCRT `Config` or `Sessions` folder, or one XML or session file.
+    SecureCrt(PathBuf),
+    /// PuTTY's sessions in the Windows registry.
+    PuttyRegistry,
+    /// A `.reg` export of PuTTY's registry key.
+    PuttyRegFile(PathBuf),
+    /// A PuTTY data folder (`~/.putty`) with its `sessions` folder.
+    PuttyFolder(PathBuf),
+    /// A folder of `.remmina` profiles or one profile; with `secret` (a `remmina.pref`) their
+    /// saved passwords too.
+    Remmina {
+        path: PathBuf,
+        secret: Option<PathBuf>,
+    },
+    /// An OpenSSH client configuration file.
+    SshConfig(PathBuf),
+}
+
+/// What a source held, before it is checked against the stores.
+pub struct Loaded {
+    bundle: ImportBundle,
+    host_keys: Vec<PuttyHostKey>,
+}
+
+impl Loaded {
+    fn new(bundle: ImportBundle) -> Self {
+        Self {
+            bundle,
+            host_keys: Vec::new(),
+        }
+    }
+
+    fn putty(import: PuttyImport) -> Self {
+        Self {
+            bundle: import.bundle,
+            host_keys: import.host_keys,
+        }
+    }
+}
+
+/// A source checked against the stores: what each item would do, ready to apply.
+#[derive(Debug)]
+pub struct Prepared {
+    preview: ImportPreview,
+    /// The whole source while its credentials wait for an unlocked vault; `preview` then holds
+    /// everything else.
+    waiting: Option<ImportBundle>,
+    /// Host keys PuTTY trusts; never imported.
+    host_keys: Vec<PuttyHostKey>,
+}
+
+impl Prepared {
+    /// Every item in write order.
+    pub fn items(&self) -> &[PreviewItem] {
+        self.preview.items()
+    }
+
+    pub fn unmapped(&self) -> &[UnmappedField] {
+        self.preview.unmapped()
+    }
+
+    pub fn host_keys(&self) -> &[PuttyHostKey] {
+        &self.host_keys
+    }
+
+    /// The credentials waiting for an unlocked vault.
+    pub fn waiting_credentials(&self) -> usize {
+        self.waiting
+            .as_ref()
+            .map_or(0, |bundle| bundle.credentials.len())
+    }
+
+    /// Leaves the waiting credentials out of the import.
+    pub fn drop_credentials(&mut self) {
+        self.waiting = None;
+    }
+
+    /// The whole source again, to check with the vault unlocked; `None` when nothing waits.
+    pub fn recheck(&mut self) -> Option<Loaded> {
+        let bundle = self.waiting.take()?;
+        Some(Loaded {
+            bundle,
+            host_keys: std::mem::take(&mut self.host_keys),
+        })
+    }
+
+    /// The checked import to apply; waiting credentials stay out.
+    pub fn into_preview(self) -> ImportPreview {
+        self.preview
+    }
+}
+
+/// One import to write.
+pub struct ApplyJob {
+    pub preview: ImportPreview,
+    pub resolutions: Resolutions,
+    pub cancel: Cancel,
+}
+
+/// Why an import did not happen.
+#[derive(Debug)]
+pub enum ImportFailure {
+    /// The source could not be read.
+    Read(ImportError),
+    /// The source does not fit the stores (an unknown script hook, a bad item).
+    Check(ImportError),
+    /// Writing failed; what was written is rolled back.
+    Apply(ImportError),
+    /// The window closed before anything was written.
+    Cancelled,
+}
+
+impl fmt::Display for ImportFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Check(ImportError::VaultRequired) | Self::Apply(ImportError::VaultRequired) => {
+                f.write_str(strings::IMPORT_VAULT_LOCKED)
+            }
+            Self::Read(error) => f.write_str(&strings::import_read_failed(&error.to_string())),
+            Self::Check(error) => f.write_str(&strings::import_check_failed(&error.to_string())),
+            Self::Apply(error) => f.write_str(&strings::import_failed(&error.to_string())),
+            Self::Cancelled => f.write_str(strings::IMPORT_CANCELLED),
+        }
+    }
+}
+
+/// Carries a value that cannot be cloned through a message, which must be: the first taker
+/// gets it. Clones share it.
+pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Handoff<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(value))))
+    }
+
+    /// The value, unless a clone took it already.
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl<T> Clone for Handoff<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for Handoff<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Handoff(..)")
+    }
+}
+
+/// The script hooks an imported button bar may name: library scripts some engine runs, as the
+/// button bars resolve them.
+struct ImportHooks {
+    library: ScriptLibrary,
+    registry: EngineRegistry,
+}
+
+impl ImportHooks {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            library: ScriptLibrary::in_data_dir(data_dir),
+            registry: EngineRegistry::builtin(),
+        }
+    }
+}
+
+impl ScriptHooks for ImportHooks {
+    fn is_registered(&self, hook: &ScriptHookId) -> bool {
+        self.library.resolve(&hook.0).is_ok_and(|path| {
+            self.registry.resolve(&path).is_ok()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(PythonRunner::EXTENSION))
+        })
+    }
+
+    fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+        Err(HookError::EngineUnavailable)
+    }
+}
+
+/// The bytes of `path`, failing once they pass `limit`.
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ImportError> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ImportError::TooLarge { limit });
+    }
+    Ok(bytes)
+}
+
+/// `path` with the export extension when the user typed a name without any.
+pub fn with_export_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some() {
+        path
+    } else {
+        path.with_extension(EXPORT_EXTENSION)
+    }
+}

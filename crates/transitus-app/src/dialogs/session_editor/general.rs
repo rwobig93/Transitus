@@ -24,8 +24,8 @@
 
 use std::net::Ipv6Addr;
 
-use iced::Element;
-use iced::widget::{column, text};
+use iced::widget::{column, text, text_editor};
+use iced::{Element, Length};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
@@ -46,6 +46,9 @@ use crate::widgets::key_button::key_button;
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
+
+/// Height of the notes box: about six lines.
+const NOTES_HEIGHT: f32 = 130.0;
 
 /// What the session connects through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +137,9 @@ impl JumpDraft {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneralForm {
     pub name: String,
+    /// Kept as typed; stored as one trimmed line.
+    pub description: String,
+    pub notes: String,
     pub folder: Option<FolderId>,
     pub protocol: ProtocolKind,
     pub host: String,
@@ -151,6 +157,8 @@ impl GeneralForm {
         let protocol = ProtocolKind::Ssh;
         Self {
             name: String::new(),
+            description: String::new(),
+            notes: String::new(),
             folder,
             protocol,
             host: String::new(),
@@ -167,6 +175,8 @@ impl GeneralForm {
         let (host, port) = read_endpoint(&session.protocol);
         Self {
             name: session.name.clone(),
+            description: session.description.clone(),
+            notes: session.notes.clone(),
             folder: session.folder,
             protocol,
             host,
@@ -296,6 +306,12 @@ impl GeneralForm {
         {
             session.name = name;
         }
+        if policy.allows(FieldId::Description) {
+            session.set_description(&self.description);
+        }
+        if policy.allows(FieldId::Notes) {
+            session.notes.clone_from(&self.notes);
+        }
         if policy.allows(FieldId::Folder) {
             session.folder = self.folder;
         }
@@ -345,14 +361,11 @@ pub(super) fn host_error(raw: &str) -> Option<ErrorKind> {
 
 /// The host and port text of a stored config; a serial session has neither.
 fn read_endpoint(config: &ProtocolConfig) -> (String, String) {
-    let (host, port) = match config {
-        ProtocolConfig::Ssh(c) => (&c.host, c.port),
-        ProtocolConfig::Telnet(c) => (&c.host, c.port),
-        ProtocolConfig::Rdp(c) => (&c.host, c.port),
-        ProtocolConfig::Vnc(c) => (&c.host, c.port),
-        ProtocolConfig::Serial(_) => return (String::new(), String::new()),
-    };
-    (host.clone(), port.to_string())
+    config
+        .endpoint()
+        .map_or_else(Default::default, |(host, port)| {
+            (host.to_owned(), port.to_string())
+        })
 }
 
 /// The fields every protocol config shares, or the ones it has: a serial config has no host,
@@ -366,7 +379,13 @@ struct Endpoint<'a> {
 
 fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
     match config {
-        ProtocolConfig::Ssh(c) => Endpoint {
+        ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Endpoint {
+            host: Some(&mut c.host),
+            port: Some(&mut c.port),
+            credential: &mut c.credential,
+            proxy: Some(&mut c.proxy),
+        },
+        ProtocolConfig::Ftp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
@@ -492,11 +511,13 @@ pub fn jump_options(
 // ---- view ----
 
 /// The General tab; `ids` are the editor's focus ids (the name field, "Manage credentials...").
+/// `notes` is the content of the notes box, which a bulk edit does not have.
 pub fn view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
     jump_filter: &str,
     ids: &EditorIds,
+    notes: Option<&'a text_editor::Content>,
 ) -> Element<'a, Message> {
     let name_id = ids.name.clone();
     let form = fields.form;
@@ -545,6 +566,22 @@ pub fn view<'a>(
             },
         )
     });
+    let description = general.description.clone();
+    let description_row = fields.row(
+        FieldId::Description,
+        strings::EDITOR_LABEL_DESCRIPTION,
+        general.description.clone(),
+        move || {
+            fields
+                .input(
+                    FieldId::Description,
+                    strings::EDITOR_PLACEHOLDER_DESCRIPTION,
+                    &description,
+                )
+                .on_input(|v| Message::Edit(Edit::Description(v)))
+                .into()
+        },
+    );
     let protocol_row = fields.applies(FieldId::Protocol).then(|| {
         fields.row(
             FieldId::Protocol,
@@ -560,6 +597,7 @@ pub fn view<'a>(
     let mut content = column![]
         .spacing(ROW_GAP)
         .extend(name_row)
+        .push(description_row)
         .push(fields.row(
             FieldId::Folder,
             strings::EDITOR_LABEL_FOLDER,
@@ -639,6 +677,22 @@ pub fn view<'a>(
         content = content.push(terminal::view(fields, context));
     }
     content = content.push(tab_title::view(fields, context));
+    content = content.extend(notes.map(|notes| {
+        let notes_id = ids.notes.clone();
+        fields.row(
+            FieldId::Notes,
+            strings::EDITOR_LABEL_NOTES,
+            general.notes.clone(),
+            move || {
+                text_editor(notes)
+                    .id(notes_id)
+                    .placeholder(strings::EDITOR_PLACEHOLDER_NOTES)
+                    .on_action(Message::NotesAction)
+                    .height(Length::Fixed(NOTES_HEIGHT))
+                    .into()
+            },
+        )
+    }));
 
     content.into()
 }
@@ -769,6 +823,56 @@ mod tests {
 
     fn errors(form: &GeneralForm, refs: &Known) -> Vec<FormError> {
         form.validate(SessionId::random(), &FieldPolicy::default(), refs)
+    }
+
+    #[test]
+    fn the_description_and_notes_round_trip_through_the_form() {
+        use crate::dialogs::session_editor::store::test_support::ssh_session;
+
+        let mut stored = ssh_session("core", FolderId::random(), "10.0.0.1");
+        stored.description = "Core switch".to_owned();
+        stored.notes = "Rack 4\nvia the lab jump\n".to_owned();
+
+        let form = GeneralForm::from_session(&stored);
+        let mut written = ssh_session("other", FolderId::random(), "10.0.0.9");
+        form.apply(&mut written, &FieldPolicy::default());
+
+        assert_eq!(form.description, "Core switch");
+        assert_eq!(form.notes, "Rack 4\nvia the lab jump\n");
+        assert_eq!(written.description, stored.description);
+        assert_eq!(written.notes, stored.notes);
+    }
+
+    #[test]
+    fn the_description_is_stored_as_one_trimmed_line_and_the_notes_as_typed() {
+        use crate::dialogs::session_editor::store::test_support::ssh_session;
+
+        let (mut form, _) = valid(FolderId::random());
+        form.description = "  Core switch  ".to_owned();
+        form.notes = "  a\n\nb  ".to_owned();
+        let mut session = ssh_session("core", FolderId::random(), "10.0.0.1");
+
+        form.apply(&mut session, &FieldPolicy::default());
+
+        assert_eq!(session.description, "Core switch");
+        assert_eq!(session.notes, "  a\n\nb  ");
+    }
+
+    #[test]
+    fn a_form_without_them_clears_the_stored_description_and_notes() {
+        use crate::dialogs::session_editor::store::test_support::ssh_session;
+
+        let (form, _) = valid(FolderId::random());
+        let mut session = ssh_session("core", FolderId::random(), "10.0.0.1");
+        session.description = "old".to_owned();
+        session.notes = "old".to_owned();
+
+        form.apply(&mut session, &FieldPolicy::default());
+
+        assert_eq!(
+            (session.description.as_str(), session.notes.as_str()),
+            ("", "")
+        );
     }
 
     #[test]
@@ -951,6 +1055,8 @@ mod tests {
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         }
@@ -1441,7 +1547,7 @@ mod tests {
             bulk: None,
         };
         let ids = EditorIds::default();
-        let mut ui = Ui::new(view(&fields, &ctx, "", &ids));
+        let mut ui = Ui::new(view(&fields, &ctx, "", &ids, None));
         ui.focus(ids.manage_credentials.clone());
         let pressed: Vec<String> = ui
             .tap(iced::keyboard::key::Named::Enter)

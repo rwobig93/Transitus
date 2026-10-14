@@ -17,7 +17,8 @@
 //! | Key | Command |
 //! | --- | --- |
 //! | Up, Down, Home, End | [`PaneCommand::Step`]: move the selection (stops at the ends) |
-//! | Enter (on release) | [`PaneCommand::Open`]: open the selected folder |
+//! | Enter (on release) | [`PaneCommand::Open`]: open the selected folder or file |
+//! | F3 | [`PaneCommand::View`]: show the selected file in the viewer |
 //! | Backspace | [`PaneCommand::Parent`]: go up one folder |
 //! | F5 or Ctrl+Enter | [`PaneCommand::Transfer`]: send the selection to the other pane |
 //! | Left, Right | [`PaneCommand::ToPane`]: move focus to the local or the server list |
@@ -26,7 +27,7 @@
 //! | Delete | [`PaneCommand::Delete`]: ask to delete the selected entry (the server list only) |
 //! | Menu key, Shift+F10 | [`PaneCommand::Menu`]: open the context menu of the selected entry |
 //!
-//! Only the selection steps repeat while a key is held. Open, Parent, Transfer, Rename,
+//! Only the selection steps repeat while a key is held. Open, View, Parent, Transfer, Rename,
 //! NewFolder and Delete act once per physical press, so a held key cannot queue the same
 //! transfer twice or walk up the tree; Enter
 //! is armed by a fresh press and acts on the matching release, like a button. Alt and Logo
@@ -60,8 +61,10 @@ use crate::widgets::key_select::SelectMove;
 pub enum PaneCommand {
     /// Move the selection.
     Step(SelectMove),
-    /// Open the selected folder.
+    /// Open the selected folder or file.
     Open,
+    /// Show the selected file in the viewer.
+    View,
     /// Go to the folder above.
     Parent,
     /// Send the selection to the other pane.
@@ -98,6 +101,7 @@ impl PaneCommand {
         }
         match named {
             Named::Enter => Some(Self::Open),
+            Named::F3 => Some(Self::View),
             Named::Backspace => Some(Self::Parent),
             Named::F5 => Some(Self::Transfer),
             Named::ArrowLeft => Some(Self::ToPane(Side::Local)),
@@ -424,6 +428,7 @@ mod tests {
             (Named::ArrowRight, none, PaneCommand::ToPane(Side::Remote)),
             (Named::F2, none, PaneCommand::Rename),
             (Named::F7, none, PaneCommand::NewFolder),
+            (Named::F3, none, PaneCommand::View),
             (Named::Delete, none, PaneCommand::Delete),
             (
                 Named::ArrowDown,
@@ -488,6 +493,7 @@ mod tests {
                 Named::Backspace,
                 Named::F2,
                 Named::F7,
+                Named::F3,
                 Named::Delete,
             ] {
                 assert_eq!(PaneCommand::from_key(&named(key), modifiers), None);
@@ -500,6 +506,7 @@ mod tests {
             Named::Home,
             Named::F2,
             Named::F7,
+            Named::F3,
             Named::Delete,
         ] {
             assert_eq!(
@@ -553,6 +560,7 @@ mod tests {
             Named::ArrowLeft,
             Named::F2,
             Named::F7,
+            Named::F3,
             Named::Delete,
         ] {
             assert!(matches!(

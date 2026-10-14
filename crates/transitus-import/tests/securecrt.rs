@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, Parity, ProtocolConfig, Session, SshAuthMethod, StopBits,
+    DataBits, FlowControl, Folder, FtpSecurity, Parity, ProtocolConfig, Session, SshAuthMethod,
+    StopBits,
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, Resolutions,
-    SecureCrtImporter, Stores, UnmappedField,
+    SecureCrtImporter, Stores,
 };
 use transitus_vault::EntryKind;
 
@@ -149,6 +150,49 @@ fn an_rdp_session_maps_the_target() {
 }
 
 #[test]
+fn an_sftp_session_maps_like_ssh2_into_an_sftp_session() {
+    let bundle = parse(concat!(
+        "S:\"Protocol Name\"=SFTP\nS:\"Hostname\"=files.test\nD:\"[SFTP] Port\"=00000016\n",
+        "S:\"Identity Filename V2\"=/home/u/.ssh/id_ed25519\n",
+    ))
+    .expect("parse");
+
+    let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SFTP session");
+    };
+    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 22));
+    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    let [key] = bundle.credentials.as_slice() else {
+        panic!("exactly the key file reference");
+    };
+    assert_eq!(sftp.credential, Some(key.id));
+}
+
+#[test]
+fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
+    let bundle = parse(
+        "S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\nD:\"[FTP] Port\"=00000815\nS:\"Username\"=ops\n",
+    )
+    .expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    let ProtocolConfig::Ftp(ftp) = &session.protocol else {
+        panic!("an FTP session");
+    };
+    assert_eq!((ftp.host.as_str(), ftp.port), ("ftp.test", 2069));
+    assert_eq!(ftp.username.as_deref(), Some("ops"));
+    assert_eq!(ftp.security, FtpSecurity::ExplicitTls, "fails closed");
+    assert!(ftp.passive);
+    assert!(!unmapped(&bundle, &session.name).contains(&"Username".to_owned()));
+
+    let defaulted = parse("S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\n").expect("parse");
+    let ProtocolConfig::Ftp(ftp) = &defaulted.entities.sessions[0].protocol else {
+        panic!("an FTP session");
+    };
+    assert_eq!((ftp.port, ftp.username.as_deref()), (21, None));
+}
+
+#[test]
 fn keys_without_a_transitus_equivalent_are_reported_by_name() {
     let bundle = import_fixtures();
 
@@ -157,7 +201,6 @@ fn keys_without_a_transitus_equivalent_are_reported_by_name() {
         "Username",
         "Password V2",
         "Port Forward Table V2",
-        "Description",
         "Window Placement",
         "Emulation",
         "ANSI Color",
@@ -175,6 +218,7 @@ fn keys_without_a_transitus_equivalent_are_reported_by_name() {
         "Firewall Name",
         "SSH2 Authentications V2",
         "Is Session",
+        "Description",
     ] {
         assert!(!fields.iter().any(|f| f == mapped), "{mapped} is mapped");
     }
@@ -259,7 +303,41 @@ fn a_bom_and_crlf_lines_are_accepted() {
     let bundle = parse(text).expect("parse");
 
     assert_eq!(bundle.entities.sessions[0].name, "h.test");
-    assert_eq!(unmapped(&bundle, "h.test"), vec!["Description".to_owned()]);
+    assert_eq!(bundle.entities.sessions[0].notes, "one line");
+    assert!(unmapped(&bundle, "h.test").is_empty());
+}
+
+#[test]
+fn the_description_lines_become_the_notes_and_the_first_one_the_description() {
+    let bundle = import_fixtures();
+
+    let core = session(&bundle, "core-sw-1");
+    assert_eq!(core.description, "Core switch, rack 1");
+    assert_eq!(core.notes, "Core switch, rack 1\nSynthetic fixture");
+    let bastion = session(&bundle, "top-level");
+    assert_eq!(bastion.description, "");
+    assert_eq!(bastion.notes, "");
+}
+
+#[test]
+fn blank_description_lines_are_kept_in_the_notes_but_never_make_the_description() {
+    let text = "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\nZ:\"Description\"=00000004\n\t\n\t  first \n\t\n\tlast\n";
+
+    let bundle = parse(text).expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    assert_eq!(session.description, "first");
+    assert_eq!(session.notes, "first \n\nlast");
+}
+
+#[test]
+fn a_description_that_is_not_a_multi_string_stays_unmapped() {
+    let bundle =
+        parse("S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\nS:\"Description\"=text\n")
+            .expect("parse");
+
+    assert_eq!(bundle.entities.sessions[0].notes, "");
+    assert_eq!(unmapped(&bundle, "h.test"), ["Description"]);
 }
 
 #[test]
@@ -306,13 +384,7 @@ fn the_parsed_bundle_goes_through_the_shared_preview_and_apply() {
     let mut target = ImportTarget::new(&stores, &NoScriptEngine);
     let preview = ImportPreview::new(bundle, &target).expect("preview");
     assert!(preview.items().iter().all(|i| i.status == ItemStatus::New));
-    assert_eq!(
-        preview.unmapped(),
-        &[UnmappedField {
-            item: "bastion.example.test".into(),
-            field: "Description".into()
-        }]
-    );
+    assert!(preview.unmapped().is_empty());
     let report = preview
         .apply(&Resolutions::new(), &mut target)
         .expect("apply");

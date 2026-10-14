@@ -1,0 +1,6 @@
+type=file; ../escape
+type=file; a/b
+type=file; .
+type=file;
+size=x;type=file; keep
+type=file; no line end

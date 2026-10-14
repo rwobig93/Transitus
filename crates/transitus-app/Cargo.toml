@@ -77,12 +77,19 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 cosmic-text = "0.15.0"
 # `fontdb::Database` for the bundled-fonts-only context; same version cosmic-text 0.15 uses.
 fontdb = "0.23.0"
+# The file viewer decodes PNG, JPEG, GIF (first frame), BMP and WebP into pixels for iced; the
+# decoders are listed one by one so no other format reaches the app. Same version iced already
+# resolves (crates.io latest 0.25.10, MIT OR Apache-2.0).
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 # `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
 png = "0.18.1"
+# Native open and save dialogs (import and export window); MIT. The default Linux backend is the
+# XDG desktop portal, no GTK.
+rfd = "0.17.2"
 # 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -100,6 +107,10 @@ transitus-cli = { version = "0.1.0", path = "../transitus-cli" }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 # 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
+# Settings > Import and export: native export files.
+transitus-import = { version = "0.1.0", path = "../transitus-import" }
+# FTP and FTPS file-manager tabs (`files::ftp`).
+transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
 # 7-2: RDP sessions (rdp_session) on the IronRDP client core.
@@ -129,6 +140,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
@@ -141,6 +153,9 @@ windows-sys = { version = "0.61.2", features = [
 # 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
+# Open with... asks the OpenURI desktop portal (OpenFile with ask = true); zbus already builds with async-io for the
+# keyring, and only the open_uri portal is compiled in.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "open_uri"] }
 
 # Embeds the exe icon on Windows targets (build.rs); MIT, maintained fork of winres.
 [build-dependencies]
@@ -149,12 +164,17 @@ winresource = "0.1.31"
 [dev-dependencies]
 # Test-time host key generation for the in-process SSH server (no key material committed).
 rand = "0.10.3"
+# The certificate of transitus-ftp's scripted FTPS test server, which the `files::ftp` tests include
+# by `#[path]`; same versions transitus-ftp's tests use.
+rcgen = "0.14.10"
 # Widget-tree tests (widgets/key_button.rs) drive iced's `UserInterface` directly; same version as iced.
 iced_runtime = "0.14.0"
 # The in-memory SFTP server the tests share with transitus-ssh (`test_support::SftpFiles`).
 russh-sftp = "3.0.1"
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# The TLS side of the same FTPS test server (`ring` only, like transitus-ftp).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Log capture for the vault unlock tests (no password in any log line).
 tracing-subscriber = "0.3.23"
 # In-memory keyring and cheap KDF costs for vault tests (dev-only feature, see the root Cargo.toml).

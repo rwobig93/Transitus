@@ -15,6 +15,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, a reusable `MockTransport` |
 | `crates/transitus-ssh` | russh client: pluggable authentication (agent, keys, FIDO, smart card, Kerberos), host key verification, algorithm profiles, jump and proxy chains, port and X11 forwarding, SFTP and SCP |
 | `crates/transitus-telnet`, `crates/transitus-serial` | Telnet with its own IAC handling, and serial over tokio-serial |
+| `crates/transitus-ftp` | Own FTP and FTPS client (plain, explicit and implicit TLS, passive or active, through the session proxy or jump chain) behind the SFTP `RemoteFs`, so the file browser and transfer queue work against it unchanged; FTPS certificate trust with pins and a prompt |
 | `crates/transitus-display` | Protocol-neutral framebuffer, scaling, input mapping and clipboard bridge shared by RDP and VNC |
 | `crates/transitus-rdp` | RDP client on IronRDP: TLS and pinned certificates, NLA, channels (clipboard, drive, smart card), multi-monitor |
 | `crates/transitus-rfb` | Own RFB (VNC) client: handshake, security types, decoders, pseudo-encodings, screen layouts |

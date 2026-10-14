@@ -1,10 +1,12 @@
-//! The context menu of a tab: Disconnect, Reconnect, Properties and Close.
+//! The context menu of a tab: Disconnect, Reconnect, Properties, Close and the bulk closes.
 //!
 //! A right press on any tab (not only the active one) or the Menu key or Shift+F10 on a tab
 //! that has keyboard focus opens it. [`TabMenu`] holds the one open menu and what its items
 //! allow; the host sets the latter with [`Workspace::set_open_tab_menu`] after every update,
-//! because it alone knows whether a tab's session is connected or saved. Close is handled by
-//! the workspace; the other actions are reported as [`Event::TabAction`] for the host.
+//! because it alone knows whether a tab's session is connected or saved. Close and the bulk
+//! closes (to the right, to the left, the other tabs of the tile) are handled by the workspace,
+//! which also knows whether they have a tab to close; the other actions are reported as
+//! [`Event::TabAction`] for the host.
 //!
 //! [`Workspace::set_open_tab_menu`]: super::Workspace::set_open_tab_menu
 //! [`Event::TabAction`]: super::Event::TabAction
@@ -24,16 +26,39 @@ pub enum TabAction {
     Reconnect,
     Properties,
     Close,
+    CloseRight,
+    CloseLeft,
+    CloseOthers,
 }
 
 impl TabAction {
     /// The actions in the order the menu lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Disconnect,
         Self::Reconnect,
         Self::Properties,
         Self::Close,
+        Self::CloseRight,
+        Self::CloseLeft,
+        Self::CloseOthers,
     ];
+
+    /// The actions that close several tabs of the tile.
+    pub const BULK_CLOSE: [Self; 3] = [Self::CloseRight, Self::CloseLeft, Self::CloseOthers];
+
+    /// The tabs this action closes when run on `tab`, given the tabs of its tile left to right.
+    /// Empty for the other actions, for a tab that is not in `order`, and when no tab qualifies.
+    pub fn bulk_close(self, order: &[TabId], tab: TabId) -> Vec<TabId> {
+        let Some(at) = order.iter().position(|id| *id == tab) else {
+            return Vec::new();
+        };
+        match self {
+            Self::CloseRight => order[at + 1..].to_vec(),
+            Self::CloseLeft => order[..at].to_vec(),
+            Self::CloseOthers => order.iter().copied().filter(|id| *id != tab).collect(),
+            Self::Disconnect | Self::Reconnect | Self::Properties | Self::Close => Vec::new(),
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -41,6 +66,9 @@ impl TabAction {
             Self::Reconnect => strings::TAB_MENU_RECONNECT,
             Self::Properties => strings::TAB_MENU_PROPERTIES,
             Self::Close => strings::TAB_MENU_CLOSE,
+            Self::CloseRight => strings::TAB_MENU_CLOSE_RIGHT,
+            Self::CloseLeft => strings::TAB_MENU_CLOSE_LEFT,
+            Self::CloseOthers => strings::TAB_MENU_CLOSE_OTHERS,
         }
     }
 
@@ -48,18 +76,27 @@ impl TabAction {
     fn disabled_reason(self) -> Option<&'static str> {
         match self {
             Self::Properties => Some(strings::TAB_MENU_PROPERTIES_QUICK),
-            Self::Disconnect | Self::Reconnect | Self::Close => None,
+            Self::Disconnect
+            | Self::Reconnect
+            | Self::Close
+            | Self::CloseRight
+            | Self::CloseLeft
+            | Self::CloseOthers => None,
         }
     }
 }
 
-/// Which actions the menu of one tab offers. Close is on unless turned off.
+/// Which actions the menu of one tab offers. Close is on unless turned off; the bulk closes are
+/// off until the workspace, which knows the tile, allows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabMenuState {
     disconnect: bool,
     reconnect: bool,
     properties: bool,
     close: bool,
+    close_right: bool,
+    close_left: bool,
+    close_others: bool,
 }
 
 impl Default for TabMenuState {
@@ -70,6 +107,9 @@ impl Default for TabMenuState {
             reconnect: false,
             properties: false,
             close: true,
+            close_right: false,
+            close_left: false,
+            close_others: false,
         }
     }
 }
@@ -83,6 +123,9 @@ impl TabMenuState {
             TabAction::Reconnect => self.reconnect = allowed,
             TabAction::Properties => self.properties = allowed,
             TabAction::Close => self.close = allowed,
+            TabAction::CloseRight => self.close_right = allowed,
+            TabAction::CloseLeft => self.close_left = allowed,
+            TabAction::CloseOthers => self.close_others = allowed,
         }
         self
     }
@@ -93,6 +136,9 @@ impl TabMenuState {
             TabAction::Reconnect => self.reconnect,
             TabAction::Properties => self.properties,
             TabAction::Close => self.close,
+            TabAction::CloseRight => self.close_right,
+            TabAction::CloseLeft => self.close_left,
+            TabAction::CloseOthers => self.close_others,
         }
     }
 }
@@ -199,17 +245,21 @@ impl TabMenu {
         let Some(open) = self.open.as_ref().filter(|open| open.tab == tab) else {
             return Vec::new();
         };
-        TabAction::ALL
-            .into_iter()
-            .map(|action| {
-                let item = MenuItem::new(action.label(), Message::TabAction(tab, action));
+        let mut entries = Vec::new();
+        for action in TabAction::ALL {
+            if action == TabAction::BULK_CLOSE[0] {
+                entries.push(MenuEntry::Separator);
+            }
+            let item = MenuItem::new(action.label(), Message::TabAction(tab, action));
+            entries.push(
                 match (open.allowed.enabled(action), action.disabled_reason()) {
                     (true, _) => item.into(),
                     (false, Some(reason)) => item.enabled(false).disabled_reason(reason).into(),
                     (false, None) => item.enabled(false).into(),
-                }
-            })
-            .collect()
+                },
+            );
+        }
+        entries
     }
 }
 
@@ -282,8 +332,49 @@ mod tests {
                     Some(strings::TAB_MENU_PROPERTIES_QUICK)
                 ),
                 item(strings::TAB_MENU_CLOSE, true, None),
+                item(strings::TAB_MENU_CLOSE_RIGHT, false, None),
+                item(strings::TAB_MENU_CLOSE_LEFT, false, None),
+                item(strings::TAB_MENU_CLOSE_OTHERS, false, None),
             ]
         );
+    }
+
+    #[test]
+    fn the_bulk_closes_follow_close_behind_a_separator() {
+        let mut menu = TabMenu::default();
+        menu.open_at(tab(1), Point::ORIGIN);
+
+        let rows: Vec<bool> = menu
+            .entries(tab(1))
+            .iter()
+            .map(|entry| matches!(entry, MenuEntry::Separator))
+            .collect();
+
+        assert_eq!(
+            rows,
+            [false, false, false, false, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn a_bulk_close_names_the_tabs_of_the_tile_on_its_side_of_the_tab() {
+        let order = [tab(1), tab(2), tab(3)];
+
+        assert_eq!(TabAction::CloseRight.bulk_close(&order, tab(2)), [tab(3)]);
+        assert_eq!(TabAction::CloseLeft.bulk_close(&order, tab(2)), [tab(1)]);
+        assert_eq!(
+            TabAction::CloseOthers.bulk_close(&order, tab(2)),
+            [tab(1), tab(3)]
+        );
+        assert!(TabAction::CloseRight.bulk_close(&order, tab(3)).is_empty());
+        assert!(TabAction::CloseLeft.bulk_close(&order, tab(1)).is_empty());
+        assert!(
+            TabAction::CloseOthers
+                .bulk_close(&[tab(1)], tab(1))
+                .is_empty()
+        );
+        assert!(TabAction::CloseOthers.bulk_close(&order, tab(9)).is_empty());
+        assert!(TabAction::Close.bulk_close(&order, tab(2)).is_empty());
     }
 
     #[test]
@@ -296,7 +387,7 @@ mod tests {
             .iter()
             .map(|node| matches!(node, MenuNode::Item { enabled: true, .. }))
             .collect();
-        assert_eq!(enabled, [false, false, false, true]);
+        assert_eq!(enabled, [false, false, false, true, false, false, false]);
     }
 
     #[test]

@@ -215,3 +215,13 @@ path = "fuzz_targets/rdp_smartcard_decode.rs"
 test = false
 doc = false
 bench = false
+
+# --- FTP listing and reply readers (transitus-ftp `listing.rs` and `reply.rs` by path;
+# scheduled by ci/fuzz.yml)
+
+[[bin]]
+name = "ftp_listing"
+path = "fuzz_targets/ftp_listing.rs"
+test = false
+doc = false
+bench = false

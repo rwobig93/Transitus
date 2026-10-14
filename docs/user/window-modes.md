@@ -20,7 +20,7 @@ Central is the default. An administrator can lock the setting, in which case it 
 | Opening a session | A tab in the main window | A new window for that session |
 | Closing the main window | Exits Transitus | Exits Transitus |
 
-The main window always exists, because without it there would be no way to open sessions. Closing it ends every session and closes every window
+The main window always exists, because without it there would be no way to open sessions. Closing it ends every session and closes every window. While a session is connected or connecting, a confirmation states how many are active and asks whether to close the application; **Cancel** keeps everything open
 
 ## Extra windows
 

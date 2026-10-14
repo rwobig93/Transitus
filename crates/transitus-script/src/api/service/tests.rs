@@ -175,6 +175,15 @@ async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_uncha
             "protocol": "Vnc", "host": "kvm", "port": 5900,
             "display": { "security": "Ra2", "view_only": true, "scale": "Fit" }
         }),
+        json!({
+            "protocol": "Sftp", "host": "files", "port": 2222, "auth_method": "Agent",
+            "proxy": { "kind": "Session", "value": SessionId::random() }
+        }),
+        json!({ "protocol": "Scp", "host": "router", "port": 22, "auth_method": "Password" }),
+        json!({
+            "protocol": "Ftp", "host": "ftp", "port": 990, "security": "ImplicitTls",
+            "username": "ops", "passive": false
+        }),
     ];
 
     for protocol in protocols {
@@ -249,6 +258,50 @@ async fn an_update_keeps_the_terminal_settings_and_order_the_gui_stored() {
 }
 
 #[tokio::test]
+async fn an_update_keeps_the_description_and_notes_and_the_description_stays_one_line() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let created = f
+        .call(
+            "sessions.create",
+            json!({
+                "name": "sw",
+                "folder": folder["id"],
+                "protocol": ssh_protocol(),
+                "description": "Core switch\nrack 4",
+                "notes": "Rack 4\nvia the lab jump",
+            }),
+        )
+        .await
+        .expect("create");
+    assert_eq!(created["description"], "Core switch rack 4");
+    assert_eq!(created["notes"], "Rack 4\nvia the lab jump");
+
+    let mut renamed = created.clone();
+    renamed["name"] = json!("sw-renamed");
+    let updated = f
+        .call("sessions.update", json!({ "session": renamed }))
+        .await
+        .expect("update");
+
+    assert_eq!(updated["description"], "Core switch rack 4");
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(id).expect("session");
+    assert_eq!(stored.description, "Core switch rack 4");
+    assert_eq!(stored.notes, "Rack 4\nvia the lab jump");
+
+    let mut edited = updated.clone();
+    edited["description"] = json!("a\r\nb");
+    edited["notes"] = json!("");
+    let edited = f
+        .call("sessions.update", json!({ "session": edited }))
+        .await
+        .expect("update");
+    assert_eq!(edited["description"], "a b");
+    assert_eq!(edited["notes"], "");
+}
+
+#[tokio::test]
 async fn writes_publish_events_carrying_ids_only() {
     let f = fixture();
     let mut events = f.api.events().subscribe();
@@ -298,6 +351,51 @@ async fn a_session_needs_an_existing_folder_and_a_name() {
 
     assert_eq!(orphan.kind, ErrorKind::NotFound);
     assert_eq!(blank.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn ftp_settings_with_an_injected_user_name_are_refused_on_create_and_update() {
+    let f = fixture();
+    let ftp = |username: &str| json!({ "protocol": "Ftp", "host": "ftp", "username": username });
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({ "name": "f", "protocol": ftp("ops\r\nDELE /etc") }),
+        )
+        .await
+        .expect_err("a line break in the user name");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    assert!(f.api.store().sessions(None).expect("sessions").is_empty());
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "f", "protocol": ftp("ops") }),
+        )
+        .await
+        .expect("a clean user name");
+    let mut injected = created.clone();
+    injected["protocol"]["username"] = json!("ops\nQUIT");
+    let refused = f
+        .call("sessions.update", json!({ "session": injected }))
+        .await
+        .expect_err("a line break in the user name");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    let mut no_host = created.clone();
+    no_host["protocol"]["host"] = json!(" ");
+    let refused = f
+        .call("sessions.update", json!({ "session": no_host }))
+        .await
+        .expect_err("an empty host");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(id).expect("session");
+    assert_eq!(stored.protocol, created_protocol(&created));
+}
+
+fn created_protocol(created: &Value) -> domain::ProtocolConfig {
+    serde_json::from_value(created["protocol"].clone()).expect("protocol")
 }
 
 #[tokio::test]

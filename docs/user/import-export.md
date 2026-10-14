@@ -4,22 +4,76 @@ Audience: end users who move sessions between Transitus installs or bring them o
 
 ## Status
 
-The export and import engine is built and tested, but nothing in the app calls it yet. Not yet implemented: there is no menu item, dialog, command-line option or script call for exporting or importing. This page describes what the engine does, so you know what to expect when it is connected, and lists what you can do today
-
-What works today:
+Export and import work from **Settings > Import and export**, in one window with an **Export** and an **Import** tab. There is no command-line option or script call for either direction
 
 | Goal | How |
 | --- | --- |
-| Back up everything | Copy the [config and data folders](settings.md#where-files-live) while Transitus is not running |
-| Move sessions to another install | Copy the `sessions`, `folders` and `profiles` folders into the other install's data folder |
+| Back up everything | [Export](#export-to-a-file) everything, or copy the [config and data folders](settings.md#where-files-live) while Transitus is not running |
+| Move sessions to another install | Export them, then [import](#import) the file on the other install |
+| Bring sessions over from another program | [Import](#import) from SecureCRT, PuTTY, Remmina or an OpenSSH config |
 | Share a button bar | **Export** and **Import** in the [Button bars](button-bars.md) panel, through the clipboard |
 | Bring in many sessions from a spreadsheet | A [script](../scripting-examples.md) that calls `transitus.sessions.create`; the examples include a CSV import |
+
+## Export to a file
+
+1. Open **Settings**, select **Import and export** and press **Export...**. The Import and export window opens; pressing the button again brings it to the front
+2. Under **What to export**, untick what you want to leave out. Everything is ticked at first: **Folders and sessions**, **Color profiles**, **Highlight profiles**, **Keepalive profiles**, **SSH config profiles**, **Button bars** and **Credentials**
+3. Check **In the file**. It lists, per kind, how many items the file will hold; press a line to show or hide their names. The list is worked out again after every change
+4. Type a passphrase twice under **Passphrase**. **Show** displays it for 20 seconds
+5. Press **Export...** (or Enter in a passphrase field), choose where to save in your system's save dialog and confirm. A name without an extension gets `.txexport`
+6. When the file is written, the window shows its path and the counts. **Export again** goes back to the choices with the passphrase cleared
+
+Good to know:
+
+- **Credentials** go in only while the [vault](vault.md) is unlocked. With a locked vault the box is unticked and offers **Unlock**, which opens the vault unlock dialog on the main window. Without a vault the box is unavailable and says so. Only the credentials the exported sessions, proxies and button strings use are included, not the whole vault
+- An unticked category can still appear in **In the file**: sessions bring the SSH config profile they use, marked "Unticked, but included because exported sessions use them". Color, highlight and keepalive profiles are never brought along this way
+- Cancelling the save dialog changes nothing
+- The file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export
+- Closing the window while the file is being written asks first. **Close and stop** stops the export before it writes anything; **Keep waiting** (also Escape and Enter) keeps the window open
+- The passphrase cannot be recovered. Without it the file cannot be opened
+
+## Import
+
+1. Open **Settings**, select **Import and export** and press **Import...**. The Import and export window opens on its **Import** tab; with the window already open, the button switches it to that tab unless an export or import is running
+2. Under **Import from**, choose the source: **Transitus export file**, **SecureCRT**, **PuTTY**, **Remmina** or **OpenSSH config**. Where a source can be read in more than one way, **Read** picks it (see the table below)
+3. Type the path or press **Browse...** to choose it in your system's dialog. A default location that exists on this computer is filled in for you
+4. For a Transitus export file, type the passphrase it was saved with. For Remmina, tick **Import saved passwords** to bring the passwords along (see [Remmina](#remmina))
+5. Press **Preview** (or Enter in a field). Nothing is written yet. A source that cannot be read, such as a wrong passphrase or a missing folder, stays on this step with the reason
+6. Check the preview:
+   - the first line counts new, identical and conflicting items. **New** and **Identical, skipped** open to list them
+   - **Conflicts** lists every item that exists here with other content. Choose **Skip**, **Rename** or **Overwrite** for each, or one choice in **Apply to all**. A choice on an item wins over **Apply to all**. Credentials offer only **Skip** and **Overwrite**, so **Apply to all: Rename** leaves them to choose one by one
+   - **Not imported** lists the names of the fields Transitus has no place for, with how often each occurs
+   - **PuTTY host keys** lists the host keys PuTTY trusts. They are not imported
+   - **Credentials** appears when the source holds credentials and the vault is not unlocked. **Unlock** opens the vault unlock dialog on the main window, and the preview is worked out again with the credentials once the vault unlocks. **Import without credentials** leaves them out; sessions that use them then point at credentials this vault does not have
+7. Press **Import**. It is available once every conflict has a choice and no credentials wait for a decision. The window shows how many items were added, overwritten, imported as copies and skipped, and how many fields were not imported. Imported sessions show in the session tree
+8. **Import more** goes back to the source; **Close** closes the window. **Back** in the preview goes back to the source too
+
+| Source | Read | What to choose |
+| --- | --- | --- |
+| Transitus export file | A file | A `.txexport` file saved by [Export](#export-to-a-file), and its passphrase |
+| SecureCRT | The Config or Sessions folder (default) | `%APPDATA%\VanDyke\Config` on Windows, `~/.vandyke/SecureCRT/Config` on Linux; filled in when it exists |
+| SecureCRT | An Export Settings XML file or one session file | The XML file of **Tools > Export Settings**, or one session `.ini` |
+| PuTTY | The Windows registry (default on Windows) | Nothing to choose: PuTTY's sessions for your Windows user |
+| PuTTY | A .reg export | A file saved with regedit's **Export** of `HKEY_CURRENT_USER\Software\SimonTatham\PuTTY` |
+| PuTTY | A PuTTY folder (default on Linux) | The folder that holds PuTTY's `sessions` folder, `~/.putty`; filled in when it exists |
+| Remmina | A folder of profiles (default) | Every `.remmina` file in the folder, normally `~/.local/share/remmina`; filled in when it exists |
+| Remmina | One .remmina profile | One profile file |
+| OpenSSH config | A file | `~/.ssh/config` is filled in when it exists. Its `Include` files are read too |
+
+Good to know:
+
+- Keyboard: Tab walks the controls, the drop-down lists change with the arrow keys and open with Enter or Space, and Escape closes the window
+- Closing the window while the import writes asks first. **Close and stop** stops the import if it has not started writing; once it writes, it finishes, all or nothing. **Keep waiting** (also Escape and Enter) keeps the window open
+- If the data changed between the preview and **Import** so that a new conflict appears, nothing is written and the window says why. **Back** and **Preview** show the new state
+- Button bars whose buttons run a script import only when that script is in your [script library](scripting.md); otherwise the preview says which hook is missing
 
 ## Native export file
 
 - Always encrypted. There is no plaintext export. The file is protected with a passphrase you choose for that file, which is unrelated to a vault master password. It is stretched with Argon2id and the data is sealed with XChaCha20-Poly1305. The file header is authenticated with the data, so a changed header fails to open. The same format and cost settings as the [vault](vault.md) apply
 - Credentials are left out unless you opt in. When you do, every credential that the exported sessions, proxies and button strings refer to is included, with its name and username, still only inside the encrypted file. Versions of Transitus from before credential usernames existed refuse a file that carries one instead of importing it without the username
 - A selection is closed over what it needs. A folder brings its whole subtree, and every session brings its parent folders, its jump-host sessions and its SSH algorithm profile, so the result imports into an empty store intact. Color, highlight and keepalive profiles and button bars can be selected too. A full backup selects everything, without credentials
+- A session carries its description and notes. Versions of Transitus from before those fields existed import the session without them
+- SFTP, SCP and FTP sessions are exported like the others. Versions of Transitus from before these session types existed refuse a file that contains one
 - Files larger than 64 MiB are refused when written or read
 
 ## Importing
@@ -34,15 +88,15 @@ Applying is all or nothing: if a write fails, everything written so far is rolle
 
 ### SecureCRT
 
-Reads the session `.ini` files under `Config/Sessions`, in the same folders as the session manager, and builds SSH2, Telnet and serial sessions. It also reads the single XML file of SecureCRT's **Tools > Export Settings**: every session below its `Sessions` key is imported with its folders, and the rest of the export (global options, button bars, host keys) is ignored. Both formats give the same sessions and the same report. Passwords are never decrypted: password and login-script fields are reported as not imported and their values are dropped. The user name and port-forward tables are reported too, because Transitus sessions do not store them. The `RDP` protocol key and a few authentication and parity values are assumptions that were not checked against real files. The XML layout was also not checked against an export from a real SecureCRT: numbers are read as plain decimal, and a number written as eight hex digits is refused rather than guessed. A file that looks cut off, has a document type declaration or is malformed is refused
+Reads the session `.ini` files under `Config/Sessions`, in the same folders as the session manager, and builds SSH2, Telnet and serial sessions, and SFTP and FTP sessions where SecureFX shares them. It also reads the single XML file of SecureCRT's **Tools > Export Settings**: every session below its `Sessions` key is imported with its folders, and the rest of the export (global options, button bars, host keys) is ignored. Both formats give the same sessions and the same report. Passwords are never decrypted: password and login-script fields are reported as not imported and their values are dropped. The user name (except of an FTP session) and port-forward tables are reported too, because Transitus sessions do not store them. A session's multi-line `Description` becomes its notes, and the first non-empty line of it also its description. An FTP session's TLS settings are not read, so it is imported with explicit TLS (FTPS); change it to plain FTP in its properties if the server has no TLS. The `RDP`, `SFTP` and `FTP` protocol keys and a few authentication and parity values are assumptions that were not checked against real files. The XML layout was also not checked against an export from a real SecureCRT: numbers are read as plain decimal, and a number written as eight hex digits is refused rather than guessed. A file that looks cut off, has a document type declaration or is malformed is refused
 
 ### PuTTY
 
-Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/sessions` on Linux. SSH, Telnet and serial sessions go into a `PuTTY` folder, with a reference to each private key file (the path only, the key is never opened), HTTP and SOCKS5 proxies, and the keepalive interval. Sessions that Transitus cannot express without connecting around a proxy (raw and rlogin, SOCKS4, Telnet and command proxies) are left out and reported. Host keys PuTTY trusted are listed for you to confirm and are never added to the known hosts store automatically
+Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/sessions` on Linux. SSH, Telnet and serial sessions go into a `PuTTY` folder, with a reference to each private key file (the path only, the key is never opened), HTTP and SOCKS5 proxies, and the keepalive interval. Sessions that Transitus cannot express without connecting around a proxy (raw and rlogin, SOCKS4, Telnet and command proxies) are left out and reported. Host keys PuTTY trusted are listed in the preview and are not imported; Transitus asks about each host the first time you connect
 
 ### Remmina
 
-Reads `*.remmina` profiles (normally in `~/.local/share/remmina/`). RDP, VNC and SSH profiles become sessions, and a profile's group becomes nested folders under one root folder. Profiles that go through an SSH tunnel, an RD gateway or a VNC repeater are left out and reported, since importing them would connect around that hop. Passwords are imported only when you supply the Remmina secret, which decrypts them in memory straight into the vault. Without it they are reported as not imported. Values are read the way Remmina writes them, so an escaped space (`\s`) or line break (`\n`) in a name or key path comes through as the character. SSH profiles map Remmina's authentication types password, identity file, agent, automatic public key and keyboard-interactive; Kerberos (GSSAPI) has no equivalent, so it is imported as password authentication and reported. Importing the same directory again finds its earlier items as identical instead of duplicating them
+Reads `*.remmina` profiles (normally in `~/.local/share/remmina/`). RDP, VNC, SSH and SFTP profiles become sessions (an SFTP profile with the same settings as an SSH one), and a profile's group becomes nested folders under one root folder. Profiles that go through an SSH tunnel, an RD gateway or a VNC repeater are left out and reported, since importing them would connect around that hop. Passwords are imported only when you tick **Import saved passwords** and choose Remmina's `remmina.pref` (normally `~/.config/remmina/remmina.pref`, filled in when it exists): it holds the secret that decrypts them in memory straight into the vault, which must be unlocked. Without it they are reported as not imported. A password kept in the system keyring cannot be read and is reported as not imported. Values are read the way Remmina writes them, so an escaped space (`\s`) or line break (`\n`) in a name or key path comes through as the character, and a profile's `notes_text` becomes the session notes. SSH profiles map Remmina's authentication types password, identity file, agent, automatic public key and keyboard-interactive; Kerberos (GSSAPI) has no equivalent, so it is imported as password authentication and reported. Importing the same directory again finds its earlier items as identical instead of duplicating them
 
 ### OpenSSH config
 
@@ -75,5 +129,11 @@ The file is refused when it is not text, has a line that does not start with a k
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Nothing to click | The engine is not connected to the app yet | Use the options in [Status](#status) |
+| **Import** stays unavailable in the preview | A conflict has no choice yet, or credentials wait for the vault | Choose for every conflict (or **Apply to all**), then **Unlock** or **Import without credentials** |
+| Preview says the source could not be read: decryption failed | The passphrase is wrong, or the export file was changed | Type the passphrase the file was saved with |
+| Preview says the import cannot go ahead because a script hook is not registered | A button bar in the source runs a script your library does not have | Put the script in the [script library](scripting.md) and press **Preview** again |
+| The PuTTY folder or Remmina folder is empty | The program keeps its data elsewhere on this computer | **Browse...** to the folder it uses |
+| The **Credentials** box cannot be ticked | The vault is locked, or there is no vault | Press **Unlock** next to it, or [create a vault](vault.md) |
+| Export says the vault is locked | The vault locked (idle time, sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
+| No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity` |
 | Imported sessions ask for a user name | Third-party importers do not carry user names into sessions | Enter it when you connect |

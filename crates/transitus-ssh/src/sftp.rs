@@ -58,8 +58,9 @@ pub use plan::{
 /// How long one SFTP request may take before the session gives up on it.
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
-/// Errors from SFTP operations. Server-supplied text in them has control characters replaced,
-/// so they are safe to show.
+/// Errors from SFTP operations, and from every other [`RemoteFs`] (FTP among them), so their
+/// texts name no protocol. Server-supplied text in them has control characters replaced, so
+/// they are safe to show.
 #[derive(Debug, thiserror::Error)]
 pub enum SftpError {
     #[error(transparent)]
@@ -70,9 +71,9 @@ pub enum SftpError {
     PermissionDenied(String),
     #[error("`{0}` already exists")]
     Exists(String),
-    #[error("sftp: {0}")]
+    #[error("{0}")]
     Protocol(String),
-    #[error("sftp: {0}")]
+    #[error("{0}")]
     Io(#[from] io::Error),
     #[error("this file system does not support {0}")]
     Unsupported(&'static str),

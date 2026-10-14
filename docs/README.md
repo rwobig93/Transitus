@@ -10,7 +10,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 
 | Page | Covers |
 | --- | --- |
-| [Sessions](user/sessions.md) | Create, edit and open SSH, Telnet and serial sessions; authentication, host keys, terminal behaviour and its security defaults, session logging |
+| [Sessions](user/sessions.md) | Create, edit and open SSH, Telnet and serial sessions, SFTP, SCP and FTP session types; authentication, host keys, terminal behaviour and its security defaults, session logging |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC: security, certificates, clipboard, shared folder, smart card, multiple monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
 | [Profiles](user/profiles.md) | Color, highlight, keepalive and SSH algorithm profiles, defaults |
@@ -19,7 +19,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Window modes](user/window-modes.md) | One window with tabs, or one window per session |
 | [Send to several sessions](user/broadcast.md) | Run one line on many terminals |
 | [Button bars](user/button-bars.md) | One-click strings, variables, prompts and script buttons |
-| [SFTP file browser](user/sftp.md) | Two-pane browser, transfer queue, conflicts and permissions |
+| [SFTP file browser](user/sftp.md) | Two-pane browser, transfer queue, conflicts and permissions; SFTP, SCP and FTP file-manager tabs |
 | [Forwarding](user/forwarding.md), [X11 forwarding](user/x11-forwarding.md) | Port, X11 and agent forwarding, and their current status |
 | [Scripting](user/scripting.md) | Lua, JavaScript and Python scripts, capabilities, the API |
 | [Command line and scheduled runs](user/cli-and-scheduler.md) | `transitus-cli run-script`, exit codes, cron and Task Scheduler |
@@ -66,10 +66,11 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Area | State |
 | --- | --- |
 | Credential vault | Connections, button bars and scripts use a vault created in the app only after a restart. Changing the master password and rotating the data key have no window yet ([Vault](user/vault.md)) |
-| Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
+| Export and import | Both work from **Settings > Import and export** only, not from a command or a script call. PuTTY host keys are listed but not imported ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
+| File sessions | An FTP tab opens connections as it needs them, so a server that goes away shows as failing actions rather than a lost connection. FTP active mode works only without a jump host or proxy ([FTP and FTPS sessions](user/sftp.md#ftp-and-ftps-sessions)) |
 | RDP and VNC | VNC tabs are not restored with a saved layout, and RDP tabs are not reached by the send panel or button bars |
 | Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

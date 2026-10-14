@@ -78,6 +78,32 @@ pub async fn bounded<F: std::future::Future>(future: F) -> F::Output {
         .expect("test step timed out")
 }
 
+/// A local port nothing listens on, for the whole life of the value. The socket stays bound but
+/// is never put into the listening state, so connects are refused and no other test can be
+/// handed the port (a dropped listener frees it for any parallel test server).
+pub struct ClosedPort {
+    port: u16,
+    _socket: tokio::net::TcpSocket,
+}
+
+impl ClosedPort {
+    pub fn reserve() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let port = socket.local_addr().expect("local address").port();
+        Self {
+            port,
+            _socket: socket,
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 /// What the fixture server accepts and how it answers channel requests.
 #[derive(Clone)]
 pub struct Behavior {

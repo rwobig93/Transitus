@@ -1,0 +1,114 @@
+//! [`FtpError`] and how it reaches the shared file layer ([`SftpError`]) and the transfer queue.
+
+use std::io;
+
+use transitus_core::model::FtpConfigError;
+use transitus_ssh::sftp::SftpError;
+use transitus_ssh::transfer::paths::display_safe;
+
+use crate::listing::ListingError;
+use crate::reply::{Reply, ReplyError};
+use crate::tls::UntrustedCertificate;
+
+/// Errors from FTP connections and operations. Server-supplied text in them has control
+/// characters replaced, so they are safe to show.
+#[derive(Debug, thiserror::Error)]
+pub enum FtpError {
+    #[error(transparent)]
+    Config(#[from] FtpConfigError),
+    /// A line break in a password would end the `PASS` command and start another one.
+    #[error("the password contains a line break")]
+    PasswordControl,
+    /// A path or argument with a line break would smuggle a second command.
+    #[error("`{0}` contains a line break or NUL and cannot be sent")]
+    LineBreak(String),
+    #[error("cannot connect to {endpoint}: {source}")]
+    Connect {
+        endpoint: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("connection error: {0}")]
+    Io(#[from] io::Error),
+    #[error("the server did not answer in time ({0})")]
+    Timeout(&'static str),
+    #[error("the server closed the connection")]
+    Closed,
+    #[error("TLS: {0}")]
+    Tls(String),
+    #[error("the server certificate is not trusted")]
+    Untrusted(Box<UntrustedCertificate>),
+    #[error("the server certificate was rejected")]
+    CertificateRejected,
+    #[error("the certificate question was not answered in time")]
+    CertificatePromptTimedOut,
+    #[error("certificate pins: {0}")]
+    Pins(String),
+    #[error("sign-in failed: {0}")]
+    Login(String),
+    /// Explicit FTPS was asked for and the server refused `AUTH TLS`; there is no fallback to
+    /// an unencrypted sign-in.
+    #[error("the server refused TLS: {0}")]
+    TlsRefused(String),
+    #[error("the server replied {code} {text}")]
+    Reply { code: u16, text: String },
+    #[error("ftp: {0}")]
+    Protocol(String),
+    #[error("this server does not support {0}")]
+    Unsupported(&'static str),
+    #[error("active mode needs a direct connection; use passive mode through a proxy")]
+    ActiveNeedsDirect,
+    #[error(transparent)]
+    Listing(#[from] ListingError),
+    #[error("`{0}` already exists")]
+    Exists(String),
+}
+
+impl FtpError {
+    pub(crate) fn reply(reply: &Reply) -> Self {
+        Self::Reply {
+            code: reply.code,
+            text: reply.text(),
+        }
+    }
+
+    /// The server refused the user name or password (ask for other credentials).
+    pub fn is_auth(&self) -> bool {
+        matches!(self, Self::Login(_))
+    }
+
+    /// Whether the control connection is still in a known state after this error; if not it is
+    /// closed instead of reused.
+    pub(crate) fn keeps_connection(&self) -> bool {
+        matches!(
+            self,
+            Self::Reply { .. } | Self::Unsupported(_) | Self::LineBreak(_) | Self::Exists(_)
+        )
+    }
+}
+
+impl From<ReplyError> for FtpError {
+    fn from(err: ReplyError) -> Self {
+        Self::Protocol(err.to_string())
+    }
+}
+
+impl From<FtpError> for SftpError {
+    fn from(err: FtpError) -> Self {
+        match err {
+            FtpError::Io(err) => Self::Io(err),
+            FtpError::Unsupported(what) => Self::Unsupported(what),
+            FtpError::Exists(path) => Self::Exists(path),
+            other => Self::Protocol(display_safe(&other.to_string())),
+        }
+    }
+}
+
+impl From<FtpError> for io::Error {
+    fn from(err: FtpError) -> Self {
+        match err {
+            FtpError::Io(err) => err,
+            other => io::Error::other(other),
+        }
+    }
+}

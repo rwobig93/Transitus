@@ -54,6 +54,9 @@
 //!   [`ChromeMessage`]s and names the tab in the saved layout. The host that owns the session
 //!   reaches its chrome and display together with [`Workspace::display_tab_mut`]. A protocol
 //!   without chrome (RDP) leaves it off.
+//! - File sessions (SFTP, SCP): a [`Content::Files`] tab holds the session's file browser;
+//!   its [`Message::Files`] carry the tab's own id and are routed to it here, and its host
+//!   (`files`) reaches it with [`Workspace::files_mut`].
 //!
 //! # New tabs: the connect prompt
 //!
@@ -69,14 +72,16 @@
 //!
 //! # The tab menu
 //!
-//! Every tab has a context menu (`tab_menu`) with Disconnect, Reconnect, Properties and Close.
+//! Every tab has a context menu (`tab_menu`) with Disconnect, Reconnect, Properties, Close and
+//! Close tabs to the right, Close tabs to the left and Close other tabs (of the tab's tile).
 //! A right press on any tab opens it ([`Message::TabMenu`]); so do the Menu key and Shift+F10
 //! on a tab that has keyboard focus ([`Message::TabMenuKey`]), which a user reaches by moving
 //! focus out of the terminal (F6) and tabbing to the tab. A click never focuses a tab, so the
 //! terminal keeps those keys until then. The workspace does not know whether a tab has a
 //! connection or a saved session: the host answers every update with
-//! [`Workspace::set_open_tab_menu`], and chosen items other than Close come back as
-//! [`Event::TabAction`] (Close closes the tab like its button). Enter typed into the terminal of
+//! [`Workspace::set_open_tab_menu`], and chosen items other than the closes come back as
+//! [`Event::TabAction`] (the closes close tabs like their buttons, each reported by
+//! [`Event::TabClosed`]; the workspace itself enables the three that close several). Enter typed into the terminal of
 //! a tab whose session is down is not sent: it is reported as [`Event::ReconnectRequested`].
 //!
 //! # Persistence
@@ -161,9 +166,11 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::dialogs::session_editor::SessionInfo;
+use crate::files::{FilesTab, TabMessage};
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
 use crate::style;
+use crate::viewer::ViewerRequest;
 use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
@@ -208,6 +215,8 @@ pub enum Event {
     /// Enter was pressed in the terminal of a disconnected tab: the host reconnects it if the
     /// session offers that. The key itself is not sent anywhere.
     ReconnectRequested { tab: TabId },
+    /// A file-manager tab asks to show a file on this computer in a viewer window.
+    ViewFile(ViewerRequest),
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -290,6 +299,8 @@ pub enum Message {
     TabMenuClose,
     /// An item of a tab's menu was chosen (see [`Event::TabAction`]).
     TabAction(TabId, TabAction),
+    /// A message of a file-manager tab, routed to the tab with that id.
+    Files(TabMessage),
 }
 
 impl Message {
@@ -300,6 +311,7 @@ impl Message {
             Self::Terminal(message) => message.is_focus_request(),
             Self::Focus(_) | Self::TabPressed(..) => true,
             Self::RemoteDisplay(message) => message.claims_keyboard(),
+            Self::Files(message) => message.claims_keyboard(),
             // It may hand a display the keyboard a focused panel held.
             Self::Action(Action::DisplayKeyboard) => true,
             _ => false,
@@ -623,9 +635,28 @@ impl Workspace {
         self.tab_menu.tab()
     }
 
-    /// Sets which actions the open tab menu allows (none open: nothing changes).
+    /// Sets which actions the open tab menu allows (none open: nothing changes). The bulk closes
+    /// are the workspace's to decide: each is on when the tab's tile has a tab for it to close.
     pub fn set_open_tab_menu(&mut self, allowed: TabMenuState) {
+        let Some(tab) = self.tab_menu.tab() else {
+            return;
+        };
+        let order = self.tile_order(tab);
+        let allowed = TabAction::BULK_CLOSE
+            .into_iter()
+            .fold(allowed, |state, action| {
+                state.allowing(action, !action.bulk_close(&order, tab).is_empty())
+            });
         self.tab_menu.set_allowed(allowed);
+    }
+
+    /// The tabs of the tile that holds `tab`, left to right; none if there is no such tab.
+    fn tile_order(&self, tab: TabId) -> Vec<TabId> {
+        self.tiling
+            .find_tab(tab)
+            .and_then(|(pane, _)| self.tiling.tile(pane))
+            .map(|tile| tile.tabs().iter().map(Tab::id).collect())
+            .unwrap_or_default()
     }
 
     /// Marks exactly the tabs in `members` as receiving lines from the send panel.
@@ -733,6 +764,7 @@ impl Workspace {
                 | Message::TabMenu(..)
                 | Message::TabMenuKey(_)
                 | Message::TabMenuClose
+                | Message::Files(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -830,7 +862,16 @@ impl Workspace {
             Message::TabAction(tab, TabAction::Close) => {
                 self.close_tab(tab);
             }
+            Message::TabAction(
+                tab,
+                action @ (TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers),
+            ) => {
+                for id in action.bulk_close(&self.tile_order(tab), tab) {
+                    self.close_tab(id);
+                }
+            }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
+            Message::Files(message) => task = self.route_files(message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -925,7 +966,8 @@ impl Workspace {
                             released.push(Event::RemoteDisplay { tab: id, event });
                         }
                     }
-                    Content::RemoteDisplay(_) | Content::Placeholder { .. } => {}
+                    Content::RemoteDisplay(_) | Content::Placeholder { .. } | Content::Files(_) => {
+                    }
                 }
             }
         }
@@ -983,6 +1025,55 @@ impl Workspace {
             self.events.push(Event::KeyboardGained { tab });
         }
         task
+    }
+
+    /// Hands a file-manager tab's message to that tab. Working in it focuses its tile; the
+    /// status line's Reconnect goes to the host like the tab menu's.
+    fn route_files(&mut self, message: TabMessage) -> Task<Message> {
+        let id = message.tab();
+        let Some(tab) = self
+            .tiling
+            .tabs()
+            .find(|tab| tab.content().files().is_some_and(|files| files.id() == id))
+            .map(Tab::id)
+        else {
+            return Task::none();
+        };
+        if message.is_reconnect() {
+            self.events.push(Event::TabAction {
+                tab,
+                action: TabAction::Reconnect,
+            });
+            return Task::none();
+        }
+        if let Some(request) = message.view_request() {
+            self.events.push(Event::ViewFile(request));
+            return Task::none();
+        }
+        if message.claims_keyboard()
+            && let Some((pane, _)) = self.tiling.find_tab(tab)
+        {
+            // The host takes the keyboard from a focused panel for this (`claims_keyboard`).
+            self.keyboard = true;
+            self.tiling.set_focus(pane);
+        }
+        self.files_mut(tab)
+            .map_or_else(Task::none, |files| files.update(message))
+            .map(Message::Files)
+    }
+
+    /// The file-manager tab `id`.
+    pub fn files_mut(&mut self, id: TabId) -> Option<&mut FilesTab> {
+        self.tiling.tab_mut(id)?.content_mut().files_mut()
+    }
+
+    /// The file-manager tab `id`.
+    pub fn files(&self, id: TabId) -> Option<&FilesTab> {
+        self.tiling
+            .tabs()
+            .find(|tab| tab.id() == id)?
+            .content()
+            .files()
     }
 
     /// Hands a message of a tab's chrome to that chrome.
@@ -1367,7 +1458,8 @@ impl Workspace {
 }
 
 /// The tab for one saved tab: a fresh terminal for `terminal`, a placeholder for a kind this
-/// build cannot create. `number` names tabs whose saved title is empty.
+/// build cannot create and for a file-manager tab ([`content::KIND_FILES`]), which its session
+/// replaces when it connects. `number` names tabs whose saved title is empty.
 fn restored_tab(
     tracker: &LiveTracker,
     policy: &SharedEscapePolicy,
@@ -1600,6 +1692,21 @@ mod tests {
         Content::Placeholder { kind: "x".into() }
     }
 
+    #[test]
+    fn a_saved_files_tab_restores_as_a_placeholder_with_its_kind_and_key() {
+        let saved = SavedTab {
+            title: "files".into(),
+            kind: content::KIND_FILES.into(),
+            session: Some("quick:sftp:h:22".into()),
+        };
+        let tab = restored_tab(&LiveTracker::default(), &policy(), &saved, 1);
+        assert!(
+            matches!(tab.content(), Content::Placeholder { kind } if kind == content::KIND_FILES)
+        );
+        assert_eq!(tab.kind(), content::KIND_FILES, "saved again as it was");
+        assert_eq!(tab.session(), Some("quick:sftp:h:22"));
+    }
+
     fn open(workspace: &mut Workspace, title: &str) -> TabId {
         workspace.open_content(title, None, placeholder())
     }
@@ -1781,6 +1888,133 @@ mod tests {
         );
         assert!(!workspace.contains_tab(first));
         assert!(workspace.contains_tab(second));
+    }
+
+    /// Whether the open menu of `tab` offers Close tabs to the right, to the left and Close
+    /// other tabs, after the host answered with a state that allows nothing else.
+    fn bulk_closes_offered(workspace: &mut Workspace, tab: TabId) -> [bool; 3] {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::context_menu::{MenuNode, context_menu};
+
+        send(workspace, Message::TabMenu(tab, Point::ORIGIN));
+        workspace.set_open_tab_menu(TabMenuState::default());
+        let view = context_menu(
+            iced::widget::text("tab"),
+            workspace.tab_menu.entries(tab),
+            workspace.tab_menu.state_for(tab),
+        );
+        let enabled: Vec<bool> = collect::<MenuNode, Message>(view.into())
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { enabled, .. } => Some(enabled),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect();
+        send(workspace, Message::TabMenuClose);
+        enabled[enabled.len() - 3..]
+            .try_into()
+            .expect("three items")
+    }
+
+    #[test]
+    fn the_bulk_closes_are_offered_only_where_the_tile_has_a_tab_for_them() {
+        let mut workspace = empty();
+        let only = open(&mut workspace, "only");
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, only),
+            [false, false, false],
+            "the only tab"
+        );
+
+        let (second, third) = (open(&mut workspace, "b"), open(&mut workspace, "c"));
+
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, only),
+            [true, false, true],
+            "the first tab"
+        );
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, second),
+            [true, true, true],
+            "a middle tab"
+        );
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, third),
+            [false, true, true],
+            "the last tab"
+        );
+    }
+
+    #[test]
+    fn a_bulk_close_closes_the_tabs_of_its_tile_on_that_side_and_reports_each_once() {
+        let cases = [
+            (TabAction::CloseRight, vec!["a", "b"]),
+            (TabAction::CloseLeft, vec!["b", "c", "d"]),
+            (TabAction::CloseOthers, vec!["b"]),
+        ];
+        for (action, remaining) in cases {
+            let mut workspace = empty();
+            let tabs: Vec<TabId> = ["a", "b", "c", "d"]
+                .into_iter()
+                .map(|title| open(&mut workspace, title))
+                .collect();
+            let pane = workspace.focused_pane();
+            send(&mut workspace, Message::Split(pane, Axis::Vertical));
+            let elsewhere = open(&mut workspace, "elsewhere");
+            workspace.take_events();
+
+            send(&mut workspace, Message::TabAction(tabs[1], action));
+
+            assert_eq!(
+                titles(&workspace),
+                [
+                    remaining
+                        .iter()
+                        .map(|t| (*t).to_owned())
+                        .collect::<Vec<_>>(),
+                    vec!["elsewhere".to_owned()]
+                ],
+                "{action:?}"
+            );
+            let events = workspace.take_events();
+            let mut closed_ids: Vec<TabId> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::TabClosed { tab, .. } => Some(*tab),
+                    _ => None,
+                })
+                .collect();
+            closed_ids.sort();
+            let mut gone: Vec<TabId> = tabs
+                .iter()
+                .copied()
+                .filter(|tab| !workspace.contains_tab(*tab))
+                .collect();
+            gone.sort();
+            assert_eq!(closed_ids, gone, "{action:?}: one TabClosed per closed tab");
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Event::TabAction { .. })),
+                "{action:?} is the workspace's own"
+            );
+            assert!(workspace.contains_tab(elsewhere));
+        }
+    }
+
+    #[test]
+    fn a_bulk_close_on_a_tab_with_nothing_to_close_does_nothing() {
+        let mut workspace = empty();
+        let (first, _second) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+        workspace.take_events();
+
+        send(
+            &mut workspace,
+            Message::TabAction(first, TabAction::CloseLeft),
+        );
+
+        assert_eq!(workspace.tabs().count(), 2);
+        assert!(workspace.take_events().is_empty());
     }
 
     #[test]

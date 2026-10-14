@@ -1376,6 +1376,8 @@ mod tests {
                     tags: Vec::new(),
                     protocol: ProtocolConfig::Ssh(SshSessionConfig::default()),
                     schema_version: Session::SCHEMA_VERSION,
+                    description: String::new(),
+                    notes: String::new(),
                     terminal: TerminalSettings::default(),
                     order: None,
                 };

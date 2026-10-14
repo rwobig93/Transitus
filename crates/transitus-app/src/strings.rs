@@ -101,6 +101,8 @@ pub const SECTION_SMART_CARD: &str = "Smart cards";
 pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
+/// Leads the policy problems entry of the settings section list.
+pub const SETTINGS_ISSUES_MARK: &str = "\u{26A0}";
 
 // Settings screen: field labels
 pub const LABEL_THEME: &str = "Theme";
@@ -122,6 +124,371 @@ pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
 pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
+
+// Settings screen: File system section
+pub const SECTION_FILE_SYSTEM: &str = "File system";
+pub const FILE_SYSTEM_INTRO: &str = "The folders Transitus reads and writes. Open shows one in the file manager. Folders are never created from here";
+pub const FILE_SYSTEM_PORTABLE: &str =
+    "Portable mode: everything is kept in the data folder next to the program";
+pub const BUTTON_OPEN_FOLDER: &str = "Open";
+pub const FOLDER_MISSING: &str = "This folder does not exist yet";
+pub const FOLDER_APPLICATION: &str = "Application";
+pub const FOLDER_CONFIGURATION: &str = "Configuration";
+pub const FOLDER_DATA: &str = "Data";
+pub const FOLDER_LOGS: &str = "Logs";
+pub const FOLDER_BACKUPS: &str = "Backups";
+pub const FOLDER_VAULT: &str = "Vault";
+
+// Import and export: the settings section and its window
+pub const SECTION_IMPORT_EXPORT: &str = "Import and export";
+pub const IMPORT_EXPORT_INTRO: &str = "Export saves sessions, folders, profiles, button bars and, if you choose, credentials to one encrypted file. Import brings them into this install";
+pub const BUTTON_EXPORT: &str = "Export...";
+pub const BUTTON_IMPORT: &str = "Import...";
+pub const IMPORT_NOT_AVAILABLE: &str = "Import is not available yet";
+pub const IMPORT_EXPORT_CLOSE_TITLE: &str = "Export running";
+pub const IMPORT_EXPORT_CLOSE_PROMPT: &str =
+    "The export file has not been written yet. Closing stops the export";
+pub const IMPORT_EXPORT_KEEP_WAITING: &str = "Keep waiting";
+pub const IMPORT_EXPORT_CLOSE: &str = "Close";
+pub const IMPORT_EXPORT_CLOSE_ANYWAY: &str = "Close and stop";
+
+/// The title of the import and export window, after the mode it shows.
+pub fn import_export_title(mode: Option<crate::import_export::Direction>) -> String {
+    match mode {
+        Some(direction) => format!("{} - {APP_NAME}", import_export_mode(direction)),
+        None => format!("{SECTION_IMPORT_EXPORT} - {APP_NAME}"),
+    }
+}
+
+pub const fn import_export_mode(direction: crate::import_export::Direction) -> &'static str {
+    match direction {
+        crate::import_export::Direction::Export => "Export",
+        crate::import_export::Direction::Import => "Import",
+    }
+}
+
+pub const EXPORT_INTRO: &str =
+    "Choose what goes into the file. It is always encrypted with a passphrase you choose for it";
+pub const EXPORT_CATEGORIES: &str = "What to export";
+pub const EXPORT_CREDENTIALS_NOTE: &str =
+    "The passwords and keys the exported sessions and button bars use";
+pub const EXPORT_CREDENTIALS_LOCKED: &str = "The vault is locked. Unlock it to include credentials";
+pub const EXPORT_CREDENTIALS_NO_VAULT: &str = "Unavailable: there is no credential vault";
+pub const EXPORT_UNLOCK: &str = "Unlock";
+pub const EXPORT_PREVIEW: &str = "In the file";
+pub const EXPORT_PREVIEW_LOADING: &str = "Reading what will be exported...";
+pub const EXPORT_PREVIEW_EMPTY: &str = "Nothing to export";
+pub const EXPORT_REFERENCED: &str = "Unticked, but included because exported sessions use them";
+pub const EXPORT_UNNAMED: &str = "(no name)";
+pub const EXPORT_PASSPHRASE: &str = "Passphrase";
+pub const EXPORT_PASSPHRASE_NOTE: &str =
+    "Needed to import the file. It cannot be recovered, and it is not your vault master password";
+pub const EXPORT_PASSPHRASE_PLACEHOLDER: &str = "Passphrase";
+pub const EXPORT_CONFIRM_PLACEHOLDER: &str = "Passphrase again";
+pub const EXPORT_BUTTON: &str = "Export...";
+pub const EXPORT_SAVE_TITLE: &str = "Save the export file";
+pub const EXPORT_FILE_NAME: &str = "transitus-export.txexport";
+pub const EXPORT_FILE_FILTER: &str = "Transitus export";
+pub const EXPORT_PICKING: &str = "Choose where to save the file";
+pub const EXPORT_RUNNING: &str = "Encrypting and writing the file...";
+pub const EXPORT_NOTHING_SELECTED: &str = "Nothing is selected to export";
+pub const EXPORT_PREVIEW_PENDING: &str = "Wait until the list of what will be exported is ready";
+pub const EXPORT_PASSPHRASE_EMPTY: &str = "Enter a passphrase";
+pub const EXPORT_PASSPHRASE_MISMATCH: &str = "The two passphrases differ";
+pub const EXPORT_VAULT_LOCKED: &str =
+    "The vault is locked, so credentials cannot be exported. Unlock it or untick Credentials";
+pub const EXPORT_CANCELLED: &str = "The export was stopped before the file was written";
+pub const EXPORT_INTERRUPTED: &str = "The export stopped unexpectedly. Nothing was written";
+pub const EXPORT_NO_DATA_FOLDER: &str = "the data folder is not known";
+pub const EXPORT_DONE: &str = "Export finished";
+pub const EXPORT_ANOTHER: &str = "Export again";
+
+pub fn export_failed(reason: &str) -> String {
+    format!("The export failed: {reason}")
+}
+
+pub fn export_done(path: &Path, total: usize) -> String {
+    let items = if total == 1 { "item" } else { "items" };
+    format!("Saved {total} {items} to {}", path.display())
+}
+
+pub const fn export_category(category: crate::import_export::service::Category) -> &'static str {
+    use crate::import_export::service::Category;
+    match category {
+        Category::FoldersAndSessions => "Folders and sessions",
+        Category::ColorProfiles => "Color profiles",
+        Category::HighlightProfiles => "Highlight profiles",
+        Category::KeepaliveProfiles => "Keepalive profiles",
+        Category::SshConfigProfiles => "SSH config profiles",
+        Category::ButtonBars => "Button bars",
+        Category::Credentials => "Credentials",
+    }
+}
+
+const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
+    use transitus_import::ItemKind;
+    match kind {
+        ItemKind::Folder => "Folders",
+        ItemKind::Session => "Sessions",
+        ItemKind::ColorProfile => "Color profiles",
+        ItemKind::HighlightProfile => "Highlight profiles",
+        ItemKind::KeepaliveProfile => "Keepalive profiles",
+        ItemKind::SshConfigProfile => "SSH config profiles",
+        ItemKind::ButtonBar => "Button bars",
+        ItemKind::Credential => "Credentials",
+    }
+}
+
+/// A preview group's header; the marker says whether its names are shown.
+pub fn export_group(kind: transitus_import::ItemKind, count: usize, expanded: bool) -> String {
+    let marker = if expanded { "\u{25BE}" } else { "\u{25B8}" };
+    format!("{marker} {}", export_group_count(kind, count))
+}
+
+pub fn export_group_count(kind: transitus_import::ItemKind, count: usize) -> String {
+    format!("{}: {count}", item_kind_plural(kind))
+}
+
+pub const IMPORT_INTRO: &str = "Choose where to import from. Nothing changes until you have checked the preview and pressed Import";
+pub const IMPORT_SOURCE: &str = "Source";
+pub const IMPORT_FROM: &str = "Import from";
+pub const IMPORT_READ: &str = "Read";
+pub const IMPORT_BROWSE: &str = "Browse...";
+pub const IMPORT_PASSPHRASE: &str = "Passphrase of the export file";
+pub const IMPORT_REMMINA_PASSWORDS: &str = "Import saved passwords";
+pub const IMPORT_REMMINA_PASSWORDS_NOTE: &str = "Remmina's remmina.pref holds the key its saved passwords are encrypted with. They are decrypted in memory and go straight into the vault, which must be unlocked";
+pub const IMPORT_PREF_PLACEHOLDER: &str = "Path to remmina.pref";
+pub const IMPORT_PREVIEW_BUTTON: &str = "Preview";
+pub const IMPORT_READING: &str = "Reading the source...";
+pub const IMPORT_PICKING: &str = "Choose in the dialog";
+pub const IMPORT_PICK_FILE: &str = "Choose the file to import";
+pub const IMPORT_PICK_FOLDER: &str = "Choose the folder to import";
+pub const IMPORT_FILTER_SECURECRT: &str = "SecureCRT export or session";
+pub const IMPORT_FILTER_PUTTY: &str = "Registry export";
+pub const IMPORT_FILTER_REMMINA: &str = "Remmina profile";
+pub const IMPORT_FILTER_PREF: &str = "Remmina settings";
+pub const IMPORT_FILE_EMPTY: &str = "Enter or choose a file";
+pub const IMPORT_FOLDER_EMPTY: &str = "Enter or choose a folder";
+pub const IMPORT_PREF_EMPTY: &str =
+    "Enter or choose remmina.pref, or untick Import saved passwords";
+#[cfg(not(windows))]
+pub const IMPORT_REGISTRY_WINDOWS: &str = "the registry exists only on Windows";
+pub const IMPORT_ITEMS: &str = "What the source holds";
+pub const IMPORT_NOTHING: &str = "The source holds nothing to import";
+pub const IMPORT_CONFLICTS: &str = "Conflicts";
+pub const IMPORT_CONFLICTS_NOTE: &str = "These items exist with other content. Skip keeps yours, Rename imports a copy named \"(imported)\", Overwrite replaces yours. Credentials cannot be renamed";
+pub const IMPORT_ALL: &str = "Apply to all";
+pub const IMPORT_CHOOSE: &str = "Choose...";
+pub const IMPORT_UNMAPPED: &str = "Not imported";
+pub const IMPORT_UNMAPPED_NOTE: &str =
+    "Fields Transitus has no place for. Only their names are listed, never their values";
+pub const IMPORT_HOST_KEYS: &str = "PuTTY host keys";
+pub const IMPORT_HOST_KEYS_NOTE: &str = "Host keys PuTTY trusts are not imported. Transitus asks about each host when you first connect";
+pub const IMPORT_CREDENTIALS: &str = "Credentials";
+pub const IMPORT_CREDENTIALS_LOCKED: &str =
+    "The vault is locked. Unlock it to check and import them, or import without them";
+pub const IMPORT_CREDENTIALS_NO_VAULT: &str =
+    "There is no credential vault, so they can only be left out";
+pub const IMPORT_WITHOUT_CREDENTIALS: &str = "Import without credentials";
+pub const IMPORT_BUTTON: &str = "Import";
+pub const IMPORT_BACK: &str = "Back";
+pub const IMPORT_APPLYING: &str = "Importing...";
+pub const IMPORT_DONE: &str = "Import finished";
+pub const IMPORT_DONE_NOTE: &str = "Imported sessions show in the session tree";
+pub const IMPORT_MORE: &str = "Import more";
+pub const IMPORT_FAILED_TITLE: &str = "Import failed";
+pub const IMPORT_ADDED: &str = "Added";
+pub const IMPORT_OVERWRITTEN: &str = "Overwritten";
+pub const IMPORT_RENAMED: &str = "Imported as copies";
+pub const IMPORT_SKIPPED: &str = "Skipped";
+pub const IMPORT_NOT_IMPORTED: &str = "Fields not imported";
+pub const IMPORT_VAULT_LOCKED: &str =
+    "The vault is locked, so credentials cannot be imported. Unlock it or import without them";
+pub const IMPORT_CANCELLED: &str = "The import was stopped before anything was written";
+pub const IMPORT_INTERRUPTED: &str = "The import stopped unexpectedly. Nothing was written";
+pub const IMPORT_CLOSE_TITLE: &str = "Import running";
+pub const IMPORT_CLOSE_PROMPT: &str = "Closing stops the import if it has not started writing. Once it writes, it finishes, all or nothing";
+
+pub fn import_read_failed(reason: &str) -> String {
+    format!("The source could not be read: {reason}")
+}
+
+pub fn import_check_failed(reason: &str) -> String {
+    format!("The import cannot go ahead: {reason}")
+}
+
+pub fn import_failed(reason: &str) -> String {
+    format!("The import failed: {reason}")
+}
+
+pub const fn import_source(kind: crate::import_export::import_wizard::SourceKind) -> &'static str {
+    use crate::import_export::import_wizard::SourceKind;
+    match kind {
+        SourceKind::Transitus => "Transitus export file",
+        SourceKind::SecureCrt => "SecureCRT",
+        SourceKind::Putty => "PuTTY",
+        SourceKind::Remmina => "Remmina",
+        SourceKind::SshConfig => "OpenSSH config",
+    }
+}
+
+pub const fn import_origin(
+    kind: crate::import_export::import_wizard::SourceKind,
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    use crate::import_export::import_wizard::{Origin, SourceKind};
+    match (kind, origin) {
+        (SourceKind::SecureCrt, Origin::Folder) => "The Config or Sessions folder",
+        (SourceKind::SecureCrt, Origin::File) => "An Export Settings XML file or one session file",
+        (SourceKind::Putty, Origin::Registry) => "The Windows registry",
+        (SourceKind::Putty, Origin::File) => "A .reg export",
+        (SourceKind::Putty, Origin::Folder) => "A PuTTY folder (~/.putty)",
+        (SourceKind::Remmina, Origin::Folder) => "A folder of profiles",
+        (SourceKind::Remmina, Origin::File) => "One .remmina profile",
+        (_, Origin::Folder) => "A folder",
+        (_, Origin::File | Origin::Registry) => "A file",
+    }
+}
+
+pub const fn import_path_placeholder(
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    match origin {
+        crate::import_export::import_wizard::Origin::Folder => "Path to the folder",
+        _ => "Path to the file",
+    }
+}
+
+/// What to choose for a source, under its path.
+pub const fn import_source_note(
+    kind: crate::import_export::import_wizard::SourceKind,
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    use crate::import_export::import_wizard::{Origin, SourceKind};
+    match (kind, origin) {
+        (SourceKind::Transitus, _) => {
+            "A .txexport file saved by Export, and the passphrase it was saved with"
+        }
+        (SourceKind::SecureCrt, Origin::Folder) => {
+            "SecureCRT keeps it in %APPDATA%\\VanDyke\\Config on Windows and ~/.vandyke/SecureCRT/Config on Linux. Passwords are not imported"
+        }
+        (SourceKind::SecureCrt, _) => {
+            "The XML file of Tools > Export Settings, or one session .ini file. Passwords are not imported"
+        }
+        (SourceKind::Putty, Origin::Registry) => "The sessions PuTTY saved for your Windows user",
+        (SourceKind::Putty, Origin::File) => {
+            "A file saved with regedit's Export of HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY"
+        }
+        (SourceKind::Putty, _) => "The folder that holds PuTTY's sessions folder",
+        (SourceKind::Remmina, Origin::Folder) => {
+            "Every .remmina profile in the folder, normally ~/.local/share/remmina"
+        }
+        (SourceKind::Remmina, _) => "One .remmina profile",
+        (SourceKind::SshConfig, _) => {
+            "An OpenSSH client configuration, normally ~/.ssh/config. Its Include files are read too"
+        }
+    }
+}
+
+pub const fn import_resolution(resolution: transitus_import::ConflictResolution) -> &'static str {
+    use transitus_import::ConflictResolution;
+    match resolution {
+        ConflictResolution::Skip => "Skip",
+        ConflictResolution::Rename => "Rename",
+        ConflictResolution::Overwrite => "Overwrite",
+    }
+}
+
+const fn item_kind_singular(kind: transitus_import::ItemKind) -> &'static str {
+    use transitus_import::ItemKind;
+    match kind {
+        ItemKind::Folder => "Folder",
+        ItemKind::Session => "Session",
+        ItemKind::ColorProfile => "Color profile",
+        ItemKind::HighlightProfile => "Highlight profile",
+        ItemKind::KeepaliveProfile => "Keepalive profile",
+        ItemKind::SshConfigProfile => "SSH config profile",
+        ItemKind::ButtonBar => "Button bar",
+        ItemKind::Credential => "Credential",
+    }
+}
+
+/// One previewed item: its kind and name.
+pub fn import_item(kind: transitus_import::ItemKind, name: &str) -> String {
+    format!("{}: {name}", item_kind_singular(kind))
+}
+
+pub fn import_host_key(host: &str, port: u16, algorithm: &str) -> String {
+    format!("{host}:{port} ({algorithm})")
+}
+
+pub fn import_summary(new: usize, identical: usize, conflicts: usize) -> String {
+    let conflicts_word = if conflicts == 1 {
+        "conflict"
+    } else {
+        "conflicts"
+    };
+    format!("{new} new, {identical} identical (skipped), {conflicts} {conflicts_word}")
+}
+
+/// A preview group's header; the marker says whether its lines are shown.
+pub fn import_group(
+    group: crate::import_export::import_wizard::Group,
+    count: usize,
+    expanded: bool,
+) -> String {
+    use crate::import_export::import_wizard::Group;
+    let marker = if expanded { "\u{25BE}" } else { "\u{25B8}" };
+    let label = match group {
+        Group::New => "New",
+        Group::Identical => "Identical, skipped",
+        Group::Unmapped => "Fields",
+        Group::HostKeys => "Host keys",
+    };
+    format!("{marker} {label}: {count}")
+}
+
+pub fn import_unmapped_field(field: &str, count: usize) -> String {
+    format!("{field} ({count})")
+}
+
+pub fn import_more(count: usize) -> String {
+    format!("and {count} more")
+}
+
+pub fn import_more_conflicts(count: usize) -> String {
+    let word = if count == 1 { "conflict" } else { "conflicts" };
+    format!("and {count} more {word}, which follow Apply to all")
+}
+
+pub fn import_unresolved(count: usize) -> String {
+    let word = if count == 1 {
+        "conflict needs"
+    } else {
+        "conflicts need"
+    };
+    format!("{count} {word} a choice before Import")
+}
+
+pub fn import_credentials_waiting(count: usize) -> String {
+    let word = if count == 1 {
+        "credential"
+    } else {
+        "credentials"
+    };
+    format!("The source holds {count} {word}")
+}
+
+pub fn import_count(label: &str, count: usize) -> String {
+    format!("{label}: {count}")
+}
+pub const FOLDER_SCRIPTS: &str = "Scripts";
+pub const FOLDER_SESSION_LOGS: &str = "Session logs";
+pub const FOLDER_THEMES: &str = "Themes";
+
+pub fn folder_open_failed(reason: &str) -> String {
+    format!("The folder could not be opened: {reason}")
+}
 
 // Settings screen: policy lock indicators
 pub const LOCKED_BADGE: &str = "Locked";
@@ -470,6 +837,8 @@ pub const SFTP_QUEUE_EMPTY: &str = "No transfers yet. Right-click a file and cho
 pub const SFTP_CLEAR_FINISHED: &str = "Clear finished";
 pub const SFTP_CANCEL: &str = "Cancel";
 pub const SFTP_RETRY: &str = "Retry";
+pub const SFTP_RESUME: &str = "Resume";
+pub const SFTP_RESTART: &str = "Restart";
 pub const SFTP_REMOVE: &str = "Remove";
 pub const SFTP_DISMISS: &str = "Dismiss";
 pub const SFTP_NO_TRANSFER_BACKEND: &str = "Transfers are not available for this session";
@@ -571,6 +940,27 @@ pub fn sftp_plan_failed(reason: &str) -> String {
     format!("Cannot start the transfer: {reason}")
 }
 
+// --- File browser: open, open with and view ---
+pub const SFTP_MENU_OPEN_WITH: &str = "Open with...";
+pub const SFTP_MENU_VIEW: &str = "View";
+pub const SFTP_MENU_VIEW_KEYS: &str = "F3";
+pub const SFTP_MENU_ONLY_FILES: &str = "Only files open";
+pub const SFTP_MENU_NOT_OPENABLE: &str = "Only files and folders open";
+/// Title of the dialog that picks a program when the desktop has no application chooser.
+pub const FILE_PICK_PROGRAM: &str = "Choose an application";
+
+pub fn file_downloading(name: &str) -> String {
+    format!("Downloading {name} to open it")
+}
+
+pub fn file_open_failed(name: &str, reason: &str) -> String {
+    format!("Cannot open {name}: {reason}")
+}
+
+pub fn file_cache_failed(name: &str, reason: &str) -> String {
+    format!("Cannot download {name} to open it: {reason}")
+}
+
 // --- SFTP panel: create and rename (17-42) ---
 pub const SFTP_NEW_FOLDER: &str = "New folder";
 pub const SFTP_RENAME: &str = "Rename";
@@ -587,6 +977,7 @@ pub const fn sftp_name_problem(problem: crate::panels::sftp_panel::NameProblem) 
         NameProblem::Dots => "A name cannot be . or ..",
         NameProblem::Control => "A name cannot contain control characters",
         NameProblem::TooLong => "A name can be at most 255 bytes",
+        NameProblem::Reserved => "A name on this computer cannot contain \\ < > : \" | ? *",
     }
 }
 
@@ -733,8 +1124,51 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
     format!("the folder is nested deeper than {limit} levels")
 }
 
+// --- File-manager tabs: SFTP, SCP and FTP sessions (21-15, 21-16) ---
+pub const FILES_SFTP: &str = "SFTP";
+pub const FILES_SCP: &str = "SCP";
+pub const FILES_FTP: &str = "FTP";
+pub const FILES_FTPS: &str = "FTPS";
+pub const FILES_RECONNECT: &str = "Reconnect";
+pub const FILES_NOT_A_FILE_SESSION: &str =
+    "The session is no longer an SFTP, SCP or FTP session; open it again from the session tree";
+pub const FTP_SIGN_IN: &str = "Sign in to the FTP server";
+pub const FTP_SIGN_IN_CANCELLED: &str = "sign-in cancelled";
+pub const FTP_USERNAME_FIELD: &str = "User name";
+pub const FTP_PASSWORD_FIELD: &str = "Password";
+
+pub fn files_connecting(endpoint: &str) -> String {
+    format!("Connecting to {endpoint}")
+}
+
+pub fn files_connected(protocol: &str, endpoint: &str) -> String {
+    format!("{protocol} - {endpoint}")
+}
+
+pub fn files_disconnected(endpoint: &str) -> String {
+    format!(
+        "Disconnected from {endpoint}; transfers that stopped can be resumed after reconnecting"
+    )
+}
+
+pub fn files_down(endpoint: &str, reason: &str) -> String {
+    format!(
+        "Not connected to {endpoint}: {reason}. Transfers that stopped can be resumed after \
+         reconnecting"
+    )
+}
+
 pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
     format!("{name} cannot be sent over SCP: {reason}")
+}
+
+// --- File browser: New folder, Rename and Delete on this computer ---
+pub const LOCAL_MENU_NO_FOLDER: &str = "No local folder yet";
+
+pub fn local_delete_stopped(name: &str, removed: usize, total: usize, reason: &str) -> String {
+    format!(
+        "Deleted {removed} of {total} items of {name}, then stopped: {reason}. The rest is still on this computer"
+    )
 }
 
 // --- Session tree panel (4-5) ---
@@ -872,13 +1306,7 @@ pub fn move_subject(name: Option<&str>, count: usize) -> String {
 }
 
 pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
-    match protocol {
-        ProtocolConfig::Ssh(_) => "SSH",
-        ProtocolConfig::Telnet(_) => "Telnet",
-        ProtocolConfig::Serial(_) => "Serial",
-        ProtocolConfig::Rdp(_) => "RDP",
-        ProtocolConfig::Vnc(_) => "VNC",
-    }
+    protocol.kind_label()
 }
 
 pub const fn move_error(error: MoveError) -> &'static str {
@@ -995,6 +1423,86 @@ pub const fn terminal_paste_note(bracketed: bool) -> &'static str {
     } else {
         "The program did not ask for bracketed paste: each line break runs what is before it."
     }
+}
+
+// --- File viewer window ---
+pub const VIEWER_MODE_TEXT: &str = "Text";
+pub const VIEWER_MODE_IMAGE: &str = "Image";
+pub const VIEWER_MODE_HEX: &str = "Hex";
+pub const VIEWER_WRAP: &str = "Wrap lines";
+pub const VIEWER_FIND: &str = "Find";
+pub const VIEWER_FIND_PLACEHOLDER: &str = "Find in file";
+pub const VIEWER_FIND_NEXT: &str = "Next";
+pub const VIEWER_FIND_PREVIOUS: &str = "Previous";
+pub const VIEWER_FIND_CLOSE: &str = "Done";
+pub const VIEWER_FIND_NONE: &str = "No matches";
+pub const VIEWER_FIT: &str = "Fit to window";
+pub const VIEWER_ACTUAL_SIZE: &str = "100%";
+pub const VIEWER_CLOSE: &str = "Close";
+pub const VIEWER_LOADING: &str = "Loading...";
+pub const VIEWER_OPEN_DEFAULT: &str = "Open with default app";
+
+pub fn viewer_open_failed(reason: &str) -> String {
+    format!("The file cannot be opened: {reason}")
+}
+
+pub fn viewer_load_failed(reason: &str) -> String {
+    format!("The file cannot be shown: {reason}")
+}
+
+pub fn viewer_find_position(position: usize, total: usize, capped: bool) -> String {
+    if capped {
+        format!("{position} of {total}+")
+    } else {
+        format!("{position} of {total}")
+    }
+}
+
+/// A byte count in KiB or MiB, or bytes below 1 KiB.
+pub fn viewer_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * KIB;
+    if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+pub fn viewer_file_size(bytes: u64) -> String {
+    format!("Size: {}", viewer_size(bytes))
+}
+
+pub fn viewer_image_size(width: u32, height: u32) -> String {
+    format!("{width} x {height} pixels")
+}
+
+pub fn viewer_hex_truncated(shown: usize, total: u64) -> String {
+    format!(
+        "Showing the first {} of {}",
+        viewer_size(shown as u64),
+        viewer_size(total)
+    )
+}
+
+pub fn viewer_text_too_large(limit: u64) -> String {
+    format!(
+        "This file is larger than {}, the most shown as text. It is shown as hex instead.",
+        viewer_size(limit)
+    )
+}
+
+pub fn viewer_image_too_large(limit: u64) -> String {
+    format!(
+        "This image is larger than {}, the most that is decoded. It is shown as hex instead.",
+        viewer_size(limit)
+    )
+}
+
+pub fn viewer_image_rejected(reason: &str) -> String {
+    format!("This image cannot be shown ({reason}). It is shown as hex instead.")
 }
 
 // --- Paste review popup ---
@@ -1194,6 +1702,10 @@ pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
+pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
+pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
+pub const EDITOR_LABEL_NOTES: &str = "Notes";
+pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 
@@ -1204,6 +1716,28 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
         ProtocolKind::Serial => "Serial",
         ProtocolKind::Rdp => "RDP",
         ProtocolKind::Vnc => "VNC",
+        ProtocolKind::Sftp => "SFTP",
+        ProtocolKind::Scp => "SCP",
+        ProtocolKind::Ftp => "FTP",
+    }
+}
+
+// Session editor: FTP tab
+pub const EDITOR_LABEL_FTP_SECURITY: &str = "Encryption";
+pub const EDITOR_LABEL_FTP_USERNAME: &str = "Username";
+pub const EDITOR_PLACEHOLDER_FTP_USERNAME: &str = "From the credential";
+pub const EDITOR_FTP_PASSIVE: &str = "Passive mode";
+pub const EDITOR_FTP_PASSIVE_NOTE: &str =
+    "Transitus opens the data connections, which works through NAT and most firewalls";
+pub const EDITOR_FTP_PLAIN_WARNING: &str = "Plain FTP is not encrypted: the password and the files \
+    can be read on the network";
+
+pub const fn ftp_security_label(security: transitus_core::model::FtpSecurity) -> &'static str {
+    use transitus_core::model::FtpSecurity;
+    match security {
+        FtpSecurity::ExplicitTls => "FTPS, explicit TLS (AUTH TLS)",
+        FtpSecurity::ImplicitTls => "FTPS, implicit TLS",
+        FtpSecurity::Plain => "None (plain FTP)",
     }
 }
 
@@ -1308,6 +1842,9 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
         ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
+        ErrorKind::FtpUsernameInvalid => {
+            "The username is at most 255 bytes and has no control characters"
+        }
     }
 }
 
@@ -1674,6 +2211,19 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
 
 pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
+
+// --- Closing the application with active sessions ---
+pub const EXIT_CONFIRM_TITLE: &str = "Close Transitus";
+pub const EXIT_CONFIRM_ACCEPT: &str = "Close application";
+
+/// Asks before closing the main window ends `sessions` connected or connecting sessions.
+pub fn exit_confirm(sessions: usize) -> String {
+    if sessions == 1 {
+        "1 session is still active. Closing Transitus disconnects it.".to_owned()
+    } else {
+        format!("{sessions} sessions are still active. Closing Transitus disconnects them.")
+    }
+}
 
 /// The title of a window holding its own tabs: its active tab's title, if it has one.
 pub fn secondary_window_title(active_tab: Option<&str>) -> String {
@@ -2121,6 +2671,7 @@ pub const fn session_protocol_label(protocol: SessionProtocol) -> &'static str {
         SessionProtocol::Ssh => "SSH",
         SessionProtocol::Telnet => "Telnet",
         SessionProtocol::Serial => "Serial",
+        SessionProtocol::Ftp => "FTP",
     }
 }
 
@@ -3652,7 +4203,6 @@ pub const SFTP_MENU_TRANSFER_KEYS: &str = "F5";
 pub const SFTP_MENU_RENAME_KEYS: &str = "F2";
 pub const SFTP_MENU_NEW_FOLDER_KEYS: &str = "F7";
 pub const SFTP_MENU_DELETE_KEYS: &str = "Delete";
-pub const SFTP_MENU_ONLY_FOLDERS: &str = "Only folders open";
 pub const SFTP_MENU_NO_SERVER_FOLDER: &str = "No server folder yet";
 pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
 pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";
@@ -3695,6 +4245,8 @@ pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
         QuickProtocol::Telnet => "Telnet",
         QuickProtocol::Rdp => "RDP",
         QuickProtocol::Vnc => "VNC",
+        QuickProtocol::Sftp => "SFTP",
+        QuickProtocol::Ftp => "FTP",
     }
 }
 
@@ -4026,11 +4578,17 @@ pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";
 pub const TAB_MENU_PROPERTIES: &str = "Properties";
 pub const TAB_MENU_CLOSE: &str = "Close";
+pub const TAB_MENU_CLOSE_RIGHT: &str = "Close tabs to the right";
+pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
+pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
 /// Shown when Reconnect cannot read the saved session again because it was deleted.
 pub const TAB_MENU_SESSION_GONE: &str =
     "The saved session no longer exists, so Reconnect used the settings the tab opened with";
+/// Shown when Reconnect finds the saved session is now an SFTP or SCP session, which a terminal
+/// tab cannot connect.
+pub const TAB_MENU_SESSION_NOW_FILES: &str = "The saved session is now an SFTP or SCP session, so this terminal tab cannot reconnect to it. Open the session from the session list to browse its files";
 
 // Standalone GUI (18-1)
 #[cfg(windows)]

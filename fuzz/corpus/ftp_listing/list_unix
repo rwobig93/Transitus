@@ -1,0 +1,5 @@
+total 12
+-rw-r--r--   1 ftp  ftp      1234 Jan 02 10:30 a  b.txt
+drwxr-sr-t 2 0 0 4096 Dec 31 23:59 later
+lrwxrwxrwx 1 u g 7 Mar  3  2020 here -> there
+-rwsr-Sr-x 1 owner 5 Oct 13 11:00 x

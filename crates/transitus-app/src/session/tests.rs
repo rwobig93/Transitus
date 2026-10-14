@@ -143,6 +143,8 @@ fn serial_spec() -> ConnectSpec {
             credential: None,
         }),
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     };
@@ -388,6 +390,8 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     }
@@ -1057,6 +1061,44 @@ async fn reconnect_of_a_deleted_session_keeps_the_spec_and_says_so() {
     );
     assert!(h.sessions.has_prompt(), "a notice tells why");
     states_until(&mut h, tab, is_connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_of_a_tab_whose_session_became_a_file_session_opens_no_shell() {
+    for protocol in [
+        ProtocolConfig::Sftp as fn(SshSessionConfig) -> ProtocolConfig,
+        ProtocolConfig::Scp,
+    ] {
+        let transport = RecordingTransport::new();
+        let mut h = Harness::new(Recording(transport.clone()));
+        let (mut session, store, tab) = saved_telnet_tab(&mut h).await;
+        assert_eq!(transport.connects(), 1);
+        let ProtocolConfig::Ssh(config) = ssh_config(22, None) else {
+            unreachable!("an SSH config");
+        };
+        session.protocol = protocol(config);
+        store.save(&session).expect("edit");
+
+        bar(&mut h, tab, BarAction::Disconnect);
+        bar(&mut h, tab, BarAction::Reconnect);
+
+        assert!(h.sessions.has_prompt(), "a notice says why");
+        assert!(
+            h.sessions.take_file_opens().is_empty(),
+            "no file-manager tab either"
+        );
+        assert_eq!(
+            h.sessions.spec(tab).and_then(ConnectSpec::host_port),
+            Some(("old.lan", 23)),
+            "the tab keeps the spec it has"
+        );
+        assert_eq!(
+            h.sessions.offered_actions(tab, false),
+            [BarAction::Reconnect],
+            "the tab stays disconnected"
+        );
+        assert_eq!(transport.connects(), 1, "nothing was dialled");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

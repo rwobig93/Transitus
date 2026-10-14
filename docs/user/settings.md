@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. Each section of the window has a colored title bar with the section name centered in it
+Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. The window lists the sections on the left and shows only the selected one on the right, under a colored title bar with the section name centered in it. It opens on **Appearance**. Choose a section with the mouse, or Tab to the list and press Enter or Space; with the list focused, Up and Down select the section above or below. The selected section is marked with `>` as well as a filled background. The window opens at 1040 by 780 pixels, can be made as small as 720 by 500, and remembers the size you give it
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
@@ -39,7 +39,7 @@ The **Session tab text** settings are read when a tab connects or reconnects, so
 
 The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
-If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
+If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Load and save errors are shown above the selected section
 
 ### Theme
 
@@ -101,6 +101,28 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 
 With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
 
+### File system
+
+The **File system** section lists the folders Transitus reads and writes, each with its full path and an **Open** button that shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
+
+| Folder | What it is |
+| --- | --- |
+| Application | The folder the program runs from. In portable mode it holds the `data` folder |
+| Configuration | Your settings, panel and workspace layout and window sizes; see [Where files live](#where-files-live) |
+| Data | Sessions, folders, profiles, button bars, send groups, trusted host keys, the script library, downloaded updates and everything else not listed here |
+| Logs | The application log |
+| Backups | Backup copies kept for the data |
+| Vault | The [credential vault](vault.md#files) |
+| Scripts | The script library, inside the data folder |
+| Session logs | Session transcripts, inside the data folder |
+| Themes | Custom theme files, inside the configuration folder |
+
+A folder that does not exist yet (the vault folder before a vault is created, session logs before the first transcript) has its **Open** button disabled; hover it for the reason. Nothing in this section creates a folder. If the file manager cannot be started, the reason is shown above the section. In portable mode a note says that everything is kept in the `data` folder next to the program
+
+### Import and export
+
+The **Import and export** section has an **Export...** and an **Import...** button. Both open the Import and export window, on its **Export** or **Import** tab. Export saves what you choose to one encrypted file ([Export to a file](import-export.md#export-to-a-file)). Import reads a Transitus export file, SecureCRT, PuTTY, Remmina or an OpenSSH config, shows a preview with a choice for every conflict and then imports ([Import](import-export.md#import))
+
 ### Settings that only exist in the file
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
@@ -147,7 +169,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 
-To back up Transitus, copy the config and data folders while it is not running. A built-in [export and import](import-export.md) for moving sessions between installs is not yet reachable from the app
+To back up Transitus, copy the config and data folders while it is not running, or [export](import-export.md#export-to-a-file) your sessions, profiles and button bars to one encrypted file from **Settings > Import and export**, and [import](import-export.md#import) it there to restore
 
 ## Administrator policy
 

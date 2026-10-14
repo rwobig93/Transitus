@@ -1,7 +1,8 @@
 //! Interactive prompts of the connect flow, as modal dialogs: authentication input (password,
 //! keyboard-interactive, key passphrase, PIN, security key touch; 5-1/5-13/5-14), first-seen
-//! host keys (TOFU) and changed host keys with the out-of-band override (5-2), and the
-//! username the session model does not store yet.
+//! host keys (TOFU) and changed host keys with the out-of-band override (5-2), the username
+//! the session model does not store yet, and the FTPS server certificates FTP file sessions
+//! ask about ([`certificate`]).
 //!
 //! # Two halves
 //!
@@ -34,6 +35,10 @@
 //! under the 7-16 policy). The trusted X11 question works like the host key one: focus starts
 //! on "Do not forward", Escape denies, and allowing takes Tab to "Forward (trusted)" and a press.
 //! It is asked per connection, remembers nothing, and no answer (closed dialog, timeout) denies.
+//! An FTPS certificate question works like the RDP one: focus starts on Reject (Close for a
+//! changed certificate), Escape rejects, and trusting takes Tab to a trust button and a press.
+
+mod certificate;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -44,6 +49,7 @@ use iced::widget::{column, container, row, space, text};
 use iced::{Element, Font, Length};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
+use transitus_ftp::TrustDecision;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPromptRequest, HostKeyPromptResponse, HostKeyPrompter,
@@ -53,6 +59,7 @@ use transitus_ssh::prompt::{
 };
 use zeroize::Zeroizing;
 
+pub use self::certificate::CertificateRequest;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
@@ -130,6 +137,12 @@ pub enum HubEvent {
         request: Box<TrustedX11Request>,
         reply: Reply<bool>,
     },
+    /// Is this FTPS server certificate trusted?
+    Certificate {
+        id: PromptId,
+        request: Box<CertificateRequest>,
+        reply: Reply<TrustDecision>,
+    },
     /// A connection was refused because the host key changed (a notice; nothing waits).
     HostKeyChanged(Box<ChangedHostKey>),
     /// The asking task stopped waiting for prompt `id`.
@@ -197,6 +210,20 @@ impl PromptHub {
         let answer = receiver.await;
         withdraw.armed = false;
         answer.unwrap_or(closed)
+    }
+
+    /// Asks whether to trust an FTPS server certificate; a dialog closed unanswered, or no UI,
+    /// rejects it.
+    pub async fn ask_certificate(&self, request: CertificateRequest) -> TrustDecision {
+        self.ask(
+            |id, reply| HubEvent::Certificate {
+                id,
+                request: Box::new(request),
+                reply,
+            },
+            TrustDecision::Reject,
+        )
+        .await
     }
 }
 
@@ -269,6 +296,11 @@ enum Pending {
         request: Box<TrustedX11Request>,
         reply: Reply<bool>,
     },
+    Certificate {
+        id: PromptId,
+        request: Box<CertificateRequest>,
+        reply: Reply<TrustDecision>,
+    },
     Changed {
         change: Box<ChangedHostKey>,
         typed: String,
@@ -294,15 +326,17 @@ impl Pending {
             Self::Auth { reply, .. } => reply.is_closed(),
             Self::HostKey { reply, .. } => reply.is_closed(),
             Self::TrustedX11 { reply, .. } => reply.is_closed(),
+            Self::Certificate { reply, .. } => reply.is_closed(),
             Self::Changed { .. } | Self::Username { .. } | Self::Notice { .. } => false,
         }
     }
 
     fn id(&self) -> Option<PromptId> {
         match self {
-            Self::Auth { id, .. } | Self::HostKey { id, .. } | Self::TrustedX11 { id, .. } => {
-                Some(*id)
-            }
+            Self::Auth { id, .. }
+            | Self::HostKey { id, .. }
+            | Self::TrustedX11 { id, .. }
+            | Self::Certificate { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -314,6 +348,7 @@ impl Pending {
             Self::Auth { request, .. } => host(&request.host, None),
             Self::HostKey { request, .. } => host(&request.host, Some(request.port)),
             Self::TrustedX11 { request, .. } => host(&request.host, Some(request.port)),
+            Self::Certificate { request, .. } => host(&request.host, Some(request.port)),
             Self::Username { tab, .. } => tab.map(Asker::Tab),
             Self::Changed { .. } | Self::Notice { .. } => None,
         }
@@ -351,6 +386,9 @@ impl Drop for Pending {
             Self::TrustedX11 { reply, .. } => {
                 reply.send(false);
             }
+            Self::Certificate { reply, .. } => {
+                reply.send(TrustDecision::Reject);
+            }
             _ => {}
         }
     }
@@ -366,6 +404,8 @@ pub enum Message {
     HostKey(HostKeyPromptResponse),
     /// The answer to the trusted X11 question: `true` allows forwarding.
     TrustedX11(bool),
+    /// The answer to an FTPS certificate question.
+    Certificate(TrustDecision),
     /// Replace the stored key with the changed one (after typing its fingerprint).
     Override,
     /// Close a notice or a changed-key dialog.
@@ -380,6 +420,7 @@ impl fmt::Debug for Message {
             Self::Cancel => f.write_str("Cancel"),
             Self::HostKey(answer) => write!(f, "HostKey({answer:?})"),
             Self::TrustedX11(allow) => write!(f, "TrustedX11({allow})"),
+            Self::Certificate(decision) => write!(f, "Certificate({decision:?})"),
             Self::Override => f.write_str("Override"),
             Self::Dismiss => f.write_str("Dismiss"),
         }
@@ -421,6 +462,7 @@ pub enum Showing {
     Auth,
     HostKey,
     TrustedX11,
+    Certificate,
     Other,
 }
 
@@ -456,6 +498,7 @@ impl PromptQueue {
             Pending::Auth { .. } => Showing::Auth,
             Pending::HostKey { .. } => Showing::HostKey,
             Pending::TrustedX11 { .. } => Showing::TrustedX11,
+            Pending::Certificate { .. } => Showing::Certificate,
             _ => Showing::Other,
         })
     }
@@ -483,6 +526,9 @@ impl PromptQueue {
             }
             HubEvent::TrustedX11 { id, request, reply } => {
                 self.push(Pending::TrustedX11 { id, request, reply });
+            }
+            HubEvent::Certificate { id, request, reply } => {
+                self.push(Pending::Certificate { id, request, reply });
             }
             HubEvent::HostKeyChanged(change) => {
                 // One dialog per host: a reconnect that hits the same change replaces it.
@@ -625,6 +671,14 @@ impl PromptQueue {
                 reply.send(false);
                 (true, Outcome::Nothing)
             }
+            (Pending::Certificate { request, reply, .. }, Message::Certificate(decision)) => {
+                reply.send(request.allowed(decision, self.forbid_changed_update));
+                (true, Outcome::Nothing)
+            }
+            (Pending::Certificate { reply, .. }, Message::Cancel) => {
+                reply.send(TrustDecision::Reject);
+                (true, Outcome::Nothing)
+            }
             (Pending::Changed { typed, .. }, Message::Input(_, value)) => {
                 *typed = value;
                 (false, Outcome::Nothing)
@@ -689,6 +743,9 @@ impl PromptQueue {
             } => auth_view(request, answers),
             Pending::HostKey { request, .. } => host_key_view(request),
             Pending::TrustedX11 { request, .. } => trusted_x11_view(request),
+            Pending::Certificate { request, .. } => {
+                certificate::view(request, self.forbid_changed_update)
+            }
             Pending::Changed {
                 change,
                 typed,
@@ -749,6 +806,9 @@ impl PromptQueue {
             }
             Pending::TrustedX11 { .. } => {
                 ModalKeys::new("trusted-x11").cancel(Message::TrustedX11(false))
+            }
+            Pending::Certificate { request, .. } => {
+                ModalKeys::new(request.scope()).cancel(Message::Certificate(TrustDecision::Reject))
             }
             Pending::Changed { .. } => ModalKeys::new("changed-host-key").cancel(Message::Dismiss),
             Pending::Username { .. } => ModalKeys::new("username")

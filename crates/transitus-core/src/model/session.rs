@@ -49,12 +49,28 @@ pub struct Session {
     /// sibling, then by the usual name rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+    /// A one-line summary shown in the session panel tooltip; never contains a line break.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Free-form notes; may span several lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 impl Session {
     /// Current schema version for [`Session`], consumed by storage
     /// migrations (2-2).
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Sets the one-line description: line breaks become single spaces and the ends are trimmed.
+    pub fn set_description(&mut self, text: &str) {
+        let lines: Vec<&str> = text
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        self.description = lines.join(" ");
+    }
 }
 
 /// Per-protocol session configuration. Every variant carries an optional
@@ -69,17 +85,27 @@ pub enum ProtocolConfig {
     Serial(SerialSessionConfig),
     Rdp(RdpSessionConfig),
     Vnc(VncSessionConfig),
+    /// A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and
+    /// admin locks); the terminal-only settings and `transfer_mode` are not used.
+    Sftp(SshSessionConfig),
+    /// A file session over legacy SCP, otherwise like [`Self::Sftp`].
+    Scp(SshSessionConfig),
+    /// A file session over FTP or FTPS.
+    Ftp(FtpSessionConfig),
 }
 
 impl ProtocolConfig {
     /// The credential referenced by this protocol config, if any.
     pub fn credential(&self) -> Option<CredentialRef> {
         match self {
-            ProtocolConfig::Ssh(c) => c.credential,
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.credential
+            }
             ProtocolConfig::Telnet(c) => c.credential,
             ProtocolConfig::Serial(c) => c.credential,
             ProtocolConfig::Rdp(c) => c.credential,
             ProtocolConfig::Vnc(c) => c.credential,
+            ProtocolConfig::Ftp(c) => c.credential,
         }
     }
 
@@ -87,11 +113,83 @@ impl ProtocolConfig {
     /// for [`ProtocolConfig::Serial`], which has no proxy concept.
     pub fn proxy(&self) -> Option<&ProxyRef> {
         match self {
-            ProtocolConfig::Ssh(c) => c.proxy.as_ref(),
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.proxy.as_ref()
+            }
             ProtocolConfig::Telnet(c) => c.proxy.as_ref(),
             ProtocolConfig::Serial(_) => None,
             ProtocolConfig::Rdp(c) => c.proxy.as_ref(),
             ProtocolConfig::Vnc(c) => c.proxy.as_ref(),
+            ProtocolConfig::Ftp(c) => c.proxy.as_ref(),
+        }
+    }
+
+    /// The proxy slot of this protocol config; `None` for [`ProtocolConfig::Serial`].
+    pub fn proxy_mut(&mut self) -> Option<&mut Option<ProxyRef>> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(&mut c.proxy)
+            }
+            ProtocolConfig::Telnet(c) => Some(&mut c.proxy),
+            ProtocolConfig::Serial(_) => None,
+            ProtocolConfig::Rdp(c) => Some(&mut c.proxy),
+            ProtocolConfig::Vnc(c) => Some(&mut c.proxy),
+            ProtocolConfig::Ftp(c) => Some(&mut c.proxy),
+        }
+    }
+
+    /// The SSH connection settings of an SSH, SFTP or SCP session. They connect the same way,
+    /// so the connection, jump host and admin lock rules read them through this.
+    pub fn ssh(&self) -> Option<&SshSessionConfig> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`Self::ssh`].
+    pub fn ssh_mut(&mut self) -> Option<&mut SshSessionConfig> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The host name or address and port of a network session; `None` for serial.
+    pub fn endpoint(&self) -> Option<(&str, u16)> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some((&c.host, c.port))
+            }
+            ProtocolConfig::Telnet(c) => Some((&c.host, c.port)),
+            ProtocolConfig::Serial(_) => None,
+            ProtocolConfig::Rdp(c) => Some((&c.host, c.port)),
+            ProtocolConfig::Vnc(c) => Some((&c.host, c.port)),
+            ProtocolConfig::Ftp(c) => Some((&c.host, c.port)),
+        }
+    }
+
+    /// Whether this is a file session (SFTP, SCP, FTP) rather than a terminal or remote desktop.
+    pub const fn is_file_session(&self) -> bool {
+        matches!(
+            self,
+            ProtocolConfig::Sftp(_) | ProtocolConfig::Scp(_) | ProtocolConfig::Ftp(_)
+        )
+    }
+
+    /// The short name of the session type shown to users (`SSH`, `SFTP`, ...); an FTP session
+    /// that uses TLS is `FTPS`.
+    pub const fn kind_label(&self) -> &'static str {
+        match self {
+            ProtocolConfig::Ssh(_) => "SSH",
+            ProtocolConfig::Telnet(_) => "Telnet",
+            ProtocolConfig::Serial(_) => "Serial",
+            ProtocolConfig::Rdp(_) => "RDP",
+            ProtocolConfig::Vnc(_) => "VNC",
+            ProtocolConfig::Sftp(_) => "SFTP",
+            ProtocolConfig::Scp(_) => "SCP",
+            ProtocolConfig::Ftp(c) if c.security.is_tls() => "FTPS",
+            ProtocolConfig::Ftp(_) => "FTP",
         }
     }
 }
@@ -518,6 +616,158 @@ pub struct VncSessionConfig {
     pub proxy: Option<ProxyRef>,
 }
 
+/// How an FTP session protects its connections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub enum FtpSecurity {
+    /// No encryption: the password and the files cross the network readable by anyone on the
+    /// way.
+    Plain,
+    /// FTPS: the connection switches to TLS (`AUTH TLS`) before signing in. The default.
+    #[default]
+    ExplicitTls,
+    /// FTPS: TLS from the first byte, usually on port 990.
+    ImplicitTls,
+}
+
+impl FtpSecurity {
+    /// The port a session with this security uses unless it names one.
+    pub const fn default_port(self) -> u16 {
+        match self {
+            Self::ImplicitTls => 990,
+            Self::Plain | Self::ExplicitTls => 21,
+        }
+    }
+
+    pub const fn is_tls(self) -> bool {
+        !matches!(self, Self::Plain)
+    }
+}
+
+/// Longest FTP user name, in bytes.
+pub const MAX_FTP_USERNAME_LEN: usize = 255;
+
+/// Why a [`FtpSessionConfig`] cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FtpConfigError {
+    #[error("the host is empty")]
+    EmptyHost,
+    #[error("the port is 0")]
+    ZeroPort,
+    #[error("the user name is longer than {MAX_FTP_USERNAME_LEN} bytes")]
+    UsernameTooLong,
+    /// A line break would end the `USER` command and start another one.
+    #[error("the user name contains a control character")]
+    UsernameControl,
+}
+
+/// FTP and FTPS session settings. A port left out of a file or an API call is the default of
+/// the security (21, or 990 for implicit TLS).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct FtpSessionConfig {
+    pub host: String,
+    #[serde(default = "ftp_default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub security: FtpSecurity,
+    /// The sign-in name; without one the user name of the credential is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub credential: Option<CredentialRef>,
+    /// Passive mode (the client opens the data connections), which works through NAT and
+    /// firewalls; on by default.
+    #[serde(default = "ftp_default_passive")]
+    pub passive: bool,
+    #[serde(default)]
+    pub proxy: Option<ProxyRef>,
+}
+
+fn ftp_default_port() -> u16 {
+    FtpSecurity::default().default_port()
+}
+
+fn ftp_default_passive() -> bool {
+    true
+}
+
+impl Default for FtpSessionConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: ftp_default_port(),
+            security: FtpSecurity::default(),
+            username: None,
+            credential: None,
+            passive: true,
+            proxy: None,
+        }
+    }
+}
+
+impl FtpSessionConfig {
+    /// Checks what the connection would send: a host, a port and a user name of at most 255
+    /// bytes without control characters.
+    pub fn validate(&self) -> Result<(), FtpConfigError> {
+        if self.host.trim().is_empty() {
+            return Err(FtpConfigError::EmptyHost);
+        }
+        if self.port == 0 {
+            return Err(FtpConfigError::ZeroPort);
+        }
+        self.username
+            .as_deref()
+            .map_or(Ok(()), Self::validate_username)
+    }
+
+    /// Checks a sign-in name: at most 255 bytes, no control characters.
+    pub fn validate_username(name: &str) -> Result<(), FtpConfigError> {
+        if name.len() > MAX_FTP_USERNAME_LEN {
+            Err(FtpConfigError::UsernameTooLong)
+        } else if name.chars().any(char::is_control) {
+            Err(FtpConfigError::UsernameControl)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// [`FtpSessionConfig`] as read: the port may be missing, its default then follows the security.
+#[derive(Deserialize)]
+struct FtpSessionFields {
+    host: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    security: FtpSecurity,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    credential: Option<CredentialRef>,
+    #[serde(default = "ftp_default_passive")]
+    passive: bool,
+    #[serde(default)]
+    proxy: Option<ProxyRef>,
+}
+
+impl<'de> Deserialize<'de> for FtpSessionConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = FtpSessionFields::deserialize(deserializer)?;
+        Ok(Self {
+            host: fields.host,
+            port: fields
+                .port
+                .unwrap_or_else(|| fields.security.default_port()),
+            security: fields.security,
+            username: fields.username,
+            credential: fields.credential,
+            passive: fields.passive,
+            proxy: fields.proxy,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,6 +793,8 @@ mod tests {
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         }
@@ -589,6 +841,47 @@ mod tests {
             !toml.contains("tab_title"),
             "an unchosen tab title stays out of the file: {toml}"
         );
+    }
+
+    #[test]
+    fn a_session_saved_before_description_and_notes_loads_empty_and_stays_without_them() {
+        let text = toml::to_string(&sample_session()).expect("serialize");
+        assert!(
+            !text.contains("description") && !text.contains("notes"),
+            "empty text is not written: {text}"
+        );
+        let older: Session = toml::from_str(&text).expect("an older file loads");
+
+        assert_eq!((older.description.as_str(), older.notes.as_str()), ("", ""));
+        assert_eq!(toml::to_string(&older).expect("serialize"), text);
+    }
+
+    #[test]
+    fn a_description_and_notes_round_trip_through_toml_and_json() {
+        let original = Session {
+            description: "Core switch".into(),
+            notes: "Rack 4\nvia the lab jump\n".into(),
+            ..sample_session()
+        };
+
+        let text = toml::to_string(&original).expect("serialize");
+        assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn the_description_is_set_as_one_trimmed_line() {
+        let mut session = sample_session();
+
+        session.set_description("  Core switch \r\n\n rack 4 \rspare ");
+        assert_eq!(session.description, "Core switch rack 4 spare");
+
+        session.set_description("\n \r\n");
+        assert_eq!(session.description, "");
     }
 
     fn ssh_mut(session: &mut Session) -> &mut SshSessionConfig {
@@ -1116,14 +1409,164 @@ mod tests {
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
             }),
+            ProtocolConfig::Sftp(SshSessionConfig {
+                host: "host".into(),
+                credential: Some(credential),
+                proxy: Some(proxy.clone()),
+                ..Default::default()
+            }),
+            ProtocolConfig::Scp(SshSessionConfig {
+                host: "host".into(),
+                credential: Some(credential),
+                proxy: Some(proxy.clone()),
+                ..Default::default()
+            }),
+            ProtocolConfig::Ftp(FtpSessionConfig {
+                host: "host".into(),
+                credential: Some(credential),
+                proxy: Some(proxy.clone()),
+                ..Default::default()
+            }),
         ];
 
-        for variant in &variants {
+        for mut variant in variants {
             assert_eq!(variant.credential(), Some(credential));
-            match variant {
-                ProtocolConfig::Serial(_) => assert_eq!(variant.proxy(), None),
-                _ => assert_eq!(variant.proxy(), Some(&proxy)),
+            if matches!(variant, ProtocolConfig::Serial(_)) {
+                assert_eq!(variant.proxy(), None);
+                assert_eq!(variant.endpoint(), None);
+                assert!(variant.proxy_mut().is_none());
+            } else {
+                assert_eq!(variant.proxy(), Some(&proxy));
+                assert_eq!(variant.endpoint().map(|(host, _)| host), Some("host"));
+                *variant.proxy_mut().expect("a proxy slot") = None;
+                assert_eq!(variant.proxy(), None);
             }
         }
+    }
+
+    fn file_sessions() -> [ProtocolConfig; 3] {
+        let ssh = SshSessionConfig {
+            host: "files.example".into(),
+            port: 2222,
+            algorithm_profile: Some(crate::model::SshConfigProfileId::random()),
+            ..Default::default()
+        };
+        [
+            ProtocolConfig::Sftp(ssh.clone()),
+            ProtocolConfig::Scp(ssh),
+            ProtocolConfig::Ftp(FtpSessionConfig {
+                host: "ftp.example".into(),
+                username: Some("ops".into()),
+                ..Default::default()
+            }),
+        ]
+    }
+
+    #[test]
+    fn file_sessions_round_trip_through_toml_and_json_under_their_own_tag() {
+        for (protocol, tag) in file_sessions().into_iter().zip(["Sftp", "Scp", "Ftp"]) {
+            let original = Session {
+                protocol,
+                ..sample_session()
+            };
+
+            let text = toml::to_string(&original).expect("serialize");
+            assert!(text.contains(&format!("protocol = \"{tag}\"")), "{text}");
+            assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+            let json = serde_json::to_string(&original).expect("serialize");
+            assert_eq!(
+                original,
+                serde_json::from_str::<Session>(&json).expect("json")
+            );
+        }
+    }
+
+    #[test]
+    fn an_ftp_config_without_a_port_gets_the_default_of_its_security() {
+        let read = |text: &str| toml::from_str::<FtpSessionConfig>(text).expect("loads");
+
+        let plain = read("host = \"f\"\nsecurity = \"Plain\"\n");
+        assert_eq!(
+            (plain.port, plain.passive, plain.username),
+            (21, true, None)
+        );
+        assert_eq!(read("host = \"f\"\n").security, FtpSecurity::ExplicitTls);
+        assert_eq!(read("host = \"f\"\n").port, 21);
+        assert_eq!(read("host = \"f\"\nsecurity = \"ImplicitTls\"\n").port, 990);
+        assert_eq!(
+            read("host = \"f\"\nsecurity = \"ImplicitTls\"\nport = 2990\n").port,
+            2990
+        );
+        assert_eq!(FtpSessionConfig::default().port, 21);
+    }
+
+    #[test]
+    fn ssh_settings_are_shared_by_ssh_sftp_and_scp_only() {
+        let ssh = sample_session().protocol;
+        let shared = ssh.ssh().cloned().expect("ssh settings");
+        for mut protocol in [
+            ssh,
+            ProtocolConfig::Sftp(shared.clone()),
+            ProtocolConfig::Scp(shared.clone()),
+        ] {
+            assert_eq!(protocol.ssh(), Some(&shared));
+            protocol.ssh_mut().expect("ssh settings").port = 2200;
+            assert_eq!(protocol.endpoint(), Some(("10.0.0.1", 2200)));
+        }
+        let [_, _, ftp] = file_sessions();
+        assert!(ftp.ssh().is_none());
+        assert!(!ProtocolConfig::Ssh(shared.clone()).is_file_session());
+        assert!(file_sessions().iter().all(ProtocolConfig::is_file_session));
+    }
+
+    #[test]
+    fn each_session_type_has_its_label_and_tls_makes_ftp_ftps() {
+        let [sftp, scp, ftp] = file_sessions();
+        let labels =
+            [&sample_session().protocol, &sftp, &scp, &ftp].map(ProtocolConfig::kind_label);
+        assert_eq!(labels, ["SSH", "SFTP", "SCP", "FTPS"]);
+
+        let plain = ProtocolConfig::Ftp(FtpSessionConfig {
+            security: FtpSecurity::Plain,
+            ..Default::default()
+        });
+        assert_eq!(plain.kind_label(), "FTP");
+        let implicit = ProtocolConfig::Ftp(FtpSessionConfig {
+            security: FtpSecurity::ImplicitTls,
+            ..Default::default()
+        });
+        assert_eq!(implicit.kind_label(), "FTPS");
+    }
+
+    #[test]
+    fn an_ftp_config_needs_a_host_a_port_and_a_user_name_without_control_characters() {
+        let valid = FtpSessionConfig {
+            host: "f".into(),
+            username: Some("ops@example".into()),
+            ..Default::default()
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        let with = |change: fn(&mut FtpSessionConfig)| {
+            let mut config = valid.clone();
+            change(&mut config);
+            config.validate()
+        };
+        assert_eq!(
+            with(|c| c.host = " ".into()),
+            Err(FtpConfigError::EmptyHost)
+        );
+        assert_eq!(with(|c| c.port = 0), Err(FtpConfigError::ZeroPort));
+        assert_eq!(
+            with(|c| c.username = Some("ops\r\nDELE x".into())),
+            Err(FtpConfigError::UsernameControl)
+        );
+        assert_eq!(
+            with(|c| c.username = Some("u".repeat(MAX_FTP_USERNAME_LEN + 1))),
+            Err(FtpConfigError::UsernameTooLong)
+        );
+        assert_eq!(
+            with(|c| c.username = Some("u".repeat(MAX_FTP_USERNAME_LEN))),
+            Ok(())
+        );
     }
 }

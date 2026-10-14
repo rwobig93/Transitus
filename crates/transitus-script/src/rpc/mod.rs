@@ -30,8 +30,8 @@ use std::io;
 use std::path::PathBuf;
 
 pub use auth::{
-    AuthError, Authenticator, BearerToken, KeyringTokenStore, MAX_SCOPED_TTL, RateLimit, Scope,
-    ScopedToken, TokenId, TokenStore,
+    AuthError, Authenticator, BearerToken, Clock, KeyringTokenStore, MAX_SCOPED_TTL, RateLimit,
+    Scope, ScopedToken, TokenId, TokenStore,
 };
 pub use client::RpcClient;
 pub use protocol::{FaultData, RpcErrorCode, RpcFault};

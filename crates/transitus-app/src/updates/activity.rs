@@ -2,15 +2,17 @@
 //!
 //! An update that closes the app must ask first when work would be lost, and a deferred install
 //! waits for the last of that work to end. [`OpenWork`] gathers it from the registries that own
-//! it - terminal sessions, RDP and VNC tabs, running scripts and SFTP transfers - as
-//! [`Activity`] values; [`Updates::refresh_activity`](super::Updates::refresh_activity) feeds
-//! them to the shared snapshot. A connected or connecting session counts, a disconnected or idle
-//! tab does not (see [`Activity::is_active`]).
+//! it - terminal sessions, RDP, VNC and file-manager tabs, running scripts and the transfers of
+//! the SFTP drawers and file-manager tabs - as [`Activity`] values;
+//! [`Updates::refresh_activity`](super::Updates::refresh_activity) feeds them to the shared
+//! snapshot. A connected or connecting session counts, a disconnected or idle tab does not (see
+//! [`Activity::is_active`]).
 
 use transitus_update::{Activity, LinkState, SessionProtocol};
 
 use crate::app;
 use crate::automation::panel::ScriptsPanel;
+use crate::files::Status;
 use crate::panels::Panels;
 use crate::panels::sftp_panel::SftpHost;
 use crate::rdp_session::RdpSessions;
@@ -57,6 +59,7 @@ impl OpenWork<'_> {
             .workspaces()
             .flat_map(|(_, workspace)| workspace.tabs().map(|tab| tab.id()))
             .collect();
+        let mut file_transfers = 0;
         for tab in tabs {
             if let Some(state) = self.rdp.state(tab) {
                 open.push(Activity::Session {
@@ -68,6 +71,13 @@ impl OpenWork<'_> {
                     protocol: SessionProtocol::Vnc,
                     link: vnc_link(vnc.state()),
                 });
+            } else if let Some(files) = self.windows.files_tab(tab) {
+                // File sessions count as SSH: the update service has no file protocol.
+                open.push(Activity::Session {
+                    protocol: SessionProtocol::Ssh,
+                    link: files_link(files.status()),
+                });
+                file_transfers += usize::from(files.has_unfinished_transfers());
             }
         }
 
@@ -77,9 +87,18 @@ impl OpenWork<'_> {
             .map_or(0, ScriptsPanel::running);
         open.extend((0..scripts).map(|_| Activity::RunningScript));
         open.extend(
-            (0..self.sftp.transfers_in_progress(self.panels)).map(|_| Activity::TransferInProgress),
+            (0..self.sftp.transfers_in_progress(self.panels) + file_transfers)
+                .map(|_| Activity::TransferInProgress),
         );
         open
+    }
+}
+
+fn files_link(status: &Status) -> LinkState {
+    match status {
+        Status::Connecting => LinkState::Connecting,
+        Status::Connected => LinkState::Connected,
+        Status::Down(_) => LinkState::Disconnected,
     }
 }
 
@@ -88,6 +107,8 @@ fn terminal_protocol(protocol: Protocol) -> SessionProtocol {
         Protocol::Ssh => SessionProtocol::Ssh,
         Protocol::Telnet => SessionProtocol::Telnet,
         Protocol::Serial => SessionProtocol::Serial,
+        // Never a terminal; file sessions count as SSH like the file-manager tabs above.
+        Protocol::Ftp => SessionProtocol::Ssh,
     }
 }
 

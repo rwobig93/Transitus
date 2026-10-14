@@ -332,6 +332,22 @@ pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button
     }
 }
 
+/// One entry of a vertical section list: the selected entry filled like an active tab, the
+/// others quiet until the pointer is over them. The selection also shows by shape (the marker
+/// the caller adds), so it never rests on the fill alone.
+pub fn nav_item(theme: &Theme, status: button::Status, selected: bool) -> button::Style {
+    if selected && status != button::Status::Disabled {
+        let pair = Derived::tab_fill(theme, true);
+        return button::Style {
+            background: fill(pair.color),
+            text_color: pair.text,
+            border: border::rounded(RADIUS_SM),
+            ..button::Style::default()
+        };
+    }
+    button_ghost(theme, status)
+}
+
 /// The pane under a tab strip: an outline with square top corners, whose top edge is the rule
 /// under the tabs.
 pub fn tab_pane(theme: &Theme) -> container::Style {
@@ -532,6 +548,32 @@ mod tests {
             ] {
                 let ratio = style.text_color.relative_contrast(fill);
                 assert!(ratio >= floor::TEXT, "{id} {state}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_nav_item_is_filled_like_an_active_tab_and_the_others_stay_quiet() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            let selected = nav_item(&theme, button::Status::Active, true);
+            let pair = Derived::tab_fill(&theme, true);
+            assert_eq!(color_of(selected.background), pair.color, "{id}");
+            assert_eq!(selected.text_color, pair.text, "{id}");
+            let ratio = selected.text_color.relative_contrast(pair.color);
+            assert!(ratio >= floor::TEXT, "{id}: {ratio:.2}");
+
+            let idle = nav_item(&theme, button::Status::Active, false);
+            assert!(idle.background.is_none(), "{id}");
+            assert_eq!(
+                color_of(nav_item(&theme, button::Status::Hovered, false).background),
+                Derived::hover_fill(&theme),
+                "{id}"
+            );
+            for chosen in [true, false] {
+                let disabled = nav_item(&theme, button::Status::Disabled, chosen);
+                assert_eq!(disabled.text_color, Derived::disabled_text(&theme), "{id}");
             }
         }
     }

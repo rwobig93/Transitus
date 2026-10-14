@@ -562,8 +562,10 @@ async fn explicit_close_is_closed_idempotent_and_ends_the_socket() {
 
 #[tokio::test]
 async fn refused_connection_is_a_connect_error_and_failed_state() {
-    let (listener, target) = bind().await;
-    drop(listener);
+    // Bound but never listening, so no parallel test can be handed the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let target = ConnectTarget::new(format!("127.0.0.1:{}", socket.local_addr().unwrap().port()));
     let mut transport = TelnetTransport::new(config());
     let error = transport.connect(target).await.unwrap_err();
     assert!(matches!(error, TransportError::Connect(_)), "{error:?}");
@@ -571,6 +573,7 @@ async fn refused_connection_is_a_connect_error_and_failed_state() {
         transport.state(),
         TransportState::Failed(ErrorKind::Connect)
     );
+    drop(socket);
 }
 
 #[tokio::test]

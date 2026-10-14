@@ -37,7 +37,9 @@
 //! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
 //! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`)
 //! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`);
-//! [`App::update`] keeps each window and its state in step. All of them are dialog windows
+//! file viewers ([`App::open_viewer`], any number, state in `viewers`) are read-only windows
+//! opened by a [`Message::ViewerRequest`]; [`App::update`] keeps each window and its state in
+//! step. All of them are dialog windows
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
 //!
@@ -62,6 +64,7 @@
 //! policy is enforced where settings are resolved (`transitus_core::settings`); no code here
 //! may rely on a disabled control for protection.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -87,6 +90,9 @@ use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEdit
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
+use crate::file_browser::{FileCache, HostEvent};
+use crate::files::{self, FileSessions};
+use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
@@ -109,6 +115,7 @@ use crate::theme::{self, ThemeCatalog};
 use crate::theme_store::ThemeStore;
 use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
+use crate::viewer::{self, ViewerRequest, Viewers};
 use crate::vnc::tab::VncTab;
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
@@ -149,6 +156,8 @@ pub enum Message {
     /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
     /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
     Windows(window_modes::Message),
+    /// The import and export window, opened from the settings.
+    ImportExport(import_export::Message),
     /// The profile editors (color, highlight, keepalive, ...), a window opened from the toolbar.
     ProfileEditors(profile_editors::Message),
     /// The custom theme editor, a window opened from the settings.
@@ -167,6 +176,10 @@ pub enum Message {
     RemoteDisplay(crate::widgets::remote_display::Message),
     /// VNC sessions (7-9): connection events, routed to their tabs.
     Vnc(crate::vnc::Message),
+    /// File-manager tabs of SFTP and SCP sessions: connection reports, routed to their tabs.
+    Files(files::Message),
+    /// The file-manager tabs' timer, drag release and file drops (with the window of a drop).
+    FilesHost(Option<window::Id>, HostEvent),
     /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
     Rdp(rdp_session::Message),
     /// Scripting (8-2): automation host calls, script runs and the scripts panel.
@@ -183,6 +196,10 @@ pub enum Message {
     ConnectBar(connect_bar::Message),
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
+    /// Opens a file viewer window for a local file (`viewer`).
+    ViewerRequest(ViewerRequest),
+    /// The content of a file viewer window.
+    Viewer(window::Id, viewer::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -224,10 +241,14 @@ pub struct App {
     session_editors: SessionEditors,
     /// The bulk properties editors, one per bulk properties window.
     bulk_editors: BulkEditors,
+    /// Import and export, drawn in its own window (`WindowRole::ImportExport`).
+    import_export: ImportExportWindow,
     /// The profile editors, drawn in their own window (`WindowRole::Profiles`).
     profile_editors: ProfileEditors,
     /// The custom theme editor, drawn in its own window (`WindowRole::ThemeEditor`).
     theme_editors: ThemeEditors,
+    /// The file viewers, one per `WindowRole::FileViewer` window.
+    viewers: Viewers,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -240,6 +261,8 @@ pub struct App {
     session_sftp: SessionSftp,
     /// VNC session tabs (7-9).
     vnc: crate::vnc::VncSessions,
+    /// File-manager tabs of SFTP and SCP sessions.
+    files: FileSessions,
     /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
     rdp: RdpSessions,
     /// The automation host and script runs (8-2).
@@ -250,6 +273,9 @@ pub struct App {
     connect_bar: ConnectBar,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
+    /// How often [`App::after_windows_changed`] ran, for tests of what skips it.
+    #[cfg(test)]
+    window_passes: usize,
 }
 
 impl App {
@@ -262,6 +288,7 @@ impl App {
         let mut window_states = ChildWindows::default();
         let window_notice = window_states.load(paths.config_dir());
         let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
+        app.settings.set_paths(paths.clone());
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
@@ -291,7 +318,15 @@ impl App {
         }
         app.session_editors.set_data_dir(paths.data_dir());
         app.bulk_editors.set_data_dir(paths.data_dir());
+        app.import_export
+            .service_mut()
+            .set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
+        // Copies of server files opened from a browser; a killed run left its folders behind.
+        let file_cache = FileCache::new(paths.data_dir().join("file-cache"));
+        file_cache.clear_stale();
+        app.files.use_cache(file_cache.clone());
+        app.sftp.use_cache(file_cache);
         if let Some(panel) = app
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -405,17 +440,22 @@ impl App {
             panels,
             session_editors: SessionEditors::default(),
             bulk_editors: BulkEditors::default(),
+            import_export: ImportExportWindow::default(),
             profile_editors: ProfileEditors::default(),
             theme_editors: ThemeEditors::default(),
+            viewers: Viewers::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
+            files: FileSessions::default(),
             rdp,
             automation: Automation::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             paste_reviews: PasteReviews::default(),
+            #[cfg(test)]
+            window_passes: 0,
         };
         (app, open.map(Message::Windows))
     }
@@ -432,6 +472,7 @@ impl App {
         }
         Task::batch([
             task,
+            self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
             self.sync_theme_editor_window(),
@@ -558,6 +599,47 @@ impl App {
         });
     }
 
+    /// How many sessions are connected or connecting right now. Counted from what is open, not
+    /// from the update service's cached snapshot, which only refreshes while that service runs.
+    fn active_session_count(&mut self) -> usize {
+        let Self {
+            sessions,
+            rdp,
+            windows,
+            panels,
+            sftp,
+            ..
+        } = self;
+        updates::OpenWork {
+            sessions,
+            rdp,
+            windows,
+            panels,
+            sftp,
+        }
+        .activities()
+        .iter()
+        .filter(|activity| {
+            matches!(activity, transitus_update::Activity::Session { .. }) && activity.is_active()
+        })
+        .count()
+    }
+
+    /// The main window was asked to close: closes it, or asks first while sessions are active
+    /// (the question is drawn in the main window, which comes forward).
+    fn request_exit(&mut self) -> Task<Message> {
+        let active = self.active_session_count();
+        let close = self.windows.request_exit(active).map(Message::Windows);
+        if self.windows.pending_exit().is_none() {
+            return close;
+        }
+        let main = self.windows.main_window();
+        self.windows
+            .focus_window(main)
+            .map(Message::Windows)
+            .chain(window_modes::focus_exit_question())
+    }
+
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
     /// last one closes; hands on what that released (a remote display's held keys). Opening one
     /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and ends an SFTP
@@ -582,6 +664,7 @@ impl App {
             Message::OpenSettings => return self.open_settings(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
+                let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
                 let was_asking = self.settings.is_asking_theme_delete();
                 self.settings.update(message);
                 let question = if self.settings.is_asking_theme_delete() && !was_asking {
@@ -589,7 +672,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let requests = Task::batch([self.apply_settings_requests(), question]);
+                // Up and Down in the section list select an entry; focus goes with it.
+                let focus = if stepped {
+                    self.settings.focus_selected_section()
+                } else {
+                    Task::none()
+                };
+                let requests = Task::batch([self.apply_settings_requests(), question, focus]);
                 if local_api {
                     self.sync_local_api();
                 }
@@ -678,6 +767,26 @@ impl App {
             | Message::BulkProperties(_, session_editor::Message::ManageCredentials) => {
                 return self.open_vault_manager();
             }
+            // Closing the main window ends the app, so it asks first while sessions are active:
+            // from the OS close button and from its own title bar.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+            | Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::Main) => {
+                return self.request_exit();
+            }
+            // The import and export window's close buttons ask while an export runs.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+            | Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::ImportExport) => {
+                return self.route(Message::ImportExport(
+                    import_export::Message::CloseRequested,
+                ));
+            }
+            Message::ImportExport(message) => return self.route_import_export(message),
             // The credential manager's close button asks the manager first, like the editor's.
             Message::SessionProperties(window, session_editor::Message::CloseRequested)
                 if self.windows.role(window) == Some(WindowRole::Credentials) =>
@@ -789,12 +898,28 @@ impl App {
             }
             Message::ProfileEditors(message) => return self.route_profile_editors(message),
             Message::ThemeEditor(message) => return self.route_theme_editor(message),
+            Message::ViewerRequest(request) => return self.open_viewer(request),
+            Message::Viewer(window, message) => {
+                let updated = self.viewers.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::Viewer(window, message));
+                if updated.closed && self.windows.role(window) == Some(WindowRole::FileViewer) {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
+            }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
             }
             Message::Sftp(event) => {
+                let progress = event.is_progress();
                 let task = self.sftp.update(&mut self.panels, event);
+                if progress {
+                    return task;
+                }
                 return Task::batch([task, self.after_windows_changed()]);
             }
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
@@ -847,6 +972,24 @@ impl App {
                     .vnc
                     .update(message, &mut self.windows)
                     .map(Message::Vnc);
+            }
+            Message::Files(message) => {
+                return self
+                    .files
+                    .update(message, &mut self.windows)
+                    .map(Message::Windows);
+            }
+            // The OS drop is lost: files dropped on the window never reach what a dialog covers.
+            Message::FilesHost(_, HostEvent::FileDropped(_)) if self.modal_open() => {}
+            // An SFTP drawer open over the main window takes the drop (`SftpHost`).
+            Message::FilesHost(window, HostEvent::FileDropped(_))
+                if window == Some(self.windows.main_window())
+                    && self.sftp.takes_drop(&self.panels) => {}
+            Message::FilesHost(window, event) => {
+                return self
+                    .files
+                    .host_event(window, event, &mut self.windows)
+                    .map(Message::Windows);
             }
             Message::Rdp(message) => {
                 // Only the dialogs open tabs; session events (up to a frame rate of them) leave
@@ -1035,11 +1178,15 @@ impl App {
         TabMenuState::default()
             .allowing(
                 TabAction::Disconnect,
-                bars(BarAction::Disconnect) || vnc.is_some_and(VncTab::can_disconnect),
+                bars(BarAction::Disconnect)
+                    || vnc.is_some_and(VncTab::can_disconnect)
+                    || self.files.can_disconnect(&self.windows, tab),
             )
             .allowing(
                 TabAction::Reconnect,
-                bars(BarAction::Reconnect) || vnc.is_some_and(VncTab::can_reconnect),
+                bars(BarAction::Reconnect)
+                    || vnc.is_some_and(VncTab::can_reconnect)
+                    || self.files.can_reconnect(&self.windows, tab),
             )
             .allowing(
                 TabAction::Properties,
@@ -1075,6 +1222,8 @@ impl App {
                         workspace::Message::CloseTab(tab),
                     )))
                 }),
+            // The workspace closes these itself and the host never allows them.
+            TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers => Task::none(),
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)
@@ -1092,6 +1241,7 @@ impl App {
                 };
                 match self.status_bar_message(tab, button) {
                     Some(message) => self.route(message),
+                    None if self.files.contains(tab) => self.files_connection_action(tab, action),
                     None => self.vnc_connection_action(tab, action),
                 }
             }
@@ -1159,6 +1309,9 @@ impl App {
                     tasks.push(self.open_theme_editor(id.as_deref()));
                 }
                 SettingsRequest::DeleteTheme(id) => self.delete_theme(&id),
+                SettingsRequest::OpenImportExport(direction) => {
+                    tasks.push(self.open_import_export(direction));
+                }
             }
         }
         Task::batch(tasks)
@@ -1245,12 +1398,24 @@ impl App {
     fn refresh_tab_status(&mut self) {
         let mut waiting = self.sessions.tabs_waiting();
         waiting.extend(self.rdp.tabs_waiting());
+        waiting.extend(
+            self.files
+                .connecting(&self.windows)
+                .filter(|(_, spec)| self.sessions.waits_on(spec))
+                .map(|(tab, _)| tab),
+        );
+        let files: HashMap<TabId, workspace::ConnState> = self
+            .windows
+            .files_tabs()
+            .map(|(tab, files)| (tab, files.conn_state()))
+            .collect();
         let signal = |tab| workspace::TabSignal {
             connection: self
                 .sessions
                 .state(tab)
                 .or_else(|| self.rdp.state(tab))
                 .map(workspace::ConnState::from)
+                .or_else(|| files.get(&tab).copied())
                 .unwrap_or_default(),
             prompting: waiting.contains(&tab),
         };
@@ -1321,6 +1486,14 @@ impl App {
     /// what the windows' workspaces report to the sessions (resize the remote side, tear down
     /// on `TabClosed` from any window, reconnect a restored layout).
     fn after_windows_changed(&mut self) -> Task<Message> {
+        #[cfg(test)]
+        {
+            self.window_passes += 1;
+        }
+        // A viewer whose window closed gives up its file's data.
+        let windows = &self.windows;
+        self.viewers
+            .retain_open(|window| windows.role(window) == Some(WindowRole::FileViewer));
         // The toolbar's connect bar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some() || self.connect_bar.is_focused());
@@ -1345,6 +1518,11 @@ impl App {
                 tasks.push(self.tab_action(*tab, *action));
                 continue;
             }
+            // A file-manager tab shows a file on this computer in a viewer window.
+            if let workspace::Event::ViewFile(request) = event {
+                tasks.push(self.open_viewer(request));
+                continue;
+            }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
             if let workspace::Event::ReconnectRequested { tab } = &event {
                 tasks.push(self.tab_action(*tab, TabAction::Reconnect));
@@ -1355,6 +1533,7 @@ impl App {
                     self.session_sftp
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
+                self.files.tab_closed(*tab);
             }
             // 7-14: VNC tabs raise the same remote display events as RDP ones.
             tasks.push(
@@ -1395,8 +1574,51 @@ impl App {
             self.session_sftp
                 .reconcile(&self.sessions, &mut self.sftp, &mut self.panels),
         );
+        tasks.push(self.open_file_sessions());
         self.sync_button_bar();
         Task::batch(tasks)
+    }
+
+    /// Opens the file-manager tabs of the SFTP and SCP sessions the session registry resolved
+    /// (a connect, a username prompt answered, a restored layout).
+    fn open_file_sessions(&mut self) -> Task<Message> {
+        let opens = self.sessions.take_file_opens();
+        if opens.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for open in opens {
+            let opened = self.files.open_ssh(
+                open,
+                &mut self.sessions,
+                &self.settings.effective().tab_title,
+                &mut self.windows,
+            );
+            tasks.push(opened.task.map(Message::Files));
+            tasks.push(opened.windows.map(Message::Windows));
+        }
+        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
+        if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
+            tasks.push(self.panels.focus_workspace());
+        }
+        Task::batch(tasks)
+    }
+
+    /// Ends or restarts the connection of file-manager tab `tab`.
+    fn files_connection_action(&mut self, tab: TabId, action: TabAction) -> Task<Message> {
+        if action == TabAction::Disconnect {
+            self.files.disconnect(tab, &mut self.windows);
+            return Task::none();
+        }
+        self.files
+            .reconnect(
+                tab,
+                &mut self.sessions,
+                self.settings.effective(),
+                self.settings.locked(),
+                &mut self.windows,
+            )
+            .map(Message::Files)
     }
 
     /// Tells the button bar panel which session its buttons send to (the session tab of the
@@ -1445,11 +1667,14 @@ impl App {
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let view = self.framed_view(window);
         match self.windows.role(window) {
-            // While a dialog is open elsewhere Tab must not leave it for this window, so its
-            // focusable widgets (title bar included) are hidden from focus traversal.
-            Some(WindowRole::Main | WindowRole::Workspace) => {
-                focus::inert_when(view, self.modal_open() && !self.modal_in(window))
-            }
+            // While a dialog is open elsewhere, or a file-manager tab moves focus in another
+            // workspace window, Tab must not leave it for this window, so its focusable
+            // widgets (title bar included) are hidden from focus traversal.
+            Some(WindowRole::Main | WindowRole::Workspace) => focus::inert_when(
+                view,
+                (self.modal_open() && !self.modal_in(window))
+                    || self.files_window().is_some_and(|files| files != window),
+            ),
             _ => view,
         }
     }
@@ -1542,6 +1767,14 @@ impl App {
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
                 ChildWindows::frame(slim, settings)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::ImportExport) => {
+                let content = self
+                    .import_export
+                    .view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::ImportExport));
+                ChildWindows::frame(slim, content)
+            }
             // The manager's own keys keep Tab inside the window; it is empty while closing.
             Some(WindowRole::Credentials) => {
                 let manager = self
@@ -1565,6 +1798,14 @@ impl App {
                     .view()
                     .map_or_else(|| space().into(), |view| view.map(Message::ThemeEditor));
                 ChildWindows::frame(slim, editor)
+            }
+            // Empty while closing; the viewer's own keys keep Tab inside the window.
+            Some(WindowRole::FileViewer) => {
+                let viewer = self
+                    .viewers
+                    .view(window)
+                    .map(move |message| Message::Viewer(window, message));
+                ChildWindows::frame(slim, viewer)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -1754,8 +1995,10 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         match self.windows.role(window) {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
+            Some(WindowRole::ImportExport) => self.import_export.title(),
             Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
+            Some(WindowRole::FileViewer) => self.viewers.title(window),
             _ => self.windows.title(window),
         }
     }
@@ -1769,6 +2012,9 @@ impl App {
                 .map(|(_, message)| Message::ConnectBar(message)),
             self.chrome_subscription(),
             self.sftp_subscription(),
+            self.files
+                .subscription(&self.windows)
+                .map(|(window, event)| Message::FilesHost(window, event)),
             self.session_tree_subscription(),
             self.button_bar_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
@@ -1777,6 +2023,9 @@ impl App {
             self.session_lock.subscription().map(Message::SessionLock),
             SessionEditors::close_requests()
                 .map(|(window, message)| Message::SessionProperties(window, message)),
+            self.viewers
+                .subscription()
+                .map(|(window, message)| Message::Viewer(window, message)),
         ])
     }
 
@@ -1826,6 +2075,7 @@ impl App {
             || self.folder_picker.is_some()
             || self.panels.has_popup()
             || self.windows.pending_switch().is_some()
+            || self.windows.pending_exit().is_some()
             || self.updates.is_modal()
     }
 
@@ -1855,18 +2105,37 @@ impl App {
     fn keyboard_owner(&self) -> KeyboardOwner {
         if self.modal_open() {
             KeyboardOwner::Modal
+        } else if let Some(window) = self.files_window() {
+            KeyboardOwner::Files(window)
         } else if self.panels.dock().focus().is_some()
             || self.connect_bar.is_focused()
             || self
                 .windows
                 .workspace(self.windows.main_window())
-                .is_some_and(workspace::Workspace::prompt_has_focus)
+                .is_some_and(|workspace| {
+                    workspace.prompt_has_focus()
+                        || workspace
+                            .active_tab()
+                            .is_some_and(|tab| tab.content().files().is_some())
+                })
         {
-            // A connect bar, like a panel, moves focus with Tab.
+            // A connect bar and a file-manager tab, like a panel, move focus with Tab.
             KeyboardOwner::Panel
         } else {
             KeyboardOwner::Workspace
         }
+    }
+
+    /// The workspace window other than the main one that has the keyboard while its active tab is
+    /// a file-manager tab: Tab moves focus there, and no other window takes part in it.
+    fn files_window(&self) -> Option<window::Id> {
+        let window = self.windows.registry().focused()?;
+        let workspace = self.windows.workspace(window)?;
+        (window != self.windows.main_window()
+            && workspace
+                .active_tab()
+                .is_some_and(|tab| tab.content().files().is_some()))
+        .then_some(window)
     }
 
     /// Gives the session tree its store; returns the task that loads it.
@@ -2125,6 +2394,17 @@ impl App {
         open.chain(load)
     }
 
+    /// Opens a file viewer window for the file of `request`. Every request opens a window of its
+    /// own, so one file can be viewed twice.
+    fn open_viewer(&mut self, request: ViewerRequest) -> Task<Message> {
+        let (window, open) = self.open_child(ChildKind::FileViewer);
+        let load = self
+            .viewers
+            .open(window, request)
+            .map(move |message| Message::Viewer(window, message));
+        open.chain(load)
+    }
+
     /// Opens a dialog window of `kind`: centered over the main window at the size last used
     /// for its kind (`child_window`). The only way dialog windows open.
     fn open_child(&mut self, kind: ChildKind) -> (window::Id, Task<Message>) {
@@ -2340,6 +2620,76 @@ impl App {
             .focus_window(main)
             .map(Message::Windows)
             .chain(task)
+    }
+
+    /// The import and export window, unless it is closing.
+    fn import_export_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry
+            .ids_with_role(WindowRole::ImportExport)
+            .find(|&id| {
+                registry
+                    .info(id)
+                    .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+            })
+    }
+
+    /// Opens the import and export window in `direction`; an open one comes forward and switches
+    /// to it (unless its current mode is busy).
+    fn open_import_export(&mut self, direction: import_export::Direction) -> Task<Message> {
+        let window = self.import_export_window();
+        let vault = self.session_lock.state();
+        let sync = self
+            .import_export
+            .set_vault(vault, self.session_lock.vault())
+            .map(Message::ImportExport);
+        let Some(task) = self.import_export.show(direction) else {
+            return sync;
+        };
+        let task = Task::batch([sync, task.map(Message::ImportExport)]);
+        match window {
+            Some(window) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            None => self.open_child(ChildKind::ImportExport).1.chain(task),
+        }
+    }
+
+    /// Hands a message to the import and export window and carries out what it asks for.
+    fn route_import_export(&mut self, message: import_export::Message) -> Task<Message> {
+        let window = self.import_export_window();
+        let update = self.import_export.update(message, window);
+        let task = update.task.map(Message::ImportExport);
+        match update.request {
+            Some(import_export::Request::UnlockVault) => {
+                let unlock = self
+                    .session_lock
+                    .update(session_lock::Message::OpenUnlock)
+                    .map(Message::VaultUnlock);
+                Task::batch([task, self.on_main_window(unlock)])
+            }
+            None => task,
+        }
+    }
+
+    /// Keeps the import and export window and its state together (the window closes once the
+    /// state is gone, and a window that went away takes the state with it) and hands the open
+    /// window the vault's state.
+    fn sync_import_export_window(&mut self) -> Task<Message> {
+        match (self.import_export.is_open(), self.import_export_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => {
+                self.import_export.close();
+                Task::none()
+            }
+            (true, Some(_)) => self
+                .import_export
+                .set_vault(self.session_lock.state(), self.session_lock.vault())
+                .map(Message::ImportExport),
+            (false, None) => Task::none(),
+        }
     }
 
     /// Gives every open session editor the vault's credentials again (they changed).
@@ -3255,6 +3605,26 @@ mod tests {
     }
 
     #[test]
+    fn stepping_the_settings_section_list_moves_keyboard_focus_with_the_selection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::OpenSettings);
+
+        let picked = app.update(Message::Settings(
+            settings_screen::Message::SectionSelected(settings_screen::SettingsSection::Security),
+        ));
+        let stepped = app.update(Message::Settings(settings_screen::Message::SectionStepped(
+            crate::widgets::key_hook::ArrowKey::Down,
+        )));
+
+        assert_eq!(
+            stepped.units(),
+            picked.units() + 1,
+            "stepping adds one focus request"
+        );
+    }
+
+    #[test]
     fn closing_the_settings_window_lets_the_next_press_open_a_new_one() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -3326,7 +3696,7 @@ mod tests {
         let opened_at = request(&app, ChildKind::Settings);
         assert_eq!(opened_at.size, ChildKind::Settings.default_size());
         assert!(
-            matches!(opened_at.position, Position::Specific(at) if at == Point::new(440.0, 230.0)),
+            matches!(opened_at.position, Position::Specific(at) if at == Point::new(280.0, 160.0)),
             "centered over the main window: {:?}",
             opened_at.position
         );
@@ -3498,7 +3868,7 @@ mod tests {
     }
 
     #[test]
-    fn the_close_button_closes_a_properties_window_but_never_the_main_window() {
+    fn the_close_button_closes_a_properties_window_and_the_main_window_without_sessions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_editors(&dir);
         let main = app.windows.main_window();
@@ -3515,8 +3885,8 @@ mod tests {
             main,
             session_editor::Message::CloseRequested,
         ));
-        assert!(!closing(&app, main));
-        assert!(!app.windows.is_shutting_down());
+        assert!(closing(&app, main), "no session is active: it closes");
+        assert!(!app.windows.is_shutting_down(), "until iced reports it");
     }
 
     #[test]
@@ -4153,6 +4523,50 @@ mod tests {
         drop(app.view(main));
     }
 
+    // ---- File viewer windows ----
+
+    fn viewer_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::FileViewer)
+            .collect()
+    }
+
+    #[test]
+    fn every_viewer_request_opens_a_window_and_closing_it_frees_the_viewer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let request = |name: &str| {
+            Message::ViewerRequest(ViewerRequest::Open {
+                path: dir.path().join(name),
+                title: name.to_owned(),
+            })
+        };
+
+        let opened = app.update(request("a.txt"));
+        let _ = app.update(request("a.txt"));
+        let windows = viewer_windows(&app);
+        assert_eq!(windows.len(), 2, "one window per request");
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(
+            app.title(window),
+            strings::secondary_window_title(Some("a.txt"))
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let _ = app.update(Message::Viewer(window, viewer::Message::Close));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert_eq!(viewer_windows(&app).len(), 1);
+        assert_eq!(
+            app.viewers.title(window),
+            strings::secondary_window_title(None),
+            "its viewer is dropped"
+        );
+    }
+
     // ---- Theme editor window (20-24) ----
 
     fn theme_editor_windows(app: &App) -> Vec<window::Id> {
@@ -4581,6 +4995,123 @@ mod tests {
         }
     }
 
+    // ---- Import and export window ----
+
+    fn import_export_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::ImportExport)
+            .collect()
+    }
+
+    fn ask_for_import_export(app: &mut App, direction: import_export::Direction) -> Task<Message> {
+        app.update(Message::Settings(
+            settings_screen::Message::OpenImportExport(direction),
+        ))
+    }
+
+    fn export_message(message: import_export::export_view::Message) -> Message {
+        Message::ImportExport(import_export::Message::Export(message))
+    }
+
+    #[test]
+    fn the_export_button_opens_one_import_export_window_and_a_second_press_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let export = import_export::Direction::Export;
+
+        let opened = ask_for_import_export(&mut app, export);
+        let windows = import_export_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(app.import_export.direction(), Some(export));
+        assert_eq!(
+            app.title(window),
+            strings::import_export_title(Some(export))
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let _ = ask_for_import_export(&mut app, export);
+        assert_eq!(import_export_windows(&app), [window], "no second window");
+
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Import);
+        assert_eq!(import_export_windows(&app), [window]);
+        assert_eq!(
+            app.import_export.direction(),
+            Some(import_export::Direction::Import),
+            "the same window switches to import"
+        );
+        drop(app.view(window));
+
+        title_bar_close(&mut app, window);
+        assert!(closing(&app, window), "an idle window closes at once");
+        assert!(!app.import_export.is_open());
+        close_window(&mut app, window);
+        assert!(import_export_windows(&app).is_empty());
+    }
+
+    #[test]
+    fn closing_the_import_export_window_while_an_export_runs_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Export);
+        let window = import_export_windows(&app)[0];
+        let generation = app
+            .import_export
+            .export_state()
+            .expect("export mode")
+            .generation();
+        use import_export::export_view::Message as Export;
+        let preview = import_export::service::Preview::of_sessions(&["web"]);
+        let _ = app.update(export_message(Export::Previewed(generation, Ok(preview))));
+        let _ = app.update(export_message(Export::Passphrase("phrase".to_owned())));
+        let _ = app.update(export_message(Export::Confirm("phrase".to_owned())));
+        let _ = app.update(export_message(Export::Export));
+        let path = dir.path().join("out.txexport");
+        let _ = app.update(export_message(Export::SavePicked(Some(path.clone()))));
+        assert!(app.import_export.is_busy());
+
+        title_bar_close(&mut app, window);
+        assert!(!closing(&app, window), "the question comes first");
+        assert!(app.import_export.is_asking());
+        let _ = app.update(Message::ImportExport(import_export::Message::KeepOpen));
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+        assert!(!closing(&app, window), "the OS close button asks too");
+
+        let _ = app.update(Message::ImportExport(import_export::Message::CloseAnyway));
+        assert!(closing(&app, window));
+        assert!(!app.import_export.is_open());
+        assert!(!path.exists(), "the export never ran here");
+    }
+
+    #[test]
+    fn the_export_window_follows_the_vault_and_unlock_opens_the_unlock_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        let _ = ask_for_import_export(&mut app, import_export::Direction::Export);
+        let plan = |app: &App| {
+            app.import_export
+                .export_state()
+                .expect("export mode")
+                .plan()
+        };
+        assert!(plan(&app).includes_credentials(), "unlocked and ticked");
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert!(
+            !plan(&app).credentials_available,
+            "the lock reaches the window"
+        );
+        assert!(!app.session_lock.is_dialog_open());
+        let _ = app.update(export_message(import_export::export_view::Message::Unlock));
+        assert!(app.session_lock.is_dialog_open(), "the unlock dialog opens");
+    }
+
     // ---- Tab focus traversal (12-40) ----
 
     #[test]
@@ -4629,6 +5160,67 @@ mod tests {
             KeyboardOwner::Modal,
             "a session prompt is a modal too"
         );
+    }
+
+    #[test]
+    fn tab_moves_focus_in_a_workspace_window_whose_active_tab_is_a_file_manager() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let files = crate::workspace::Content::Files(Box::new(crate::files::FilesTab::new(
+            "alice@files:22",
+            "SFTP",
+            std::sync::Arc::new(crate::file_browser::OsFs),
+            None,
+        )));
+        let (placement, _) = app.windows.open_session("files", None, files);
+        let window = placement.window;
+        assert_ne!(window, main);
+
+        // Another window has the keyboard, or nobody does: the window's tab is not asked.
+        assert_eq!(app.files_window(), None);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        focus_window(&mut app, main);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+
+        focus_window(&mut app, window);
+        assert_eq!(app.files_window(), Some(window));
+        let owner = app.keyboard_owner();
+        assert_eq!(owner, KeyboardOwner::Files(window));
+        assert_eq!(
+            FocusKeys::scope(owner),
+            Some(focus::FocusScope::Window(window)),
+            "only that window's Tab moves focus"
+        );
+        assert_eq!(FocusKeys::subscription(owner, main).units(), 1);
+        drop(app.subscription());
+        drop(app.view(window));
+        drop(app.view(main));
+
+        focus_window(&mut app, main);
+        assert_eq!(app.files_window(), None, "the keyboard left the window");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+    }
+
+    #[test]
+    fn a_progress_tick_of_a_browser_skips_the_window_pass() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let passes = |app: &App| app.window_passes;
+
+        let before = passes(&app);
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Tick));
+        let _ = app.update(Message::FilesHost(None, HostEvent::Tick));
+        assert_eq!(
+            passes(&app),
+            before,
+            "the timers leave windows and tabs alone"
+        );
+
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Released));
+        assert_eq!(passes(&app), before + 1, "other drawer events still run it");
     }
 
     /// Opens a modal over the main window: the question before the window mode switches.
@@ -4873,6 +5465,8 @@ mod tests {
                 proxy: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         };
@@ -4912,8 +5506,22 @@ mod tests {
         .await;
     }
 
+    /// What the host allows: the four actions it decides. The workspace decides the bulk closes.
     fn offers(app: &App, tab: TabId) -> [bool; 4] {
-        TabAction::ALL.map(|action| app.tab_menu_state(tab).enabled(action))
+        let state = app.tab_menu_state(tab);
+        assert!(
+            TabAction::BULK_CLOSE
+                .into_iter()
+                .all(|action| !state.enabled(action)),
+            "the host leaves the bulk closes to the workspace"
+        );
+        [
+            TabAction::Disconnect,
+            TabAction::Reconnect,
+            TabAction::Properties,
+            TabAction::Close,
+        ]
+        .map(|action| state.enabled(action))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4959,6 +5567,100 @@ mod tests {
 
         app.sessions.disconnect(quick);
         assert_eq!(offers(&app, quick), [false, true, false, true], "ended");
+    }
+
+    fn main_closing(app: &App) -> bool {
+        app.windows
+            .registry()
+            .info(app.windows.main_window())
+            .is_some_and(|info| info.lifecycle == windows::Lifecycle::Closing)
+    }
+
+    fn close_main(app: &mut App) {
+        let main = app.windows.main_window();
+        let _ = app.update(Message::SessionProperties(
+            main,
+            session_editor::Message::CloseRequested,
+        ));
+    }
+
+    #[test]
+    fn closing_the_main_window_without_sessions_exits_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.active_session_count(), 0, "a plain terminal tab");
+
+        close_main(&mut app);
+
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_main_window_with_an_active_session_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let first = quick_telnet(&mut app, 23);
+        let second = quick_telnet(&mut app, 24);
+        connected(&mut app, first).await;
+        connected(&mut app, second).await;
+        assert_eq!(app.active_session_count(), 2);
+
+        // The OS close button and the title bar's Close ask alike; Cancel keeps everything.
+        close_main(&mut app);
+        assert!(!main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), Some(2));
+        assert!(app.modal_open(), "the question blocks the window");
+        drop(app.view(main));
+        let _ = app.update(Message::Windows(window_modes::Message::CancelExit));
+        assert_eq!(app.windows.pending_exit(), None);
+        assert!(!app.modal_open());
+        assert!(!main_closing(&app));
+
+        app.sessions.disconnect(first);
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            main,
+            title_bar::Message::Close,
+        )));
+        assert!(!main_closing(&app), "one session is still active");
+        assert_eq!(app.windows.pending_exit(), Some(1));
+
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmExit));
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_disconnected_session_does_not_hold_the_app_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        app.sessions.disconnect(tab);
+        assert_eq!(app.active_session_count(), 0);
+
+        close_main(&mut app);
+
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_main_window_closed_without_a_request_exits_without_asking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let main = app.windows.main_window();
+
+        // What the update flows end in: a plain window close, which no request precedes.
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(main, window::Event::Closed),
+        )));
+
+        assert_eq!(app.windows.pending_exit(), None);
+        assert!(app.windows.is_shutting_down());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

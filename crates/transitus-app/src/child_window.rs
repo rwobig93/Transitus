@@ -27,6 +27,9 @@ use crate::windows::{ClosedWindow, WindowRequest, WindowRole};
 pub enum ChildKind {
     /// The settings; at most one is open. The OS or the title bar closes it directly.
     Settings,
+    /// Import and export; at most one is open. Its close button asks the app first, so a
+    /// running export is not stopped by accident.
+    ImportExport,
     /// The properties of one saved session, or of a new one; its close button asks the app
     /// first.
     SessionProperties,
@@ -42,50 +45,60 @@ pub enum ChildKind {
     /// The custom theme editor; at most one is open. Its close button asks the app first, so
     /// unsaved edits are not lost.
     ThemeEditor,
+    /// A read-only view of one file; any number are open, and closing is never asked about.
+    FileViewer,
 }
 
 impl ChildKind {
     pub fn role(self) -> WindowRole {
         match self {
             Self::Settings => WindowRole::Settings,
+            Self::ImportExport => WindowRole::ImportExport,
             Self::SessionProperties => WindowRole::SessionProperties,
             Self::Credentials => WindowRole::Credentials,
             Self::Profiles => WindowRole::Profiles,
             Self::BulkProperties => WindowRole::BulkProperties,
             Self::ThemeEditor => WindowRole::ThemeEditor,
+            Self::FileViewer => WindowRole::FileViewer,
         }
     }
 
     pub fn key(self) -> WindowKey {
         match self {
             Self::Settings => WindowKey::Settings,
+            Self::ImportExport => WindowKey::ImportExport,
             Self::SessionProperties => WindowKey::SessionProperties,
             Self::Credentials => WindowKey::Credentials,
             Self::Profiles => WindowKey::Profiles,
             Self::BulkProperties => WindowKey::BulkProperties,
             Self::ThemeEditor => WindowKey::ThemeEditor,
+            Self::FileViewer => WindowKey::FileViewer,
         }
     }
 
     /// The size the first window of this kind opens at.
     pub fn default_size(self) -> Size {
         match self {
-            Self::Settings | Self::SessionProperties | Self::BulkProperties => {
-                Size::new(720.0, 640.0)
-            }
+            Self::Settings => Size::new(1040.0, 780.0),
+            Self::ImportExport => Size::new(900.0, 700.0),
+            Self::SessionProperties | Self::BulkProperties => Size::new(720.0, 640.0),
             Self::Credentials => Size::new(640.0, 560.0),
             Self::Profiles => Size::new(980.0, 720.0),
             Self::ThemeEditor => Size::new(860.0, 720.0),
+            Self::FileViewer => Size::new(900.0, 700.0),
         }
     }
 
     /// The smallest the window can be made.
     pub fn min_size(self) -> Size {
         match self {
-            Self::Settings | Self::Credentials => Size::new(480.0, 360.0),
+            Self::Settings => Size::new(720.0, 500.0),
+            Self::ImportExport => Size::new(640.0, 480.0),
+            Self::Credentials => Size::new(480.0, 360.0),
             Self::SessionProperties | Self::BulkProperties => Size::new(560.0, 420.0),
             Self::Profiles => Size::new(720.0, 480.0),
             Self::ThemeEditor => Size::new(680.0, 420.0),
+            Self::FileViewer => Size::new(520.0, 360.0),
         }
     }
 
@@ -95,6 +108,7 @@ impl ChildKind {
         matches!(
             self,
             Self::SessionProperties
+                | Self::ImportExport
                 | Self::Credentials
                 | Self::Profiles
                 | Self::BulkProperties
@@ -217,13 +231,14 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 6] = [
+    const KINDS: [ChildKind; 7] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
         ChildKind::Profiles,
         ChildKind::BulkProperties,
         ChildKind::ThemeEditor,
+        ChildKind::FileViewer,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -257,6 +272,18 @@ mod tests {
         }
         assert_ne!(KINDS[0].key(), KINDS[1].key());
         assert_eq!(WindowRole::Workspace.child_kind(), None);
+    }
+
+    #[test]
+    fn the_import_export_window_has_its_own_role_and_key_and_asks_before_closing() {
+        let kind = ChildKind::ImportExport;
+        assert_eq!(kind.role().child_kind(), Some(kind));
+        assert!(kind.role().has_title_bar());
+        assert!(KINDS.iter().all(|other| other.key() != kind.key()));
+        assert_eq!(kind.default_size(), Size::new(900.0, 700.0));
+        let request = ChildWindows::default().request(kind, None, Some(MONITOR));
+        assert!(!request.settings().exit_on_close_request);
+        assert_eq!(request.settings().min_size, Some(kind.min_size()));
     }
 
     #[test]
@@ -320,6 +347,32 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_window_is_wide_enough_for_its_section_list_and_fits_a_small_monitor() {
+        assert_eq!(ChildKind::Settings.default_size(), Size::new(1040.0, 780.0));
+        assert_eq!(ChildKind::Settings.min_size(), Size::new(720.0, 500.0));
+        assert_eq!(
+            ChildKind::SessionProperties.default_size(),
+            Size::new(720.0, 640.0),
+            "the other windows keep their size"
+        );
+        let children = ChildWindows::default();
+
+        let size = |monitor| {
+            children
+                .request(ChildKind::Settings, None, Some(monitor))
+                .settings()
+                .size
+        };
+
+        assert_eq!(size(MONITOR), ChildKind::Settings.default_size());
+        assert_eq!(
+            size(Size::new(1366.0, 768.0)),
+            Size::new(1040.0, 768.0),
+            "taller than the monitor: shortened to it"
+        );
+    }
+
+    #[test]
     fn only_the_editing_windows_ask_before_closing() {
         let children = ChildWindows::default();
         let asks = |kind| {
@@ -334,6 +387,7 @@ mod tests {
         assert!(asks(ChildKind::BulkProperties));
         assert!(asks(ChildKind::ThemeEditor));
         assert!(!asks(ChildKind::Settings));
+        assert!(!asks(ChildKind::FileViewer));
     }
 
     #[test]

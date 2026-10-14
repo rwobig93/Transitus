@@ -271,6 +271,69 @@ pub trait Connector {
     fn chain_connector(&self, _username: &str) -> Option<ChainConnector> {
         None
     }
+
+    /// Dials the shell-less SSH connections of file session `spec` (`files`). An `Err` is a
+    /// configuration problem shown as the reason.
+    fn dialer(&self, _spec: &ConnectSpec) -> Result<SshDialer, String> {
+        Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
+    }
+}
+
+/// Dials authenticated SSH connections that run no shell, for file sessions (`files`): the
+/// verifier, prompts, credentials, algorithms and jump chain a terminal session to the same
+/// target uses, without agent or X11 forwarding and port forwards. Every [`dial`](Self::dial)
+/// is a new connection, so a reconnect dials again.
+#[derive(Clone)]
+pub struct SshDialer {
+    config: SshConnectConfig,
+    verifier: Arc<dyn HostKeyVerifier>,
+    registry: AuthRegistry,
+    prompter: Arc<dyn AuthPrompter>,
+    chain: Option<(ChainConnector, ProxyChain)>,
+    /// The algorithm profile's standing legacy warning, when it needs one.
+    pub legacy: Option<String>,
+}
+
+impl SshDialer {
+    /// The session's keepalive profile: its TCP keepalive is applied at connect, its protocol
+    /// keepalive is the caller's to drive.
+    pub fn keepalive(&self) -> Option<&KeepaliveProfile> {
+        self.config.keepalive.as_ref()
+    }
+
+    /// Connects and authenticates; the error is the text to show.
+    pub fn dial(&self) -> BoxFuture<'static, Result<SshClient, String>> {
+        let dialer = self.clone();
+        Box::pin(async move {
+            let Self {
+                config,
+                verifier,
+                registry,
+                prompter,
+                chain,
+                ..
+            } = dialer;
+            match chain {
+                None => {
+                    let mut client = SshClient::connect(config, verifier)
+                        .await
+                        .map_err(|err| err.to_string())?;
+                    if let Err(err) = client.authenticate(&registry, prompter).await {
+                        let _ = client.disconnect().await;
+                        return Err(err.to_string());
+                    }
+                    Ok(client)
+                }
+                Some((connector, chain)) => {
+                    let setup = SshHopSetup::new(config, verifier, registry, prompter);
+                    connector
+                        .open_ssh(&chain, setup)
+                        .await
+                        .map_err(|err| err.to_string())
+                }
+            }
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1177,6 +1240,50 @@ impl SystemConnector {
         Ok(launch)
     }
 
+    /// The dialer of a file session to `ssh`: the destination settings of
+    /// [`launch_ssh`](Self::launch_ssh) without any forwarding.
+    fn ssh_dialer(
+        &self,
+        ssh: &SshTarget,
+        keepalive: Option<KeepaliveProfileId>,
+    ) -> Result<SshDialer, String> {
+        let username = ssh
+            .username
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| "no username".to_owned())?;
+        let options = &ssh.options;
+        let profiles = self.profiles(keepalive);
+        let legacy = profiles
+            .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
+            .legacy_report();
+        let shared = self.shared(&username, profiles);
+        let registry = self.env.auth.registry(
+            &ssh.auth_method,
+            ssh.credential,
+            options.delegate_credentials,
+            options.smartcard_key.as_ref(),
+        );
+        let destination = Destination {
+            profile: ssh.algorithm_profile,
+            custom: options.algorithm_override.clone(),
+            ..Destination::default()
+        };
+        let mut config = shared.destination_config(&ssh.host, ssh.port, &destination)?;
+        let chain = ssh.chain.clone().map(|chain| {
+            config.probe = self.env.chain_probe.clone();
+            (self.chain_connector(shared.clone()), chain)
+        });
+        Ok(SshDialer {
+            config,
+            verifier: shared.verifier.clone(),
+            registry,
+            prompter: shared.prompter.clone(),
+            chain,
+            legacy: legacy.needs_warning().then(|| legacy.summary()),
+        })
+    }
+
     fn launch_telnet(
         &self,
         config: &transitus_core::model::TelnetSessionConfig,
@@ -1263,6 +1370,18 @@ impl Connector for SystemConnector {
         Some(self.chain_connector(self.shared(username, self.profiles(None))))
     }
 
+    fn dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
+        if let Some(quiet) = self.without_unlock_prompts(spec) {
+            return quiet.dialer(spec);
+        }
+        match &spec.target {
+            Target::Ssh(ssh) => self.ssh_dialer(ssh, spec.terminal.keepalive_profile),
+            Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) => {
+                Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
+            }
+        }
+    }
+
     fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
         if let Some(quiet) = self.without_unlock_prompts(spec) {
             return quiet.launch(spec, cols, rows);
@@ -1283,6 +1402,8 @@ impl Connector for SystemConnector {
                 rows,
             ),
             Target::Serial(serial) => Ok(self.launch_serial(serial)),
+            // A file session opens a file-manager tab (`files`), never a terminal.
+            Target::Ftp(_) => Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned()),
         }
     }
 }
@@ -1588,6 +1709,8 @@ mod tests {
                 ..SshSessionConfig::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         };

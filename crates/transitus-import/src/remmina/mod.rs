@@ -1,16 +1,17 @@
 //! Remmina import: connection profiles (`*.remmina`, normally in `~/.local/share/remmina/`)
 //! through the shared import pipeline.
 //!
-//! A profile is a GLib key file with one `[remmina]` section of `key=value` lines. RDP, VNC
-//! and SSH profiles map to sessions; the `group` (a `/`-separated path) becomes nested folders
+//! A profile is a GLib key file with one `[remmina]` section of `key=value` lines. RDP, VNC,
+//! SSH and SFTP profiles map to sessions (SFTP like SSH, as an SFTP file session); the `group`
+//! (a `/`-separated path) becomes nested folders
 //! under one root folder, so an import stays together in the session tree. Everything the
 //! session model has no field for is listed in [`ImportBundle::unmapped`] by key name, never
 //! with its value: RDP resolution and color depth, window and view settings, and the user
 //! names of RDP and SSH sessions (only VNC has one). A profile that goes through an SSH
 //! tunnel, an RD gateway or a VNC repeater cannot be expressed, so it is left out and
 //! reported, because importing it would connect around that hop. Other protocols (SPICE, NX,
-//! X2Go, WWW, SFTP, ...) are skipped and reported as an unmapped `protocol`, and a profile
-//! with no `server` as an unmapped `server`.
+//! X2Go, WWW, ...) are skipped and reported as an unmapped `protocol`, and a profile
+//! with no `server` as an unmapped `server`. The `notes_text` becomes the session notes.
 //!
 //! Ids derive from the profile's file name (SHA-256), so importing the same directory again
 //! finds its earlier items as identical instead of adding duplicates.
@@ -237,6 +238,8 @@ impl<'a> Collector<'a> {
             tags: Vec::new(),
             protocol: config.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: mapped.notes,
             terminal: TerminalSettings::default(),
             order: None,
         });

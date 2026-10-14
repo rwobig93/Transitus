@@ -96,12 +96,12 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{
-    self, button, column, container, mouse_area, row, scrollable, space, stack, text,
+    self, button, column, container, mouse_area, row, scrollable, space, stack, text, tooltip,
 };
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
-use transitus_core::model::{FolderId, SessionId};
+use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_script::api::Event;
 
 use self::keys::{Reach, Span, TreeKey};
@@ -144,7 +144,8 @@ const TICK: Duration = Duration::from_millis(250);
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
-/// The cell before a row's name: a folder's icon, blank on a session so the names line up.
+/// The cell before a folder's name that holds its icon; a session has none, so its type label
+/// starts one indent step in.
 const ICON_WIDTH: f32 = 20.0;
 const OVERSCAN_ROWS: usize = 8;
 /// Assumed until the first scroll event reports the real height.
@@ -1755,10 +1756,10 @@ impl SessionTree {
         }
 
         let selected = self.selection.contains(node);
-        let marker: Element<'_, Message> = match node {
+        let marker: Option<Element<'_, Message>> = match node {
             NodeId::Folder(id) => {
                 let icon = folder_icon(line.expanded).view(TEXT_SIZE);
-                if line.has_children {
+                Some(if line.has_children {
                     button(icon)
                         .padding(0.0)
                         .width(ICON_WIDTH)
@@ -1767,9 +1768,9 @@ impl SessionTree {
                         .into()
                 } else {
                     container(icon).width(ICON_WIDTH).into()
-                }
+                })
             }
-            NodeId::Session(_) => space::horizontal().width(ICON_WIDTH).into(),
+            NodeId::Session(_) => None,
         };
         let label: Element<'_, Message> = match node {
             NodeId::Folder(id) => {
@@ -1843,7 +1844,9 @@ impl SessionTree {
         };
         // A selected row also carries a bar at its left edge, not only the fill.
         let line_box = container(
-            row![row_cues::selection_bar(selected), indent, marker, label]
+            row![row_cues::selection_bar(selected), indent]
+                .extend(marker)
+                .push(label)
                 .height(Length::Fill)
                 .align_y(Alignment::Center),
         )
@@ -1869,7 +1872,14 @@ impl SessionTree {
                 })
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
-        self.with_row_menu(node, area.into())
+        let mut line: Element<'_, Message> = area.into();
+        if self.drag.pressed.is_none()
+            && let NodeId::Session(id) = node
+            && let Some(session) = self.model.session(id)
+        {
+            line = RowTip::of(session).wrap(line);
+        }
+        self.with_row_menu(node, line)
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
@@ -1973,6 +1983,43 @@ const fn folder_icon(expanded: bool) -> Icon {
         Icon::FolderOpen
     } else {
         Icon::Folder
+    }
+}
+
+/// What hovering a session row shows: the name (with the host the row shows) on the first line
+/// and, when it has one, the description on the second.
+#[derive(Debug, PartialEq, Eq)]
+struct RowTip {
+    title: String,
+    description: Option<String>,
+}
+
+impl RowTip {
+    fn of(session: &Session) -> Self {
+        let host = model::host_of(session);
+        Self {
+            title: if host.is_empty() {
+                session.name.clone()
+            } else {
+                strings::session_option_label(&session.name, host)
+            },
+            description: Some(session.description.trim())
+                .filter(|description| !description.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.title.as_str()).chain(self.description.as_deref())
+    }
+
+    /// `row` with the tip shown while the pointer rests on it.
+    fn wrap<'a>(&self, row: Element<'a, Message>) -> Element<'a, Message> {
+        let lines = self.lines().fold(column![].spacing(2), |lines, line| {
+            lines.push(text(line.to_owned()).size(12))
+        });
+        let tip = container(lines).padding(4).style(style::chip);
+        tooltip(row, tip, tooltip::Position::FollowCursor).into()
     }
 }
 
@@ -2176,6 +2223,34 @@ mod tests {
             .filter(|row| matches!(row.node, NodeId::Folder(_)))
             .map(|row| folder_icon(row.expanded))
             .collect()
+    }
+
+    #[test]
+    fn a_session_tip_has_the_name_and_host_then_the_description_when_there_is_one() {
+        let lab = folder("Lab", None);
+        let mut described = session("core", lab.id, "10.0.0.1", &[]);
+        described.description = "Core switch, rack 4".to_owned();
+        let plain = session("edge", lab.id, "10.0.0.2", &[]);
+
+        let with = RowTip::of(&described);
+        let without = RowTip::of(&plain);
+
+        assert_eq!(
+            with.lines().collect::<Vec<_>>(),
+            ["core (10.0.0.1)", "Core switch, rack 4"]
+        );
+        assert_eq!(without.lines().collect::<Vec<_>>(), ["edge (10.0.0.2)"]);
+    }
+
+    #[test]
+    fn a_blank_description_adds_no_tip_line_and_a_session_without_host_shows_its_name() {
+        let lab = folder("Lab", None);
+        let mut blank = session("core", lab.id, "", &[]);
+        blank.description = "   ".to_owned();
+
+        let tip = RowTip::of(&blank);
+
+        assert_eq!(tip.lines().collect::<Vec<_>>(), ["core"]);
     }
 
     #[test]
@@ -5532,6 +5607,37 @@ mod tests {
                 assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
             }
         }
+    }
+
+    /// The first column, in logical pixels, that has ink in the row view of `node`.
+    fn first_ink_x(h: &Harness, node: NodeId, theme: &Theme) -> f32 {
+        use crate::panels::row_cues::paint::GLYPH_SCALE;
+
+        let ink = paint_row_scaled(h, node, theme, GLYPH_SCALE).ink(0);
+        let first = ink.pixels.iter().map(|pixel| pixel.0).min();
+        first.expect("the row is drawn") as f32 / GLYPH_SCALE
+    }
+
+    #[test]
+    fn a_session_in_a_folder_starts_one_indent_step_in_without_a_blank_icon_column() {
+        let lab = folder("Lab", None);
+        let a = session("alpha", lab.id, "10.0.0.1", &[]);
+        let h = Harness::new(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        assert_eq!(h.tree.row_depths(), [0, 1]);
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+
+        let folder_icon_x = first_ink_x(&h, NodeId::Folder(lab.id), &theme);
+        let label_x = first_ink_x(&h, node_of(&a), &theme);
+
+        let indent_start = row_cues::SELECTION_BAR_WIDTH + INDENT;
+        assert!(
+            label_x >= indent_start && label_x < indent_start + ICON_WIDTH / 2.0,
+            "the type label starts {label_x} px in, right after the indent at {indent_start}"
+        );
+        assert!(
+            label_x > folder_icon_x,
+            "the label ({label_x}) is right of the folder icon ({folder_icon_x})"
+        );
     }
 
     #[test]

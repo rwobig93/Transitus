@@ -118,6 +118,8 @@ pub struct EditorIds {
     save: Id,
     /// "Manage credentials..." under the credential picker.
     manage_credentials: Id,
+    /// The notes box of the General tab.
+    notes: Id,
     /// The selected tab, focused when a window without a name field (bulk properties) opens.
     tab: Id,
 }
@@ -130,17 +132,19 @@ impl EditorIds {
             close: id("close"),
             save: id("save"),
             manage_credentials: id("manage-credentials"),
+            notes: id("notes"),
             tab: id("tab"),
         }
     }
 
     #[cfg(test)]
-    fn all(&self) -> [&Id; 5] {
+    fn all(&self) -> [&Id; 6] {
         [
             &self.name,
             &self.close,
             &self.save,
             &self.manage_credentials,
+            &self.notes,
             &self.tab,
         ]
     }
@@ -164,6 +168,8 @@ pub enum Message {
     },
     Tab(Tab),
     Edit(Edit),
+    /// The notes box was used (typing, moving the cursor, selecting).
+    NotesAction(iced::widget::text_editor::Action),
     /// List the local smart card readers again.
     RefreshReaders,
     /// The readers found for the dialog opened as `generation`.
@@ -424,6 +430,10 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::Edit(edit)) => {
                 state.edit(edit);
+                false
+            }
+            (DialogState::Ready(state), Message::NotesAction(action)) => {
+                state.notes_action(action);
                 false
             }
             (DialogState::Ready(state), Message::JumpFilter(filter)) => {
@@ -814,7 +824,13 @@ fn ready_view<'a>(
         bulk: None,
     };
     let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
+        Tab::General => general::view(
+            &fields,
+            state.context(),
+            state.jump_filter(),
+            ids,
+            Some(state.notes()),
+        ),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
@@ -1301,6 +1317,56 @@ mod tests {
             seen.push(ui.focused_position().expect("something has focus"));
         }
         assert_eq!(seen, (0..order.len()).collect::<Vec<_>>());
+    }
+
+    /// A named key as the OS reports it, with the text it types.
+    fn typed_key(key: Named, text: &str) -> iced::Event {
+        use iced::keyboard::{Event, Key, Location, Modifiers, key};
+
+        let key = Key::Named(key);
+        iced::Event::Keyboard(Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some(text.into()),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn tab_leaves_the_notes_box_and_enter_in_it_breaks_the_line_instead_of_saving() {
+        let lab = folder("Lab", None);
+        let (_dir, editor) = ready_editor(&lab);
+        let mut ui = view(&editor);
+        ui.focus(editor.ids.notes.clone());
+        assert_eq!(ui.focused(), Some(named(&editor.ids.notes)));
+        let notes = ui.focused_position().expect("the notes box has focus");
+
+        let sent = ui.send(&[typed_key(Named::Tab, "\t")], None);
+        assert!(sent.is_empty(), "no tab character is typed: {sent:?}");
+        assert_eq!(ui.focused_position(), Some(notes + 1));
+        assert_ne!(ui.focused(), Some(named(&editor.ids.notes)));
+
+        let mut ui = view(&editor);
+        ui.focus(editor.ids.notes.clone());
+        let sent = ui.send(&[typed_key(Named::Enter, "\r")], None);
+        assert_eq!(names(&sent), ["NotesAction(Edit(Enter))"], "not Save");
+    }
+
+    #[test]
+    fn the_notes_box_message_edits_the_form() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+
+        let _ = editor.update(Message::NotesAction(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
+        ));
+
+        let state = editor.state().expect("ready");
+        assert_eq!(state.form().general().notes, "x");
+        assert!(state.form().is_dirty());
     }
 
     #[test]

@@ -345,7 +345,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         bulk: Some(state.form()),
     };
     let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids),
+        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.scratch(), state.context()),
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
@@ -589,7 +589,8 @@ mod tests {
     use crate::widgets::annotated::probe::collect;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 10] = [
+    const SSH_GENERAL: [FieldId; 11] = [
+        FieldId::Description,
         FieldId::Folder,
         FieldId::Host,
         FieldId::Port,
@@ -720,7 +721,7 @@ mod tests {
 
         assert_eq!(unchanged(&editors, window), SSH_GENERAL);
         let shown = inputs(editors.view(window));
-        assert_eq!(shown.len(), 2, "the host and port fields");
+        assert_eq!(shown.len(), 3, "the description, host and port fields");
         assert!(
             shown.iter().all(|text| text == strings::BULK_UNCHANGED),
             "{shown:?}"
@@ -770,6 +771,7 @@ mod tests {
         assert_eq!(
             unchanged(&editors, window),
             [
+                FieldId::Description,
                 FieldId::Folder,
                 FieldId::Credential,
                 FieldId::TerminalColor,
@@ -778,7 +780,7 @@ mod tests {
                 FieldId::SessionLogging,
                 FieldId::TabTitle,
             ],
-            "no host, port or jump host (a serial line has none), and no name or protocol"
+            "no host, port or jump host (a serial line has none), and no name, notes or protocol"
         );
         assert!(texts(editors.view(window)).contains(&strings::BULK_PROTOCOL_NOTE.to_owned()));
     }
@@ -793,6 +795,7 @@ mod tests {
         assert_eq!(
             unchanged(&editors, window),
             [
+                FieldId::Description,
                 FieldId::Folder,
                 FieldId::Host,
                 FieldId::Port,

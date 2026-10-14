@@ -243,6 +243,32 @@ fn ssh_authentication_numbers_map_to_methods() {
 }
 
 #[test]
+fn an_sftp_profile_maps_like_ssh_into_an_sftp_session() {
+    let bundle = parse(&profile(
+        "SFTP",
+        "server=files.test:2200\nssh_auth=1\nssh_privatekey=/home/u/.ssh/id_rsa",
+    ))
+    .expect("parse");
+
+    let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SFTP session");
+    };
+    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 2200));
+    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    let [key] = &bundle.credentials[..] else {
+        panic!("exactly the identity file reference");
+    };
+    assert_eq!(sftp.credential, Some(key.id));
+    assert!(unmapped(&bundle, "p").is_empty());
+
+    let defaulted = parse(&profile("sftp", "server=files.test")).expect("parse");
+    assert_eq!(
+        defaulted.entities.sessions[0].protocol.endpoint(),
+        Some(("files.test", 22))
+    );
+}
+
+#[test]
 fn the_identity_file_key_is_ssh_privatekey() {
     let bundle = parse(&profile(
         "SSH",
@@ -280,6 +306,30 @@ fn glib_escapes_in_values_are_decoded() {
     };
     assert_eq!(path, Path::new("/home/u/my keys/id\n"));
     assert_eq!(key.label.as_deref(), Some(r"Remmina my bastion\2"));
+}
+
+#[test]
+fn notes_text_becomes_the_notes_with_its_escapes_decoded() {
+    let bundle = parse(&profile(
+        "RDP",
+        "server=h.test\nnotes_text=Rack\\s4\\nvia the lab jump",
+    ))
+    .expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    assert_eq!(session.notes, "Rack 4\nvia the lab jump");
+    assert_eq!(session.description, "");
+    assert!(bundle.unmapped.is_empty());
+}
+
+#[test]
+fn the_fixture_notes_reach_the_session() {
+    let bundle = import_fixtures();
+
+    assert_eq!(
+        session(&bundle, "win-jump").notes,
+        "Synthetic sample profile"
+    );
 }
 
 #[test]
@@ -357,7 +407,6 @@ fn fields_without_a_transitus_equivalent_are_reported_by_name_only() {
         "resolution_mode",
         "colordepth",
         "window_width",
-        "notes_text",
     ] {
         assert!(rdp.iter().any(|f| f == expected), "{expected} is unmapped");
     }
@@ -368,6 +417,7 @@ fn fields_without_a_transitus_equivalent_are_reported_by_name_only() {
         "group",
         "security",
         "gateway_server",
+        "notes_text",
     ] {
         assert!(!rdp.iter().any(|f| f == mapped), "{mapped} is mapped");
     }

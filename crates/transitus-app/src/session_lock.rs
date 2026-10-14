@@ -702,7 +702,6 @@ impl SessionLock {
         }
     }
 
-    #[cfg(test)]
     pub fn state(&self) -> VaultState {
         self.state
     }

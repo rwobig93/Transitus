@@ -59,10 +59,10 @@ use transitus_update::{
 };
 
 use super::control::UpdateControl;
-use super::opener::{self, Opener, SystemOpener};
 use super::view::{self, FailureClass, Indicator, PlainText};
 use super::{Message, Updates};
 use crate::dialogs::{self, FocusRestore, ModalKeys};
+use crate::opener::{self, Opener, SystemOpener};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;

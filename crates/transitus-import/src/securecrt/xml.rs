@@ -32,7 +32,10 @@ use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::reader::Reader;
 
-use super::{Collector, IniFile, MAX_DEPTH, MAX_KEYS, MAX_NAME_LEN, Value, invalid};
+use super::{
+    Collector, DESCRIPTION_KEY, IniFile, MAX_DEPTH, MAX_KEYS, MAX_MULTI_ENTRIES, MAX_NAME_LEN,
+    Value, invalid,
+};
 use crate::error::{ImportError, Result};
 
 /// An export holds every session, so it is allowed to be larger than one session file.
@@ -90,6 +93,8 @@ struct ValueFrame {
     kind: ValueKind,
     name: String,
     text: String,
+    /// The lines of the description's multi-string; the others are validated and dropped.
+    lines: Vec<String>,
 }
 
 /// An open element.
@@ -97,6 +102,8 @@ enum Open {
     Root,
     Key(KeyFrame),
     Value(ValueFrame),
+    /// A `<string>` line of the description's multi-string.
+    Line(String),
     /// Anything that is not imported: other top-level keys, special keys, what an opaque value
     /// holds. Only its nesting is tracked.
     Skipped,
@@ -204,6 +211,7 @@ impl<'a> XmlExport<'a> {
                         kind: ValueKind::of(tag),
                         name,
                         text: String::new(),
+                        lines: Vec::new(),
                     })
                 } else {
                     self.entries += 1;
@@ -226,7 +234,15 @@ impl<'a> XmlExport<'a> {
             Some(Open::Value(value)) if value.kind.keeps_text() => {
                 return Err(invalid("a value holds an element"));
             }
-            Some(Open::Value(_) | Open::Skipped) => Open::Skipped,
+            Some(Open::Value(value))
+                if value.kind == ValueKind::Multi
+                    && value.name == DESCRIPTION_KEY
+                    && tag == "string"
+                    && value.lines.len() < MAX_MULTI_ENTRIES =>
+            {
+                Open::Line(String::new())
+            }
+            Some(Open::Value(_) | Open::Line(_) | Open::Skipped) => Open::Skipped,
         };
         self.stack.push(open);
         if self.key_depth() > MAX_DEPTH + 2 {
@@ -244,6 +260,12 @@ impl<'a> XmlExport<'a> {
             }
             Some(Open::Skipped) => Ok(()),
             Some(Open::Value(value)) => self.finish_value(value),
+            Some(Open::Line(line)) => {
+                if let Some(Open::Value(value)) = self.stack.last_mut() {
+                    value.lines.push(line);
+                }
+                Ok(())
+            }
             Some(Open::Key(key)) => self.finish_key(key),
         }
     }
@@ -253,7 +275,7 @@ impl<'a> XmlExport<'a> {
             ValueKind::Text => Value::Text(frame.text),
             ValueKind::Dword => Value::Dword(decimal_dword(&frame.name, &frame.text)?),
             ValueKind::Binary => Value::Binary,
-            ValueKind::Multi => Value::Multi,
+            ValueKind::Multi => Value::Multi(frame.lines),
         };
         let Some(Open::Key(parent)) = self.stack.last_mut() else {
             return Err(invalid("a value outside a key"));
@@ -307,6 +329,12 @@ impl<'a> XmlExport<'a> {
                     return Err(invalid("a value is too long"));
                 }
                 value.text.push_str(part);
+            }
+            Some(Open::Line(line)) => {
+                if line.len() + part.len() > MAX_XML_TEXT_LEN {
+                    return Err(invalid("a value is too long"));
+                }
+                line.push_str(part);
             }
             None if !part.trim().is_empty() => return Err(invalid("text outside the root")),
             _ => {}

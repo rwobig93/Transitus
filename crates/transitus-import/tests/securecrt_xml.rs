@@ -154,6 +154,33 @@ fn unmapped_names_match_the_ini_import_in_order() {
 }
 
 #[test]
+fn the_description_lines_become_the_notes_and_the_first_one_the_description() {
+    let bundle = from_export();
+
+    let core = session(&bundle, "core-sw-1");
+    assert_eq!(core.description, "Core switch, rack 1");
+    assert_eq!(core.notes, "Core switch, rack 1\nSynthetic fixture");
+    assert_eq!(session(&bundle, "top-level").notes, "");
+}
+
+#[test]
+fn only_the_description_multistring_keeps_its_lines() {
+    let bundle = parse_xml(&sessions(
+        "<key name=\"s\"><string name=\"Protocol Name\">Telnet</string>\
+         <string name=\"Hostname\">h.test</string>\
+         <multistring name=\"Other\"><string>kept out</string></multistring>\
+         <multistring name=\"Description\"><string>a &amp; b</string><string/><string>c</string></multistring>\
+         </key>",
+    ))
+    .expect("parse");
+
+    let session = session(&bundle, "s");
+    assert_eq!(session.description, "a & b");
+    assert_eq!(session.notes, "a & b\n\nc");
+    assert_eq!(unmapped(&bundle, "s"), ["Other"]);
+}
+
+#[test]
 fn an_unsupported_protocol_is_skipped_and_reported() {
     let bundle = from_export();
 

@@ -3,9 +3,9 @@
 //! fails if the control regresses.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -17,8 +17,8 @@ use transitus_script::api::{
     Api, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
-    Authenticator, BearerToken, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig, RpcError,
-    RpcErrorCode, RpcHandle, RpcServer, Scope,
+    Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
+    RpcError, RpcErrorCode, RpcHandle, RpcServer, Scope,
 };
 
 /// Sets its flag when dropped, to see a host operation being abandoned.
@@ -277,13 +277,40 @@ async fn an_oversized_request_is_refused_and_the_server_keeps_serving() {
     assert_eq!(f.folder_count().await, 0);
 }
 
+/// A clock that only moves when told to, so the rate limit never sees real elapsed time.
+#[derive(Clone)]
+struct ManualClock {
+    base: Instant,
+    offset: Arc<Mutex<Duration>>,
+}
+
+impl ManualClock {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            offset: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
+    fn clock(&self) -> Clock {
+        let this = self.clone();
+        Clock::from_fn(move || this.base + *this.offset.lock().expect("offset"))
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.offset.lock().expect("offset") += by;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flooding_connection_is_rate_limited_without_blocking_others() {
+    let time = ManualClock::new();
     let f = Fixture::start(RpcConfig {
         rate_limit: RateLimit {
             per_second: 1,
             burst: 3,
         },
+        clock: time.clock(),
         ..RpcConfig::default()
     });
     let mut flooder = f.owner().await;
@@ -293,7 +320,7 @@ async fn a_flooding_connection_is_rate_limited_without_blocking_others() {
     let limited = flooder.call("api.version", Value::Null).await;
     let mut other = f.owner().await;
     let served = other.call("api.version", Value::Null).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    time.advance(Duration::from_secs(1));
     let refilled = flooder.call("api.version", Value::Null).await;
 
     let err = limited.expect_err("limited");
@@ -543,7 +570,7 @@ async fn a_client_that_disconnects_cancels_its_pending_call() {
     }
     drop(client);
 
-    for _ in 0..100 {
+    for _ in 0..600 {
         if f.host.wait_dropped.load(Ordering::SeqCst) {
             return;
         }

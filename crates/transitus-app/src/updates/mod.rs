@@ -53,7 +53,6 @@ mod dialog;
 mod exit;
 #[cfg(feature = "e2e-update-hooks")]
 pub mod headless;
-mod opener;
 mod view;
 
 use std::path::PathBuf;

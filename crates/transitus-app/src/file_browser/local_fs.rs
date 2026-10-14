@@ -1,0 +1,656 @@
+//! This computer's file system as the local pane uses it: listing, creating, renaming and
+//! deleting. [`OsFs`] runs every call on a blocking thread; the memory implementation lets tests
+//! drive the same code without touching the disk.
+//!
+//! A delete is planned first ([`LocalDeletePlan::plan`]): the walk never follows links, is
+//! bounded by [`DeleteLimits`] and refuses the home folder and anything holding it, the same
+//! rules as a delete on the server. Transfers still read and write the disk directly (the
+//! planners and backends of `transitus_ssh`).
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use transitus_ssh::BoxFuture;
+use transitus_ssh::sftp::{DeleteError, DeleteLimits, DeleteReport, EntryKind};
+use transitus_ssh::transfer::CancelToken;
+use transitus_ssh::transfer::paths::display_safe;
+
+use super::browser::{self, Listing};
+
+/// The operations the local pane needs. Paths are absolute.
+pub trait LocalFs: Send + Sync {
+    /// The user's home folder, if it can be told: where the pane starts when no folder is given,
+    /// and what a delete refuses to remove.
+    fn home(&self) -> Option<PathBuf>;
+
+    /// The absolute form of `path` with links, `.` and `..` resolved.
+    fn canonicalize<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<PathBuf>>;
+
+    /// The folder at `path` (made absolute) and what is in it; links are listed as links.
+    fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>>;
+
+    /// What is at `path` with links not followed, or `None` when nothing is.
+    fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>>;
+
+    fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>>;
+
+    /// Renames `from` to `to`. Like the OS call this may replace what is at `to`, so callers
+    /// look first.
+    fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, io::Result<()>>;
+
+    /// Removes the file or link at `path` (a link is removed, not what it points to).
+    fn remove_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>>;
+
+    /// Removes the empty folder at `path`.
+    fn remove_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>>;
+}
+
+/// The real file system, through `std::fs` on tokio's blocking threads.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OsFs;
+
+impl OsFs {
+    fn blocking<'a, T: Send + 'static>(
+        work: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> BoxFuture<'a, io::Result<T>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(work)
+                .await
+                .unwrap_or_else(|err| Err(io::Error::other(err)))
+        })
+    }
+}
+
+impl LocalFs for OsFs {
+    fn home(&self) -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+    }
+
+    fn canonicalize<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<PathBuf>> {
+        let path = path.to_owned();
+        Self::blocking(move || std::fs::canonicalize(path))
+    }
+
+    fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>> {
+        let path = path.to_owned();
+        Self::blocking(move || browser::list_local(&path))
+    }
+
+    fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
+        let path = path.to_owned();
+        Self::blocking(move || match std::fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(browser::local_kind(meta.file_type()))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        })
+    }
+
+    fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+        let path = path.to_owned();
+        Self::blocking(move || std::fs::create_dir(path))
+    }
+
+    fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        Self::blocking(move || std::fs::rename(from, to))
+    }
+
+    fn remove_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+        let path = path.to_owned();
+        Self::blocking(move || match std::fs::remove_file(&path) {
+            // Windows removes a link to a folder (or a junction) as a folder.
+            Err(err)
+                if cfg!(windows)
+                    && std::fs::symlink_metadata(&path)
+                        .is_ok_and(|m| m.file_type().is_symlink()) =>
+            {
+                std::fs::remove_dir(&path).map_err(|_| err)
+            }
+            other => other,
+        })
+    }
+
+    fn remove_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+        let path = path.to_owned();
+        Self::blocking(move || std::fs::remove_dir(path))
+    }
+}
+
+/// An I/O failure as text that is safe to show.
+pub fn io_message(err: &io::Error) -> String {
+    display_safe(&err.to_string())
+}
+
+fn path_message(path: &Path, err: &io::Error) -> String {
+    format!(
+        "{}: {}",
+        display_safe(&path.to_string_lossy()),
+        io_message(err)
+    )
+}
+
+/// A name that is one plain path component on any platform, so joining it cannot leave its
+/// folder.
+fn is_plain_name(name: &str) -> bool {
+    !(name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']))
+}
+
+/// Everything a local delete removes, found by walking without following links.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalDeletePlan {
+    /// Files and links, removed first. A link is removed, never what it points to.
+    pub files: Vec<PathBuf>,
+    /// Folders, each after everything inside it; the picked folder is last.
+    pub dirs_deepest_first: Vec<PathBuf>,
+    /// How many of `files` are links.
+    pub symlinks: usize,
+}
+
+impl LocalDeletePlan {
+    /// Items the plan removes, the picked one included.
+    pub fn total(&self) -> usize {
+        self.files.len() + self.dirs_deepest_first.len()
+    }
+
+    /// Plans deleting the entry `name` of `folder`. `name` must be one plain component; the
+    /// home folder and any folder holding it are refused; the entry is looked up in the
+    /// folder's listing, so a link to a folder is deleted as the link. The walk stops with an
+    /// error at `limits` and when `cancel` fires. Errors are safe to show.
+    pub async fn plan(
+        fs: &dyn LocalFs,
+        folder: &Path,
+        name: &str,
+        limits: DeleteLimits,
+        cancel: &CancelToken,
+    ) -> Result<Self, String> {
+        if !is_plain_name(name) {
+            return Err(DeleteError::BadName(display_safe(name)).to_string());
+        }
+        let parent = fs
+            .canonicalize(folder)
+            .await
+            .map_err(|err| path_message(folder, &err))?;
+        let target = parent.join(name);
+        let home = match fs.home() {
+            Some(home) => Some(fs.canonicalize(&home).await.unwrap_or(home)),
+            None => None,
+        };
+        if home.is_some_and(|home| home.starts_with(&target)) {
+            let shown = display_safe(&target.to_string_lossy());
+            return Err(DeleteError::Protected(shown).to_string());
+        }
+        let listing = fs
+            .list(&parent)
+            .await
+            .map_err(|err| path_message(&parent, &err))?;
+        let Some(entry) = listing.entries.into_iter().find(|entry| entry.name == name) else {
+            return Err(path_message(&target, &io::ErrorKind::NotFound.into()));
+        };
+        let mut plan = Self::default();
+        match entry.kind {
+            EntryKind::Dir => plan.walk(fs, target, limits, cancel).await?,
+            EntryKind::Symlink => {
+                plan.symlinks += 1;
+                plan.files.push(target);
+            }
+            EntryKind::File | EntryKind::Other => plan.files.push(target),
+        }
+        Ok(plan)
+    }
+
+    async fn walk(
+        &mut self,
+        fs: &dyn LocalFs,
+        root: PathBuf,
+        limits: DeleteLimits,
+        cancel: &CancelToken,
+    ) -> Result<(), String> {
+        let mut dirs = Vec::new();
+        let mut stack = vec![(root, 0usize)];
+        let mut seen = 0usize;
+        while let Some((dir, depth)) = stack.pop() {
+            if cancel.is_cancelled() {
+                return Err(DeleteError::Cancelled.to_string());
+            }
+            let listing = fs
+                .list(&dir)
+                .await
+                .map_err(|err| path_message(&dir, &err))?;
+            for entry in listing.entries {
+                seen += 1;
+                if seen > limits.max_entries {
+                    return Err(DeleteError::TooMany(limits.max_entries).to_string());
+                }
+                if !is_plain_name(&entry.name) {
+                    return Err(DeleteError::BadName(display_safe(&entry.name)).to_string());
+                }
+                let path = dir.join(&entry.name);
+                match entry.kind {
+                    EntryKind::Dir if depth + 1 > limits.max_depth => {
+                        return Err(DeleteError::TooDeep(limits.max_depth).to_string());
+                    }
+                    EntryKind::Dir => stack.push((path, depth + 1)),
+                    EntryKind::Symlink => {
+                        self.symlinks += 1;
+                        self.files.push(path);
+                    }
+                    EntryKind::File | EntryKind::Other => self.files.push(path),
+                }
+            }
+            dirs.push(dir);
+        }
+        // A folder is visited before anything inside it, so the reverse puts the inside first.
+        self.dirs_deepest_first = dirs.into_iter().rev().collect();
+        Ok(())
+    }
+
+    /// Removes the files, then the folders deepest first, and stops at the first failure or when
+    /// `cancel` fires. Nothing is removed unless every folder holding a planned item is still a
+    /// plain folder, not a link put there since the walk.
+    pub async fn execute(&self, fs: &dyn LocalFs, cancel: &CancelToken) -> DeleteReport {
+        let mut report = DeleteReport {
+            removed: 0,
+            total: self.total(),
+            stopped: None,
+        };
+        if let Err(reason) = self.recheck_folders(fs).await {
+            report.stopped = Some(reason);
+            return report;
+        }
+        let files = self.files.iter().map(|path| (path, false));
+        let dirs = self.dirs_deepest_first.iter().map(|path| (path, true));
+        for (path, is_dir) in files.chain(dirs) {
+            if cancel.is_cancelled() {
+                report.stopped = Some(DeleteError::Cancelled.to_string());
+                break;
+            }
+            let result = if is_dir {
+                fs.remove_dir(path).await
+            } else {
+                fs.remove_file(path).await
+            };
+            match result {
+                Ok(()) => report.removed += 1,
+                Err(err) => {
+                    report.stopped = Some(path_message(path, &err));
+                    break;
+                }
+            }
+        }
+        report
+    }
+
+    /// The outermost folder must still be its own canonical path and every folder inside it
+    /// still a folder, not a link.
+    async fn recheck_folders(&self, fs: &dyn LocalFs) -> Result<(), String> {
+        let folders: BTreeSet<(usize, &Path)> = self
+            .files
+            .iter()
+            .chain(&self.dirs_deepest_first)
+            .filter_map(|path| path.parent())
+            .map(|folder| (folder.components().count(), folder))
+            .collect();
+        let Some(&(depth, _)) = folders.first() else {
+            return Ok(());
+        };
+        let changed = |folder: &Path| {
+            DeleteError::Changed(display_safe(&folder.to_string_lossy())).to_string()
+        };
+        for &(level, folder) in &folders {
+            let intact = if level == depth {
+                fs.canonicalize(folder).await.ok().as_deref() == Some(folder)
+            } else {
+                matches!(fs.kind(folder).await, Ok(Some(EntryKind::Dir)))
+            };
+            if !intact {
+                return Err(changed(folder));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub use memory::MemoryLocalFs;
+
+#[cfg(test)]
+mod memory {
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::{Arc, Mutex};
+
+    use transitus_ssh::sftp::FileEntry;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Tree {
+        nodes: BTreeMap<PathBuf, EntryKind>,
+        home: Option<PathBuf>,
+        refused: HashSet<PathBuf>,
+    }
+
+    /// A local file system in memory: folders, files and links (which point nowhere), a home
+    /// folder and paths whose removal fails.
+    #[derive(Clone, Default)]
+    pub struct MemoryLocalFs {
+        tree: Arc<Mutex<Tree>>,
+    }
+
+    fn missing(path: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} not found", path.display()),
+        )
+    }
+
+    impl MemoryLocalFs {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        fn add(&self, path: &Path, kind: EntryKind) {
+            let mut tree = self.tree.lock().unwrap();
+            for folder in path.ancestors().skip(1) {
+                if !folder.as_os_str().is_empty() {
+                    tree.nodes.insert(folder.to_owned(), EntryKind::Dir);
+                }
+            }
+            tree.nodes.insert(path.to_owned(), kind);
+        }
+
+        pub fn add_dir(&self, path: impl AsRef<Path>) {
+            self.add(path.as_ref(), EntryKind::Dir);
+        }
+
+        pub fn add_file(&self, path: impl AsRef<Path>) {
+            self.add(path.as_ref(), EntryKind::File);
+        }
+
+        pub fn add_link(&self, path: impl AsRef<Path>) {
+            self.add(path.as_ref(), EntryKind::Symlink);
+        }
+
+        pub fn set_home(&self, path: impl AsRef<Path>) {
+            self.tree.lock().unwrap().home = Some(path.as_ref().to_owned());
+        }
+
+        /// Removing `path` fails from now on.
+        pub fn refuse_removing(&self, path: impl AsRef<Path>) {
+            let path = path.as_ref().to_owned();
+            self.tree.lock().unwrap().refused.insert(path);
+        }
+
+        pub fn kind_of(&self, path: impl AsRef<Path>) -> Option<EntryKind> {
+            self.tree.lock().unwrap().nodes.get(path.as_ref()).copied()
+        }
+
+        pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+            self.kind_of(path).is_some()
+        }
+
+        pub fn paths(&self) -> Vec<PathBuf> {
+            self.tree.lock().unwrap().nodes.keys().cloned().collect()
+        }
+
+        fn now<T: Send + 'static>(result: io::Result<T>) -> BoxFuture<'static, io::Result<T>> {
+            Box::pin(async move { result })
+        }
+
+        fn removable(&self, path: &Path, dir: bool) -> io::Result<()> {
+            let mut tree = self.tree.lock().unwrap();
+            if tree.refused.contains(path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "permission denied",
+                ));
+            }
+            let has_children = tree.nodes.keys().any(|p| p.parent() == Some(path));
+            match tree.nodes.get(path).copied() {
+                None => Err(missing(path)),
+                Some(EntryKind::Dir) if !dir => Err(io::Error::other("is a folder")),
+                Some(EntryKind::Dir) if has_children => Err(io::Error::other("folder not empty")),
+                Some(kind) if dir && kind != EntryKind::Dir => {
+                    Err(io::Error::other("not a folder"))
+                }
+                Some(_) => {
+                    tree.nodes.remove(path);
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    impl LocalFs for MemoryLocalFs {
+        fn home(&self) -> Option<PathBuf> {
+            self.tree.lock().unwrap().home.clone()
+        }
+
+        fn canonicalize<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<PathBuf>> {
+            let mut out = PathBuf::new();
+            for part in path.components() {
+                match part {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        out.pop();
+                    }
+                    other => out.push(other),
+                }
+            }
+            let result = if self.exists(&out) {
+                Ok(out)
+            } else {
+                Err(missing(path))
+            };
+            Self::now(result)
+        }
+
+        fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>> {
+            let tree = self.tree.lock().unwrap();
+            let result = match tree.nodes.get(path) {
+                Some(EntryKind::Dir) => Ok(Listing {
+                    path: path.to_string_lossy().into_owned(),
+                    entries: tree
+                        .nodes
+                        .iter()
+                        .filter(|(child, _)| child.parent() == Some(path))
+                        .map(|(child, kind)| FileEntry {
+                            name: child
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            kind: *kind,
+                            size: (*kind == EntryKind::File).then_some(0),
+                            mode: Some(0o644),
+                            modified: None,
+                        })
+                        .collect(),
+                }),
+                Some(_) => Err(io::Error::other("not a folder")),
+                None => Err(missing(path)),
+            };
+            Self::now(result)
+        }
+
+        fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
+            Self::now(Ok(self.kind_of(path)))
+        }
+
+        fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            let result = if self.exists(path) {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else if path.parent().and_then(|p| self.kind_of(p)) != Some(EntryKind::Dir) {
+                Err(missing(path))
+            } else {
+                self.add_dir(path);
+                Ok(())
+            };
+            Self::now(result)
+        }
+
+        /// Replaces what is at `to`, as the OS call may.
+        fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            let mut tree = self.tree.lock().unwrap();
+            if !tree.nodes.contains_key(from) {
+                return Self::now(Err(missing(from)));
+            }
+            tree.nodes.retain(|path, _| !path.starts_with(to));
+            let moved: Vec<_> = tree
+                .nodes
+                .keys()
+                .filter(|path| path.starts_with(from))
+                .cloned()
+                .collect();
+            for path in moved {
+                let kind = tree.nodes.remove(&path).expect("listed");
+                let rest = path.strip_prefix(from).expect("below from");
+                tree.nodes.insert(to.join(rest), kind);
+            }
+            Self::now(Ok(()))
+        }
+
+        fn remove_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            Self::now(self.removable(path, false))
+        }
+
+        fn remove_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            Self::now(self.removable(path, true))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        PathBuf::from("/work")
+    }
+
+    async fn plan(fs: &MemoryLocalFs, name: &str) -> Result<LocalDeletePlan, String> {
+        let cancel = CancelToken::new();
+        LocalDeletePlan::plan(fs, &root(), name, DeleteLimits::default(), &cancel).await
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_planned_inside_out_with_links_as_links() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("t/a.txt"));
+        fs.add_file(root().join("t/sub/b.txt"));
+        fs.add_link(root().join("t/link"));
+
+        let plan = plan(&fs, "t").await.unwrap();
+
+        assert_eq!(plan.total(), 5);
+        assert_eq!(plan.symlinks, 1);
+        assert_eq!(
+            plan.dirs_deepest_first,
+            [root().join("t/sub"), root().join("t")]
+        );
+        let report = plan.execute(&fs, &CancelToken::new()).await;
+        assert_eq!((report.removed, report.total), (5, 5));
+        assert_eq!(report.stopped, None);
+        assert_eq!(fs.paths(), [PathBuf::from("/"), root()]);
+    }
+
+    #[tokio::test]
+    async fn the_home_folder_and_folders_holding_it_are_refused() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("me/notes.txt"));
+        fs.add_file(root().join("other.txt"));
+        fs.set_home(root().join("me"));
+
+        assert!(plan(&fs, "me").await.unwrap_err().contains("never deleted"));
+        let cancel = CancelToken::new();
+        let above = LocalDeletePlan::plan(
+            &fs,
+            Path::new("/"),
+            "work",
+            DeleteLimits::default(),
+            &cancel,
+        )
+        .await;
+        assert!(above.unwrap_err().contains("never deleted"));
+        let dotted = LocalDeletePlan::plan(
+            &fs,
+            &root().join("me/.."),
+            "me",
+            DeleteLimits::default(),
+            &cancel,
+        )
+        .await;
+        assert!(dotted.unwrap_err().contains("never deleted"));
+        assert!(plan(&fs, "other.txt").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn names_that_are_not_one_component_and_big_trees_are_refused() {
+        let fs = MemoryLocalFs::new();
+        for i in 0..5 {
+            fs.add_file(root().join(format!("t/f{i}")));
+        }
+        for name in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(plan(&fs, name).await.is_err(), "{name:?}");
+        }
+        let cancel = CancelToken::new();
+        let limits = DeleteLimits {
+            max_entries: 3,
+            ..DeleteLimits::default()
+        };
+        let big = LocalDeletePlan::plan(&fs, &root(), "t", limits, &cancel).await;
+        assert!(big.unwrap_err().contains("more than 3"));
+    }
+
+    #[tokio::test]
+    async fn a_failure_stops_the_delete_and_a_swapped_folder_stops_it_before_anything_goes() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("t/a"));
+        fs.add_file(root().join("t/b"));
+        let plan_t = plan(&fs, "t").await.unwrap();
+        fs.refuse_removing(root().join("t/b"));
+
+        let report = plan_t.execute(&fs, &CancelToken::new()).await;
+        assert_eq!((report.removed, report.total), (1, 3));
+        assert!(report.stopped.unwrap().contains("permission denied"));
+
+        fs.add_file(root().join("u/inner/c"));
+        let plan_u = plan(&fs, "u").await.unwrap();
+        fs.rename(&root().join("u/inner"), &root().join("moved"))
+            .await
+            .unwrap();
+        fs.add_link(root().join("u/inner"));
+        let report = plan_u.execute(&fs, &CancelToken::new()).await;
+        assert_eq!(report.removed, 0);
+        assert!(report.stopped.unwrap().contains("changed"));
+        assert!(fs.exists(root().join("moved/c")));
+    }
+
+    #[tokio::test]
+    async fn the_real_file_system_creates_renames_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = OsFs;
+        let base = fs.canonicalize(dir.path()).await.unwrap();
+        fs.create_dir(&base.join("made")).await.unwrap();
+        std::fs::write(base.join("made/a.txt"), b"a").unwrap();
+        fs.rename(&base.join("made"), &base.join("named"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs.kind(&base.join("named")).await.unwrap(),
+            Some(EntryKind::Dir)
+        );
+        assert_eq!(fs.kind(&base.join("made")).await.unwrap(), None);
+
+        let cancel = CancelToken::new();
+        let plan = LocalDeletePlan::plan(&fs, &base, "named", DeleteLimits::default(), &cancel)
+            .await
+            .unwrap();
+        assert_eq!(plan.total(), 2);
+        let report = plan.execute(&fs, &cancel).await;
+        assert_eq!((report.removed, report.stopped), (2, None));
+        assert!(!base.join("named").exists());
+    }
+}

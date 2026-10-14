@@ -26,7 +26,7 @@ use super::{
 use transitus_ssh::x11::X11ForwardConfig;
 
 use crate::session::prompt::Message as PromptMessage;
-use crate::session::test_support::{FakeXServer, bounded, wait_until};
+use crate::session::test_support::{ClosedPort, FakeXServer, bounded, wait_until};
 use crate::session::transports::AlgorithmRules;
 
 /// A saved SSH session on `server` with `options`, optionally behind `proxy`.
@@ -131,12 +131,6 @@ async fn echo_service() -> SocketAddr {
         }
     });
     addr
-}
-
-/// A local port with nothing listening on it.
-async fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 async fn connected(h: &mut Harness, spec: ConnectSpec) -> TabId {
@@ -374,9 +368,11 @@ async fn untrusted_x11_reaches_the_server_with_a_substitute_cookie() {
 async fn untrusted_x11_without_a_local_server_warns_and_the_shell_works() {
     let server = SshServer::start().await;
     let mut h = system_harness(Some(&server), FakeBackend::new());
+    // Bound but never listening, so no parallel test can be handed the port.
+    let closed = ClosedPort::reserve();
     let options = x11(
         X11Mode::Untrusted,
-        format!("tcp:127.0.0.1:{}", closed_port().await),
+        format!("tcp:127.0.0.1:{}", closed.port()),
     );
 
     let tab = connected(&mut h, spec_with(&server, options)).await;

@@ -1,0 +1,487 @@
+//! FTP and FTPS sessions in file-manager tabs ([`FtpFiles`]): each connection of a tab is one
+//! `transitus_ftp` session, a small pool of signed-in control connections that the browser and
+//! the transfer queue share (`TransferProtocol::Ftp`, resumable from its part like SFTP).
+//!
+//! - Sign-in: the user name is one typed in this tab, else the session's, else the vault
+//!   credential's, else `anonymous`; the password is one typed in this tab, else the
+//!   credential's (a locked vault asks to be unlocked, unless the connect is unattended). A
+//!   named user without a password is asked for one before connecting; a refused sign-in asks
+//!   for the user name and password again, up to [`MAX_SIGN_INS`] attempts. What was typed is
+//!   kept for the tab's reconnects ([`TypedLogin`]) and never written to the vault.
+//! - FTPS certificates: the OS trust store and the pins in `<data>/ftp/certificates`, one
+//!   [`CertificateTrust`] for the app (so "Trust for this session" lasts until Transitus
+//!   closes); any other certificate is asked about in the prompt dialogs
+//!   (`session::prompt::certificate`).
+//! - Plain FTP shows the unencrypted warning in the tab for the whole connection.
+//! - Connections go direct or through the session's proxy or jump chain; SSH hops without a
+//!   user name of their own log in as the local user, like RDP.
+//!
+//! The pool opens connections as it needs them, so a server that goes away shows as failing
+//! operations rather than a lost connection, and a failed transfer resumes over a new
+//! connection. Disconnect, a reconnect or closing the tab signs out the idle connections.
+
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use transitus_core::logging::Secret;
+use transitus_core::model::{CredentialRef, FtpSessionConfig};
+use transitus_ftp::config::ANONYMOUS;
+use transitus_ftp::{
+    CertificateTrust, ChainDialer, Dialer, FilePinStore, FtpConnectConfig, FtpError, FtpFs,
+    KEEPALIVE_INTERVAL, KeepaliveTask, MemoryPinStore, PinStore, RejectUntrusted, TcpDialer,
+    TrustDecision, TrustPrompter, UntrustedCertificate,
+};
+use transitus_ssh::BoxFuture;
+use transitus_ssh::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
+use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
+use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
+
+use super::{FileConnect, FileSessions, Link};
+use crate::file_browser::RemoteSide;
+use crate::session::Sessions;
+use crate::session::prompt::{CertificateRequest, PromptHub};
+use crate::session::spec::{ConnectSpec, Target, local_username};
+use crate::session::status_bar::clean_remote_text;
+use crate::session_lock::UnlockHub;
+use crate::strings;
+
+/// Longest error text shown, in characters.
+const MAX_REASON_CHARS: usize = 200;
+/// Sign-in attempts of one connect, the first included.
+pub const MAX_SIGN_INS: u32 = 3;
+
+/// The user name and password typed in one tab, kept for its reconnects to the same server
+/// (`host:port`, so an edited session never gets them); never stored.
+#[derive(Clone, Default)]
+pub struct TypedLogin(Arc<Mutex<Option<(String, Login)>>>);
+
+impl fmt::Debug for TypedLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TypedLogin")
+    }
+}
+
+impl TypedLogin {
+    fn get(&self, server: &str) -> Option<Login> {
+        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some((typed_for, login)) if typed_for == server => Some(login.copy()),
+            _ => None,
+        }
+    }
+
+    fn set(&self, server: &str, login: Option<Login>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            login.map(|login| (server.to_owned(), login));
+    }
+}
+
+/// One sign-in: `user` replaces the session's user name when set.
+struct Login {
+    user: Option<String>,
+    password: Option<Secret<String>>,
+}
+
+impl Login {
+    fn copy(&self) -> Self {
+        Self {
+            user: self.user.clone(),
+            password: self.password.as_ref().map(copy_secret),
+        }
+    }
+}
+
+fn copy_secret(secret: &Secret<String>) -> Secret<String> {
+    Secret::new(secret.expose_secret().clone())
+}
+
+/// What the session's vault credential supplies.
+#[derive(Default)]
+struct Stored {
+    username: Option<String>,
+    password: Option<Secret<String>>,
+}
+
+enum Read {
+    Found(Stored),
+    Locked,
+}
+
+impl Read {
+    /// `credential` from `vault`; a missing or unreadable entry supplies nothing.
+    fn credential(vault: Option<&Mutex<Vault>>, credential: Option<CredentialRef>) -> Self {
+        let (Some(vault), Some(id)) = (vault, credential) else {
+            return Self::Found(Stored::default());
+        };
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        match vault.get_entry(id) {
+            Ok(loaded) => {
+                let VaultEntry { kind, username, .. } = loaded.into_value();
+                Self::Found(Stored {
+                    username: username
+                        .map(|name| name.expose_secret().clone())
+                        .filter(|name| !name.trim().is_empty()),
+                    password: match kind {
+                        EntryKind::Password(password) => Some(password),
+                        EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
+                    },
+                })
+            }
+            Err(VaultError::Locked) => Self::Locked,
+            Err(err) => {
+                tracing::warn!(error = %err, "the FTP session's credential could not be read from the vault");
+                Self::Found(Stored::default())
+            }
+        }
+    }
+}
+
+/// Asks the prompt dialogs about an FTPS certificate of the server at `host`:`port`.
+struct HubTrust {
+    hub: PromptHub,
+    host: String,
+    port: u16,
+}
+
+impl TrustPrompter for HubTrust {
+    fn ask(&self, certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
+        let hub = self.hub.clone();
+        let request = CertificateRequest {
+            host: self.host.clone(),
+            port: self.port,
+            certificate,
+        };
+        Box::pin(async move { hub.ask_certificate(request).await })
+    }
+}
+
+/// Connects an FTP or FTPS session's tab (see the module docs).
+pub struct FtpFiles {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: FtpSessionConfig,
+    dialer: Arc<dyn Dialer>,
+    trust: Arc<CertificateTrust>,
+    hub: Option<PromptHub>,
+    vault: Option<Arc<Mutex<Vault>>>,
+    unlock: Option<UnlockHub>,
+    typed: TypedLogin,
+}
+
+impl FtpFiles {
+    /// The recipe of FTP session `spec`, asking through `sessions`' dialogs, trusting with
+    /// `trust` and remembering what is typed in `typed`; the error is a notice.
+    pub fn new(
+        spec: &ConnectSpec,
+        sessions: &Sessions,
+        trust: Arc<CertificateTrust>,
+        typed: TypedLogin,
+    ) -> Result<Self, String> {
+        let Target::Ftp(target) = &spec.target else {
+            return Err(strings::FILES_NOT_A_FILE_SESSION.to_owned());
+        };
+        let dialer: Arc<dyn Dialer> = match &target.chain {
+            None => Arc::new(TcpDialer),
+            Some(chain) => {
+                let connector = sessions
+                    .chain_connector(&local_username())
+                    .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+                Arc::new(ChainDialer::for_chain(connector, chain))
+            }
+        };
+        let (vault, unlock) = sessions.vault_access(spec);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                config: target.config.clone(),
+                dialer,
+                trust,
+                hub: sessions.prompt_hub(),
+                vault,
+                unlock,
+                typed,
+            }),
+        })
+    }
+
+    /// What the tab's status line calls the connection.
+    pub fn label(&self) -> &'static str {
+        if self.inner.config.security.is_tls() {
+            strings::FILES_FTPS
+        } else {
+            strings::FILES_FTP
+        }
+    }
+}
+
+impl FileConnect for FtpFiles {
+    fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>> {
+        let inner = self.inner.clone();
+        Box::pin(async move { inner.connect(queue).await })
+    }
+}
+
+impl Inner {
+    async fn connect(&self, queue: Option<TransferQueue>) -> Result<Link, String> {
+        let fs = self.sign_in().await?;
+        let queue = queue.unwrap_or_else(TransferQueue::current);
+        fs.register_transfers(&queue);
+        let warnings = fs
+            .security_warning()
+            .map(|warning| warning.message.to_owned())
+            .into_iter()
+            .collect();
+        Ok(Link {
+            queue,
+            remote: RemoteSide::Browse {
+                fs: Arc::new(fs.clone()),
+                protocol: TransferProtocol::Ftp,
+            },
+            warnings,
+            ended: Box::pin(std::future::pending()),
+            connection: Box::new(FtpConnection {
+                _keepalive: fs.start_keepalive(KEEPALIVE_INTERVAL),
+                fs,
+            }),
+        })
+    }
+
+    /// Signs in (see the module docs), asking for what is missing or refused.
+    async fn sign_in(&self) -> Result<FtpFs, String> {
+        let stored = self.stored().await;
+        let mut typed = false;
+        let server = self.server();
+        let mut login = self.typed.get(&server).unwrap_or_else(|| Login {
+            user: None,
+            password: stored.password.as_ref().map(copy_secret),
+        });
+        if login.password.is_none() {
+            let user = self.user(&login, &stored);
+            if user != ANONYMOUS {
+                login.password = Some(
+                    self.ask_password(&user)
+                        .await
+                        .ok_or_else(|| strings::FTP_SIGN_IN_CANCELLED.to_owned())?,
+                );
+                typed = true;
+            }
+        }
+        let prompter = self.prompter();
+        let mut attempt = 1;
+        loop {
+            let mut session = self.config.clone();
+            if let Some(user) = &login.user {
+                session.username = Some(user.clone());
+            }
+            let config = FtpConnectConfig::from_session(
+                &session,
+                stored.username.as_deref(),
+                login.password.as_ref().map(copy_secret),
+            )
+            .map_err(|err| reason(&err))?;
+            let connected = FtpFs::connect(
+                config,
+                self.dialer.clone(),
+                self.trust.clone(),
+                prompter.clone(),
+            )
+            .await;
+            match connected {
+                Ok(fs) => {
+                    if typed {
+                        self.typed.set(&server, Some(login));
+                    }
+                    return Ok(fs);
+                }
+                Err(err) if err.is_auth() => {
+                    self.typed.set(&server, None);
+                    if attempt >= MAX_SIGN_INS {
+                        return Err(reason(&err));
+                    }
+                    attempt += 1;
+                    let user = self.user(&login, &stored);
+                    login = self
+                        .ask_login(&user, attempt)
+                        .await
+                        .ok_or_else(|| reason(&err))?;
+                    typed = true;
+                }
+                Err(err) => return Err(reason(&err)),
+            }
+        }
+    }
+
+    /// `host:port` of the server, for [`TypedLogin`].
+    fn server(&self) -> String {
+        format!(
+            "{}:{}",
+            self.config.host.trim().to_ascii_lowercase(),
+            self.config.port
+        )
+    }
+
+    /// The vault credential, asking once to unlock a locked vault.
+    async fn stored(&self) -> Stored {
+        let read = || Read::credential(self.vault.as_deref(), self.config.credential);
+        match read() {
+            Read::Found(stored) => stored,
+            Read::Locked => {
+                let unlocked = match &self.unlock {
+                    Some(unlock) => unlock.ask().await,
+                    None => false,
+                };
+                match read() {
+                    Read::Found(stored) if unlocked => stored,
+                    Read::Found(_) | Read::Locked => Stored::default(),
+                }
+            }
+        }
+    }
+
+    /// The user name `login` signs in with.
+    fn user(&self, login: &Login, stored: &Stored) -> String {
+        login
+            .user
+            .clone()
+            .or_else(|| self.config.username.clone().filter(|name| !name.is_empty()))
+            .or_else(|| stored.username.clone())
+            .unwrap_or_else(|| ANONYMOUS.to_owned())
+    }
+
+    async fn ask_password(&self, user: &str) -> Option<Secret<String>> {
+        let fields = vec![PromptField {
+            text: strings::FTP_PASSWORD_FIELD.to_owned(),
+            echo: false,
+        }];
+        self.ask(user, 1, fields).await?.into_iter().next()
+    }
+
+    /// Asks for the user name and password after attempt `attempt - 1` was refused; an empty
+    /// user name keeps the session's.
+    async fn ask_login(&self, user: &str, attempt: u32) -> Option<Login> {
+        let fields = vec![
+            PromptField {
+                text: strings::FTP_USERNAME_FIELD.to_owned(),
+                echo: true,
+            },
+            PromptField {
+                text: strings::FTP_PASSWORD_FIELD.to_owned(),
+                echo: false,
+            },
+        ];
+        let mut answers = self.ask(user, attempt, fields).await?.into_iter();
+        let (name, password) = (answers.next()?, answers.next()?);
+        let name = name.expose_secret().trim();
+        Some(Login {
+            user: (!name.is_empty()).then(|| name.to_owned()),
+            password: Some(password),
+        })
+    }
+
+    /// One answer per field, `None` when cancelled or nobody can answer.
+    async fn ask(
+        &self,
+        user: &str,
+        attempt: u32,
+        fields: Vec<PromptField>,
+    ) -> Option<Vec<Secret<String>>> {
+        let hub = self.hub.as_ref()?;
+        let request = PromptRequest {
+            kind: PromptKind::Password,
+            host: self.config.host.clone(),
+            username: user.to_owned(),
+            name: strings::FTP_SIGN_IN.to_owned(),
+            instructions: String::new(),
+            fields,
+            attempt,
+        };
+        match hub.prompt(&request).await {
+            PromptResponse::Answers(answers) if answers.len() == request.fields.len() => {
+                Some(answers)
+            }
+            PromptResponse::Answers(_)
+            | PromptResponse::Cancelled
+            | PromptResponse::Unavailable => None,
+        }
+    }
+
+    fn prompter(&self) -> Arc<dyn TrustPrompter> {
+        match &self.hub {
+            Some(hub) => Arc::new(HubTrust {
+                hub: hub.clone(),
+                host: self.config.host.clone(),
+                port: self.config.port,
+            }),
+            None => Arc::new(RejectUntrusted),
+        }
+    }
+}
+
+fn reason(err: &FtpError) -> String {
+    clean_remote_text(&err.to_string(), MAX_REASON_CHARS)
+}
+
+/// Holds a tab's FTP session open; dropping it stops the keepalive and signs out the idle
+/// connections (busy ones close when their work ends).
+struct FtpConnection {
+    fs: FtpFs,
+    _keepalive: KeepaliveTask,
+}
+
+impl Drop for FtpConnection {
+    fn drop(&mut self) {
+        let fs = self.fs.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { fs.close().await });
+        }
+    }
+}
+
+impl FileSessions {
+    /// The FTPS certificate trust of every FTP tab, made on first use: the OS trust store and
+    /// the pins in the data directory (in memory without one).
+    pub(super) fn ftp_trust(&mut self, sessions: &Sessions) -> Arc<CertificateTrust> {
+        self.ftp_trust
+            .get_or_insert_with(|| {
+                let pins: Arc<dyn PinStore> = match sessions.data_dir() {
+                    Some(dir) => Arc::new(FilePinStore::new(FilePinStore::default_path(dir))),
+                    None => Arc::new(MemoryPinStore::default()),
+                };
+                Arc::new(CertificateTrust::new(pins))
+            })
+            .clone()
+    }
+
+    /// Tests: FTP tabs trust certificates with `trust`.
+    #[cfg(test)]
+    pub fn use_ftp_trust(&mut self, trust: Arc<CertificateTrust>) {
+        self.ftp_trust = Some(trust);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_sign_in_is_kept_for_the_same_server_only() {
+        let typed = TypedLogin::default();
+        typed.set(
+            "files.example:21",
+            Some(Login {
+                user: Some("ops".into()),
+                password: Some(Secret::new("typed".into())),
+            }),
+        );
+        let again = typed.get("files.example:21").expect("same server");
+        assert_eq!(again.user.as_deref(), Some("ops"));
+        assert_eq!(
+            again.password.as_ref().map(|p| p.expose_secret().as_str()),
+            Some("typed")
+        );
+        assert!(typed.get("files.example:2121").is_none(), "another port");
+        assert!(typed.get("other.example:21").is_none(), "another host");
+        typed.set("files.example:21", None);
+        assert!(typed.get("files.example:21").is_none(), "forgotten");
+    }
+}

@@ -60,6 +60,12 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub tags: Vec<String>,
     pub protocol: ProtocolConfig,
+    /// One line summarising the session; line breaks are replaced by spaces when saved.
+    #[serde(default)]
+    pub description: String,
+    /// Free-form notes; may span several lines.
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

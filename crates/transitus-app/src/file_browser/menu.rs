@@ -13,7 +13,7 @@ use iced::advanced::widget::Id;
 use iced::{Element, Point, Task};
 use transitus_ssh::sftp::EntryKind;
 
-use super::{Message, SftpPanel, Side};
+use super::{FileAction, FileBrowser, Message, Side};
 use crate::strings;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 
@@ -26,7 +26,7 @@ pub(super) enum MenuTarget {
     Typed,
 }
 
-/// The panel's side of the context menu: which menu is open and its state.
+/// The browser's side of the context menu: which menu is open and its state.
 #[derive(Debug)]
 pub(super) struct PanelMenu {
     open: Option<(MenuTarget, ContextMenuState)>,
@@ -102,6 +102,7 @@ impl Message {
         matches!(
             self,
             Self::OpenSelected(_)
+                | Self::File(..)
                 | Self::Transfer(_)
                 | Self::RenameStart(_)
                 | Self::DeleteStart(_)
@@ -119,7 +120,7 @@ fn gated(item: MenuItem<Message>, reason: Option<&'static str>) -> MenuEntry<Mes
     }
 }
 
-impl SftpPanel {
+impl FileBrowser {
     /// Wraps the row of entry `name` in the context menu. The menu is open on the selected row
     /// of the pane that opened it.
     pub(super) fn with_row_menu<'a>(
@@ -184,51 +185,107 @@ impl SftpPanel {
         }
     }
 
+    /// The menu of the selected row of `side`: open, open with and view, transfer, then what
+    /// changes the entry.
     fn row_entries(&self, side: Side) -> Vec<MenuEntry<Message>> {
-        let opens = self
-            .pane(side)
-            .selected_entry()
-            .is_some_and(|entry| matches!(entry.kind, EntryKind::Dir | EntryKind::Symlink));
-        let open = gated(
+        let mut entries = vec![
+            self.open_item(side),
+            self.file_item(
+                strings::SFTP_MENU_OPEN_WITH,
+                side,
+                FileAction::OpenWith,
+                None,
+            ),
+            self.file_item(
+                strings::SFTP_MENU_VIEW,
+                side,
+                FileAction::View,
+                Some(strings::SFTP_MENU_VIEW_KEYS),
+            ),
+            self.transfer_item(side),
+            MenuEntry::Separator,
+        ];
+        entries.extend(self.edit_items(side));
+        if side == Side::Remote {
+            entries
+                .push(MenuItem::new(strings::SFTP_COLUMN_PERMISSIONS, Message::ChmodFocus).into());
+        }
+        entries
+    }
+
+    /// Open: a folder (or a link, which may lead to one) opens in the pane, a file in its
+    /// default application.
+    fn open_item(&self, side: Side) -> MenuEntry<Message> {
+        let opens = self.pane(side).selected_entry().is_some_and(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::Dir | EntryKind::Symlink | EntryKind::File
+            )
+        });
+        gated(
             MenuItem::new(strings::SFTP_MENU_OPEN, Message::OpenSelected(side))
                 .shortcut(strings::SFTP_MENU_OPEN_KEYS),
-            (!opens).then_some(strings::SFTP_MENU_ONLY_FOLDERS),
-        );
+            (!opens).then_some(strings::SFTP_MENU_NOT_OPENABLE),
+        )
+    }
+
+    /// Open with... and View: only a file can be handed to an application or the viewer.
+    fn file_item(
+        &self,
+        label: &'static str,
+        side: Side,
+        action: FileAction,
+        keys: Option<&'static str>,
+    ) -> MenuEntry<Message> {
+        let is_file = self
+            .pane(side)
+            .selected_entry()
+            .is_some_and(|entry| entry.kind == EntryKind::File);
+        let item = MenuItem::new(label, Message::File(side, action));
+        gated(
+            match keys {
+                Some(keys) => item.shortcut(keys),
+                None => item,
+            },
+            (!is_file).then_some(strings::SFTP_MENU_ONLY_FILES),
+        )
+    }
+
+    /// Upload from the local list, Download from the server list.
+    fn transfer_item(&self, side: Side) -> MenuEntry<Message> {
         match side {
-            Side::Local => vec![
-                open,
-                gated(
-                    MenuItem::new(strings::SFTP_MENU_UPLOAD, Message::Transfer(Side::Local))
-                        .shortcut(strings::SFTP_MENU_TRANSFER_KEYS),
-                    self.upload_blocker(),
-                ),
-            ],
-            Side::Remote => vec![
-                open,
+            Side::Local => gated(
+                MenuItem::new(strings::SFTP_MENU_UPLOAD, Message::Transfer(Side::Local))
+                    .shortcut(strings::SFTP_MENU_TRANSFER_KEYS),
+                self.upload_blocker(),
+            ),
+            Side::Remote => {
                 MenuItem::new(strings::SFTP_MENU_DOWNLOAD, Message::Transfer(Side::Remote))
                     .shortcut(strings::SFTP_MENU_TRANSFER_KEYS)
-                    .into(),
-                MenuEntry::Separator,
-                MenuItem::new(strings::SFTP_RENAME, Message::RenameStart(Side::Remote))
-                    .shortcut(strings::SFTP_MENU_RENAME_KEYS)
-                    .into(),
-                MenuItem::new(strings::SFTP_DELETE, Message::DeleteStart(Side::Remote))
-                    .shortcut(strings::SFTP_MENU_DELETE_KEYS)
-                    .into(),
-                gated(
-                    MenuItem::new(
-                        strings::SFTP_NEW_FOLDER,
-                        Message::NewFolderStart(Side::Remote),
-                    )
-                    .shortcut(strings::SFTP_MENU_NEW_FOLDER_KEYS),
-                    self.server
-                        .path()
-                        .is_empty()
-                        .then_some(strings::SFTP_MENU_NO_SERVER_FOLDER),
-                ),
-                MenuItem::new(strings::SFTP_COLUMN_PERMISSIONS, Message::ChmodFocus).into(),
-            ],
+                    .into()
+            }
         }
+    }
+
+    /// Rename, Delete and New folder, the buttons under the list.
+    fn edit_items(&self, side: Side) -> [MenuEntry<Message>; 3] {
+        let no_folder = match side {
+            Side::Local => strings::LOCAL_MENU_NO_FOLDER,
+            Side::Remote => strings::SFTP_MENU_NO_SERVER_FOLDER,
+        };
+        [
+            MenuItem::new(strings::SFTP_RENAME, Message::RenameStart(side))
+                .shortcut(strings::SFTP_MENU_RENAME_KEYS)
+                .into(),
+            MenuItem::new(strings::SFTP_DELETE, Message::DeleteStart(side))
+                .shortcut(strings::SFTP_MENU_DELETE_KEYS)
+                .into(),
+            gated(
+                MenuItem::new(strings::SFTP_NEW_FOLDER, Message::NewFolderStart(side))
+                    .shortcut(strings::SFTP_MENU_NEW_FOLDER_KEYS),
+                self.pane(side).path().is_empty().then_some(no_folder),
+            ),
+        ]
     }
 
     fn typed_entries(&self) -> Vec<MenuEntry<Message>> {

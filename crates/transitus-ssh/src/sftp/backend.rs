@@ -4,7 +4,8 @@
 //! destination only after the last byte is written, flushed and its length checked. So under
 //! its real name the destination is either untouched or complete: a cancelled, failed or
 //! interrupted transfer leaves at most the temporary file (removed, except under
-//! [`ConflictPolicy::Resume`], which keeps it to continue from).
+//! [`ConflictPolicy::Resume`], which keeps it to continue from, and after a failure of a job with
+//! [`keep_partial_on_failure`](crate::transfer::TransferOptions::keep_partial_on_failure)).
 //!
 //! Nothing is created executable: downloads use the local default mode and uploads the server's.
 //!
@@ -164,7 +165,7 @@ impl FsTransferBackend {
         match result {
             Ok(()) => Ok(TransferOutcome::Completed),
             Err(err) => {
-                if policy != ConflictPolicy::Resume {
+                if !job.options.keeps_partial_after(&err) {
                     let _ = tokio::fs::remove_file(&part).await;
                 }
                 Err(err)
@@ -283,7 +284,7 @@ impl FsTransferBackend {
         match result {
             Ok(()) => Ok(TransferOutcome::Completed),
             Err(err) => {
-                if policy != ConflictPolicy::Resume {
+                if !job.options.keeps_partial_after(&err) {
                     let _ = self.fs.remove_file(&part).await;
                 }
                 Err(err)
@@ -484,7 +485,7 @@ mod tests {
         async fn upload(&self, name: &str, remote: &str, conflict: ConflictPolicy) -> TransferJob {
             self.finish(
                 TransferRequest::upload(TransferProtocol::Sftp, self.local(name), remote)
-                    .with_options(TransferOptions { conflict }),
+                    .with_options(TransferOptions::default().with_conflict(conflict)),
             )
             .await
         }
@@ -497,7 +498,7 @@ mod tests {
         ) -> TransferJob {
             self.finish(
                 TransferRequest::download(TransferProtocol::Sftp, remote, self.local(name))
-                    .with_options(TransferOptions { conflict }),
+                    .with_options(TransferOptions::default().with_conflict(conflict)),
             )
             .await
         }
@@ -784,9 +785,9 @@ mod tests {
             .queue
             .enqueue(
                 TransferRequest::upload(TransferProtocol::Sftp, h.local("big"), "/srv/big")
-                    .with_options(TransferOptions {
-                        conflict: ConflictPolicy::Overwrite,
-                    }),
+                    .with_options(
+                        TransferOptions::default().with_conflict(ConflictPolicy::Overwrite),
+                    ),
             )
             .unwrap();
         until(|| h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)).await;
@@ -811,9 +812,7 @@ mod tests {
             .queue
             .enqueue(
                 TransferRequest::download(TransferProtocol::Sftp, "/srv/big", h.local("big"))
-                    .with_options(TransferOptions {
-                        conflict: ConflictPolicy::Resume,
-                    }),
+                    .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Resume)),
             )
             .unwrap();
         until(|| h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)).await;
@@ -829,6 +828,123 @@ mod tests {
             "kept to resume from: {kept} bytes on disk, {} reported done",
             job.bytes_done
         );
+    }
+
+    fn keeping(request: TransferRequest) -> TransferRequest {
+        request.with_options(TransferOptions::default().keeping_partial_on_failure())
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_keeps_its_part_and_a_resume_continues_from_its_length() {
+        let h = Harness::new();
+        let data = pattern(1_000_000);
+        h.fs.inner.add_file("/srv/big", &data);
+        h.fs.fault_reads(Fault::FailAfter(200_000));
+
+        let failed = h
+            .finish(keeping(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/big",
+                h.local("big"),
+            )))
+            .await;
+
+        assert!(failure(&failed).contains("injected failure"), "{failed:?}");
+        let kept = h.part("big").metadata().unwrap().len();
+        assert!((200_000..1_000_000).contains(&kept), "{kept} bytes kept");
+        assert_eq!(failed.bytes_done, kept);
+        assert!(failed.resumable());
+        assert!(!h.local("big").exists());
+
+        // A recognizably wrong first byte proves the kept bytes were not fetched again.
+        let mut part = std::fs::read(h.part("big")).unwrap();
+        part[0] = b'X';
+        std::fs::write(h.part("big"), part).unwrap();
+        h.fs.fault_reads(Fault::None);
+        assert!(h.queue.retry_with(failed.id, ConflictPolicy::Resume));
+        let resumed = h.queue.wait(failed.id).await.unwrap();
+
+        assert_eq!(resumed.state, TransferState::Completed);
+        let got = h.read_local("big");
+        assert_eq!(got[0], b'X');
+        assert_eq!(&got[1..], &data[1..]);
+        assert!(!h.part("big").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_upload_keeps_its_part_and_a_resume_continues_from_its_length() {
+        let h = Harness::new();
+        let data = pattern(1_000_000);
+        h.write_local("big", &data);
+        h.fs.inner.add_dir("/srv");
+        h.fs.fault_writes(Fault::FailAfter(200_000));
+
+        let failed = h
+            .finish(keeping(TransferRequest::upload(
+                TransferProtocol::Sftp,
+                h.local("big"),
+                "/srv/big",
+            )))
+            .await;
+
+        assert!(failure(&failed).contains("injected failure"), "{failed:?}");
+        let mut part = h.fs.inner.contents("/srv/big.transitus-part").unwrap();
+        assert!((200_000..1_000_000).contains(&part.len()), "{}", part.len());
+        assert!(failed.resumable());
+        assert!(!h.fs.inner.exists("/srv/big"));
+
+        part[0] = b'X';
+        h.fs.inner.add_file("/srv/big.transitus-part", &part);
+        h.fs.fault_writes(Fault::None);
+        assert!(h.queue.retry_with(failed.id, ConflictPolicy::Resume));
+        let resumed = h.queue.wait(failed.id).await.unwrap();
+
+        assert_eq!(resumed.state, TransferState::Completed);
+        let got = h.fs.inner.contents("/srv/big").unwrap();
+        assert_eq!(got[0], b'X');
+        assert_eq!(&got[1..], &data[1..]);
+        assert!(!h.fs.inner.exists("/srv/big.transitus-part"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_job_that_keeps_its_part_on_failure_still_removes_it() {
+        let h = Harness::new();
+        h.fs.inner.add_file("/srv/down", &pattern(2_000_000));
+        h.write_local("up", &pattern(2_000_000));
+        h.fs.fault_reads(Fault::StallAfter(300_000));
+        h.fs.fault_writes(Fault::StallAfter(300_000));
+        let down = h
+            .queue
+            .enqueue(keeping(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/down",
+                h.local("down"),
+            )))
+            .unwrap();
+        let up = h
+            .queue
+            .enqueue(keeping(TransferRequest::upload(
+                TransferProtocol::Sftp,
+                h.local("up"),
+                "/srv/up",
+            )))
+            .unwrap();
+        until(|| {
+            [down, up]
+                .iter()
+                .all(|id| h.queue.job(*id).is_some_and(|j| j.bytes_done >= 300_000))
+        })
+        .await;
+
+        assert!(h.queue.cancel(down) && h.queue.cancel(up));
+        let down = h.queue.wait(down).await.unwrap();
+        let up = h.queue.wait(up).await.unwrap();
+
+        assert_eq!(down.state, TransferState::Cancelled);
+        assert_eq!(up.state, TransferState::Cancelled);
+        assert!(!h.part("down").exists());
+        assert!(!h.fs.inner.exists("/srv/up.transitus-part"));
+        assert!(!down.resumable() && !up.resumable());
     }
 
     /// Accepts writes at once but lands them only on a flush, like a buffered file.

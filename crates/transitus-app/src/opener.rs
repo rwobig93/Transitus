@@ -1,0 +1,475 @@
+//! Opening a link, a folder or a file with the platform's handler.
+//!
+//! The only link the update UI ever opens is the release page of the signed release, and only
+//! when it is an https link on the release server's origin ([`release_page`]; the engine checks
+//! the same when it reads the release, this is the second look at the moment of use). Release
+//! notes are never links. Nothing is run through a shell: the handler is started with the link or
+//! the folder as one plain argument.
+//!
+//! The file browser opens files through [`FileOpener`]: the default application, the platform's
+//! "Open with" chooser (the Windows dialog, the XDG desktop portal on Linux) or a program the
+//! user picked. The default application is never asked to open a program or script
+//! ([`runs_code`]), so a file from a server cannot start by being opened.
+
+use std::io;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use transitus_ssh::BoxFuture;
+use transitus_update::{ReleaseSource, UpdateInfo};
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod portal;
+#[cfg(windows)]
+mod windows;
+
+/// What the update UI asks the desktop to open. Tests substitute a recorder.
+pub trait Opener: Send {
+    /// Opens an https link.
+    fn open_url(&mut self, url: &str) -> io::Result<()>;
+    /// Shows a folder in the file manager.
+    fn open_folder(&mut self, dir: &Path) -> io::Result<()>;
+}
+
+/// How asking the desktop for an application to open a file ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenWith {
+    /// The desktop showed its chooser; the chosen application was started, or the user cancelled.
+    Chosen,
+    /// The desktop has no chooser here: the caller asks for a program itself.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows always has its Open with dialog")
+    )]
+    Unavailable,
+}
+
+/// What the file browser asks the desktop to do with a file. Tests substitute a recorder.
+pub trait FileOpener: Send + Sync {
+    /// Opens `path` with its default application.
+    fn open_file(&self, path: &Path) -> io::Result<()>;
+    /// Lets the user choose the application that opens `path` and opens it with that one.
+    fn open_with(&self, path: &Path) -> BoxFuture<'static, io::Result<OpenWith>>;
+    /// Opens `path` with `program`.
+    fn run_with(&self, program: &Path, path: &Path) -> io::Result<()>;
+}
+
+/// File types the desktop starts as programs or scripts when they are opened.
+const CODE_EXTENSIONS: [&str; 26] = [
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "scr",
+    "pif",
+    "lnk",
+    "url",
+    "cpl",
+    "hta",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "ps1",
+    "psm1",
+    "reg",
+    "jar",
+    "desktop",
+    "appimage",
+    "run",
+    "application",
+];
+
+/// Whether opening `path` with its default application would run it as code, going by the name
+/// as Windows reads it (trailing dots and spaces dropped, any case).
+pub fn runs_code(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.trim_end_matches(['.', ' '])
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| {
+            CODE_EXTENSIONS
+                .iter()
+                .any(|code| code.eq_ignore_ascii_case(extension))
+        })
+}
+
+/// The link of the release page of `info`, only when it is https on the release origin.
+pub fn release_page(info: &UpdateInfo) -> Option<String> {
+    let page = info.release_page.as_ref()?;
+    let official = ReleaseSource::official();
+    let allowed = page.scheme() == "https"
+        && page.host_str().is_some()
+        && page.origin() == official.latest_release_url().origin();
+    allowed.then(|| page.as_str().to_owned())
+}
+
+/// Whether `url` may be handed to the desktop: https, printable ASCII, no quotes, so it passes as
+/// one plain argument.
+fn is_plain_https(url: &str) -> bool {
+    url.len() > "https://".len()
+        && url
+            .get(.."https://".len())
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        && url.chars().all(|c| c.is_ascii_graphic() && c != '"')
+}
+
+/// Opens with the desktop's handler: `rundll32 url.dll,FileProtocolHandler` and `explorer` on
+/// Windows, `open` on macOS, `xdg-open` elsewhere.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemOpener;
+
+impl SystemOpener {
+    fn spawn(mut command: Command) -> io::Result<()> {
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Reap the helper so it does not linger as a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+impl Opener for SystemOpener {
+    fn open_url(&mut self, url: &str) -> io::Result<()> {
+        if !is_plain_https(url) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only https links are opened",
+            ));
+        }
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new(system32("rundll32.exe"));
+            command.arg("url.dll,FileProtocolHandler");
+            command
+        };
+        #[cfg(target_os = "macos")]
+        let mut command = Command::new("open");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        Self::spawn(command)
+    }
+
+    fn open_folder(&mut self, dir: &Path) -> io::Result<()> {
+        if !dir.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the folder does not exist",
+            ));
+        }
+        let mut command = Self::path_handler();
+        command.arg(dir);
+        Self::spawn(command)
+    }
+}
+
+impl SystemOpener {
+    /// The command that opens the one path it is given: `explorer` on Windows, `open` on macOS,
+    /// `xdg-open` elsewhere.
+    fn path_handler() -> Command {
+        #[cfg(windows)]
+        let command = {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            Command::new(Path::new(&root).join("explorer.exe"))
+        };
+        #[cfg(target_os = "macos")]
+        let command = Command::new("open");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let command = Command::new("xdg-open");
+        command
+    }
+
+    /// `path` as an absolute path to an existing file, or the reason it is not one.
+    fn require_file(path: &Path) -> io::Result<()> {
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the file path is not absolute",
+            ));
+        }
+        if !path.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the file does not exist",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl FileOpener for SystemOpener {
+    fn open_file(&self, path: &Path) -> io::Result<()> {
+        Self::require_file(path)?;
+        if runs_code(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "programs and scripts are not run from here",
+            ));
+        }
+        let mut command = Self::path_handler();
+        command.arg(path);
+        Self::spawn(command)
+    }
+
+    fn open_with(&self, path: &Path) -> BoxFuture<'static, io::Result<OpenWith>> {
+        let path = path.to_owned();
+        Box::pin(async move {
+            Self::require_file(&path)?;
+            choose_application(path).await
+        })
+    }
+
+    fn run_with(&self, program: &Path, path: &Path) -> io::Result<()> {
+        Self::require_file(path)?;
+        if !program.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the program does not exist",
+            ));
+        }
+        let mut command = Command::new(program);
+        command.arg(path);
+        Self::spawn(command)
+    }
+}
+
+#[cfg(windows)]
+async fn choose_application(path: std::path::PathBuf) -> io::Result<OpenWith> {
+    tokio::task::spawn_blocking(move || windows::choose_application(&path))
+        .await
+        .map_err(io::Error::other)?
+        .map(|()| OpenWith::Chosen)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn choose_application(path: std::path::PathBuf) -> io::Result<OpenWith> {
+    portal::choose_application(&path).await
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+async fn choose_application(_path: std::path::PathBuf) -> io::Result<OpenWith> {
+    Ok(OpenWith::Unavailable)
+}
+
+#[cfg(windows)]
+fn system32(program: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    Path::new(&root).join("System32").join(program)
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// What a [`RecordingOpener`] was asked to do.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Call {
+        Open(PathBuf),
+        OpenWith(PathBuf),
+        Run { program: PathBuf, path: PathBuf },
+    }
+
+    /// Records every request and starts nothing.
+    #[derive(Clone)]
+    pub struct RecordingOpener {
+        calls: Arc<Mutex<Vec<Call>>>,
+        chooser: OpenWith,
+        failure: Option<&'static str>,
+    }
+
+    impl Default for RecordingOpener {
+        fn default() -> Self {
+            Self {
+                calls: Arc::default(),
+                chooser: OpenWith::Chosen,
+                failure: None,
+            }
+        }
+    }
+
+    impl RecordingOpener {
+        /// A desktop with no application chooser.
+        pub fn without_chooser() -> Self {
+            Self {
+                chooser: OpenWith::Unavailable,
+                ..Self::default()
+            }
+        }
+
+        /// A desktop on which every request fails with `reason`.
+        pub fn failing(reason: &'static str) -> Self {
+            Self {
+                failure: Some(reason),
+                ..Self::default()
+            }
+        }
+
+        pub fn calls(&self) -> Vec<Call> {
+            self.calls.lock().expect("calls").clone()
+        }
+
+        fn record(&self, call: Call) -> io::Result<()> {
+            self.calls.lock().expect("calls").push(call);
+            self.failure
+                .map_or(Ok(()), |reason| Err(io::Error::other(reason)))
+        }
+    }
+
+    impl FileOpener for RecordingOpener {
+        fn open_file(&self, path: &Path) -> io::Result<()> {
+            self.record(Call::Open(path.to_owned()))
+        }
+
+        fn open_with(&self, path: &Path) -> BoxFuture<'static, io::Result<OpenWith>> {
+            let outcome = self
+                .record(Call::OpenWith(path.to_owned()))
+                .map(|()| self.chooser);
+            Box::pin(std::future::ready(outcome))
+        }
+
+        fn run_with(&self, program: &Path, path: &Path) -> io::Result<()> {
+            self.record(Call::Run {
+                program: program.to_owned(),
+                path: path.to_owned(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use semver::Version;
+
+    use super::*;
+
+    fn info(page: Option<&str>) -> UpdateInfo {
+        UpdateInfo {
+            version: Version::new(1, 1, 0),
+            running: Version::new(1, 0, 0),
+            download_size: None,
+            release_notes: None,
+            release_page: page.map(|page| page.parse().expect("url")),
+        }
+    }
+
+    const OFFICIAL: &str = "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0";
+
+    #[test]
+    fn only_an_https_page_on_the_release_origin_is_openable() {
+        assert_eq!(
+            release_page(&info(Some(OFFICIAL))).as_deref(),
+            Some(OFFICIAL)
+        );
+        for refused in [
+            "http://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0",
+            "https://evil.example/applications/transitus/-/releases/v1.1.0",
+            "https://gitlab.wobig.tech:8443/releases",
+            "https://gitlab.wobig.tech.evil.example/releases",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(release_page(&info(Some(refused))), None, "{refused}");
+        }
+        assert_eq!(release_page(&info(None)), None);
+    }
+
+    #[test]
+    fn the_system_opener_refuses_anything_but_a_plain_https_link() {
+        let mut opener = SystemOpener;
+        for refused in [
+            "http://gitlab.wobig.tech/",
+            "file:///etc/passwd",
+            "https://",
+            "https://example.org/a b",
+            "https://example.org/\"quoted\"",
+            "https://example.org/\nline",
+            "",
+        ] {
+            let err = opener.open_url(refused).expect_err(refused);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn programs_and_scripts_are_recognised_by_the_name_windows_reads() {
+        for code in [
+            "setup.exe",
+            "SETUP.EXE",
+            "run.bat",
+            "x.cmd",
+            "a.ps1",
+            "evil.exe.",
+            "evil.exe ",
+            "evil.exe. .",
+            "link.LNK",
+            "dir/app.desktop",
+            "notes.txt.vbs",
+        ] {
+            assert!(runs_code(Path::new(code)), "{code}");
+        }
+        for data in [
+            "notes.txt",
+            "photo.png",
+            "exe",
+            "archive.exe.txt",
+            "Makefile",
+            "readme.",
+            "",
+            "folder/",
+        ] {
+            assert!(!runs_code(Path::new(data)), "{data}");
+        }
+    }
+
+    #[test]
+    fn the_system_opener_refuses_code_relative_and_missing_files_before_starting_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("tool.exe");
+        std::fs::write(&program, b"x").expect("write");
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"x").expect("write");
+        let opener = SystemOpener;
+
+        let refused = opener.open_file(&program).expect_err("code");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let relative = opener
+            .open_file(Path::new("notes.txt"))
+            .expect_err("relative");
+        assert_eq!(relative.kind(), io::ErrorKind::InvalidInput);
+        let missing = opener
+            .open_file(&dir.path().join("gone.txt"))
+            .expect_err("missing");
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let no_program = opener
+            .run_with(&dir.path().join("no-such-program"), &notes)
+            .expect_err("program");
+        assert_eq!(no_program.kind(), io::ErrorKind::NotFound);
+        let no_file = opener
+            .run_with(&program, &dir.path().join("gone.txt"))
+            .expect_err("file");
+        assert_eq!(no_file.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_missing_folder_is_not_opened() {
+        let mut opener = SystemOpener;
+        let err = opener
+            .open_folder(Path::new("definitely/not/a/folder"))
+            .expect_err("missing");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+}

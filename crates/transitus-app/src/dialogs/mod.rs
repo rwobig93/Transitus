@@ -48,7 +48,7 @@ pub mod keys;
 pub mod paste_review;
 pub mod popup;
 pub mod profile_editors;
-mod secret_field;
+pub mod secret_field;
 pub mod session_editor;
 pub mod theme_editor;
 pub mod vault_manager;

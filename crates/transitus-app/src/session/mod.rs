@@ -34,6 +34,12 @@
 //!   weakly; `None` while disconnected). Open channels on it; the session owns its lifetime.
 //!   [`sftp`] opens the SFTP panel of a connected SSH tab on request (bar button).
 //! - Serial break/DTR/RTS: [`Sessions::serial_control`].
+//! - File sessions (SFTP, SCP, FTP): a spec with `files` set goes through the same resolution
+//!   (username, vault unlock, prompt) and comes back as a [`FileOpen`]
+//!   ([`Sessions::take_file_opens`]) instead of a terminal tab; `files` opens its tab, dials
+//!   SSH with [`Sessions::file_dialer`] (FTP asks its questions through
+//!   [`Sessions::prompt_hub`] and reads the vault from [`Sessions::vault_access`]) and reads
+//!   it again on a reconnect with [`Sessions::spec_again`].
 
 // The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
@@ -91,7 +97,7 @@ use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target}
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
-    SerialPorts, SystemConnector,
+    SerialPorts, SshDialer, SystemConnector,
 };
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -233,6 +239,14 @@ enum Resolution {
     Prompt(ConnectSpec),
 }
 
+/// An SFTP or SCP session whose username is known, for the file-manager tabs (`files`) to open:
+/// in `tab` (a restored placeholder or its own tab reconnecting) or in a new tab.
+#[derive(Debug)]
+pub struct FileOpen {
+    pub spec: ConnectSpec,
+    pub tab: Option<TabId>,
+}
+
 /// Opens 5-4 chain connectors whose SSH hops log in as the given username.
 pub type ChainSource =
     Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
@@ -247,6 +261,8 @@ pub struct Sessions {
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
+    /// The connection side of [`Self::prompts`], for file sessions that ask outside SSH (FTP).
+    prompt_hub: Option<PromptHub>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
     /// Usernames entered this run, by session key (the model has no username); a credential's
@@ -260,6 +276,8 @@ pub struct Sessions {
     log: LogSettings,
     /// The app-wide tab title as of the last connect, for sessions that follow it.
     tab_title_default: TabTitle,
+    /// File sessions resolved since the app last took them ([`Self::take_file_opens`]).
+    file_opens: Vec<FileOpen>,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -288,6 +306,7 @@ impl Sessions {
             chains: None,
             verifier: None,
             hub_rx: None,
+            prompt_hub: None,
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
@@ -301,6 +320,7 @@ impl Sessions {
                 directory: None,
             },
             tab_title_default: TabTitle::app_default(),
+            file_opens: Vec::new(),
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -355,6 +375,7 @@ impl Sessions {
         unlock: Option<UnlockHub>,
     ) {
         let (hub, rx) = PromptHub::new();
+        self.prompt_hub = Some(hub.clone());
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
             data_dir,
         )));
@@ -536,6 +557,59 @@ impl Sessions {
         self.chains.clone()
     }
 
+    /// Where file sessions that ask outside SSH (FTP: passwords, certificates) put their
+    /// questions, shown in this registry's dialogs. `None` until `open_system`.
+    pub fn prompt_hub(&self) -> Option<PromptHub> {
+        self.prompt_hub.clone()
+    }
+
+    /// Tests: file sessions ask through `hub` (whose receiver the test reads).
+    #[cfg(test)]
+    pub fn set_prompt_hub(&mut self, hub: PromptHub) {
+        self.prompt_hub = Some(hub);
+    }
+
+    /// The vault a file session of `spec` reads its credential from, and where a locked read
+    /// asks to unlock it: nowhere for a connect started by automation (`spec.unattended`).
+    pub fn vault_access(
+        &self,
+        spec: &ConnectSpec,
+    ) -> (Option<Arc<Mutex<Vault>>>, Option<UnlockHub>) {
+        let unlock = self.unlock.clone().filter(|_| !spec.unattended);
+        (self.vault.clone(), unlock)
+    }
+
+    /// Tests: file sessions read credentials from `vault`, asking `unlock` while it is locked.
+    #[cfg(test)]
+    pub fn set_vault(&mut self, vault: Arc<Mutex<Vault>>, unlock: Option<UnlockHub>) {
+        self.vault = Some(vault);
+        self.unlock = unlock;
+    }
+
+    /// The file sessions resolved since the last call; the app opens their tabs (`files`).
+    pub fn take_file_opens(&mut self) -> Vec<FileOpen> {
+        std::mem::take(&mut self.file_opens)
+    }
+
+    /// Dials the SSH connections of a file session (`spec.files`), with this registry's
+    /// verifier, prompt dialogs and credentials; every dial is a new connection.
+    pub fn file_dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
+        let connector = self
+            .connector
+            .as_ref()
+            .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+        connector.dialer(spec)
+    }
+
+    /// Whether a host key or authentication prompt waits on a connection to where `spec`
+    /// goes (its destination or one of its jump hosts).
+    pub fn waits_on(&self, spec: &ConnectSpec) -> bool {
+        self.prompts.askers().any(|asker| match asker {
+            Asker::Host { host, port } => reaches(&spec.target, host, port),
+            Asker::Tab(_) => false,
+        })
+    }
+
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
     /// SFTP panel; the session stays as it is).
     pub fn notify(&mut self, text: String) {
@@ -660,6 +734,10 @@ impl Sessions {
                 return self.focus(outcome);
             }
         };
+        if spec.files.is_some() {
+            self.file_opens.push(FileOpen { spec, tab });
+            return Effects::none();
+        }
         match tab {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
@@ -982,42 +1060,11 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> bool {
-        let Some(entry) = self.entries.get(&tab) else {
+        let Some(current) = self.entries.get(&tab).map(|entry| entry.spec.clone()) else {
             return false;
         };
-        let SessionKey::Saved(id) = entry.spec.key else {
-            return true;
-        };
-        let (unattended, username) = (
-            entry.spec.unattended,
-            entry.spec.username().map(str::to_owned),
-        );
-        let spec = match self.saved_spec(id, effective, locked) {
-            Ok(spec) => spec,
-            Err(SpecError::NotFound) => {
-                // Without a data directory there is no store to have lost the session from.
-                if self.data_dir.is_some() {
-                    self.prompts
-                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
-                }
-                return true;
-            }
-            Err(error) => {
-                self.prompts.notice(strings::spec_error(&error));
-                return false;
-            }
-        };
-        let mut spec = spec
-            .with_forward_policy(forward_policy::forward_policy(effective))
-            .with_forwarding_gate(&effective.ssh_forwarding_gate);
-        spec.unattended = unattended;
-        // Never asks again: the name this tab connected with stands in for a prompt.
-        let spec = match (self.resolve_username(spec, true), username) {
-            (Resolution::Ready(spec), _) => spec,
-            (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
-                spec.with_username(name)
-            }
-            (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => return true,
+        let Some(spec) = self.spec_again(&current, effective, locked) else {
+            return false;
         };
         if let Some(entry) = self.entries.get_mut(&tab) {
             if entry.status.endpoint() != spec.endpoint()
@@ -1029,6 +1076,57 @@ impl Sessions {
             entry.spec = spec;
         }
         true
+    }
+
+    /// The spec a reconnect of a tab that connected with `current` uses: a saved session as the
+    /// store holds it now, `current` itself for a quick tab or a deleted session (after a
+    /// notice). It never asks for a username again: the name `current` connected with stands
+    /// in for the prompt. `None` when the session cannot be connected any more, after a notice
+    /// says why.
+    pub fn spec_again(
+        &mut self,
+        current: &ConnectSpec,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<ConnectSpec> {
+        let SessionKey::Saved(id) = current.key else {
+            return Some(current.clone());
+        };
+        let spec = match self.saved_spec(id, effective, locked) {
+            Ok(spec) => spec,
+            Err(SpecError::NotFound) => {
+                // Without a data directory there is no store to have lost the session from.
+                if self.data_dir.is_some() {
+                    self.prompts
+                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                return Some(current.clone());
+            }
+            Err(error) => {
+                self.prompts.notice(strings::spec_error(&error));
+                return None;
+            }
+        };
+        // A terminal tab whose session became a file session cannot open a shell to it; its
+        // file-manager tab opens from the session list.
+        if current.files.is_none() && spec.files.is_some() {
+            self.prompts
+                .notice(strings::TAB_MENU_SESSION_NOW_FILES.to_owned());
+            return None;
+        }
+        let mut spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
+        spec.unattended = current.unattended;
+        Some(
+            match (self.resolve_username(spec, true), current.username()) {
+                (Resolution::Ready(spec), _) => spec,
+                (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
+                    spec.with_username(name)
+                }
+                (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => current.clone(),
+            },
+        )
     }
 
     /// Ends the tab's connection and keeps the tab.
@@ -1362,7 +1460,8 @@ impl Sessions {
             workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)
             | workspace::Event::TabAction { .. }
-            | workspace::Event::ReconnectRequested { .. } => Effects::none(),
+            | workspace::Event::ReconnectRequested { .. }
+            | workspace::Event::ViewFile(_) => Effects::none(),
         }
     }
 
@@ -1463,16 +1562,17 @@ fn clamp_u16(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX).max(1)
 }
 
-/// Whether connecting `target` talks SSH to `host` (on `port`, when given): the destination or
-/// a jump host.
+/// Whether connecting `target` talks to `host` (on `port`, when given) in a way that can ask:
+/// SSH or FTP to the destination, or SSH to a jump host.
 fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
-    let Target::Ssh(ssh) = target else {
-        return false;
+    let (destination, chain) = match target {
+        Target::Ssh(ssh) => ((&ssh.host, ssh.port), &ssh.chain),
+        Target::Ftp(ftp) => ((&ftp.config.host, ftp.config.port), &ftp.chain),
+        Target::Telnet { .. } | Target::Serial(_) => return false,
     };
     let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);
-    is(&ssh.host, ssh.port)
-        || ssh
-            .chain
+    is(destination.0, destination.1)
+        || chain
             .as_ref()
             .is_some_and(|chain| chain.hops().iter().any(|hop| is(hop.host(), hop.port())))
 }

@@ -7,9 +7,10 @@
 //! Copying the field's draft (rather than replaying the edits) makes a list such as the port
 //! forwards replace each session's list instead of editing rows by position.
 //!
-//! The name and the protocol are never bulk fields: names are unique among siblings and the
-//! protocol of a saved session is fixed. A General field is offered when every selected
-//! protocol has it, a protocol tab field only when all sessions share that protocol.
+//! The name, the notes and the protocol are never bulk fields: names are unique among siblings,
+//! notes belong to one session and the protocol of a saved session is fixed. A General field is
+//! offered when every selected protocol has it, a protocol tab field only when all sessions
+//! share that protocol.
 
 use std::collections::HashSet;
 
@@ -137,8 +138,9 @@ impl BulkForm {
         let every = |has: fn(ProtocolKind) -> bool| self.kinds.iter().all(|&kind| has(kind));
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
-            FieldId::Name | FieldId::Protocol | FieldId::ForwardBinds => false,
-            FieldId::Folder
+            FieldId::Name | FieldId::Notes | FieldId::Protocol | FieldId::ForwardBinds => false,
+            FieldId::Description
+            | FieldId::Folder
             | FieldId::Credential
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => true,
@@ -157,13 +159,18 @@ impl BulkForm {
             | FieldId::SessionLogging => every(TerminalForm::applies_to),
             FieldId::SshAuthMethod
             | FieldId::SshProfile
-            | FieldId::Forwarding
-            | FieldId::AgentForwarding
-            | FieldId::X11
             | FieldId::SshAlgorithms
             | FieldId::SshDelegation
-            | FieldId::SshSmartCardKey
+            | FieldId::SshSmartCardKey => {
+                matches!(self.kinds.as_slice(), [kind] if kind.uses_ssh())
+            }
+            FieldId::Forwarding
+            | FieldId::AgentForwarding
+            | FieldId::X11
             | FieldId::SshTransferMode => only(ProtocolKind::Ssh),
+            FieldId::FtpSecurity | FieldId::FtpUsername | FieldId::FtpPassive => {
+                only(ProtocolKind::Ftp)
+            }
             FieldId::TelnetTerminalType => only(ProtocolKind::Telnet),
             FieldId::SerialDevice
             | FieldId::SerialBaudRate
@@ -293,6 +300,7 @@ impl BulkForm {
         let tab_title = from.tab_title.choice();
         for &field in &self.touched {
             match field {
+                FieldId::Description => general.description.clone_from(&from.description),
                 FieldId::Folder => general.folder = from.folder,
                 FieldId::Host => general.host.clone_from(&from.host),
                 FieldId::Port => general.port.clone_from(&from.port),
@@ -408,7 +416,11 @@ impl BulkForm {
                 FieldId::RdpSmartCardSignIn => {
                     protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
                 }
+                FieldId::FtpSecurity => protocols.ftp.security = typed.ftp.security,
+                FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
+                FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
+                | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds
                 | FieldId::JumpSession
@@ -545,6 +557,38 @@ mod tests {
     }
 
     #[test]
+    fn the_description_is_set_for_every_session_and_the_notes_are_not_offered() {
+        let lab = folder("Lab", None);
+        let a = Session {
+            notes: "keep a".to_owned(),
+            ..ssh_session("a", lab.id, "10.0.0.1")
+        };
+        let b = Session {
+            description: "old".to_owned(),
+            notes: "keep b".to_owned(),
+            ..ssh_session("b", lab.id, "10.0.0.2")
+        };
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        assert!(bulk.applies_to_all(FieldId::Description));
+        assert!(!bulk.applies_to_all(FieldId::Notes));
+        assert_eq!(
+            bulk.edit(Edit::Notes("x".to_owned())),
+            Err(Rejected(FieldId::Notes))
+        );
+        bulk.edit(Edit::Description("Rack 4".to_owned()))
+            .expect("description");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [a, b] {
+            let after = stored(dir.path(), before.id);
+            assert_eq!(after.description, "Rack 4");
+            assert_eq!(after.notes, before.notes);
+        }
+    }
+
+    #[test]
     fn an_untouched_field_shows_unchanged_and_a_reset_field_is_untouched_again() {
         let lab = folder("Lab", None);
         let mut bulk = form(&[ssh_session("a", lab.id, "10.0.0.1")]);
@@ -659,6 +703,45 @@ mod tests {
         let only_ssh = with(ProtocolKind::Ssh);
         assert!(only_ssh.applies_to_all(FieldId::SshAuthMethod));
         assert!(!only_ssh.applies_to_all(FieldId::TelnetTerminalType));
+        let mixed = with(ProtocolKind::Sftp);
+        assert!(mixed.applies_to_all(FieldId::Jump));
+        assert!(
+            !mixed.applies_to_all(FieldId::SshAuthMethod),
+            "no shared tab"
+        );
+    }
+
+    #[test]
+    fn a_bulk_edit_of_sftp_sessions_changes_the_ssh_connection_but_not_the_hidden_rows() {
+        let lab = folder("Lab", None);
+        let sftp = |name: &str| {
+            let mut session = of_kind(ProtocolKind::Sftp, lab.id);
+            session.id = SessionId::random();
+            session.name = name.to_owned();
+            if let Some(config) = session.protocol.ssh_mut() {
+                config.host = format!("{name}.test");
+                config.options.agent_forwarding = true;
+            }
+            session
+        };
+        let (a, b) = (sftp("a"), sftp("b"));
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        assert!(!bulk.applies_to_all(FieldId::SshTransferMode));
+        assert!(!bulk.applies_to_all(FieldId::AgentForwarding));
+        assert!(!bulk.applies_to_all(FieldId::TerminalColor));
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+            SshAuthMethod::Agent,
+        ))))
+        .expect("auth applies to SFTP sessions");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [a, b] {
+            let mut expected = before.clone();
+            expected.protocol.ssh_mut().expect("ssh").auth_method = SshAuthMethod::Agent;
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
     }
 
     #[test]

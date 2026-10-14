@@ -155,6 +155,8 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     }
@@ -766,17 +768,15 @@ async fn dropping_the_tunnel_tears_down_every_hop() {
 #[tokio::test]
 async fn unreachable_next_hop_is_reported_and_earlier_hops_closed() {
     let a = TestServer::start(server_with_password("alpha")).await;
-    let closed_port = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // Bound but never listening, so no parallel test can be handed the port.
+    let closed = ClosedPort::reserve();
     let env = Arc::new(TestEnv::default().with_server(&a, "alpha"));
     let connector = ChainConnector::new(env);
     let probe = connector.probe();
     let chain = ProxyChain::new(
         vec![JumpHop::Ssh(SshHop::ad_hoc("127.0.0.1", a.addr.port()))],
         "127.0.0.1",
-        closed_port,
+        closed.port(),
     )
     .unwrap();
     let err = bounded(connector.open(&chain)).await.unwrap_err();

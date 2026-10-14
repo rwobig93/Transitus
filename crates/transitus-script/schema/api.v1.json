@@ -334,6 +334,11 @@
     "CreateSessionRequest": {
       "additionalProperties": false,
       "properties": {
+        "description": {
+          "default": "",
+          "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
+          "type": "string"
+        },
         "folder": {
           "anyOf": [
             {
@@ -347,6 +352,11 @@
           "description": "The folder to save the session in; top level when absent."
         },
         "name": {
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "description": "Free-form notes; may span several lines.",
           "type": "string"
         },
         "protocol": {
@@ -799,6 +809,80 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "FtpSecurity": {
+      "description": "How an FTP session protects its connections.",
+      "oneOf": [
+        {
+          "const": "Plain",
+          "description": "No encryption: the password and the files cross the network readable by anyone on the\nway.",
+          "type": "string"
+        },
+        {
+          "const": "ExplicitTls",
+          "description": "FTPS: the connection switches to TLS (`AUTH TLS`) before signing in. The default.",
+          "type": "string"
+        },
+        {
+          "const": "ImplicitTls",
+          "description": "FTPS: TLS from the first byte, usually on port 990.",
+          "type": "string"
+        }
+      ]
+    },
+    "FtpSessionConfig": {
+      "description": "FTP and FTPS session settings. A port left out of a file or an API call is the default of\nthe security (21, or 990 for implicit TLS).",
+      "properties": {
+        "credential": {
+          "default": null,
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "passive": {
+          "default": true,
+          "description": "Passive mode (the client opens the data connections), which works through NAT and\nfirewalls; on by default.",
+          "type": "boolean"
+        },
+        "port": {
+          "default": 21,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "security": {
+          "$ref": "#/$defs/FtpSecurity",
+          "default": "ExplicitTls"
+        },
+        "username": {
+          "description": "The sign-in name; without one the user name of the credential is used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host"
+      ],
       "type": "object"
     },
     "HighlightProfile": {
@@ -1416,6 +1500,48 @@
             "protocol"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SshSessionConfig",
+          "description": "A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and\nadmin locks); the terminal-only settings and `transfer_mode` are not used.",
+          "properties": {
+            "protocol": {
+              "const": "Sftp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SshSessionConfig",
+          "description": "A file session over legacy SCP, otherwise like [`Self::Sftp`].",
+          "properties": {
+            "protocol": {
+              "const": "Scp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FtpSessionConfig",
+          "description": "A file session over FTP or FTPS.",
+          "properties": {
+            "protocol": {
+              "const": "Ftp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1924,6 +2050,11 @@
     "Session": {
       "description": "A saved session.",
       "properties": {
+        "description": {
+          "default": "",
+          "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
+          "type": "string"
+        },
         "folder": {
           "anyOf": [
             {
@@ -1940,6 +2071,11 @@
           "$ref": "#/$defs/SessionId"
         },
         "name": {
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "description": "Free-form notes; may span several lines.",
           "type": "string"
         },
         "protocol": {

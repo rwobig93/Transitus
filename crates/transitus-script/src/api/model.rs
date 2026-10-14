@@ -66,12 +66,18 @@ pub struct Session {
     /// The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI
     /// reads them.
     pub protocol: ProtocolConfig,
+    /// One line summarising the session; line breaks are replaced by spaces when saved.
+    #[serde(default)]
+    pub description: String,
+    /// Free-form notes; may span several lines.
+    #[serde(default)]
+    pub notes: String,
 }
 
 impl Session {
     /// The stored form, at the current schema version.
     pub fn into_domain(self) -> domain::Session {
-        domain::Session {
+        let mut session = domain::Session {
             id: self.id,
             name: self.name,
             folder: self.folder,
@@ -80,7 +86,11 @@ impl Session {
             schema_version: domain::Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),
             order: None,
-        }
+            description: String::new(),
+            notes: self.notes,
+        };
+        session.set_description(&self.description);
+        session
     }
 }
 
@@ -92,6 +102,8 @@ impl From<domain::Session> for Session {
             folder: session.folder,
             tags: session.tags,
             protocol: session.protocol,
+            description: session.description,
+            notes: session.notes,
         }
     }
 }
@@ -398,6 +410,8 @@ mod tests {
             schema_version: domain::Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),
             order: None,
+            description: "Core switch".into(),
+            notes: "Rack 4\nvia the lab jump".into(),
         }
     }
 

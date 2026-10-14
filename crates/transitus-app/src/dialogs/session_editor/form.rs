@@ -17,7 +17,9 @@ use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
-use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::protocol_tabs::{
+    DriveProblem, FtpEdit, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config,
+};
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
@@ -31,6 +33,8 @@ use crate::settings_screen::RowState;
 pub enum FieldId {
     // General tab
     Name,
+    Description,
+    Notes,
     Folder,
     Protocol,
     Host,
@@ -90,6 +94,10 @@ pub enum FieldId {
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
     RdpSmartCardSignIn,
+    // FTP tab
+    FtpSecurity,
+    FtpUsername,
+    FtpPassive,
 }
 
 impl FieldId {
@@ -98,6 +106,8 @@ impl FieldId {
         matches!(
             self,
             Self::Name
+                | Self::Description
+                | Self::Notes
                 | Self::Folder
                 | Self::Protocol
                 | Self::Host
@@ -212,6 +222,7 @@ pub enum ErrorKind {
     Algorithms(AlgorithmKind),
     /// The tab text template does not parse.
     TabTitleTemplate(TemplateProblem),
+    FtpUsernameInvalid,
 }
 
 /// A validation problem and the field it belongs to.
@@ -232,6 +243,9 @@ impl FormError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Name(String),
+    /// The one-line description; line breaks and other control characters become spaces.
+    Description(String),
+    Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
     /// The session's protocol (new sessions only).
@@ -257,6 +271,8 @@ impl Edit {
     pub fn field(&self) -> FieldId {
         match self {
             Self::Name(_) => FieldId::Name,
+            Self::Description(_) => FieldId::Description,
+            Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
             Self::Host(_) => FieldId::Host,
@@ -380,6 +396,13 @@ impl SessionForm {
         }
         match edit {
             Edit::Name(value) => self.general.name = value,
+            Edit::Description(value) => {
+                self.general.description = value
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+            }
+            Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => self.general.set_protocol(kind),
             Edit::Host(value) => self.general.host = value,
@@ -390,6 +413,15 @@ impl SessionForm {
             Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
             Edit::TabTitle(edit) => self.general.tab_title.edit(edit),
+            Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(security))) => {
+                // A port still at the old security's default follows to the new one's.
+                let old = self.protocols.ftp.security.default_port().to_string();
+                if self.policy.allows(FieldId::Port) && self.general.port.trim() == old {
+                    self.general.port = security.default_port().to_string();
+                }
+                self.protocols
+                    .edit(ProtocolEdit::Ftp(FtpEdit::Security(security)));
+            }
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
         Ok(())
@@ -423,6 +455,8 @@ impl SessionForm {
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         };
@@ -469,6 +503,47 @@ mod tests {
 
         form.edit(Edit::Name(String::new())).expect("edit back");
         assert!(!form.is_dirty(), "putting the value back is not a change");
+    }
+
+    #[test]
+    fn editing_the_description_or_notes_makes_the_form_dirty_and_putting_it_back_clears_it() {
+        let session = filled(FolderId::random()).new_session_record();
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        assert!(!form.is_dirty());
+
+        form.edit(Edit::Notes("line one\nline two".to_owned()))
+            .expect("notes");
+        assert!(form.is_dirty());
+        form.edit(Edit::Notes(String::new())).expect("notes back");
+        assert!(!form.is_dirty());
+
+        form.edit(Edit::Description("Core switch".to_owned()))
+            .expect("description");
+        assert!(form.is_dirty());
+    }
+
+    #[test]
+    fn a_description_never_holds_a_line_break() {
+        let mut form = filled(FolderId::random());
+
+        form.edit(Edit::Description("rack 4\r\nspare".to_owned()))
+            .expect("description");
+
+        assert_eq!(form.general().description, "rack 4  spare");
+    }
+
+    #[test]
+    fn the_description_and_notes_reach_a_new_session_record() {
+        let mut form = filled(FolderId::random());
+        form.edit(Edit::Description(" Core switch ".to_owned()))
+            .expect("description");
+        form.edit(Edit::Notes("Rack 4\nsecond line".to_owned()))
+            .expect("notes");
+
+        let session = form.new_session_record();
+
+        assert_eq!(session.description, "Core switch");
+        assert_eq!(session.notes, "Rack 4\nsecond line");
     }
 
     #[test]
@@ -617,6 +692,58 @@ mod tests {
         form.apply_to(&mut session);
 
         assert_eq!(ssh_profile(&session), None);
+    }
+
+    #[test]
+    fn the_ftp_port_follows_the_security_default_unless_typed() {
+        use transitus_core::model::FtpSecurity;
+
+        let security = |form: &mut SessionForm, value| {
+            form.edit(Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(value))))
+                .expect("security");
+        };
+        let mut form = filled(FolderId::random());
+        form.edit(Edit::Kind(ProtocolKind::Ftp)).expect("ftp");
+        assert_eq!(form.general().port, "21");
+
+        security(&mut form, FtpSecurity::ImplicitTls);
+        assert_eq!(form.general().port, "990");
+        security(&mut form, FtpSecurity::Plain);
+        assert_eq!(form.general().port, "21");
+
+        form.edit(Edit::Port("2121".to_owned())).expect("port");
+        security(&mut form, FtpSecurity::ImplicitTls);
+        assert_eq!(form.general().port, "2121", "a typed port stays");
+
+        let session = form.new_session_record();
+        let ProtocolConfig::Ftp(config) = &session.protocol else {
+            panic!("ftp config");
+        };
+        assert_eq!(
+            (config.host.as_str(), config.port, config.security),
+            ("10.0.0.1", 2121, FtpSecurity::ImplicitTls)
+        );
+        assert_eq!(session.protocol.kind_label(), "FTPS");
+    }
+
+    #[test]
+    fn a_new_sftp_or_scp_session_is_stored_with_the_ssh_connection_settings() {
+        for (kind, label) in [(ProtocolKind::Sftp, "SFTP"), (ProtocolKind::Scp, "SCP")] {
+            let mut form = filled(FolderId::random());
+            form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+                SshAuthMethod::Agent,
+            ))))
+            .expect("auth");
+            form.edit(Edit::Kind(kind)).expect("kind");
+
+            let session = form.new_session_record();
+
+            assert_eq!(session.protocol.kind_label(), label);
+            let config = session.protocol.ssh().expect("ssh settings");
+            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 22));
+            assert_eq!(config.auth_method, SshAuthMethod::Agent);
+            assert_eq!(session.terminal, TerminalSettings::default());
+        }
     }
 
     fn ssh_profile(session: &Session) -> Option<SshConfigProfileId> {

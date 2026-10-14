@@ -29,9 +29,9 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
-    CredentialRef, Folder, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session,
-    SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions,
-    TelnetSessionConfig, TerminalSettings, TransferMode,
+    CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig, ProtocolConfig,
+    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate,
+    SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
 use transitus_core::storage::TypedStore;
@@ -72,10 +72,20 @@ pub struct SshTarget {
     pub denied: Vec<ForwardingFeature>,
 }
 
+/// FTP or FTPS settings of a connection (always a file session, `files`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FtpTarget {
+    /// The session's settings; a quick connect's `user@` is its `username`.
+    pub config: FtpSessionConfig,
+    /// Jump hosts and proxies before the server; `None` connects directly.
+    pub chain: Option<ProxyChain>,
+}
+
 /// The protocol-specific part of a [`ConnectSpec`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Ssh(SshTarget),
+    Ftp(FtpTarget),
     Telnet {
         config: TelnetSessionConfig,
         chain: Option<ProxyChain>,
@@ -83,6 +93,17 @@ pub enum Target {
         username: Option<String>,
     },
     Serial(SerialSessionConfig),
+}
+
+/// The file-manager tab a file session opens instead of a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileProtocol {
+    /// Browses and transfers over SFTP.
+    Sftp,
+    /// Transfers over legacy SCP with typed remote paths; the `sftp` subsystem is never used.
+    Scp,
+    /// Browses and transfers over FTP or FTPS ([`Target::Ftp`]).
+    Ftp,
 }
 
 /// Everything needed to open one session tab and connect it.
@@ -100,12 +121,15 @@ pub struct ConnectSpec {
     /// The name of the folder holding the saved session, read only when its tab title shows
     /// it ([`folder_for_title`]).
     pub folder: Option<String>,
+    /// An SFTP, SCP or FTP session: the target opens a file-manager tab (`files`), never a
+    /// terminal.
+    pub files: Option<FileProtocol>,
 }
 
 /// Why a session cannot be connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
-    /// RDP and VNC are phase 7.
+    /// A protocol this path does not open: RDP and VNC have their own.
     Unsupported(&'static str),
     /// The saved session is gone.
     NotFound,
@@ -131,28 +155,41 @@ impl ConnectSpec {
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
         let chain = || resolve_chain(session, lookup, proxy, locked_proxy);
+        let files = match &session.protocol {
+            ProtocolConfig::Sftp(_) => Some(FileProtocol::Sftp),
+            ProtocolConfig::Scp(_) => Some(FileProtocol::Scp),
+            ProtocolConfig::Ftp(_) => Some(FileProtocol::Ftp),
+            _ => None,
+        };
         let target = match &session.protocol {
-            ProtocolConfig::Ssh(ssh) => Target::Ssh(SshTarget {
-                host: ssh.host.clone(),
-                port: ssh.port,
-                username: None,
-                auth_method: ssh.auth_method.clone(),
-                credential: ssh.credential,
-                algorithm_profile: ssh.algorithm_profile,
-                transfer_mode: ssh.transfer_mode,
-                chain: chain()?,
-                options: ssh.options.clone(),
-                forward_policy: ForwardPolicy::LOOPBACK_ONLY,
-                denied: Vec::new(),
-            }),
+            ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
+                Target::Ssh(SshTarget {
+                    host: ssh.host.clone(),
+                    port: ssh.port,
+                    username: None,
+                    auth_method: ssh.auth_method.clone(),
+                    credential: ssh.credential,
+                    algorithm_profile: ssh.algorithm_profile,
+                    transfer_mode: ssh.transfer_mode,
+                    chain: chain()?,
+                    options: ssh.options.clone(),
+                    forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+                    denied: Vec::new(),
+                })
+            }
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.clone(),
                 chain: chain()?,
                 username: None,
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.clone()),
-            ProtocolConfig::Rdp(_) => return Err(SpecError::Unsupported("RDP")),
-            ProtocolConfig::Vnc(_) => return Err(SpecError::Unsupported("VNC")),
+            ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget {
+                config: ftp.clone(),
+                chain: chain()?,
+            }),
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
+                return Err(SpecError::Unsupported(session.protocol.kind_label()));
+            }
         };
         Ok(Self {
             key: SessionKey::Saved(session.id),
@@ -161,18 +198,27 @@ impl ConnectSpec {
             terminal: session.terminal.clone(),
             unattended: false,
             folder: None,
+            files,
         })
     }
 
     /// A quick connect: no saved session, so no credential, jump host or algorithm profile;
     /// the app-wide proxy still applies. An SSH user typed with the host logs in without the
     /// username prompt; a Telnet device asks for its login in the terminal, so the user only
-    /// names the tab.
+    /// names the tab. A quick FTP connect uses explicit FTPS (`AUTH TLS`), never plain FTP.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
         let chain = quick_chain(&request.host, request.port, proxy)
             .map_err(|err| SpecError::Chain(err.to_string()))?;
+        let files = match request.protocol {
+            QuickProtocol::Sftp => Some(FileProtocol::Sftp),
+            QuickProtocol::Ftp => Some(FileProtocol::Ftp),
+            QuickProtocol::Ssh
+            | QuickProtocol::Telnet
+            | QuickProtocol::Rdp
+            | QuickProtocol::Vnc => None,
+        };
         let target = match request.protocol {
-            QuickProtocol::Ssh => Target::Ssh(SshTarget {
+            QuickProtocol::Ssh | QuickProtocol::Sftp => Target::Ssh(SshTarget {
                 host: request.host.clone(),
                 port: request.port,
                 username: request.username.clone(),
@@ -196,6 +242,16 @@ impl ConnectSpec {
                 chain,
                 username: None,
             },
+            QuickProtocol::Ftp => Target::Ftp(FtpTarget {
+                config: FtpSessionConfig {
+                    host: request.host.clone(),
+                    port: request.port,
+                    security: FtpSecurity::ExplicitTls,
+                    username: request.username.clone(),
+                    ..FtpSessionConfig::default()
+                },
+                chain,
+            }),
             QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
             QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
         };
@@ -206,14 +262,32 @@ impl ConnectSpec {
             terminal: TerminalSettings::default(),
             unattended: false,
             folder: None,
+            files,
         })
     }
 
     /// The properties a tab title can show. A Telnet login happens in the terminal, so only an
-    /// SSH target has a user.
+    /// SSH or FTP target has a user.
     pub fn title_context(&self) -> TitleContext {
         let (protocol, host, port) = match &self.target {
-            Target::Ssh(ssh) => ("ssh", Some(ssh.host.clone()), Some(ssh.port)),
+            Target::Ssh(ssh) => (
+                match self.files {
+                    Some(FileProtocol::Sftp) => "sftp",
+                    Some(FileProtocol::Scp) => "scp",
+                    Some(FileProtocol::Ftp) | None => "ssh",
+                },
+                Some(ssh.host.clone()),
+                Some(ssh.port),
+            ),
+            Target::Ftp(ftp) => (
+                if ftp.config.security.is_tls() {
+                    "ftps"
+                } else {
+                    "ftp"
+                },
+                Some(ftp.config.host.clone()),
+                Some(ftp.config.port),
+            ),
             Target::Telnet { config, .. } => {
                 ("telnet", Some(config.host.clone()), Some(config.port))
             }
@@ -225,6 +299,7 @@ impl ConnectSpec {
             port,
             user: match &self.target {
                 Target::Ssh(ssh) => ssh.username.clone(),
+                Target::Ftp(ftp) => ftp.config.username.clone(),
                 Target::Telnet { .. } | Target::Serial(_) => None,
             },
             protocol,
@@ -236,15 +311,19 @@ impl ConnectSpec {
     pub fn protocol(&self) -> Protocol {
         match self.target {
             Target::Ssh(_) => Protocol::Ssh,
+            Target::Ftp(_) => Protocol::Ftp,
             Target::Telnet { .. } => Protocol::Telnet,
             Target::Serial(_) => Protocol::Serial,
         }
     }
 
-    /// Whether a username must be asked for first: SSH, or an SSH jump host on the way.
+    /// Whether a username must be asked for first: SSH, or an SSH jump host on the way. FTP
+    /// never asks first: without a name of its own or the credential's it signs in as
+    /// `anonymous`, and a refused sign-in asks for both.
     pub fn needs_username(&self) -> bool {
         match &self.target {
             Target::Ssh(ssh) => ssh.username.is_none(),
+            Target::Ftp(_) => false,
             Target::Telnet {
                 chain, username, ..
             } => username.is_none() && chain.as_ref().is_some_and(has_ssh_hop),
@@ -252,20 +331,23 @@ impl ConnectSpec {
         }
     }
 
-    /// The username for the destination (SSH) or the jump hosts (Telnet).
+    /// The username for the destination (SSH, FTP) or the jump hosts (Telnet).
     pub fn username(&self) -> Option<&str> {
         match &self.target {
             Target::Ssh(ssh) => ssh.username.as_deref(),
+            Target::Ftp(ftp) => ftp.config.username.as_deref(),
             Target::Telnet { username, .. } => username.as_deref(),
             Target::Serial(_) => None,
         }
     }
 
-    /// The credential whose username the connect uses: an SSH target's. A Telnet session's
-    /// credential is the device's login, not the jump hosts', so it is not used for them.
+    /// The credential whose username the connect uses: an SSH or FTP target's. A Telnet
+    /// session's credential is the device's login, not the jump hosts', so it is not used for
+    /// them.
     pub fn credential(&self) -> Option<CredentialRef> {
         match &self.target {
             Target::Ssh(ssh) => ssh.credential,
+            Target::Ftp(ftp) => ftp.config.credential,
             Target::Telnet { .. } | Target::Serial(_) => None,
         }
     }
@@ -303,6 +385,7 @@ impl ConnectSpec {
         let name = Some(name.into());
         match &mut self.target {
             Target::Ssh(ssh) => ssh.username = name,
+            Target::Ftp(ftp) => ftp.config.username = name,
             Target::Telnet { username, .. } => *username = name,
             Target::Serial(_) => {}
         }
@@ -316,6 +399,10 @@ impl ConnectSpec {
                 Some(user) => format!("{user}@{}", endpoint(&ssh.host, ssh.port)),
                 None => endpoint(&ssh.host, ssh.port),
             },
+            Target::Ftp(ftp) => match &ftp.config.username {
+                Some(user) => format!("{user}@{}", endpoint(&ftp.config.host, ftp.config.port)),
+                None => endpoint(&ftp.config.host, ftp.config.port),
+            },
             Target::Telnet { config, .. } => endpoint(&config.host, config.port),
             Target::Serial(serial) => serial.port.clone(),
         }
@@ -324,9 +411,9 @@ impl ConnectSpec {
     /// `hop -> hop -> destination` when the connection goes through a chain.
     pub fn route(&self) -> Option<String> {
         match &self.target {
-            Target::Ssh(SshTarget { chain, .. }) | Target::Telnet { chain, .. } => {
-                chain.as_ref().map(ProxyChain::describe)
-            }
+            Target::Ssh(SshTarget { chain, .. })
+            | Target::Ftp(FtpTarget { chain, .. })
+            | Target::Telnet { chain, .. } => chain.as_ref().map(ProxyChain::describe),
             Target::Serial(_) => None,
         }
     }
@@ -335,6 +422,7 @@ impl ConnectSpec {
     pub fn host_port(&self) -> Option<(&str, u16)> {
         match &self.target {
             Target::Ssh(ssh) => Some((&ssh.host, ssh.port)),
+            Target::Ftp(ftp) => Some((&ftp.config.host, ftp.config.port)),
             Target::Telnet { config, .. } => Some((&config.host, config.port)),
             Target::Serial(_) => None,
         }
@@ -414,13 +502,8 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
 
 /// Host and port a network session connects to; `None` for a serial port.
 fn network_destination(session: &Session) -> Option<(String, u16)> {
-    match &session.protocol {
-        ProtocolConfig::Ssh(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Telnet(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Rdp(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Vnc(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Serial(_) => None,
-    }
+    let (host, port) = session.protocol.endpoint()?;
+    Some((host.to_owned(), port))
 }
 
 /// The chain of a quick connect to `host:port`, which has no saved session: only the app-wide
@@ -567,15 +650,11 @@ impl<L: SessionLookup + ?Sized> SessionLookup for WithoutOwnProxy<'_, L> {
     fn session(&self, id: SessionId) -> Result<Option<Session>, ChainError> {
         let mut session = self.inner.session(id)?;
         if id == self.target
-            && let Some(session) = &mut session
+            && let Some(proxy) = session
+                .as_mut()
+                .and_then(|session| session.protocol.proxy_mut())
         {
-            match &mut session.protocol {
-                ProtocolConfig::Ssh(config) => config.proxy = None,
-                ProtocolConfig::Telnet(config) => config.proxy = None,
-                ProtocolConfig::Rdp(config) => config.proxy = None,
-                ProtocolConfig::Vnc(config) => config.proxy = None,
-                ProtocolConfig::Serial(_) => {}
-            }
+            *proxy = None;
         }
         Ok(session)
     }
@@ -610,6 +689,8 @@ impl fmt::Display for SessionKey {
                     QuickProtocol::Telnet => "telnet",
                     QuickProtocol::Rdp => "rdp",
                     QuickProtocol::Vnc => "vnc",
+                    QuickProtocol::Sftp => "sftp",
+                    QuickProtocol::Ftp => "ftp",
                 };
                 let address = key_address(quick.username.as_deref(), &quick.host, quick.port);
                 write!(f, "{QUICK_PREFIX}{protocol}:{address}")
@@ -634,6 +715,8 @@ impl FromStr for SessionKey {
             "telnet" => QuickProtocol::Telnet,
             "rdp" => QuickProtocol::Rdp,
             "vnc" => QuickProtocol::Vnc,
+            "sftp" => QuickProtocol::Sftp,
+            "ftp" => QuickProtocol::Ftp,
             _ => return Err(()),
         };
         let (username, host, port) = parse_key_address(rest).ok_or(())?;
@@ -687,6 +770,8 @@ mod tests {
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         }
@@ -1056,6 +1141,117 @@ mod tests {
     }
 
     #[test]
+    fn sftp_scp_and_ftp_sessions_open_files() {
+        let ssh = ssh_session("files", None);
+        let config = ssh.protocol.ssh().expect("ssh settings").clone();
+        for (protocol, files, title) in [
+            (
+                ProtocolConfig::Sftp(config.clone()),
+                FileProtocol::Sftp,
+                "sftp",
+            ),
+            (
+                ProtocolConfig::Scp(config.clone()),
+                FileProtocol::Scp,
+                "scp",
+            ),
+        ] {
+            let session = Session {
+                protocol,
+                ..ssh.clone()
+            };
+            let spec = ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false)
+                .expect("a file session connects over SSH");
+            assert_eq!(spec.files, Some(files));
+            assert!(matches!(&spec.target, Target::Ssh(target) if target.host == config.host));
+            assert_eq!(spec.title_context().protocol, title);
+        }
+        let plain =
+            ConnectSpec::from_session(&ssh, &store(&[]), &ProxyMode::System, false).expect("ssh");
+        assert_eq!(plain.files, None, "an SSH session stays a terminal");
+
+        let ftp = |security| {
+            ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
+                host: "ftp.example".into(),
+                security,
+                ..Default::default()
+            })
+        };
+        for (security, title) in [
+            (FtpSecurity::Plain, "ftp"),
+            (FtpSecurity::ImplicitTls, "ftps"),
+        ] {
+            let session = Session {
+                protocol: ftp(security),
+                ..ssh.clone()
+            };
+            let spec = ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false)
+                .expect("an FTP session opens files");
+            assert_eq!(spec.files, Some(FileProtocol::Ftp));
+            assert!(
+                matches!(&spec.target, Target::Ftp(ftp) if ftp.config.security == security && ftp.chain.is_none())
+            );
+            assert!(!spec.needs_username(), "FTP falls back to anonymous");
+            assert_eq!(spec.title_context().protocol, title);
+            assert_eq!(spec.endpoint(), "ftp.example:21");
+            assert_eq!(spec.with_username("ops").endpoint(), "ops@ftp.example:21");
+        }
+        let sftp = QuickConnect {
+            protocol: QuickProtocol::Sftp,
+            username: Some("ops".into()),
+            host: "files.example".into(),
+            port: QuickProtocol::Sftp.default_port(),
+        };
+        let spec = ConnectSpec::quick(&sftp, &ProxyMode::System).expect("quick sftp");
+        assert_eq!(spec.files, Some(FileProtocol::Sftp));
+        assert_eq!(spec.username(), Some("ops"));
+        let ftp = QuickConnect {
+            protocol: QuickProtocol::Ftp,
+            port: QuickProtocol::Ftp.default_port(),
+            ..sftp.clone()
+        };
+        let spec = ConnectSpec::quick(&ftp, &ProxyMode::System).expect("quick ftp");
+        assert_eq!(spec.files, Some(FileProtocol::Ftp));
+        let Target::Ftp(target) = &spec.target else {
+            panic!("an FTP target");
+        };
+        assert_eq!(
+            target.config.security,
+            FtpSecurity::ExplicitTls,
+            "a quick connect never signs in unencrypted"
+        );
+        assert_eq!(target.config.username.as_deref(), Some("ops"));
+        assert_eq!(
+            (target.config.host.as_str(), target.config.port),
+            ("files.example", 21)
+        );
+        for quick in [sftp, ftp] {
+            let key = SessionKey::Quick(quick);
+            assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
+        }
+    }
+
+    #[test]
+    fn an_sftp_session_is_a_jump_host_for_an_ssh_session() {
+        let jump = ssh_session("files", None);
+        let jump = Session {
+            protocol: ProtocolConfig::Sftp(jump.protocol.ssh().expect("ssh").clone()),
+            ..jump
+        };
+        let target = ssh_session("t", Some(ProxyRef::Session(jump.id)));
+
+        let spec = ConnectSpec::from_session(
+            &target,
+            &store(&[&jump, &target]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("connects through the SFTP session");
+
+        assert_eq!(spec.route().as_deref(), Some("files -> t"));
+    }
+
+    #[test]
     fn the_app_proxy_applies_to_quick_connects() {
         let quick = QuickConnect {
             protocol: QuickProtocol::Ssh,
@@ -1128,7 +1324,7 @@ mod tests {
             "",
             "s1",
             "quick:ssh:host",
-            "quick:ftp:h:1",
+            "quick:gopher:h:1",
             "quick:ssh::22",
             "quick:ssh:h:0",
             "quick:ssh:@h:22",

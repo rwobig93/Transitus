@@ -1,0 +1,6 @@
+ type=file;size=3; /srv/data/a.txt
+ type=dir; /
+ type=cdir; /srv
+ type=dir; /srv/
+20000229235960.123
+00010101000000

@@ -913,11 +913,9 @@ async fn a_missing_display_is_a_clear_warning_not_a_failed_session() {
 
 #[tokio::test]
 async fn an_unreachable_x_server_fails_setup_before_any_channel_is_accepted() {
-    // A port that was just free and has no listener.
-    let port = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // Bound but never listening, so no parallel test can be handed the port.
+    let closed = ClosedPort::reserve();
+    let port = closed.port();
     let server = TestServer::start(password_behavior()).await;
     let config = server.config("alice");
     let mut events = config.events.subscribe();

@@ -18,11 +18,13 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use iced::advanced::widget::Id;
 use iced::widget::tooltip::Position;
-use iced::widget::{column, container, row, text};
-use iced::{Element, Length};
+use iced::widget::{column, container, row, space, text};
+use iced::{Element, Length, Padding, Task};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
+use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
     ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
@@ -36,7 +38,9 @@ use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use crate::dialogs::popup::{self, Popup};
+use crate::import_export::Direction;
 use crate::local_time::LocalTime;
+use crate::opener::{Opener, SystemOpener};
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::style;
@@ -44,9 +48,11 @@ use crate::theme::{AppTheme, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
+use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::with_reason;
 use crate::widgets::section_card::SectionCard;
+use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
@@ -406,6 +412,8 @@ pub enum SettingsRequest {
     OpenThemeEditor(Option<String>),
     /// Delete the custom theme with this id, after the user confirmed.
     DeleteTheme(String),
+    /// Open the import and export window in this mode, or switch the open one to it.
+    OpenImportExport(Direction),
 }
 
 /// What the screen shows for one setting.
@@ -502,9 +510,77 @@ impl Edit {
     }
 }
 
+/// Declares [`SettingsSection`]: one line per section, in the order the list shows them. A new
+/// section also needs its arm in [`SettingsModel::card`].
+macro_rules! settings_sections {
+    ($($variant:ident => $title:expr,)+) => {
+        /// One entry of the section list on the left of the screen; the selected one fills the
+        /// right side.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum SettingsSection {
+            $($variant),+
+        }
+
+        impl SettingsSection {
+            /// Every section in list order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// The entry in the list and the title of the card.
+            pub const fn title(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $title),+
+                }
+            }
+        }
+    };
+}
+
+settings_sections! {
+    PolicyIssues => strings::SECTION_POLICY_ISSUES,
+    Appearance => strings::SECTION_APPEARANCE,
+    Security => strings::SECTION_SECURITY,
+    SmartCard => strings::SECTION_SMART_CARD,
+    Automation => strings::SECTION_AUTOMATION,
+    TerminalInput => strings::SECTION_TERMINAL_INPUT,
+    TabTitles => strings::SECTION_TAB_TITLES,
+    Updates => strings::SECTION_UPDATES,
+    Vault => strings::SECTION_VAULT,
+    PanelsSending => strings::SECTION_PANELS_SENDING,
+    SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
+    CustomThemes => strings::SECTION_CUSTOM_THEMES,
+    FileSystem => strings::SECTION_FILE_SYSTEM,
+    ImportExport => strings::SECTION_IMPORT_EXPORT,
+}
+
+impl SettingsSection {
+    /// The widget id of the entry in the section list, so the keyboard focus can follow the
+    /// selection.
+    fn id(self) -> Id {
+        Id::from(format!("settings-section-{}", self.title()))
+    }
+
+    /// The section shown first: the policy problems when there are any, since an administrator
+    /// value that was ignored is worth seeing before anything else.
+    fn first(has_policy_issues: bool) -> Self {
+        if has_policy_issues {
+            Self::PolicyIssues
+        } else {
+            Self::Appearance
+        }
+    }
+}
+
 /// Messages of the settings screen.
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// An entry of the section list was chosen.
+    SectionSelected(SettingsSection),
+    /// Up or Down in the section list moved the selection one entry.
+    SectionStepped(ArrowKey),
+    /// The Open button of a folder in the File system section.
+    OpenFolder(FolderKind),
+    /// The Export... or Import... button; the app opens the import and export window.
+    OpenImportExport(Direction),
     ThemeSelected(ThemeChoice),
     /// A custom theme was picked, by id.
     CustomThemeSelected(String),
@@ -594,6 +670,72 @@ impl std::fmt::Display for ThemeOption {
     }
 }
 
+/// A folder the File system section lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderKind {
+    Application,
+    Configuration,
+    Data,
+    Logs,
+    Backups,
+    Vault,
+    Scripts,
+    SessionLogs,
+    Themes,
+}
+
+impl FolderKind {
+    /// Every folder in the order the section lists them.
+    pub const ALL: [Self; 9] = [
+        Self::Application,
+        Self::Configuration,
+        Self::Data,
+        Self::Logs,
+        Self::Backups,
+        Self::Vault,
+        Self::Scripts,
+        Self::SessionLogs,
+        Self::Themes,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Application => strings::FOLDER_APPLICATION,
+            Self::Configuration => strings::FOLDER_CONFIGURATION,
+            Self::Data => strings::FOLDER_DATA,
+            Self::Logs => strings::FOLDER_LOGS,
+            Self::Backups => strings::FOLDER_BACKUPS,
+            Self::Vault => strings::FOLDER_VAULT,
+            Self::Scripts => strings::FOLDER_SCRIPTS,
+            Self::SessionLogs => strings::FOLDER_SESSION_LOGS,
+            Self::Themes => strings::FOLDER_THEMES,
+        }
+    }
+
+    /// Where the folder is for `paths`.
+    pub fn path(self, paths: &AppPaths) -> PathBuf {
+        match self {
+            Self::Application => paths.app_dir().to_path_buf(),
+            Self::Configuration => paths.config_dir().to_path_buf(),
+            Self::Data => paths.data_dir().to_path_buf(),
+            Self::Logs => paths.log_dir().to_path_buf(),
+            Self::Backups => paths.backup_dir().to_path_buf(),
+            Self::Vault => paths.vault_dir(),
+            Self::Scripts => paths.scripts_dir(),
+            Self::SessionLogs => paths.session_log_dir(),
+            Self::Themes => paths.themes_dir(),
+        }
+    }
+}
+
+/// One folder of the File system section: where it is and whether it exists yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FolderRow {
+    kind: FolderKind,
+    path: PathBuf,
+    exists: bool,
+}
+
 /// State of the settings screen.
 pub struct SettingsModel {
     config_dir: PathBuf,
@@ -626,6 +768,13 @@ pub struct SettingsModel {
     requests: Vec<SettingsRequest>,
     /// The custom theme whose Delete button asked a question that is not answered yet.
     pending_theme_delete: Option<String>,
+    /// The section shown on the right.
+    selected: SettingsSection,
+    /// The folders the File system section lists; none until the app hands them over.
+    paths: Option<AppPaths>,
+    opener: Box<dyn Opener>,
+    /// Why the last Open button press failed.
+    open_error: Option<String>,
 }
 
 impl SettingsModel {
@@ -658,6 +807,7 @@ impl SettingsModel {
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let tab_title_draft = effective.tab_title.template.clone();
+        let selected = SettingsSection::first(!policy_issues.is_empty());
         Self {
             config_dir,
             effective,
@@ -678,7 +828,60 @@ impl SettingsModel {
             threshold_invalid: false,
             requests: Vec::new(),
             pending_theme_delete: None,
+            selected,
+            paths: None,
+            opener: Box::new(SystemOpener),
+            open_error: None,
         }
+    }
+
+    /// Sets the folders the File system section lists.
+    pub fn set_paths(&mut self, paths: AppPaths) {
+        self.paths = Some(paths);
+    }
+
+    /// Replaces what the Open buttons open folders with.
+    #[cfg(test)]
+    fn with_opener(mut self, opener: impl Opener + 'static) -> Self {
+        self.opener = Box::new(opener);
+        self
+    }
+
+    /// The folders of the File system section, each with whether it exists.
+    fn folders(&self) -> Vec<FolderRow> {
+        let Some(paths) = &self.paths else {
+            return Vec::new();
+        };
+        FolderKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let path = kind.path(paths);
+                let exists = path.is_dir();
+                FolderRow { kind, path, exists }
+            })
+            .collect()
+    }
+
+    /// Shows a folder in the file manager. A folder that does not exist is not opened, and
+    /// nothing here creates one.
+    fn open_folder(&mut self, kind: FolderKind) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let path = kind.path(paths);
+        self.open_error = match self.opener.open_folder(&path) {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, folder = ?kind, "could not open a folder");
+                Some(err.to_string())
+            }
+        };
+    }
+
+    /// Moves keyboard focus to the selected entry of the section list, after Up or Down changed
+    /// the selection.
+    pub fn focus_selected_section<M: Send + 'static>(&self) -> Task<M> {
+        iced::widget::operation::focus(self.selected.id())
     }
 
     /// The directory the settings are loaded from and saved to.
@@ -1266,6 +1469,27 @@ impl SettingsModel {
 
     pub fn update(&mut self, message: Message) {
         let edit = match message {
+            Message::SectionSelected(section) => {
+                if self.is_shown(section) {
+                    self.selected = section;
+                }
+                return;
+            }
+            Message::SectionStepped(key) => {
+                self.step_section(key);
+                return;
+            }
+            Message::OpenFolder(kind) => {
+                self.open_folder(kind);
+                return;
+            }
+            Message::OpenImportExport(direction) => {
+                if direction.is_available() {
+                    self.requests
+                        .push(SettingsRequest::OpenImportExport(direction));
+                }
+                return;
+            }
             Message::ThemeSelected(theme) => Edit::Theme(theme),
             Message::CustomThemeSelected(id) => {
                 if !self.knows_custom_theme(&id) {
@@ -1458,27 +1682,97 @@ impl SettingsModel {
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;
+        if !self.is_shown(self.selected) {
+            self.selected = SettingsSection::first(false);
+        }
         Ok(())
     }
 
     pub fn view<'a>(&'a self, themes: &'a ThemeCatalog) -> Element<'a, Message> {
-        let mut content = column![].spacing(SECTION_GAP);
-
+        let mut errors = column![].spacing(style::SPACE_SM);
         if let Some(reason) = &self.load_error {
-            content = content.push(text(strings::settings_load_failed(reason)).style(text::danger));
+            errors = errors.push(text(strings::settings_load_failed(reason)).style(text::danger));
         }
         if let Some(reason) = &self.save_error {
-            content = content.push(text(strings::settings_save_failed(reason)).style(text::danger));
+            errors = errors.push(text(strings::settings_save_failed(reason)).style(text::danger));
         }
-        for card in self.cards(themes) {
-            content = content.push(card.into_element());
+        if let Some(reason) = &self.open_error {
+            errors = errors.push(text(strings::folder_open_failed(reason)).style(text::danger));
         }
-
-        let page = style::scroll(container(content).padding(16).width(Length::Fill)).into();
+        let mut right = column![].width(Length::Fill);
+        if self.load_error.is_some() || self.save_error.is_some() || self.open_error.is_some() {
+            right = right.push(container(errors).padding(Padding {
+                bottom: 0.0,
+                ..Padding::new(16.0)
+            }));
+        }
+        let card = self
+            .card(self.selected, themes)
+            .map(SectionCard::into_element);
+        right = right.push(
+            style::scroll(container(column(card)).padding(16).width(Length::Fill))
+                .height(Length::Fill),
+        );
+        let divider = container(space::vertical())
+            .width(style::BORDER)
+            .height(Length::Fill)
+            .style(style::card_divider);
+        let page = row![self.section_list(), divider, right].into();
         match self.theme_delete_question() {
             Some(question) => popup::over(page, question),
             None => page,
         }
+    }
+
+    /// The sections the list offers, in order: the policy problems only while there are any.
+    pub fn sections(&self) -> Vec<SettingsSection> {
+        SettingsSection::ALL
+            .iter()
+            .copied()
+            .filter(|section| self.is_shown(*section))
+            .collect()
+    }
+
+    fn is_shown(&self, section: SettingsSection) -> bool {
+        section != SettingsSection::PolicyIssues || !self.policy_issues.is_empty()
+    }
+
+    /// Selects the entry before or after the selected one; the ends do not wrap.
+    fn step_section(&mut self, key: ArrowKey) {
+        let shown = self.sections();
+        let at = shown.iter().position(|s| *s == self.selected).unwrap_or(0);
+        let next = match key {
+            ArrowKey::Up => at.saturating_sub(1),
+            ArrowKey::Down => (at + 1).min(shown.len() - 1),
+        };
+        self.selected = shown[next];
+    }
+
+    /// The list of sections on the left. Up and Down move the selection while an entry has
+    /// the keyboard.
+    fn section_list(&self) -> Element<'_, Message> {
+        let entries = self.sections().into_iter().map(|section| {
+            let selected = section == self.selected;
+            let label = if section == SettingsSection::PolicyIssues {
+                format!("{} {}", strings::SETTINGS_ISSUES_MARK, section.title())
+            } else {
+                section.title().to_owned()
+            };
+            key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
+                .id(section.id())
+                .width(Length::Fill)
+                .style(move |theme, status| style::nav_item(theme, status, selected))
+                .on_press(Message::SectionSelected(section))
+                .into()
+        });
+        let list = style::scroll(
+            column(entries)
+                .spacing(style::SPACE_XS)
+                .padding(style::SPACE_SM),
+        );
+        container(key_hook(list, Message::SectionStepped))
+            .width(SECTION_LIST_WIDTH)
+            .into()
     }
 
     /// The question the Delete button of a custom theme asks, "Cancel" being the safe answer.
@@ -1542,74 +1836,97 @@ impl SettingsModel {
         .into()
     }
 
-    /// The sections of the screen in order, one card each.
-    fn cards<'a>(&'a self, themes: &'a ThemeCatalog) -> Vec<SectionCard<'a, Message>> {
-        let rows = self.rows();
-        let section = |title: &'static str, ids: &[RowId]| {
-            let mut card = SectionCard::new(title);
-            for row in rows.iter().filter(|r| ids.contains(&r.id)) {
+    /// The card of one section, or `None` for a section that has nothing to show now (the policy
+    /// problems while there are none). A new [`SettingsSection`] adds its arm here.
+    fn card<'a>(
+        &'a self,
+        section: SettingsSection,
+        themes: &'a ThemeCatalog,
+    ) -> Option<SectionCard<'a, Message>> {
+        if !self.is_shown(section) {
+            return None;
+        }
+        let rows_card = |ids: &[RowId]| {
+            let mut card = SectionCard::new(section.title());
+            for row in self.rows().iter().filter(|r| ids.contains(&r.id)) {
                 card = card.push(self.row_view(row));
             }
             card
         };
-        let mut cards = Vec::new();
-
-        if !self.policy_issues.is_empty() {
-            let mut card = SectionCard::new(strings::SECTION_POLICY_ISSUES);
-            for issue in &self.policy_issues {
-                card = card.push(text(strings::policy_issue(issue)).style(text::warning));
+        Some(match section {
+            SettingsSection::PolicyIssues => {
+                let mut card = SectionCard::new(section.title());
+                for issue in &self.policy_issues {
+                    card = card.push(text(strings::policy_issue(issue)).style(text::warning));
+                }
+                card
             }
-            cards.push(card);
-        }
-
-        cards.extend([
-            section(
-                strings::SECTION_APPEARANCE,
-                &[RowId::Theme, RowId::WindowMode, RowId::TitleBar],
-            ),
-            section(
-                strings::SECTION_SECURITY,
-                &[
-                    RowId::Osc52Write,
-                    RowId::Osc52Read,
-                    RowId::TitleReport,
-                    RowId::TerminalReplies,
-                    RowId::EscapeStrict,
-                    RowId::Hyperlinks,
-                ],
-            ),
-            section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]),
-            section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]),
-            section(strings::SECTION_TERMINAL_INPUT, &RowId::TERMINAL_INPUT),
-            section(strings::SECTION_TAB_TITLES, &RowId::TAB_TITLES),
-            section(strings::SECTION_UPDATES, &RowId::UPDATES),
-            section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]),
-            section(strings::SECTION_PANELS_SENDING, &RowId::PANELS),
-            section(strings::SECTION_SSH_HOST_KEYS, &RowId::HOST_KEYS).push(
+            SettingsSection::Appearance => {
+                rows_card(&[RowId::Theme, RowId::WindowMode, RowId::TitleBar])
+            }
+            SettingsSection::Security => rows_card(&[
+                RowId::Osc52Write,
+                RowId::Osc52Read,
+                RowId::TitleReport,
+                RowId::TerminalReplies,
+                RowId::EscapeStrict,
+                RowId::Hyperlinks,
+            ]),
+            SettingsSection::SmartCard => rows_card(&[RowId::Pkcs11Module]),
+            SettingsSection::Automation => rows_card(&[RowId::LocalApi]),
+            SettingsSection::TerminalInput => rows_card(&RowId::TERMINAL_INPUT),
+            SettingsSection::TabTitles => rows_card(&RowId::TAB_TITLES),
+            SettingsSection::Updates => rows_card(&RowId::UPDATES),
+            SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
+            SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
+            SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
                 text(strings::NOTE_HOST_KEYS_RESTART)
                     .size(12)
                     .style(secondary_text),
             ),
-        ]);
+            SettingsSection::CustomThemes => self.custom_themes_card(themes),
+            SettingsSection::FileSystem => self.file_system_card(),
+            SettingsSection::ImportExport => import_export_card(),
+        })
+    }
 
-        let mut custom = SectionCard::new(strings::SECTION_CUSTOM_THEMES).push(
+    fn file_system_card<'a>(&self) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(SettingsSection::FileSystem.title()).push(
+            text(strings::FILE_SYSTEM_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        );
+        if self.paths.as_ref().is_some_and(AppPaths::is_portable) {
+            card = card.push(
+                text(strings::FILE_SYSTEM_PORTABLE)
+                    .size(style::TEXT_SM)
+                    .style(secondary_text),
+            );
+        }
+        for folder in self.folders() {
+            card = card.push(folder_view(&folder));
+        }
+        card
+    }
+
+    fn custom_themes_card<'a>(&'a self, themes: &'a ThemeCatalog) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(SettingsSection::CustomThemes.title()).push(
             key_button(text(strings::BUTTON_NEW_CUSTOM_THEME))
                 .style(style::button_primary)
                 .on_press(Message::NewCustomTheme),
         );
         if themes.errors.is_empty() && themes.custom().next().is_none() {
-            custom = custom.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
+            card = card.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
         }
         for theme in themes.custom() {
-            custom = custom.push(self.custom_theme_row(theme));
+            card = card.push(self.custom_theme_row(theme));
         }
         for failure in &themes.errors {
-            custom = custom.push(
+            card = card.push(
                 text(strings::theme_load_failed(&failure.path, &failure.error)).style(text::danger),
             );
         }
-        cards.push(custom);
-        cards
+        card
     }
 
     fn row_view<'a>(&'a self, row: &Row) -> Element<'a, Message> {
@@ -1855,8 +2172,54 @@ impl SettingsModel {
 /// The kind of the popup that asks before a custom theme is deleted.
 pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
 
-/// Space between the cards of the screen.
-const SECTION_GAP: f32 = 16.0;
+/// Width of the section list on the left.
+const SECTION_LIST_WIDTH: f32 = 232.0;
+
+/// One folder of the File system section: its name, its path and the Open button, which says
+/// why it is unavailable while the folder does not exist.
+fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
+    let reason = (!folder.exists).then_some(strings::FOLDER_MISSING);
+    let open = key_button(text(strings::BUTTON_OPEN_FOLDER))
+        .style(style::button_secondary)
+        .on_press_maybe(folder.exists.then_some(Message::OpenFolder(folder.kind)));
+    row![
+        text(folder.kind.label()).width(140),
+        text(folder.path.display().to_string())
+            .size(style::TEXT_SM)
+            .style(secondary_text)
+            .width(Length::Fill),
+        with_reason(open, reason, Position::Top),
+    ]
+    .spacing(style::SPACE_SM)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// The Import and export section: what it does and a button per mode, each saying why it is
+/// unavailable while its mode is.
+fn import_export_card<'a>() -> SectionCard<'a, Message> {
+    let button = |direction: Direction, label: &'static str| {
+        let available = direction.is_available();
+        let button = key_button(text(label))
+            .style(style::button_secondary)
+            .on_press_maybe(available.then_some(Message::OpenImportExport(direction)));
+        let reason = (!available).then_some(strings::IMPORT_NOT_AVAILABLE);
+        with_reason(button, reason, Position::Top)
+    };
+    SectionCard::new(SettingsSection::ImportExport.title())
+        .push(
+            text(strings::IMPORT_EXPORT_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        )
+        .push(
+            row![
+                button(Direction::Export, strings::BUTTON_EXPORT),
+                button(Direction::Import, strings::BUTTON_IMPORT),
+            ]
+            .spacing(style::SPACE_SM),
+        )
+}
 
 /// The Default / Yes / No list of a host key row, showing the user's own choice.
 fn host_key_select<'a>(
@@ -2364,7 +2727,8 @@ mod tests {
 
         use crate::panels::focus_probe::Probe;
 
-        let (model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        model.selected = SettingsSection::CustomThemes;
         let none = ThemeCatalog::builtin();
         // Everything up to the New custom theme button, which is last without custom themes.
         let before_card = Probe::new(model.view(&none)).focusable_count() - 1;
@@ -2396,7 +2760,9 @@ mod tests {
             );
         }
         assert!(
-            card_titles(&model, &catalog).contains(&strings::SECTION_CUSTOM_THEMES),
+            model
+                .card(SettingsSection::CustomThemes, &catalog)
+                .is_some_and(|card| card.title() == strings::SECTION_CUSTOM_THEMES),
             "the card is there"
         );
     }
@@ -2406,6 +2772,7 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
+        model.selected = SettingsSection::CustomThemes;
         let all_enabled = Probe::new(model.view(&catalog)).focusable_count();
 
         model.update(Message::CustomThemeSelected("sunset".to_owned()));
@@ -2415,14 +2782,15 @@ mod tests {
             "the theme in use has no Use button to press"
         );
 
-        let (locked, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields {
+        let (mut locked, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields {
             theme: true,
             ..LockedFields::default()
         });
+        locked.selected = SettingsSection::CustomThemes;
         assert_eq!(
             Probe::new(locked.view(&catalog)).focusable_count(),
-            all_enabled - 2 - 1,
-            "a locked theme leaves no Use button (and the Theme list becomes read-only)"
+            all_enabled - 2,
+            "a locked theme leaves no Use button"
         );
     }
 
@@ -3799,11 +4167,21 @@ mod tests {
         drop(view);
     }
 
-    fn card_titles(model: &SettingsModel, themes: &ThemeCatalog) -> Vec<&'static str> {
-        model.cards(themes).iter().map(|c| c.title()).collect()
+    fn issue() -> PolicyIssue {
+        PolicyIssue {
+            source: "registry".to_owned(),
+            key: "Theme".to_owned(),
+            value: "Neon".to_owned(),
+            reason: "unknown".to_owned(),
+        }
     }
 
-    const SECTION_TITLES: [&str; 11] = [
+    /// The section titles of the list, in order.
+    fn listed(model: &SettingsModel) -> Vec<&'static str> {
+        model.sections().iter().map(|s| s.title()).collect()
+    }
+
+    const LISTED_TITLES: [&str; 13] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
@@ -3815,36 +4193,148 @@ mod tests {
         strings::SECTION_PANELS_SENDING,
         strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_CUSTOM_THEMES,
+        strings::SECTION_FILE_SYSTEM,
+        strings::SECTION_IMPORT_EXPORT,
     ];
 
     #[test]
-    fn every_section_is_one_card_in_order() {
+    fn the_list_names_the_sections_in_order_and_shows_policy_problems_first_only_when_present() {
         let (mut model, _dir) = model_with(LockedFields::default());
+        assert_eq!(listed(&model), LISTED_TITLES);
+
+        model.policy_issues.push(issue());
+
+        let mut expected = vec![strings::SECTION_POLICY_ISSUES];
+        expected.extend(LISTED_TITLES);
+        assert_eq!(listed(&model), expected);
+    }
+
+    #[test]
+    fn every_section_renders_exactly_its_own_card() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.policy_issues.push(issue());
         let mut themes = ThemeCatalog::builtin();
-
-        assert_eq!(card_titles(&model, &themes), SECTION_TITLES);
-
-        model.policy_issues.push(PolicyIssue {
-            source: "registry".to_owned(),
-            key: "Theme".to_owned(),
-            value: "Neon".to_owned(),
-            reason: "unknown".to_owned(),
-        });
-        model.load_error = Some("unreadable".to_owned());
-        model.save_error = Some("disk full".to_owned());
         themes.errors.push(crate::theme::ThemeLoadError {
             path: PathBuf::from("broken.toml"),
             error: crate::theme::ThemeError::EmptyName,
         });
 
-        let mut expected = vec![strings::SECTION_POLICY_ISSUES];
-        expected.extend(SECTION_TITLES);
-        assert_eq!(
-            card_titles(&model, &themes),
-            expected,
-            "load and save errors stay above the cards"
+        for section in model.sections() {
+            let card = model.card(section, &themes).expect("a listed section");
+            assert_eq!(card.title(), section.title());
+        }
+        let titles: std::collections::HashSet<_> =
+            SettingsSection::ALL.iter().map(|s| s.title()).collect();
+        assert_eq!(titles.len(), SettingsSection::ALL.len(), "titles differ");
+    }
+
+    #[test]
+    fn the_policy_problems_card_exists_only_while_there_are_problems() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let themes = ThemeCatalog::builtin();
+        assert!(model.card(SettingsSection::PolicyIssues, &themes).is_none());
+
+        model.policy_issues.push(issue());
+
+        assert!(model.card(SettingsSection::PolicyIssues, &themes).is_some());
+    }
+
+    #[test]
+    fn the_screen_opens_on_appearance_or_on_the_policy_problems() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        assert_eq!(model.selected, SettingsSection::Appearance);
+
+        let with_issues = SettingsModel::from_resolved(
+            model.config_dir.clone(),
+            resolve_defaults(),
+            LockedFields::default(),
+            vec![issue()],
         );
-        drop(model.view(&themes));
+        assert_eq!(with_issues.selected, SettingsSection::PolicyIssues);
+
+        // The problems go away on a reload: the list no longer offers the selected section.
+        model.policy_issues.push(issue());
+        model.update(Message::SectionSelected(SettingsSection::PolicyIssues));
+        assert_eq!(model.selected, SettingsSection::PolicyIssues);
+        model.update(Message::ThemeSelected(ThemeChoice::Light));
+        assert_eq!(model.selected, SettingsSection::Appearance);
+    }
+
+    #[test]
+    fn choosing_a_section_selects_it_and_a_hidden_section_cannot_be_chosen() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+
+        model.update(Message::SectionSelected(SettingsSection::Updates));
+        assert_eq!(model.selected, SettingsSection::Updates);
+
+        model.update(Message::SectionSelected(SettingsSection::PolicyIssues));
+        assert_eq!(model.selected, SettingsSection::Updates, "no problems");
+    }
+
+    #[test]
+    fn up_and_down_move_one_entry_and_stop_at_the_ends() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let shown = model.sections();
+
+        model.update(Message::SectionStepped(ArrowKey::Up));
+        assert_eq!(model.selected, shown[0], "the top does not wrap");
+
+        for section in &shown[1..] {
+            model.update(Message::SectionStepped(ArrowKey::Down));
+            assert_eq!(model.selected, *section);
+        }
+        model.update(Message::SectionStepped(ArrowKey::Down));
+        assert_eq!(model.selected, *shown.last().expect("sections"));
+        model.update(Message::SectionStepped(ArrowKey::Up));
+        assert_eq!(model.selected, shown[shown.len() - 2]);
+    }
+
+    #[test]
+    fn stepping_up_from_appearance_stays_put_when_problems_are_hidden_and_reaches_them_when_shown()
+    {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.update(Message::SectionStepped(ArrowKey::Up));
+        assert_eq!(model.selected, SettingsSection::Appearance);
+
+        model.policy_issues.push(issue());
+        model.update(Message::SectionStepped(ArrowKey::Up));
+        assert_eq!(model.selected, SettingsSection::PolicyIssues);
+    }
+
+    #[test]
+    fn the_view_builds_for_every_section_with_errors_and_problems() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.policy_issues.push(issue());
+        model.load_error = Some("unreadable".to_owned());
+        model.save_error = Some("disk full".to_owned());
+        let themes = ThemeCatalog::builtin();
+
+        for section in model.sections() {
+            model.selected = section;
+            drop(model.view(&themes));
+        }
+    }
+
+    #[test]
+    fn the_selected_entry_alone_carries_the_marker_and_the_list_has_one_entry_per_section() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.policy_issues.push(issue());
+        let themes = ThemeCatalog::builtin();
+
+        for section in model.sections() {
+            model.selected = section;
+            let marks = flags(model.view(&themes), Shape::Marker);
+            assert_eq!(marks.len(), model.sections().len(), "{section:?}");
+            let at = model.sections().iter().position(|s| *s == section);
+            assert_eq!(
+                marks.iter().position(|selected| *selected),
+                at,
+                "{section:?}"
+            );
+            assert_eq!(marks.iter().filter(|selected| **selected).count(), 1);
+        }
     }
 
     #[test]
@@ -3982,38 +4472,58 @@ mod tests {
         }
     }
 
-    /// The keyboard traversal of the screen (12-59): Tab reaches every editable control in
-    /// visual order and each answers its own keys. A control that is not focusable lowers the
-    /// count and shifts every later position, so this fails for it.
+    /// The keyboard traversal of the screen (12-59): Tab reaches the section list first, then
+    /// every editable control of the selected section in visual order, and each answers its own
+    /// keys. A control that is not focusable lowers the count and shifts every later position,
+    /// so this fails for it.
     mod keyboard {
         use iced::keyboard::key::Named;
 
         use super::*;
         use crate::panels::focus_probe::Probe;
 
-        /// Theme, window mode, title bar and OSC 52 lists, the PKCS#11 field, its Apply button,
-        /// the local API switch and the three terminal input switches.
-        const BASE_CONTROLS: usize = 10;
-        /// The session tab text list (the template field joins it in Template mode).
-        const TAB_TITLE_CONTROLS: usize = 1;
-        /// The vault's idle lock list.
-        const VAULT_CONTROLS: usize = 1;
-        /// Then the panel tab titles switch, the send line ending list, the confirmation
-        /// threshold field with its Apply button, and the three host key lists.
-        const PANEL_CONTROLS: usize = 4;
-        const HOST_KEY_CONTROLS: usize = 3;
-        /// Then the Updates section in Notify mode: the checks switch, the mode list and the
-        /// Check now button. Last comes the Custom themes card's New custom theme button.
-        const NEW_THEME_CONTROLS: usize = 1;
-        const CONTROLS: usize = BASE_CONTROLS
-            + TAB_TITLE_CONTROLS
-            + 3
-            + VAULT_CONTROLS
-            + PANEL_CONTROLS
-            + HOST_KEY_CONTROLS
-            + NEW_THEME_CONTROLS;
+        /// The Tab stops after the section list, per section, with every control usable and
+        /// the Updates section in Notify mode.
+        const CONTROLS: [(SettingsSection, usize); 13] = [
+            // Theme, window mode and title bar lists.
+            (SettingsSection::Appearance, 3),
+            // The OSC 52 list.
+            (SettingsSection::Security, 1),
+            // The PKCS#11 field and its Apply button.
+            (SettingsSection::SmartCard, 2),
+            // The local API switch.
+            (SettingsSection::Automation, 1),
+            // The three terminal input switches.
+            (SettingsSection::TerminalInput, 3),
+            // The session tab text list (the template field joins it in Template mode).
+            (SettingsSection::TabTitles, 1),
+            // The checks switch, the mode list and the Check now button.
+            (SettingsSection::Updates, 3),
+            // The idle lock list.
+            (SettingsSection::Vault, 1),
+            // The panel tab titles switch, the send line ending list, the confirmation
+            // threshold field with its Apply button.
+            (SettingsSection::PanelsSending, 4),
+            // The three host key lists.
+            (SettingsSection::SshHostKeys, 3),
+            // The New custom theme button.
+            (SettingsSection::CustomThemes, 1),
+            // No folders are listed until the app hands them over, so no Open buttons.
+            (SettingsSection::FileSystem, 0),
+            // The Export and Import buttons.
+            (SettingsSection::ImportExport, 2),
+        ];
+
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
-        const AUTO_CONTROLS: usize = CONTROLS + 2 + 7;
+        const AUTO_EXTRA: usize = 2 + 7;
+
+        fn count(section: SettingsSection) -> usize {
+            CONTROLS
+                .iter()
+                .find(|(s, _)| *s == section)
+                .expect("a counted section")
+                .1
+        }
 
         /// A model whose lists start on their first option, so Down always has a target, and
         /// whose update service is idle, so Check now is usable.
@@ -4033,245 +4543,363 @@ mod tests {
             model
         }
 
-        fn tap_each(model: &SettingsModel, key: Named, controls: usize) -> Vec<Vec<Message>> {
+        /// The Tab stops of the section list.
+        fn list_stops(model: &SettingsModel) -> usize {
+            model.sections().len()
+        }
+
+        /// Selects `section`, checks the Tab stops are the list plus `controls`, and returns
+        /// what tapping `key` on each control of the section sends (the list is skipped).
+        fn tap_section(
+            model: &mut SettingsModel,
+            section: SettingsSection,
+            key: Named,
+            controls: usize,
+        ) -> Vec<Vec<Message>> {
+            model.selected = section;
+            let list = list_stops(model);
             let themes = ThemeCatalog::builtin();
             let mut probe = Probe::new(model.view(&themes));
             assert_eq!(
                 probe.focusable_count(),
-                controls,
-                "every control takes focus"
+                list + controls,
+                "{section:?}: the list and every control take focus"
             );
-            probe.activate_each(key)
+            probe.activate_each(key).split_off(list)
         }
 
-        fn focusable(model: &SettingsModel) -> usize {
+        /// The controls of `section` that take focus.
+        fn stops(model: &mut SettingsModel, section: SettingsSection) -> usize {
+            model.selected = section;
+            let list = list_stops(model);
             let themes = ThemeCatalog::builtin();
-            Probe::new(model.view(&themes)).focusable_count()
+            Probe::new(model.view(&themes)).focusable_count() - list
         }
 
         #[test]
-        fn tab_reaches_every_control_in_order_and_each_list_steps_with_down() {
-            let (model, _dir) = first_options();
+        fn each_section_has_its_own_tab_stops_after_the_list() {
+            let (mut model, _dir) = first_options();
 
-            let messages = tap_each(&model, Named::ArrowDown, CONTROLS);
+            let counted: Vec<_> = CONTROLS.iter().map(|(section, _)| *section).collect();
+            assert_eq!(counted, model.sections(), "every section is counted");
+            for (section, controls) in CONTROLS {
+                assert_eq!(stops(&mut model, section), controls, "{section:?}");
+            }
+        }
 
+        #[test]
+        fn the_export_and_import_buttons_ask_for_the_window_in_their_mode() {
+            let (mut model, _dir) = first_options();
+            let sent = tap_section(&mut model, SettingsSection::ImportExport, Named::Space, 2);
             assert!(
-                matches!(messages[0][..], [Message::ThemeSelected(_)]),
+                matches!(&sent[..], [export, import] if matches!(
+                    (&export[..], &import[..]),
+                    (
+                        [Message::OpenImportExport(Direction::Export)],
+                        [Message::OpenImportExport(Direction::Import)]
+                    )
+                )),
+                "{sent:?}"
+            );
+            for message in sent.into_iter().flatten() {
+                model.update(message);
+            }
+            assert_eq!(
+                model.take_requests(),
+                [
+                    SettingsRequest::OpenImportExport(Direction::Export),
+                    SettingsRequest::OpenImportExport(Direction::Import)
+                ]
+            );
+        }
+
+        #[test]
+        fn tab_reaches_the_section_list_first_and_each_entry_selects_or_steps() {
+            let (model, _dir) = first_options();
+            let sections = model.sections();
+            let themes = ThemeCatalog::builtin();
+            let total = sections.len() + count(SettingsSection::Appearance);
+
+            let chosen = Probe::new(model.view(&themes)).activate_each(Named::Space);
+            assert_eq!(chosen.len(), total);
+            for (section, sent) in sections.iter().zip(&chosen) {
+                assert!(
+                    matches!(&sent[..], [Message::SectionSelected(s)] if s == section),
+                    "{section:?}: {sent:?}"
+                );
+            }
+            let stepped = Probe::new(model.view(&themes)).activate_each(Named::ArrowDown);
+            let up = Probe::new(model.view(&themes)).activate_each(Named::ArrowUp);
+            for (at, (down, up)) in stepped.iter().zip(&up).take(sections.len()).enumerate() {
+                assert!(
+                    matches!(&down[..], [Message::SectionStepped(ArrowKey::Down)]),
+                    "entry {at}: {down:?}"
+                );
+                assert!(
+                    matches!(&up[..], [Message::SectionStepped(ArrowKey::Up)]),
+                    "entry {at}: {up:?}"
+                );
+            }
+            assert!(
+                matches!(stepped[sections.len()][..], [Message::ThemeSelected(_)]),
+                "the first control of the section follows the list: {:?}",
+                stepped[sections.len()]
+            );
+        }
+
+        #[test]
+        fn the_policy_problems_entry_is_a_tab_stop_only_while_there_are_problems() {
+            let (mut model, _dir) = first_options();
+            let before = list_stops(&model);
+
+            model.policy_issues.push(issue());
+
+            assert_eq!(list_stops(&model), before + 1);
+            let sent = tap_section(&mut model, SettingsSection::PolicyIssues, Named::Space, 0);
+            assert!(sent.is_empty(), "the card has no control");
+        }
+
+        #[test]
+        fn tab_reaches_every_control_of_a_section_in_order_and_each_list_steps_with_down() {
+            let (mut model, _dir) = first_options();
+            let down = |model: &mut SettingsModel, section| {
+                tap_section(model, section, Named::ArrowDown, count(section))
+            };
+
+            let appearance = down(&mut model, SettingsSection::Appearance);
+            assert!(
+                matches!(appearance[0][..], [Message::ThemeSelected(_)]),
                 "{:?}",
-                messages[0]
+                appearance[0]
             );
             assert!(
                 matches!(
-                    messages[1][..],
+                    appearance[1][..],
                     [Message::WindowModeSelected(WindowMode::SessionList)]
                 ),
                 "{:?}",
-                messages[1]
+                appearance[1]
             );
             assert!(
                 matches!(
-                    messages[2][..],
+                    appearance[2][..],
                     [Message::TitleBarSelected(TitleBarStyle::Native)]
                 ),
                 "{:?}",
-                messages[2]
+                appearance[2]
             );
+
+            let security = down(&mut model, SettingsSection::Security);
             assert!(
                 matches!(
-                    messages[3][..],
+                    security[0][..],
                     [Message::Osc52Selected(Osc52Policy::Prompt)]
                 ),
                 "{:?}",
-                messages[3]
+                security[0]
             );
-            // The PKCS#11 field, its button and every switch do nothing on Down.
-            for at in [4, 5, 6, 7, 8, 9] {
-                assert!(
-                    messages[at].is_empty(),
-                    "Down does nothing on control {at}: {:?}",
-                    messages[at]
-                );
+
+            // The PKCS#11 field, its button, every switch and the vault, panel and update
+            // buttons do nothing on Down.
+            for section in [
+                SettingsSection::SmartCard,
+                SettingsSection::Automation,
+                SettingsSection::TerminalInput,
+                SettingsSection::CustomThemes,
+            ] {
+                for (at, sent) in down(&mut model, section).iter().enumerate() {
+                    assert!(sent.is_empty(), "{section:?} {at}: {sent:?}");
+                }
             }
+
+            let tabs = down(&mut model, SettingsSection::TabTitles);
             assert!(
                 matches!(
-                    messages[10][..],
+                    tabs[0][..],
                     [Message::TabTitleModeSelected(TabTitleMode::Host)]
                 ),
                 "{:?}",
-                messages[10]
+                tabs[0]
             );
+
+            let updates = down(&mut model, SettingsSection::Updates);
             assert!(
-                messages[11].is_empty(),
+                updates[0].is_empty(),
                 "Down does nothing on the checks switch: {:?}",
-                messages[11]
+                updates[0]
             );
             assert!(
                 matches!(
-                    messages[12][..],
+                    updates[1][..],
                     [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
                 ),
                 "{:?}",
-                messages[12]
+                updates[1]
             );
             assert!(
-                messages[13].is_empty(),
+                updates[2].is_empty(),
                 "Down does nothing on Check now: {:?}",
-                messages[13]
+                updates[2]
             );
+
+            let vault = down(&mut model, SettingsSection::Vault);
             assert!(
                 matches!(
-                    messages[14][..],
+                    vault[0][..],
                     [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
                 ),
                 "{:?}",
-                messages[14]
+                vault[0]
             );
-            // The panel switch, the threshold field and its button do nothing on Down.
-            for at in [15, 17, 18] {
-                assert!(
-                    messages[at].is_empty(),
-                    "Down does nothing on control {at}: {:?}",
-                    messages[at]
-                );
-            }
+
+            let panels = down(&mut model, SettingsSection::PanelsSending);
             assert!(
                 matches!(
-                    messages[16][..],
+                    panels[1][..],
                     [Message::SendLineEndingSelected(LineEnding::Lf)]
                 ),
                 "{:?}",
-                messages[16]
+                panels[1]
             );
-            assert!(
-                messages[22].is_empty(),
-                "Down does nothing on New custom theme: {:?}",
-                messages[22]
-            );
-            for (at, expected) in [(19, "Tofu"), (20, "StrictKex"), (21, "Legacy")] {
-                let ok = match (&messages[at][..], at) {
-                    ([Message::HostKeyTofuSelected(c)], 19)
-                    | ([Message::HostKeyStrictKexSelected(c)], 20)
-                    | ([Message::HostKeyLegacySelected(c)], 21) => c.0 == Some(true),
+            for at in [0, 2, 3] {
+                assert!(
+                    panels[at].is_empty(),
+                    "Down does nothing on panel control {at}: {:?}",
+                    panels[at]
+                );
+            }
+
+            let keys = down(&mut model, SettingsSection::SshHostKeys);
+            for (at, expected) in ["Tofu", "StrictKex", "Legacy"].into_iter().enumerate() {
+                let ok = match (&keys[at][..], at) {
+                    ([Message::HostKeyTofuSelected(c)], 0)
+                    | ([Message::HostKeyStrictKexSelected(c)], 1)
+                    | ([Message::HostKeyLegacySelected(c)], 2) => c.0 == Some(true),
                     _ => false,
                 };
-                assert!(
-                    ok,
-                    "Down picks Yes on the {expected} list: {:?}",
-                    messages[at]
-                );
+                assert!(ok, "Down picks Yes on the {expected} list: {:?}", keys[at]);
             }
         }
 
         #[test]
-        fn space_applies_the_field_flips_the_switches_and_checks_now() {
-            let (model, _dir) = first_options();
+        fn space_applies_the_fields_flips_the_switches_and_checks_now() {
+            let (mut model, _dir) = first_options();
+            let space = |model: &mut SettingsModel, section| {
+                tap_section(model, section, Named::Space, count(section))
+            };
 
-            let messages = tap_each(&model, Named::Space, CONTROLS);
-
+            let card = space(&mut model, SettingsSection::SmartCard);
             assert!(
-                matches!(messages[5][..], [Message::Pkcs11Submitted]),
+                matches!(card[1][..], [Message::Pkcs11Submitted]),
                 "{:?}",
-                messages[5]
+                card[1]
+            );
+            let automation = space(&mut model, SettingsSection::Automation);
+            assert!(
+                matches!(automation[0][..], [Message::LocalApiToggled(false)]),
+                "{:?}",
+                automation[0]
+            );
+            let input = space(&mut model, SettingsSection::TerminalInput);
+            assert!(
+                matches!(input[0][..], [Message::CopyOnSelectToggled(true)]),
+                "{:?}",
+                input[0]
             );
             assert!(
-                matches!(messages[6][..], [Message::LocalApiToggled(false)]),
+                matches!(input[1][..], [Message::ConfirmMultilinePasteToggled(false)]),
                 "{:?}",
-                messages[6]
+                input[1]
             );
             assert!(
-                matches!(messages[7][..], [Message::CopyOnSelectToggled(true)]),
+                matches!(input[2][..], [Message::AlternateScrollToggled(false)]),
                 "{:?}",
-                messages[7]
+                input[2]
             );
+            let tabs = space(&mut model, SettingsSection::TabTitles);
             assert!(
-                matches!(
-                    messages[8][..],
-                    [Message::ConfirmMultilinePasteToggled(false)]
-                ),
-                "{:?}",
-                messages[8]
-            );
-            assert!(
-                matches!(messages[9][..], [Message::AlternateScrollToggled(false)]),
-                "{:?}",
-                messages[9]
-            );
-            assert!(
-                messages[10].is_empty(),
+                tabs[0].is_empty(),
                 "Space does nothing on the tab text list: {:?}",
-                messages[10]
+                tabs[0]
+            );
+            let updates = space(&mut model, SettingsSection::Updates);
+            assert!(
+                matches!(updates[0][..], [Message::UpdateChecksToggled(false)]),
+                "{:?}",
+                updates[0]
             );
             assert!(
-                matches!(messages[11][..], [Message::UpdateChecksToggled(false)]),
+                matches!(updates[2][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[11]
+                updates[2]
+            );
+            let panels = space(&mut model, SettingsSection::PanelsSending);
+            assert!(
+                matches!(panels[0][..], [Message::PanelTabTitlesToggled(true)]),
+                "{:?}",
+                panels[0]
             );
             assert!(
-                matches!(messages[13][..], [Message::CheckForUpdates]),
+                matches!(panels[3][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
-                messages[13]
+                panels[3]
             );
+            let themes = space(&mut model, SettingsSection::CustomThemes);
             assert!(
-                matches!(messages[15][..], [Message::PanelTabTitlesToggled(true)]),
+                matches!(themes[0][..], [Message::NewCustomTheme]),
                 "{:?}",
-                messages[15]
-            );
-            assert!(
-                matches!(messages[18][..], [Message::SendThresholdSubmitted]),
-                "{:?}",
-                messages[18]
-            );
-            assert!(
-                matches!(messages[22][..], [Message::NewCustomTheme]),
-                "{:?}",
-                messages[22]
+                themes[0]
             );
         }
 
         #[test]
         fn tab_reaches_the_install_window_lists_in_automatic_mode() {
             let (model, _dir) = first_options();
-            let model = automatic(model);
+            let mut model = automatic(model);
+            let updates = SettingsSection::Updates;
+            let controls = count(updates) + AUTO_EXTRA;
 
-            let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
+            let down = tap_section(&mut model, updates, Named::ArrowDown, controls);
 
-            let start = &messages[13];
-            let end = &messages[14];
             assert!(
-                matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
-                "{start:?}"
+                matches!(&down[2][..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
+                "{:?}",
+                down[2]
             );
             assert!(
-                matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
-                "{end:?}"
+                matches!(&down[3][..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
+                "{:?}",
+                down[3]
             );
-            for (at, sent) in messages.iter().enumerate().take(22).skip(15) {
+            for (at, sent) in down.iter().enumerate().take(11).skip(4) {
                 assert!(
                     sent.is_empty(),
                     "Down does nothing on a weekday box {at}: {sent:?}"
                 );
             }
-            assert!(messages[22].is_empty(), "Check now: {:?}", messages[22]);
+            assert!(down[11].is_empty(), "Check now: {:?}", down[11]);
         }
 
         #[test]
         fn space_toggles_each_weekday_box_in_monday_to_sunday_order() {
             let (model, _dir) = first_options();
-            let model = automatic(model);
+            let mut model = automatic(model);
+            let updates = SettingsSection::Updates;
+            let controls = count(updates) + AUTO_EXTRA;
 
-            let messages = tap_each(&model, Named::Space, AUTO_CONTROLS);
+            let space = tap_section(&mut model, updates, Named::Space, controls);
 
             for (at, day) in Weekday::ALL.into_iter().enumerate() {
                 assert!(
-                    matches!(&messages[15 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
+                    matches!(&space[4 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
                     "box {at}: {:?}",
-                    messages[15 + at]
+                    space[4 + at]
                 );
             }
             assert!(
-                matches!(messages[22][..], [Message::CheckForUpdates]),
+                matches!(space[11][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[22]
+                space[11]
             );
         }
 
@@ -4282,11 +4910,11 @@ mod tests {
                 ..LockedFields::default()
             });
             model.set_updates(idle_info());
-            let model = automatic(model);
+            let mut model = automatic(model);
 
             assert_eq!(
-                focusable(&model),
-                CONTROLS - 1,
+                stops(&mut model, SettingsSection::Updates),
+                count(SettingsSection::Updates) - 1,
                 "no mode list, window or days"
             );
         }
@@ -4302,14 +4930,29 @@ mod tests {
             });
             model.set_updates(idle_info());
 
-            assert_eq!(focusable(&model), CONTROLS - 4);
+            for (section, locked) in [
+                (SettingsSection::Appearance, 1),
+                (SettingsSection::Automation, 1),
+                (SettingsSection::Updates, 2),
+            ] {
+                assert_eq!(
+                    stops(&mut model, section),
+                    count(section) - locked,
+                    "{section:?}"
+                );
+            }
         }
 
         #[test]
         fn a_row_switched_off_or_a_busy_check_is_not_a_tab_stop() {
+            let updates = SettingsSection::Updates;
             let (mut model, _dir) = first_options();
             model.effective.background_checks = false;
-            assert_eq!(focusable(&model), CONTROLS - 1, "the mode list is off");
+            assert_eq!(
+                stops(&mut model, updates),
+                count(updates) - 1,
+                "the mode list is off"
+            );
 
             let (mut model, _dir) = first_options();
             model.set_updates(UpdateInfo::new(
@@ -4318,11 +4961,15 @@ mod tests {
                 None,
                 &UpdateStatus::Checking,
             ));
-            assert_eq!(focusable(&model), CONTROLS - 1, "Check now is off");
+            assert_eq!(
+                stops(&mut model, updates),
+                count(updates) - 1,
+                "Check now is off"
+            );
 
             // No service at all: the same.
             model.set_updates(UpdateInfo::unavailable());
-            assert_eq!(focusable(&model), CONTROLS - 1);
+            assert_eq!(stops(&mut model, updates), count(updates) - 1);
         }
 
         #[test]
@@ -4331,29 +4978,22 @@ mod tests {
             model.effective.updates_enabled = false;
             model.effective.background_checks = false;
 
-            assert_eq!(
-                focusable(&model),
-                BASE_CONTROLS
-                    + TAB_TITLE_CONTROLS
-                    + VAULT_CONTROLS
-                    + PANEL_CONTROLS
-                    + HOST_KEY_CONTROLS
-                    + NEW_THEME_CONTROLS
-            );
+            assert_eq!(stops(&mut model, SettingsSection::Updates), 0);
         }
 
         #[test]
         fn the_template_field_and_its_apply_button_are_tab_stops_in_template_mode() {
             let (mut model, _dir) = first_options();
             model.effective.tab_title.mode = TabTitleMode::Template;
+            let tabs = SettingsSection::TabTitles;
 
-            let messages = tap_each(&model, Named::Space, CONTROLS + 2);
+            let sent = tap_section(&mut model, tabs, Named::Space, count(tabs) + 2);
 
-            assert!(messages[11].is_empty(), "typing field: {:?}", messages[11]);
+            assert!(sent[1].is_empty(), "typing field: {:?}", sent[1]);
             assert!(
-                matches!(messages[12][..], [Message::TabTitleTemplateSubmitted]),
+                matches!(sent[2][..], [Message::TabTitleTemplateSubmitted]),
                 "{:?}",
-                messages[12]
+                sent[2]
             );
         }
 
@@ -4362,8 +5002,203 @@ mod tests {
             let (mut model, _dir) = first_options();
             model.locked.ssh_host_key_strict_kex = true;
             model.locked.ssh_host_key_legacy = true;
+            let keys = SettingsSection::SshHostKeys;
 
-            assert_eq!(focusable(&model), CONTROLS - 2);
+            assert_eq!(stops(&mut model, keys), count(keys) - 2);
+        }
+    }
+
+    mod file_system {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        use iced::keyboard::key::Named;
+
+        use super::*;
+        use crate::panels::focus_probe::{Probe, named};
+
+        /// Records the folders it is asked to open, or fails every time.
+        #[derive(Clone, Default)]
+        struct FolderLog {
+            opened: Arc<Mutex<Vec<PathBuf>>>,
+            fail: bool,
+        }
+
+        impl FolderLog {
+            fn opened(&self) -> Vec<PathBuf> {
+                self.opened.lock().expect("lock").clone()
+            }
+        }
+
+        impl Opener for FolderLog {
+            fn open_url(&mut self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn open_folder(&mut self, dir: &Path) -> io::Result<()> {
+                if self.fail {
+                    return Err(io::Error::other("no file manager"));
+                }
+                self.opened.lock().expect("lock").push(dir.to_path_buf());
+                Ok(())
+            }
+        }
+
+        /// Portable paths below a temp dir.
+        fn portable_paths() -> (AppPaths, tempfile::TempDir) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("portable"), b"").expect("marker");
+            (AppPaths::resolve_from(dir.path()).expect("paths"), dir)
+        }
+
+        fn create_all(paths: &AppPaths) {
+            for kind in FolderKind::ALL {
+                std::fs::create_dir_all(kind.path(paths)).expect("folder");
+            }
+        }
+
+        fn model_for(paths: &AppPaths, log: &FolderLog) -> (SettingsModel, tempfile::TempDir) {
+            let (model, dir) = model_with(LockedFields::default());
+            let mut model = model.with_opener(log.clone());
+            model.set_paths(paths.clone());
+            model.selected = SettingsSection::FileSystem;
+            (model, dir)
+        }
+
+        #[test]
+        fn the_section_lists_every_app_paths_folder() {
+            let (paths, _exe) = portable_paths();
+            let (model, _dir) = model_for(&paths, &FolderLog::default());
+
+            let listed: Vec<_> = model.folders().into_iter().map(|f| f.path).collect();
+
+            assert_eq!(
+                listed,
+                [
+                    paths.app_dir().to_path_buf(),
+                    paths.config_dir().to_path_buf(),
+                    paths.data_dir().to_path_buf(),
+                    paths.log_dir().to_path_buf(),
+                    paths.backup_dir().to_path_buf(),
+                    paths.vault_dir(),
+                    paths.scripts_dir(),
+                    paths.session_log_dir(),
+                    paths.themes_dir(),
+                ]
+            );
+            let (bare, _dir) = model_with(LockedFields::default());
+            assert!(
+                bare.folders().is_empty(),
+                "nothing before the app sets paths"
+            );
+        }
+
+        #[test]
+        fn each_open_button_opens_its_own_folder() {
+            let (paths, _exe) = portable_paths();
+            create_all(&paths);
+            let log = FolderLog::default();
+            let (mut model, _dir) = model_for(&paths, &log);
+            let list = model.sections().len();
+            let themes = ThemeCatalog::builtin();
+
+            let sent = Probe::new(model.view(&themes))
+                .activate_each(Named::Space)
+                .split_off(list);
+
+            assert_eq!(sent.len(), FolderKind::ALL.len(), "one button per folder");
+            for (kind, messages) in FolderKind::ALL.into_iter().zip(sent) {
+                assert!(
+                    matches!(messages[..], [Message::OpenFolder(k)] if k == kind),
+                    "{kind:?}: {messages:?}"
+                );
+                model.update(Message::OpenFolder(kind));
+            }
+            let expected: Vec<_> = FolderKind::ALL.iter().map(|k| k.path(&paths)).collect();
+            assert_eq!(log.opened(), expected);
+            assert!(model.open_error.is_none());
+        }
+
+        #[test]
+        fn a_missing_folder_has_no_usable_button_and_nothing_creates_it() {
+            let (paths, _exe) = portable_paths();
+            let log = FolderLog::default();
+            let (model, _dir) = model_for(&paths, &log);
+            let list = model.sections().len();
+            let themes = ThemeCatalog::builtin();
+
+            let existing: Vec<_> = model
+                .folders()
+                .iter()
+                .filter(|f| f.exists)
+                .map(|f| f.kind)
+                .collect();
+            let sent = Probe::new(model.view(&themes))
+                .activate_each(Named::Space)
+                .split_off(list);
+
+            // The program's own folder is the only one that exists.
+            assert_eq!(existing, [FolderKind::Application]);
+            assert_eq!(
+                sent.len(),
+                1,
+                "only the existing folder has a usable button"
+            );
+            assert!(matches!(
+                sent[0][..],
+                [Message::OpenFolder(FolderKind::Application)]
+            ));
+            assert!(log.opened().is_empty());
+            assert!(!paths.data_dir().exists(), "viewing creates nothing");
+        }
+
+        #[test]
+        fn an_open_failure_shows_in_the_error_line_until_the_next_success() {
+            let (paths, _exe) = portable_paths();
+            create_all(&paths);
+            let failing = FolderLog {
+                fail: true,
+                ..FolderLog::default()
+            };
+            let (mut model, _dir) = model_for(&paths, &failing);
+
+            model.update(Message::OpenFolder(FolderKind::Data));
+
+            assert_eq!(model.open_error.as_deref(), Some("no file manager"));
+            let _ = model.view(&ThemeCatalog::builtin());
+
+            let working = FolderLog::default();
+            model.opener = Box::new(working.clone());
+            model.update(Message::OpenFolder(FolderKind::Data));
+            assert!(model.open_error.is_none());
+            assert_eq!(working.opened(), [paths.data_dir().to_path_buf()]);
+        }
+
+        #[test]
+        fn focus_follows_the_selection_after_up_and_down_in_the_section_list() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            let themes = ThemeCatalog::builtin();
+            assert_eq!(model.selected, SettingsSection::Appearance);
+
+            let focused_after = |model: &SettingsModel| {
+                let mut probe = Probe::new(model.view(&themes));
+                let ran = probe.apply(model.focus_selected_section::<Message>());
+                assert_eq!(ran, 1);
+                probe.focused()
+            };
+
+            model.update(Message::SectionStepped(ArrowKey::Down));
+            assert_eq!(model.selected, SettingsSection::Security);
+            assert_eq!(
+                focused_after(&model),
+                Some(named(SettingsSection::Security.id()))
+            );
+
+            model.update(Message::SectionStepped(ArrowKey::Up));
+            assert_eq!(
+                focused_after(&model),
+                Some(named(SettingsSection::Appearance.id()))
+            );
         }
     }
 }

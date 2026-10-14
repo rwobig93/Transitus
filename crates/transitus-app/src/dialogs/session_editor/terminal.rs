@@ -201,6 +201,8 @@ mod tests {
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal,
             order: Some(7),
         }

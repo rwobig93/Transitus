@@ -3,8 +3,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{
-    ButtonBar, ColorProfile, Folder, HighlightProfile, KeepaliveProfile, ProtocolConfig, ProxyRef,
-    Session, SessionId, SshConfigProfile, SshConfigProfileId,
+    ButtonBar, ColorProfile, Folder, HighlightProfile, KeepaliveProfile, ProxyRef, Session,
+    SessionId, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, VaultEntry};
@@ -211,25 +211,15 @@ impl Entities {
             if let Some(folder) = &mut session.folder {
                 renames.remap(ItemKind::Folder, &mut folder.0);
             }
-            if let ProtocolConfig::Ssh(ssh) = &mut session.protocol
+            if let Some(ssh) = session.protocol.ssh_mut()
                 && let Some(SshConfigProfileId(profile)) = &mut ssh.algorithm_profile
             {
                 renames.remap(ItemKind::SshConfigProfile, profile);
             }
-            if let Some(ProxyRef::Session(SessionId(jump))) = proxy_mut(&mut session.protocol) {
+            if let Some(Some(ProxyRef::Session(SessionId(jump)))) = session.protocol.proxy_mut() {
                 renames.remap(ItemKind::Session, jump);
             }
         }
-    }
-}
-
-fn proxy_mut(protocol: &mut ProtocolConfig) -> Option<&mut ProxyRef> {
-    match protocol {
-        ProtocolConfig::Ssh(c) => c.proxy.as_mut(),
-        ProtocolConfig::Telnet(c) => c.proxy.as_mut(),
-        ProtocolConfig::Serial(_) => None,
-        ProtocolConfig::Rdp(c) => c.proxy.as_mut(),
-        ProtocolConfig::Vnc(c) => c.proxy.as_mut(),
     }
 }
 

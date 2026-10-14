@@ -517,6 +517,7 @@ mod tests {
                     &EditorContext::default(),
                     "",
                     &EditorIds::default(),
+                    None,
                 ))
                 .focusables()
                 .len()

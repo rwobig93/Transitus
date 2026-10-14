@@ -7,9 +7,10 @@
 //! Copying the field's draft (rather than replaying the edits) makes a list such as the port
 //! forwards replace each session's list instead of editing rows by position.
 //!
-//! The name and the protocol are never bulk fields: names are unique among siblings and the
-//! protocol of a saved session is fixed. A General field is offered when every selected
-//! protocol has it, a protocol tab field only when all sessions share that protocol.
+//! The name, the notes and the protocol are never bulk fields: names are unique among siblings,
+//! notes belong to one session and the protocol of a saved session is fixed. A General field is
+//! offered when every selected protocol has it, a protocol tab field only when all sessions
+//! share that protocol.
 
 use std::collections::HashSet;
 
@@ -137,8 +138,9 @@ impl BulkForm {
         let every = |has: fn(ProtocolKind) -> bool| self.kinds.iter().all(|&kind| has(kind));
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
-            FieldId::Name | FieldId::Protocol | FieldId::ForwardBinds => false,
-            FieldId::Folder
+            FieldId::Name | FieldId::Notes | FieldId::Protocol | FieldId::ForwardBinds => false,
+            FieldId::Description
+            | FieldId::Folder
             | FieldId::Credential
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => true,
@@ -293,6 +295,7 @@ impl BulkForm {
         let tab_title = from.tab_title.choice();
         for &field in &self.touched {
             match field {
+                FieldId::Description => general.description.clone_from(&from.description),
                 FieldId::Folder => general.folder = from.folder,
                 FieldId::Host => general.host.clone_from(&from.host),
                 FieldId::Port => general.port.clone_from(&from.port),
@@ -409,6 +412,7 @@ impl BulkForm {
                     protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
                 }
                 FieldId::Name
+                | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds
                 | FieldId::JumpSession
@@ -541,6 +545,38 @@ mod tests {
                 },
                 "everything but the folder is as it was, the differing hosts and ports included"
             );
+        }
+    }
+
+    #[test]
+    fn the_description_is_set_for_every_session_and_the_notes_are_not_offered() {
+        let lab = folder("Lab", None);
+        let a = Session {
+            notes: "keep a".to_owned(),
+            ..ssh_session("a", lab.id, "10.0.0.1")
+        };
+        let b = Session {
+            description: "old".to_owned(),
+            notes: "keep b".to_owned(),
+            ..ssh_session("b", lab.id, "10.0.0.2")
+        };
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        assert!(bulk.applies_to_all(FieldId::Description));
+        assert!(!bulk.applies_to_all(FieldId::Notes));
+        assert_eq!(
+            bulk.edit(Edit::Notes("x".to_owned())),
+            Err(Rejected(FieldId::Notes))
+        );
+        bulk.edit(Edit::Description("Rack 4".to_owned()))
+            .expect("description");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [a, b] {
+            let after = stored(dir.path(), before.id);
+            assert_eq!(after.description, "Rack 4");
+            assert_eq!(after.notes, before.notes);
         }
     }
 

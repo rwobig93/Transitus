@@ -1,5 +1,6 @@
 //! The editor's state once its data is loaded: the form, the pickers' choices, the current tab
-//! and the save / cancel flow. Plain data, no iced.
+//! and the save / cancel flow. Plain data, apart from the notes box content (iced keeps its
+//! cursor and undo state, which the form cannot hold).
 //!
 //! # Flow
 //!
@@ -9,6 +10,8 @@
 //! - Save validates first; a form with errors is not written and the tab of the first error is
 //!   shown. A failed write leaves the dialog open with the reason.
 //! - Cancel closes at once when nothing changed, and otherwise asks once whether to discard.
+
+use iced::widget::text_editor;
 
 use super::form::{Edit, FormError, SessionForm};
 use super::protocol_tabs::ProtocolKind;
@@ -52,11 +55,14 @@ pub struct EditorState {
     save_error: Option<String>,
     /// What the jump host picker is narrowed to; view state, not part of the form.
     jump_filter: String,
+    /// The notes box, in step with the form's notes.
+    notes: text_editor::Content,
 }
 
 impl EditorState {
     pub fn new(form: SessionForm, context: EditorContext) -> Self {
         Self {
+            notes: text_editor::Content::with_text(&form.general().notes),
             form,
             context,
             tab: Tab::General,
@@ -73,6 +79,19 @@ impl EditorState {
 
     pub fn context(&self) -> &EditorContext {
         &self.context
+    }
+
+    pub fn notes(&self) -> &text_editor::Content {
+        &self.notes
+    }
+
+    /// Performs an action of the notes box; an action that changes the text edits the form.
+    pub fn notes_action(&mut self, action: text_editor::Action) {
+        let edits = action.is_edit();
+        self.notes.perform(action);
+        if edits {
+            self.edit(Edit::Notes(self.notes.text()));
+        }
     }
 
     #[cfg(test)]
@@ -258,6 +277,40 @@ mod tests {
         assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 2222));
         assert_eq!(config.algorithm_profile, None);
         assert_eq!(config.proxy, None);
+    }
+
+    #[test]
+    fn typing_in_the_notes_box_edits_the_form_and_saves_with_the_description() {
+        use iced::widget::text_editor::{Action, Edit as TextEdit, Motion};
+
+        let lab = folder("Lab", None);
+        let mut session = ssh_session("core", lab.id, "10.0.0.1");
+        session.notes = "first".to_owned();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&session));
+        let mut state = open_edit(&store, session.id, FieldPolicy::default());
+        assert_eq!(
+            state.notes().text(),
+            "first",
+            "the box opens with the stored notes"
+        );
+
+        state.notes_action(Action::Move(Motion::DocumentEnd));
+        assert!(
+            !state.form().is_dirty(),
+            "moving the cursor changes nothing"
+        );
+        state.notes_action(Action::Edit(TextEdit::Enter));
+        for c in "second".chars() {
+            state.notes_action(Action::Edit(TextEdit::Insert(c)));
+        }
+        state.edit(Edit::Description("Core switch".to_owned()));
+
+        assert_eq!(state.form().general().notes, "first\nsecond");
+        assert!(state.form().is_dirty());
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        let saved = stored(&dir, session.id);
+        assert_eq!(saved.notes, "first\nsecond");
+        assert_eq!(saved.description, "Core switch");
     }
 
     #[test]

@@ -53,6 +53,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Field | Applies to | Notes |
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
+| Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
@@ -66,6 +67,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Terminal type | Telnet | Defaults to `xterm` |
 | Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
 | Show in tab | all | What the session's tab shows: **Use the app setting** (the entry names the current app choice), **Session name**, **Session name and host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
+| Notes | all | Free-form text of any length, kept with the session, at the bottom of the **General** tab. Enter starts a new line and Tab moves on to the next field. It is not shown in the tree or on tabs and is not searched |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
@@ -74,7 +76,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 ## Bulk properties
 
-Select several sessions, right-click inside the selection and choose **Bulk properties...** to change the same setting in all of them at once. The window is titled **Properties of N sessions** and has the same tabs and fields as a session's properties window, except **Name** and **Protocol**, which are never changed in bulk
+Select several sessions, right-click inside the selection and choose **Bulk properties...** to change the same setting in all of them at once. The window is titled **Properties of N sessions** and has the same tabs and fields as a session's properties window, except **Name**, **Notes** and **Protocol**, which are never changed in bulk
 
 - Every field starts as `<unchanged>`: text fields are empty with that placeholder, pick lists read `<unchanged>` and on/off settings are a three-way box (a dash for unchanged, then on, then off; click or press Space to cycle). Only the fields you change are saved, to every selected session. A session keeps its own value for every field you leave as `<unchanged>`
 - A changed field shows what you entered and a **Reset** button that puts it back to `<unchanged>`. A setting made of several parts (the port forwards, the display choice) shows **Change** first, which starts replacing the whole setting in every session

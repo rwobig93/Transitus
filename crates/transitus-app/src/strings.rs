@@ -1198,6 +1198,10 @@ pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
+pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
+pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
+pub const EDITOR_LABEL_NOTES: &str = "Notes";
+pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 

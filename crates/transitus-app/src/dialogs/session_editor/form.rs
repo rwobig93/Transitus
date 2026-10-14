@@ -31,6 +31,8 @@ use crate::settings_screen::RowState;
 pub enum FieldId {
     // General tab
     Name,
+    Description,
+    Notes,
     Folder,
     Protocol,
     Host,
@@ -98,6 +100,8 @@ impl FieldId {
         matches!(
             self,
             Self::Name
+                | Self::Description
+                | Self::Notes
                 | Self::Folder
                 | Self::Protocol
                 | Self::Host
@@ -232,6 +236,9 @@ impl FormError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Name(String),
+    /// The one-line description; line breaks and other control characters become spaces.
+    Description(String),
+    Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
     /// The session's protocol (new sessions only).
@@ -257,6 +264,8 @@ impl Edit {
     pub fn field(&self) -> FieldId {
         match self {
             Self::Name(_) => FieldId::Name,
+            Self::Description(_) => FieldId::Description,
+            Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
             Self::Host(_) => FieldId::Host,
@@ -380,6 +389,13 @@ impl SessionForm {
         }
         match edit {
             Edit::Name(value) => self.general.name = value,
+            Edit::Description(value) => {
+                self.general.description = value
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+            }
+            Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => self.general.set_protocol(kind),
             Edit::Host(value) => self.general.host = value,
@@ -471,6 +487,47 @@ mod tests {
 
         form.edit(Edit::Name(String::new())).expect("edit back");
         assert!(!form.is_dirty(), "putting the value back is not a change");
+    }
+
+    #[test]
+    fn editing_the_description_or_notes_makes_the_form_dirty_and_putting_it_back_clears_it() {
+        let session = filled(FolderId::random()).new_session_record();
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        assert!(!form.is_dirty());
+
+        form.edit(Edit::Notes("line one\nline two".to_owned()))
+            .expect("notes");
+        assert!(form.is_dirty());
+        form.edit(Edit::Notes(String::new())).expect("notes back");
+        assert!(!form.is_dirty());
+
+        form.edit(Edit::Description("Core switch".to_owned()))
+            .expect("description");
+        assert!(form.is_dirty());
+    }
+
+    #[test]
+    fn a_description_never_holds_a_line_break() {
+        let mut form = filled(FolderId::random());
+
+        form.edit(Edit::Description("rack 4\r\nspare".to_owned()))
+            .expect("description");
+
+        assert_eq!(form.general().description, "rack 4  spare");
+    }
+
+    #[test]
+    fn the_description_and_notes_reach_a_new_session_record() {
+        let mut form = filled(FolderId::random());
+        form.edit(Edit::Description(" Core switch ".to_owned()))
+            .expect("description");
+        form.edit(Edit::Notes("Rack 4\nsecond line".to_owned()))
+            .expect("notes");
+
+        let session = form.new_session_record();
+
+        assert_eq!(session.description, "Core switch");
+        assert_eq!(session.notes, "Rack 4\nsecond line");
     }
 
     #[test]

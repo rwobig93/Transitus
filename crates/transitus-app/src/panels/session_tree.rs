@@ -96,12 +96,12 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{
-    self, button, column, container, mouse_area, row, scrollable, space, stack, text,
+    self, button, column, container, mouse_area, row, scrollable, space, stack, text, tooltip,
 };
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
-use transitus_core::model::{FolderId, SessionId};
+use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_script::api::Event;
 
 use self::keys::{Reach, Span, TreeKey};
@@ -1872,7 +1872,14 @@ impl SessionTree {
                 })
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
-        self.with_row_menu(node, area.into())
+        let mut line: Element<'_, Message> = area.into();
+        if self.drag.pressed.is_none()
+            && let NodeId::Session(id) = node
+            && let Some(session) = self.model.session(id)
+        {
+            line = RowTip::of(session).wrap(line);
+        }
+        self.with_row_menu(node, line)
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
@@ -1976,6 +1983,43 @@ const fn folder_icon(expanded: bool) -> Icon {
         Icon::FolderOpen
     } else {
         Icon::Folder
+    }
+}
+
+/// What hovering a session row shows: the name (with the host the row shows) on the first line
+/// and, when it has one, the description on the second.
+#[derive(Debug, PartialEq, Eq)]
+struct RowTip {
+    title: String,
+    description: Option<String>,
+}
+
+impl RowTip {
+    fn of(session: &Session) -> Self {
+        let host = model::host_of(session);
+        Self {
+            title: if host.is_empty() {
+                session.name.clone()
+            } else {
+                strings::session_option_label(&session.name, host)
+            },
+            description: Some(session.description.trim())
+                .filter(|description| !description.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.title.as_str()).chain(self.description.as_deref())
+    }
+
+    /// `row` with the tip shown while the pointer rests on it.
+    fn wrap<'a>(&self, row: Element<'a, Message>) -> Element<'a, Message> {
+        let lines = self.lines().fold(column![].spacing(2), |lines, line| {
+            lines.push(text(line.to_owned()).size(12))
+        });
+        let tip = container(lines).padding(4).style(style::chip);
+        tooltip(row, tip, tooltip::Position::FollowCursor).into()
     }
 }
 
@@ -2179,6 +2223,34 @@ mod tests {
             .filter(|row| matches!(row.node, NodeId::Folder(_)))
             .map(|row| folder_icon(row.expanded))
             .collect()
+    }
+
+    #[test]
+    fn a_session_tip_has_the_name_and_host_then_the_description_when_there_is_one() {
+        let lab = folder("Lab", None);
+        let mut described = session("core", lab.id, "10.0.0.1", &[]);
+        described.description = "Core switch, rack 4".to_owned();
+        let plain = session("edge", lab.id, "10.0.0.2", &[]);
+
+        let with = RowTip::of(&described);
+        let without = RowTip::of(&plain);
+
+        assert_eq!(
+            with.lines().collect::<Vec<_>>(),
+            ["core (10.0.0.1)", "Core switch, rack 4"]
+        );
+        assert_eq!(without.lines().collect::<Vec<_>>(), ["edge (10.0.0.2)"]);
+    }
+
+    #[test]
+    fn a_blank_description_adds_no_tip_line_and_a_session_without_host_shows_its_name() {
+        let lab = folder("Lab", None);
+        let mut blank = session("core", lab.id, "", &[]);
+        blank.description = "   ".to_owned();
+
+        let tip = RowTip::of(&blank);
+
+        assert_eq!(tip.lines().collect::<Vec<_>>(), ["core"]);
     }
 
     #[test]

@@ -32,9 +32,10 @@ use transitus_core::model::{
     ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice, RdpSmartCardShare,
 };
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
-    RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
+    DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
+    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
+    SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
+    VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::model::{
     InlineAlgorithms, SmartCardKeyChoice, VncClipboard, VncScaleMode, VncSecurityPreference,
@@ -63,10 +64,22 @@ pub enum ProtocolKind {
     Serial,
     Rdp,
     Vnc,
+    Sftp,
+    Scp,
+    Ftp,
 }
 
 impl ProtocolKind {
-    pub const ALL: [Self; 5] = [Self::Ssh, Self::Telnet, Self::Serial, Self::Rdp, Self::Vnc];
+    pub const ALL: [Self; 8] = [
+        Self::Ssh,
+        Self::Telnet,
+        Self::Serial,
+        Self::Rdp,
+        Self::Vnc,
+        Self::Sftp,
+        Self::Scp,
+        Self::Ftp,
+    ];
 
     pub fn of(config: &ProtocolConfig) -> Self {
         match config {
@@ -75,23 +88,32 @@ impl ProtocolKind {
             ProtocolConfig::Serial(_) => Self::Serial,
             ProtocolConfig::Rdp(_) => Self::Rdp,
             ProtocolConfig::Vnc(_) => Self::Vnc,
+            ProtocolConfig::Sftp(_) => Self::Sftp,
+            ProtocolConfig::Scp(_) => Self::Scp,
+            ProtocolConfig::Ftp(_) => Self::Ftp,
         }
     }
 
     /// The port a new session of this protocol starts with; a serial port has none.
     pub const fn default_port(self) -> Option<u16> {
         match self {
-            Self::Ssh => Some(22),
+            Self::Ssh | Self::Sftp | Self::Scp => Some(22),
             Self::Telnet => Some(23),
             Self::Serial => None,
             Self::Rdp => Some(3389),
             Self::Vnc => Some(5900),
+            Self::Ftp => Some(FtpSecurity::ExplicitTls.default_port()),
         }
     }
 
     /// Whether the session connects to a host and port (all but serial).
     pub const fn is_network(self) -> bool {
         !matches!(self, Self::Serial)
+    }
+
+    /// Whether the session connects over SSH and so has the SSH tab's connection settings.
+    pub const fn uses_ssh(self) -> bool {
+        matches!(self, Self::Ssh | Self::Sftp | Self::Scp)
     }
 }
 
@@ -109,6 +131,7 @@ pub enum ProtocolEdit {
     Serial(SerialEdit),
     Vnc(VncEdit),
     Rdp(RdpEdit),
+    Ftp(FtpEdit),
 }
 
 impl ProtocolEdit {
@@ -119,6 +142,7 @@ impl ProtocolEdit {
             Self::Serial(edit) => edit.field(),
             Self::Vnc(edit) => edit.field(),
             Self::Rdp(edit) => edit.field(),
+            Self::Ftp(edit) => edit.field(),
         }
     }
 }
@@ -216,6 +240,16 @@ impl SshForm {
     }
 
     fn apply(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
+        self.apply_connection(config, policy);
+        if policy.allows(FieldId::SshTransferMode) {
+            config.transfer_mode = self.transfer_mode;
+        }
+        self.forwarding.apply(&mut config.options, policy);
+    }
+
+    /// Writes how the session connects and signs in: everything an SFTP or SCP session uses.
+    /// The transfer mode and the forwarding stay as stored.
+    fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
         if policy.allows(FieldId::SshAuthMethod) {
             config.auth_method = self.auth_method.clone();
         }
@@ -229,15 +263,14 @@ impl SshForm {
         if policy.allows(FieldId::SshSmartCardKey) {
             config.options.smartcard_key = self.smartcard_key.clone();
         }
-        if policy.allows(FieldId::SshTransferMode) {
-            config.transfer_mode = self.transfer_mode;
-        }
-        self.forwarding.apply(&mut config.options, policy);
     }
 
-    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+    /// `terminal` is false for SFTP and SCP sessions, which have no forwarding rows.
+    fn validate(&self, terminal: bool, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
         self.algorithms.validate(policy, errors);
-        self.forwarding.validate(policy, errors);
+        if terminal {
+            self.forwarding.validate(policy, errors);
+        }
     }
 }
 
@@ -824,10 +857,90 @@ impl VncForm {
     }
 }
 
+// ---- FTP ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FtpEdit {
+    Security(FtpSecurity),
+    Username(String),
+    Passive(bool),
+}
+
+impl FtpEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Security(_) => FieldId::FtpSecurity,
+            Self::Username(_) => FieldId::FtpUsername,
+            Self::Passive(_) => FieldId::FtpPassive,
+        }
+    }
+}
+
+/// The FTP tab. Host, port, credential and proxy are on the General tab; the password comes
+/// from the vault credential.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FtpForm {
+    pub security: FtpSecurity,
+    /// Empty uses the user name of the credential.
+    pub username: String,
+    pub passive: bool,
+}
+
+impl Default for FtpForm {
+    fn default() -> Self {
+        Self::from_config(&FtpSessionConfig::default())
+    }
+}
+
+impl FtpForm {
+    fn from_config(config: &FtpSessionConfig) -> Self {
+        Self {
+            security: config.security,
+            username: config.username.clone().unwrap_or_default(),
+            passive: config.passive,
+        }
+    }
+
+    fn edit(&mut self, edit: FtpEdit) {
+        match edit {
+            FtpEdit::Security(value) => self.security = value,
+            FtpEdit::Username(value) => self.username = value,
+            FtpEdit::Passive(value) => self.passive = value,
+        }
+    }
+
+    fn apply(&self, config: &mut FtpSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::FtpSecurity) {
+            config.security = self.security;
+        }
+        if policy.allows(FieldId::FtpUsername) {
+            let name = self.username.trim();
+            if FtpSessionConfig::validate_username(name).is_ok() {
+                config.username = (!name.is_empty()).then(|| name.to_owned());
+            }
+        }
+        if policy.allows(FieldId::FtpPassive) {
+            config.passive = self.passive;
+        }
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if policy.allows(FieldId::FtpUsername)
+            && FtpSessionConfig::validate_username(self.username.trim()).is_err()
+        {
+            errors.push(FormError::new(
+                FieldId::FtpUsername,
+                ErrorKind::FtpUsernameInvalid,
+            ));
+        }
+    }
+}
+
 // ---- the registry ----
 
 /// The drafts of every protocol's tab. All of them are kept while the editor is open, so
-/// switching a new session's protocol back and forth does not lose what was typed.
+/// switching a new session's protocol back and forth does not lose what was typed. SSH, SFTP
+/// and SCP share the SSH draft, as they share their stored settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProtocolForms {
     pub ssh: SshForm,
@@ -835,6 +948,7 @@ pub struct ProtocolForms {
     pub serial: SerialForm,
     pub rdp: RdpForm,
     pub vnc: VncForm,
+    pub ftp: FtpForm,
 }
 
 impl ProtocolForms {
@@ -843,11 +957,14 @@ impl ProtocolForms {
     pub fn from_config(config: &ProtocolConfig) -> Self {
         let mut forms = Self::default();
         match config {
-            ProtocolConfig::Ssh(c) => forms.ssh = SshForm::from_config(c),
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                forms.ssh = SshForm::from_config(c);
+            }
             ProtocolConfig::Telnet(c) => forms.telnet = TelnetForm::from_config(c),
             ProtocolConfig::Serial(c) => forms.serial = SerialForm::from_config(c),
             ProtocolConfig::Vnc(c) => forms.vnc = VncForm::from_config(c),
             ProtocolConfig::Rdp(c) => forms.rdp = RdpForm::from_config(c),
+            ProtocolConfig::Ftp(c) => forms.ftp = FtpForm::from_config(c),
         }
         forms
     }
@@ -859,6 +976,7 @@ impl ProtocolForms {
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
             ProtocolEdit::Vnc(edit) => self.vnc.edit(edit),
             ProtocolEdit::Rdp(edit) => self.rdp.edit(edit),
+            ProtocolEdit::Ftp(edit) => self.ftp.edit(edit),
         }
     }
 
@@ -867,10 +985,14 @@ impl ProtocolForms {
     pub fn apply(&self, config: &mut ProtocolConfig, policy: &FieldPolicy) {
         match config {
             ProtocolConfig::Ssh(c) => self.ssh.apply(c, policy),
+            ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                self.ssh.apply_connection(c, policy);
+            }
             ProtocolConfig::Telnet(c) => self.telnet.apply(c, policy),
             ProtocolConfig::Serial(c) => self.serial.apply(c, policy),
             ProtocolConfig::Vnc(c) => self.vnc.apply(c, policy),
             ProtocolConfig::Rdp(c) => self.rdp.apply(c, policy),
+            ProtocolConfig::Ftp(c) => self.ftp.apply(c, policy),
         }
     }
 
@@ -881,10 +1003,28 @@ impl ProtocolForms {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
             ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
-            ProtocolKind::Ssh => self.ssh.validate(policy, &mut errors),
+            ProtocolKind::Ssh => self.ssh.validate(true, policy, &mut errors),
+            ProtocolKind::Sftp | ProtocolKind::Scp => {
+                self.ssh.validate(false, policy, &mut errors);
+            }
+            ProtocolKind::Ftp => self.ftp.validate(policy, &mut errors),
             ProtocolKind::Vnc => {}
         }
         errors
+    }
+}
+
+/// A new SSH connection config on `port` with an empty host and no credential or proxy.
+fn blank_ssh(port: u16) -> SshSessionConfig {
+    SshSessionConfig {
+        host: String::new(),
+        port,
+        auth_method: SshForm::default().auth_method,
+        algorithm_profile: None,
+        credential: None,
+        proxy: None,
+        transfer_mode: transitus_core::model::TransferMode::default(),
+        ..Default::default()
     }
 }
 
@@ -893,15 +1033,12 @@ impl ProtocolForms {
 pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
     let default_port = kind.default_port().unwrap_or_default();
     match kind {
-        ProtocolKind::Ssh => ProtocolConfig::Ssh(SshSessionConfig {
-            host: String::new(),
+        ProtocolKind::Ssh => ProtocolConfig::Ssh(blank_ssh(default_port)),
+        ProtocolKind::Sftp => ProtocolConfig::Sftp(blank_ssh(default_port)),
+        ProtocolKind::Scp => ProtocolConfig::Scp(blank_ssh(default_port)),
+        ProtocolKind::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
             port: default_port,
-            auth_method: SshForm::default().auth_method,
-            algorithm_profile: None,
-            credential: None,
-            proxy: None,
-            transfer_mode: transitus_core::model::TransferMode::default(),
-            ..Default::default()
+            ..FtpSessionConfig::default()
         }),
         ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: String::new(),
@@ -953,12 +1090,73 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let forms = form.protocols();
     match form.kind() {
-        ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
+        ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh, true),
+        ProtocolKind::Sftp | ProtocolKind::Scp => ssh_view(fields, context, &forms.ssh, false),
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
         ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
+        ProtocolKind::Ftp => ftp_view(fields, &forms.ftp),
     }
+}
+
+fn ftp_view<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {
+    let ftp = |edit: FtpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ftp(edit)));
+    let securities = [
+        FtpSecurity::ExplicitTls,
+        FtpSecurity::ImplicitTls,
+        FtpSecurity::Plain,
+    ]
+    .map(|value| Choice {
+        label: strings::ftp_security_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let (security, passive) = (form.security, form.passive);
+    let username = form.username.clone();
+
+    let mut content = column![].spacing(ROW_GAP);
+    if !security.is_tls() {
+        content = content.push(text(strings::EDITOR_FTP_PLAIN_WARNING).style(text::warning));
+    }
+    content
+        .push(fields.row(
+            FieldId::FtpSecurity,
+            strings::EDITOR_LABEL_FTP_SECURITY,
+            strings::ftp_security_label(security).to_owned(),
+            move || {
+                fields.choice(
+                    FieldId::FtpSecurity,
+                    securities,
+                    Some(&security),
+                    move |v| ftp(FtpEdit::Security(v)),
+                )
+            },
+        ))
+        .push(fields.row(
+            FieldId::FtpUsername,
+            strings::EDITOR_LABEL_FTP_USERNAME,
+            username.clone(),
+            move || {
+                fields
+                    .input(
+                        FieldId::FtpUsername,
+                        strings::EDITOR_PLACEHOLDER_FTP_USERNAME,
+                        &username,
+                    )
+                    .on_input(move |v| ftp(FtpEdit::Username(v)))
+                    .into()
+            },
+        ))
+        .push(fields.toggle_row(
+            FieldId::FtpPassive,
+            strings::EDITOR_FTP_PASSIVE,
+            &[strings::EDITOR_FTP_PASSIVE_NOTE],
+            strings::on_off_label(passive).to_owned(),
+            passive,
+            Some(move |on| ftp(FtpEdit::Passive(on))),
+        ))
+        .into()
 }
 
 fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> {
@@ -1086,10 +1284,13 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
     .into()
 }
 
+/// The SSH tab; without `terminal` (SFTP and SCP sessions) only the connection rows, no
+/// transfer mode or forwarding.
 fn ssh_view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
     form: &'a SshForm,
+    terminal: bool,
 ) -> Element<'a, Message> {
     let ssh = |edit: SshEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)));
     let methods = [
@@ -1160,7 +1361,7 @@ fn ssh_view<'a>(
         },
     );
 
-    column![
+    let mut content = column![
         fields.row(
             FieldId::SshAuthMethod,
             strings::EDITOR_LABEL_SSH_AUTH,
@@ -1197,11 +1398,14 @@ fn ssh_view<'a>(
             Some(move |on| ssh(SshEdit::Delegate(on))),
         ),
         ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
-        transfer_row,
-        ssh_forwarding::view(fields, &form.forwarding),
     ]
-    .spacing(ROW_GAP)
-    .into()
+    .spacing(ROW_GAP);
+    if terminal {
+        content = content
+            .push(transfer_row)
+            .push(ssh_forwarding::view(fields, &form.forwarding));
+    }
+    content.into()
 }
 
 fn rdp_view<'a>(
@@ -1652,6 +1856,106 @@ mod tests {
             panic!("telnet config");
         };
         assert_eq!(telnet.port, 23);
+        assert_eq!(blank_config(ProtocolKind::Sftp).endpoint(), Some(("", 22)));
+        assert_eq!(blank_config(ProtocolKind::Scp).endpoint(), Some(("", 22)));
+        assert_eq!(blank_config(ProtocolKind::Ftp).endpoint(), Some(("", 21)));
+    }
+
+    #[test]
+    fn a_file_session_over_ssh_saves_the_connection_rows_and_keeps_the_terminal_ones() {
+        let mut stored = SshSessionConfig {
+            transfer_mode: TransferMode::Scp,
+            ..blank_ssh(22)
+        };
+        stored.options.agent_forwarding = true;
+        for wrap in [ProtocolConfig::Sftp, ProtocolConfig::Scp] {
+            let mut forms = ProtocolForms::from_config(&wrap(stored.clone()));
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent)));
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
+                ForwardingEdit::Agent(false),
+            )));
+
+            let mut config = wrap(stored.clone());
+            forms.apply(&mut config, &none());
+
+            let saved = config.ssh().expect("an ssh connection");
+            assert_eq!(saved.auth_method, SshAuthMethod::Agent);
+            assert_eq!(saved.transfer_mode, TransferMode::Scp, "hidden, kept");
+            assert!(saved.options.agent_forwarding, "hidden, kept");
+            assert_eq!(
+                ProtocolKind::of(&config),
+                ProtocolKind::of(&wrap(stored.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn the_sftp_tab_has_the_ssh_connection_rows_without_transfer_mode_and_forwarding() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let session = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &session,
+            errors: &[],
+            bulk: None,
+        };
+        let forms = ProtocolForms::default();
+        let stops = |terminal| {
+            Ui::new(ssh_view(
+                &fields,
+                &EditorContext::default(),
+                &forms.ssh,
+                terminal,
+            ))
+            .focusables()
+            .len()
+        };
+
+        // The transfer mode, add forward, agent forwarding and X11 mode.
+        assert_eq!(stops(false), stops(true) - 4);
+    }
+
+    #[test]
+    fn the_ftp_draft_saves_security_username_and_passive_and_refuses_a_line_break() {
+        let stored = FtpSessionConfig {
+            host: "files".into(),
+            credential: Some(transitus_core::model::CredentialRef::random()),
+            ..FtpSessionConfig::default()
+        };
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ftp(stored.clone()));
+        assert_eq!(forms.ftp, FtpForm::default());
+        forms.edit(ProtocolEdit::Ftp(FtpEdit::Security(
+            FtpSecurity::ImplicitTls,
+        )));
+        forms.edit(ProtocolEdit::Ftp(FtpEdit::Username(" ops ".into())));
+        forms.edit(ProtocolEdit::Ftp(FtpEdit::Passive(false)));
+
+        let mut config = ProtocolConfig::Ftp(stored.clone());
+        forms.apply(&mut config, &none());
+
+        let expected = FtpSessionConfig {
+            security: FtpSecurity::ImplicitTls,
+            username: Some("ops".into()),
+            passive: false,
+            ..stored.clone()
+        };
+        assert_eq!(config, ProtocolConfig::Ftp(expected.clone()));
+        assert!(forms.validate(ProtocolKind::Ftp, &none()).is_empty());
+
+        forms.edit(ProtocolEdit::Ftp(FtpEdit::Username("ops\r\nDELE x".into())));
+        assert_eq!(
+            forms.validate(ProtocolKind::Ftp, &none()),
+            [FormError::new(
+                FieldId::FtpUsername,
+                ErrorKind::FtpUsernameInvalid
+            )]
+        );
+        forms.apply(&mut config, &none());
+        assert_eq!(config, ProtocolConfig::Ftp(expected), "never written");
+
+        let locked = FieldPolicy::locking([FieldId::FtpUsername]);
+        assert!(forms.validate(ProtocolKind::Ftp, &locked).is_empty());
     }
 
     #[test]
@@ -1872,9 +2176,14 @@ mod tests {
                 errors: &[],
                 bulk: None,
             };
-            Ui::new(ssh_view(&fields, &EditorContext::default(), &forms.ssh))
-                .focusables()
-                .len()
+            Ui::new(ssh_view(
+                &fields,
+                &EditorContext::default(),
+                &forms.ssh,
+                true,
+            ))
+            .focusables()
+            .len()
         };
         let mut forms = ProtocolForms::default();
         assert_eq!(stops(&forms), 5 + 2 + 3);

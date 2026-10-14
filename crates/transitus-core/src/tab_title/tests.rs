@@ -353,6 +353,30 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
         (serial.protocol, serial.host.as_deref(), serial.port),
         ("serial", Some("COM3"), None)
     );
+
+    let ssh_config = SshSessionConfig {
+        host: "f".to_owned(),
+        ..Default::default()
+    };
+    let ftp = |security| {
+        ProtocolConfig::Ftp(crate::model::FtpSessionConfig {
+            host: "f".to_owned(),
+            security,
+            ..Default::default()
+        })
+    };
+    for (protocol, name, port) in [
+        (ProtocolConfig::Sftp(ssh_config.clone()), "sftp", 22),
+        (ProtocolConfig::Scp(ssh_config), "scp", 22),
+        (ftp(crate::model::FtpSecurity::Plain), "ftp", 21),
+        (ftp(crate::model::FtpSecurity::ExplicitTls), "ftps", 21),
+    ] {
+        let context = TitleContext::of(&session(protocol), None, None, None);
+        assert_eq!(
+            (context.protocol, context.host.as_deref(), context.port),
+            (name, Some("f"), Some(port))
+        );
+    }
 }
 
 #[test]

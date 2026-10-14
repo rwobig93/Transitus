@@ -17,7 +17,9 @@ use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
-use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::protocol_tabs::{
+    DriveProblem, FtpEdit, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config,
+};
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
@@ -92,6 +94,10 @@ pub enum FieldId {
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
     RdpSmartCardSignIn,
+    // FTP tab
+    FtpSecurity,
+    FtpUsername,
+    FtpPassive,
 }
 
 impl FieldId {
@@ -216,6 +222,7 @@ pub enum ErrorKind {
     Algorithms(AlgorithmKind),
     /// The tab text template does not parse.
     TabTitleTemplate(TemplateProblem),
+    FtpUsernameInvalid,
 }
 
 /// A validation problem and the field it belongs to.
@@ -406,6 +413,15 @@ impl SessionForm {
             Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
             Edit::TabTitle(edit) => self.general.tab_title.edit(edit),
+            Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(security))) => {
+                // A port still at the old security's default follows to the new one's.
+                let old = self.protocols.ftp.security.default_port().to_string();
+                if self.policy.allows(FieldId::Port) && self.general.port.trim() == old {
+                    self.general.port = security.default_port().to_string();
+                }
+                self.protocols
+                    .edit(ProtocolEdit::Ftp(FtpEdit::Security(security)));
+            }
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
         Ok(())
@@ -676,6 +692,58 @@ mod tests {
         form.apply_to(&mut session);
 
         assert_eq!(ssh_profile(&session), None);
+    }
+
+    #[test]
+    fn the_ftp_port_follows_the_security_default_unless_typed() {
+        use transitus_core::model::FtpSecurity;
+
+        let security = |form: &mut SessionForm, value| {
+            form.edit(Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(value))))
+                .expect("security");
+        };
+        let mut form = filled(FolderId::random());
+        form.edit(Edit::Kind(ProtocolKind::Ftp)).expect("ftp");
+        assert_eq!(form.general().port, "21");
+
+        security(&mut form, FtpSecurity::ImplicitTls);
+        assert_eq!(form.general().port, "990");
+        security(&mut form, FtpSecurity::Plain);
+        assert_eq!(form.general().port, "21");
+
+        form.edit(Edit::Port("2121".to_owned())).expect("port");
+        security(&mut form, FtpSecurity::ImplicitTls);
+        assert_eq!(form.general().port, "2121", "a typed port stays");
+
+        let session = form.new_session_record();
+        let ProtocolConfig::Ftp(config) = &session.protocol else {
+            panic!("ftp config");
+        };
+        assert_eq!(
+            (config.host.as_str(), config.port, config.security),
+            ("10.0.0.1", 2121, FtpSecurity::ImplicitTls)
+        );
+        assert_eq!(session.protocol.kind_label(), "FTPS");
+    }
+
+    #[test]
+    fn a_new_sftp_or_scp_session_is_stored_with_the_ssh_connection_settings() {
+        for (kind, label) in [(ProtocolKind::Sftp, "SFTP"), (ProtocolKind::Scp, "SCP")] {
+            let mut form = filled(FolderId::random());
+            form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+                SshAuthMethod::Agent,
+            ))))
+            .expect("auth");
+            form.edit(Edit::Kind(kind)).expect("kind");
+
+            let session = form.new_session_record();
+
+            assert_eq!(session.protocol.kind_label(), label);
+            let config = session.protocol.ssh().expect("ssh settings");
+            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 22));
+            assert_eq!(config.auth_method, SshAuthMethod::Agent);
+            assert_eq!(session.terminal, TerminalSettings::default());
+        }
     }
 
     fn ssh_profile(session: &Session) -> Option<SshConfigProfileId> {

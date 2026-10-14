@@ -243,6 +243,32 @@ fn ssh_authentication_numbers_map_to_methods() {
 }
 
 #[test]
+fn an_sftp_profile_maps_like_ssh_into_an_sftp_session() {
+    let bundle = parse(&profile(
+        "SFTP",
+        "server=files.test:2200\nssh_auth=1\nssh_privatekey=/home/u/.ssh/id_rsa",
+    ))
+    .expect("parse");
+
+    let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SFTP session");
+    };
+    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 2200));
+    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    let [key] = &bundle.credentials[..] else {
+        panic!("exactly the identity file reference");
+    };
+    assert_eq!(sftp.credential, Some(key.id));
+    assert!(unmapped(&bundle, "p").is_empty());
+
+    let defaulted = parse(&profile("sftp", "server=files.test")).expect("parse");
+    assert_eq!(
+        defaulted.entities.sessions[0].protocol.endpoint(),
+        Some(("files.test", 22))
+    );
+}
+
+#[test]
 fn the_identity_file_key_is_ssh_privatekey() {
     let bundle = parse(&profile(
         "SSH",

@@ -4,8 +4,7 @@ use std::io;
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
     ButtonBar, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
-    KeepaliveProfileId, ProtocolConfig, ProxyRef, Session, SessionId, SshConfigProfile,
-    SshConfigProfileId,
+    KeepaliveProfileId, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use transitus_vault::{KdfParams, Vault, VaultEntry, VaultError};
@@ -132,10 +131,7 @@ impl<'a> Exporter<'a> {
         let selected: HashSet<SshConfigProfileId> = profiles.iter().map(|p| p.id).collect();
         let used: HashSet<SshConfigProfileId> = sessions
             .iter()
-            .filter_map(|session| match &session.protocol {
-                ProtocolConfig::Ssh(ssh) => ssh.algorithm_profile,
-                _ => None,
-            })
+            .filter_map(|session| session.protocol.ssh()?.algorithm_profile)
             .filter(|id| !selected.contains(id))
             .collect();
         for id in used {

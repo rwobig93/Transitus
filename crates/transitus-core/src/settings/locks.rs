@@ -150,10 +150,10 @@ fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
 }
 
 fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshSessionOptions {
-    match protocol {
-        Some(ProtocolConfig::Ssh(ssh)) => ssh.options.clone(),
-        _ => SshSessionOptions::default(),
-    }
+    protocol
+        .and_then(ProtocolConfig::ssh)
+        .map(|ssh| ssh.options.clone())
+        .unwrap_or_default()
 }
 
 fn security(protocol: Option<&ProtocolConfig>) -> RdpSecurity {
@@ -494,6 +494,45 @@ mod tests {
                 changed_locked_fields(&LockedFields::default(), Some(&off), &on).is_empty(),
                 "{field:?}: unlocked"
             );
+        }
+    }
+
+    #[test]
+    fn sftp_and_scp_sessions_are_locked_exactly_like_ssh_sessions() {
+        let all = LockedFields {
+            proxy: true,
+            ssh_port_forwarding: true,
+            ssh_non_loopback_binds: true,
+            ssh_agent_forwarding: true,
+            ssh_x11_forwarding: true,
+            ..LockedFields::default()
+        };
+        let options = SshSessionOptions {
+            forwards: vec![forward("0.0.0.0")],
+            agent_forwarding: true,
+            ..x11(X11Mode::Untrusted)
+        };
+        let as_kind = |session: Session, wrap: fn(SshSessionConfig) -> ProtocolConfig| {
+            let config = session.protocol.ssh().expect("ssh settings").clone();
+            Session {
+                protocol: wrap(config),
+                ..session
+            }
+        };
+        let jumped = |mut session: Session| {
+            *session.protocol.proxy_mut().expect("a proxy") =
+                Some(ProxyRef::Session(SessionId::random()));
+            session
+        };
+        let (off, on) = (ssh(SshSessionOptions::default()), jumped(ssh(options)));
+        let expected = changed_locked_fields(&all, Some(&off), &on);
+        assert_eq!(expected.len(), 5, "{expected:?}");
+
+        for wrap in [ProtocolConfig::Sftp, ProtocolConfig::Scp] {
+            let (off, on) = (as_kind(off.clone(), wrap), as_kind(on.clone(), wrap));
+            assert_eq!(changed_locked_fields(&all, Some(&off), &on), expected);
+            assert_eq!(changed_locked_fields(&all, None, &on), expected);
+            assert!(changed_locked_fields(&all, Some(&on), &on).is_empty());
         }
     }
 

@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, Parity, ProtocolConfig, Session, SshAuthMethod, StopBits,
+    DataBits, FlowControl, Folder, FtpSecurity, Parity, ProtocolConfig, Session, SshAuthMethod,
+    StopBits,
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, Resolutions,
@@ -146,6 +147,49 @@ fn an_rdp_session_maps_the_target() {
     };
     assert_eq!(rdp.host, "win-jump.example.test");
     assert_eq!(rdp.port, 3389);
+}
+
+#[test]
+fn an_sftp_session_maps_like_ssh2_into_an_sftp_session() {
+    let bundle = parse(concat!(
+        "S:\"Protocol Name\"=SFTP\nS:\"Hostname\"=files.test\nD:\"[SFTP] Port\"=00000016\n",
+        "S:\"Identity Filename V2\"=/home/u/.ssh/id_ed25519\n",
+    ))
+    .expect("parse");
+
+    let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SFTP session");
+    };
+    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 22));
+    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    let [key] = bundle.credentials.as_slice() else {
+        panic!("exactly the key file reference");
+    };
+    assert_eq!(sftp.credential, Some(key.id));
+}
+
+#[test]
+fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
+    let bundle = parse(
+        "S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\nD:\"[FTP] Port\"=00000815\nS:\"Username\"=ops\n",
+    )
+    .expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    let ProtocolConfig::Ftp(ftp) = &session.protocol else {
+        panic!("an FTP session");
+    };
+    assert_eq!((ftp.host.as_str(), ftp.port), ("ftp.test", 2069));
+    assert_eq!(ftp.username.as_deref(), Some("ops"));
+    assert_eq!(ftp.security, FtpSecurity::ExplicitTls, "fails closed");
+    assert!(ftp.passive);
+    assert!(!unmapped(&bundle, &session.name).contains(&"Username".to_owned()));
+
+    let defaulted = parse("S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\n").expect("parse");
+    let ProtocolConfig::Ftp(ftp) = &defaulted.entities.sessions[0].protocol else {
+        panic!("an FTP session");
+    };
+    assert_eq!((ftp.port, ftp.username.as_deref()), (21, None));
 }
 
 #[test]

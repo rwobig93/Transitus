@@ -96,10 +96,10 @@ impl SshHop {
         self
     }
 
-    /// A saved SSH session as a jump hop; any other protocol is
+    /// A saved SSH, SFTP or SCP session as a jump hop; any other protocol is
     /// [`ChainError::NotAJumpHost`].
     pub fn from_session(session: &Session) -> Result<Self, ChainError> {
-        let ProtocolConfig::Ssh(ssh) = &session.protocol else {
+        let Some(ssh) = session.protocol.ssh() else {
             return Err(ChainError::NotAJumpHost {
                 name: session.name.clone(),
                 protocol: protocol_name(&session.protocol),
@@ -115,10 +115,7 @@ impl SshHop {
 
     /// The saved session's SSH settings, if this hop came from one.
     pub fn ssh_config(&self) -> Option<&SshSessionConfig> {
-        match self.session.as_ref().map(|session| &session.protocol) {
-            Some(ProtocolConfig::Ssh(ssh)) => Some(ssh),
-            _ => None,
-        }
+        self.session.as_ref()?.protocol.ssh()
     }
 
     pub fn label(&self) -> String {
@@ -457,28 +454,20 @@ impl ProxyChain {
 }
 
 fn network_endpoint(session: &Session) -> Result<(String, u16, Option<ProxyRef>), ChainError> {
-    let (host, port, proxy) = match &session.protocol {
-        ProtocolConfig::Ssh(c) => (&c.host, c.port, &c.proxy),
-        ProtocolConfig::Telnet(c) => (&c.host, c.port, &c.proxy),
-        ProtocolConfig::Rdp(c) => (&c.host, c.port, &c.proxy),
-        ProtocolConfig::Vnc(c) => (&c.host, c.port, &c.proxy),
-        ProtocolConfig::Serial(_) => {
-            return Err(ChainError::NotNetworkTarget {
-                name: session.name.clone(),
-                protocol: "serial",
-            });
-        }
+    let Some((host, port)) = session.protocol.endpoint() else {
+        return Err(ChainError::NotNetworkTarget {
+            name: session.name.clone(),
+            protocol: "serial",
+        });
     };
-    Ok((host.clone(), port, proxy.clone()))
+    Ok((host.to_owned(), port, session.protocol.proxy().cloned()))
 }
 
 fn protocol_name(protocol: &ProtocolConfig) -> &'static str {
     match protocol {
-        ProtocolConfig::Ssh(_) => "SSH",
         ProtocolConfig::Telnet(_) => "telnet",
         ProtocolConfig::Serial(_) => "serial",
-        ProtocolConfig::Rdp(_) => "RDP",
-        ProtocolConfig::Vnc(_) => "VNC",
+        other => other.kind_label(),
     }
 }
 
@@ -1186,6 +1175,51 @@ mod tests {
             Err(ChainError::InvalidEndpoint(_))
         ));
         assert!(ProxyChain::direct("t", 0).is_err());
+    }
+
+    fn as_protocol(session: &Session, wrap: fn(SshSessionConfig) -> ProtocolConfig) -> Session {
+        let ssh = session.protocol.ssh().expect("an ssh session").clone();
+        Session {
+            protocol: wrap(ssh),
+            ..session.clone()
+        }
+    }
+
+    #[test]
+    fn sftp_and_scp_sessions_are_jump_hosts_and_ftp_sessions_destinations_only() {
+        for wrap in [ProtocolConfig::Sftp, ProtocolConfig::Scp] {
+            let a = as_protocol(&ssh_session("A", 2200, None), wrap);
+            let t = as_protocol(&ssh_session("T", 22, Some(ProxyRef::Session(a.id))), wrap);
+            let chain = ProxyChain::resolve(t.id, &store(&[&a, &t])).unwrap();
+            assert_eq!(chain.describe(), "A -> T");
+            let JumpHop::Ssh(hop) = &chain.hops()[0] else {
+                panic!("ssh hop expected");
+            };
+            assert_eq!((hop.port, hop.credential), (2200, a.protocol.credential()));
+            assert_eq!(hop.ssh_config(), a.protocol.ssh());
+        }
+
+        let jump = ssh_session("J", 22, None);
+        let ftp = Session {
+            protocol: ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
+                host: "files.example".into(),
+                proxy: Some(ProxyRef::Session(jump.id)),
+                ..Default::default()
+            }),
+            ..ssh_session("Files", 21, None)
+        };
+        let chain = ProxyChain::resolve(ftp.id, &store(&[&jump, &ftp])).unwrap();
+        assert_eq!(chain.describe(), "J -> Files");
+        assert_eq!(
+            (chain.destination().host.as_str(), chain.destination().port),
+            ("files.example", 21)
+        );
+        let t = ssh_session("T", 22, Some(ProxyRef::Session(ftp.id)));
+        let err = ProxyChain::resolve(t.id, &store(&[&t, &ftp])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "session `Files` is a FTPS session and cannot be a jump host"
+        );
     }
 
     #[test]

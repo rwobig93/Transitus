@@ -361,14 +361,11 @@ pub(super) fn host_error(raw: &str) -> Option<ErrorKind> {
 
 /// The host and port text of a stored config; a serial session has neither.
 fn read_endpoint(config: &ProtocolConfig) -> (String, String) {
-    let (host, port) = match config {
-        ProtocolConfig::Ssh(c) => (&c.host, c.port),
-        ProtocolConfig::Telnet(c) => (&c.host, c.port),
-        ProtocolConfig::Rdp(c) => (&c.host, c.port),
-        ProtocolConfig::Vnc(c) => (&c.host, c.port),
-        ProtocolConfig::Serial(_) => return (String::new(), String::new()),
-    };
-    (host.clone(), port.to_string())
+    config
+        .endpoint()
+        .map_or_else(Default::default, |(host, port)| {
+            (host.to_owned(), port.to_string())
+        })
 }
 
 /// The fields every protocol config shares, or the ones it has: a serial config has no host,
@@ -382,7 +379,13 @@ struct Endpoint<'a> {
 
 fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
     match config {
-        ProtocolConfig::Ssh(c) => Endpoint {
+        ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Endpoint {
+            host: Some(&mut c.host),
+            port: Some(&mut c.port),
+            credential: &mut c.credential,
+            proxy: Some(&mut c.proxy),
+        },
+        ProtocolConfig::Ftp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,

@@ -46,21 +46,27 @@ enum Kind {
     Rdp,
     Vnc,
     Ssh,
+    Sftp,
 }
 
 impl Kind {
     fn from_name(name: &str) -> Option<Self> {
-        [("RDP", Self::Rdp), ("VNC", Self::Vnc), ("SSH", Self::Ssh)]
-            .into_iter()
-            .find(|(label, _)| label.eq_ignore_ascii_case(name))
-            .map(|(_, kind)| kind)
+        [
+            ("RDP", Self::Rdp),
+            ("VNC", Self::Vnc),
+            ("SSH", Self::Ssh),
+            ("SFTP", Self::Sftp),
+        ]
+        .into_iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(name))
+        .map(|(_, kind)| kind)
     }
 
     fn default_port(self) -> u16 {
         match self {
             Self::Rdp => 3389,
             Self::Vnc => VNC_BASE_PORT,
-            Self::Ssh => 22,
+            Self::Ssh | Self::Sftp => 22,
         }
     }
 }
@@ -190,7 +196,13 @@ impl<'a> ProfileMapper<'a> {
         let protocol = match kind {
             Kind::Rdp => self.rdp(host, port, file, key, extra, &mut credentials)?,
             Kind::Vnc => self.vnc(host, port, file, key, extra, &mut credentials)?,
-            Kind::Ssh => self.ssh(host, port, file, key, extra, &mut credentials)?,
+            Kind::Ssh => {
+                ProtocolConfig::Ssh(self.ssh(host, port, file, key, extra, &mut credentials)?)
+            }
+            // Remmina's SFTP plugin reads the same `ssh_*` keys as its SSH plugin.
+            Kind::Sftp => {
+                ProtocolConfig::Sftp(self.ssh(host, port, file, key, extra, &mut credentials)?)
+            }
         };
         Ok(Config {
             protocol,
@@ -279,7 +291,7 @@ impl<'a> ProfileMapper<'a> {
         key: &str,
         extra: &mut Vec<String>,
         credentials: &mut Vec<VaultEntry>,
-    ) -> Step<ProtocolConfig> {
+    ) -> Step<SshSessionConfig> {
         // Transitus has no SSH user name.
         if file.take("username").is_some() {
             extra.push("username".to_owned());
@@ -315,7 +327,7 @@ impl<'a> ProfileMapper<'a> {
             None if auth == SshAuthMethod::Password => self.password(file, key, extra, credentials),
             None => None,
         };
-        Ok(ProtocolConfig::Ssh(SshSessionConfig {
+        Ok(SshSessionConfig {
             host,
             port,
             auth_method: auth,
@@ -324,7 +336,7 @@ impl<'a> ProfileMapper<'a> {
             proxy: None,
             transfer_mode: TransferMode::default(),
             ..Default::default()
-        }))
+        })
     }
 
     /// A key file becomes a vault reference to the path; the file is never opened.

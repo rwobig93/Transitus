@@ -9,8 +9,7 @@ use super::defaults::{BarDefaults, DefaultFor, FileDefaults, ProfileDefaults};
 use super::usage::{BarUsage, SessionUsage, Usage};
 use crate::model::{
     ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId,
-    KeepaliveProfile, KeepaliveProfileId, ProtocolConfig, Rgb, Session, SshConfigProfile,
-    SshConfigProfileId,
+    KeepaliveProfile, KeepaliveProfileId, Rgb, Session, SshConfigProfile, SshConfigProfileId,
 };
 use crate::storage::StoredEntity;
 
@@ -290,15 +289,12 @@ impl ProfileKind for SshConfigProfile {
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {
-        match &session.protocol {
-            ProtocolConfig::Ssh(config) => config.algorithm_profile,
-            _ => None,
-        }
+        session.protocol.ssh()?.algorithm_profile
     }
 
     fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
-        match &mut session.protocol {
-            ProtocolConfig::Ssh(config) if config.algorithm_profile != to => {
+        match session.protocol.ssh_mut() {
+            Some(config) if config.algorithm_profile != to => {
                 config.algorithm_profile = to;
                 true
             }

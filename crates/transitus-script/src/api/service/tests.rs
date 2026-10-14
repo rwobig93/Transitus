@@ -175,6 +175,15 @@ async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_uncha
             "protocol": "Vnc", "host": "kvm", "port": 5900,
             "display": { "security": "Ra2", "view_only": true, "scale": "Fit" }
         }),
+        json!({
+            "protocol": "Sftp", "host": "files", "port": 2222, "auth_method": "Agent",
+            "proxy": { "kind": "Session", "value": SessionId::random() }
+        }),
+        json!({ "protocol": "Scp", "host": "router", "port": 22, "auth_method": "Password" }),
+        json!({
+            "protocol": "Ftp", "host": "ftp", "port": 990, "security": "ImplicitTls",
+            "username": "ops", "passive": false
+        }),
     ];
 
     for protocol in protocols {

@@ -341,6 +341,12 @@ impl TitleContext {
             ProtocolConfig::Serial(c) => ("serial", Some(c.port.clone()), None),
             ProtocolConfig::Rdp(c) => ("rdp", Some(c.host.clone()), Some(c.port)),
             ProtocolConfig::Vnc(c) => ("vnc", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Sftp(c) => ("sftp", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Scp(c) => ("scp", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Ftp(c) if c.security.is_tls() => {
+                ("ftps", Some(c.host.clone()), Some(c.port))
+            }
+            ProtocolConfig::Ftp(c) => ("ftp", Some(c.host.clone()), Some(c.port)),
         };
         Self {
             session: session.name.clone(),

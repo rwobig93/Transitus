@@ -10,7 +10,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 
 | Page | Covers |
 | --- | --- |
-| [Sessions](user/sessions.md) | Create, edit and open SSH, Telnet and serial sessions; authentication, host keys, terminal behaviour and its security defaults, session logging |
+| [Sessions](user/sessions.md) | Create, edit and open SSH, Telnet and serial sessions, SFTP, SCP and FTP session types; authentication, host keys, terminal behaviour and its security defaults, session logging |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC: security, certificates, clipboard, shared folder, smart card, multiple monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
 | [Profiles](user/profiles.md) | Color, highlight, keepalive and SSH algorithm profiles, defaults |
@@ -70,6 +70,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
+| File sessions | SFTP, SCP and FTP sessions can be saved, edited, imported and scripted, but not opened yet ([Sessions](user/sessions.md#file-sessions)) |
 | RDP and VNC | VNC tabs are not restored with a saved layout, and RDP tabs are not reached by the send panel or button bars |
 | Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

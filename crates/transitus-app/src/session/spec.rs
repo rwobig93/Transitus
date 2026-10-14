@@ -105,7 +105,8 @@ pub struct ConnectSpec {
 /// Why a session cannot be connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
-    /// RDP and VNC are phase 7.
+    /// A protocol this terminal path does not open: RDP and VNC have their own, file sessions
+    /// cannot be opened yet.
     Unsupported(&'static str),
     /// The saved session is gone.
     NotFound,
@@ -151,8 +152,13 @@ impl ConnectSpec {
                 username: None,
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.clone()),
-            ProtocolConfig::Rdp(_) => return Err(SpecError::Unsupported("RDP")),
-            ProtocolConfig::Vnc(_) => return Err(SpecError::Unsupported("VNC")),
+            ProtocolConfig::Rdp(_)
+            | ProtocolConfig::Vnc(_)
+            | ProtocolConfig::Sftp(_)
+            | ProtocolConfig::Scp(_)
+            | ProtocolConfig::Ftp(_) => {
+                return Err(SpecError::Unsupported(session.protocol.kind_label()));
+            }
         };
         Ok(Self {
             key: SessionKey::Saved(session.id),
@@ -198,6 +204,8 @@ impl ConnectSpec {
             },
             QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
             QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
+            QuickProtocol::Sftp => return Err(SpecError::Unsupported("SFTP")),
+            QuickProtocol::Ftp => return Err(SpecError::Unsupported("FTP")),
         };
         Ok(Self {
             key: SessionKey::Quick(request.clone()),
@@ -414,13 +422,8 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
 
 /// Host and port a network session connects to; `None` for a serial port.
 fn network_destination(session: &Session) -> Option<(String, u16)> {
-    match &session.protocol {
-        ProtocolConfig::Ssh(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Telnet(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Rdp(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Vnc(c) => Some((c.host.clone(), c.port)),
-        ProtocolConfig::Serial(_) => None,
-    }
+    let (host, port) = session.protocol.endpoint()?;
+    Some((host.to_owned(), port))
 }
 
 /// The chain of a quick connect to `host:port`, which has no saved session: only the app-wide
@@ -567,15 +570,11 @@ impl<L: SessionLookup + ?Sized> SessionLookup for WithoutOwnProxy<'_, L> {
     fn session(&self, id: SessionId) -> Result<Option<Session>, ChainError> {
         let mut session = self.inner.session(id)?;
         if id == self.target
-            && let Some(session) = &mut session
+            && let Some(proxy) = session
+                .as_mut()
+                .and_then(|session| session.protocol.proxy_mut())
         {
-            match &mut session.protocol {
-                ProtocolConfig::Ssh(config) => config.proxy = None,
-                ProtocolConfig::Telnet(config) => config.proxy = None,
-                ProtocolConfig::Rdp(config) => config.proxy = None,
-                ProtocolConfig::Vnc(config) => config.proxy = None,
-                ProtocolConfig::Serial(_) => {}
-            }
+            *proxy = None;
         }
         Ok(session)
     }
@@ -610,6 +609,8 @@ impl fmt::Display for SessionKey {
                     QuickProtocol::Telnet => "telnet",
                     QuickProtocol::Rdp => "rdp",
                     QuickProtocol::Vnc => "vnc",
+                    QuickProtocol::Sftp => "sftp",
+                    QuickProtocol::Ftp => "ftp",
                 };
                 let address = key_address(quick.username.as_deref(), &quick.host, quick.port);
                 write!(f, "{QUICK_PREFIX}{protocol}:{address}")
@@ -634,6 +635,8 @@ impl FromStr for SessionKey {
             "telnet" => QuickProtocol::Telnet,
             "rdp" => QuickProtocol::Rdp,
             "vnc" => QuickProtocol::Vnc,
+            "sftp" => QuickProtocol::Sftp,
+            "ftp" => QuickProtocol::Ftp,
             _ => return Err(()),
         };
         let (username, host, port) = parse_key_address(rest).ok_or(())?;
@@ -1058,6 +1061,71 @@ mod tests {
     }
 
     #[test]
+    fn file_sessions_cannot_be_opened_yet_and_say_which_type() {
+        let ssh = ssh_session("files", None);
+        let config = ssh.protocol.ssh().expect("ssh settings").clone();
+        let ftp = |security| {
+            ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
+                host: "ftp.example".into(),
+                security,
+                ..Default::default()
+            })
+        };
+        for (protocol, label) in [
+            (ProtocolConfig::Sftp(config.clone()), "SFTP"),
+            (ProtocolConfig::Scp(config), "SCP"),
+            (ftp(transitus_core::model::FtpSecurity::Plain), "FTP"),
+            (ftp(transitus_core::model::FtpSecurity::ImplicitTls), "FTPS"),
+        ] {
+            let session = Session {
+                protocol,
+                ..ssh.clone()
+            };
+            let refused =
+                ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false);
+            assert_eq!(refused, Err(SpecError::Unsupported(label)));
+            assert_eq!(
+                crate::strings::spec_error(&refused.unwrap_err()),
+                format!("{label} sessions cannot be opened yet")
+            );
+        }
+        for (protocol, label) in [(QuickProtocol::Sftp, "SFTP"), (QuickProtocol::Ftp, "FTP")] {
+            let quick = QuickConnect {
+                protocol,
+                username: Some("ops".into()),
+                host: "files.example".into(),
+                port: protocol.default_port(),
+            };
+            assert_eq!(
+                ConnectSpec::quick(&quick, &ProxyMode::System),
+                Err(SpecError::Unsupported(label))
+            );
+            let key = SessionKey::Quick(quick);
+            assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
+        }
+    }
+
+    #[test]
+    fn an_sftp_session_is_a_jump_host_for_an_ssh_session() {
+        let jump = ssh_session("files", None);
+        let jump = Session {
+            protocol: ProtocolConfig::Sftp(jump.protocol.ssh().expect("ssh").clone()),
+            ..jump
+        };
+        let target = ssh_session("t", Some(ProxyRef::Session(jump.id)));
+
+        let spec = ConnectSpec::from_session(
+            &target,
+            &store(&[&jump, &target]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("connects through the SFTP session");
+
+        assert_eq!(spec.route().as_deref(), Some("files -> t"));
+    }
+
+    #[test]
     fn the_app_proxy_applies_to_quick_connects() {
         let quick = QuickConnect {
             protocol: QuickProtocol::Ssh,
@@ -1130,7 +1198,7 @@ mod tests {
             "",
             "s1",
             "quick:ssh:host",
-            "quick:ftp:h:1",
+            "quick:gopher:h:1",
             "quick:ssh::22",
             "quick:ssh:h:0",
             "quick:ssh:@h:22",

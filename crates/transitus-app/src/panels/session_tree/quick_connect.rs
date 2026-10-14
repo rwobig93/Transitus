@@ -15,6 +15,8 @@
 use std::fmt;
 use std::net::Ipv6Addr;
 
+use transitus_core::model::FtpSecurity;
+
 use crate::session::spec::endpoint;
 use crate::strings;
 
@@ -31,18 +33,28 @@ pub enum QuickProtocol {
     Telnet,
     Rdp,
     Vnc,
+    Sftp,
+    Ftp,
 }
 
 impl QuickProtocol {
-    pub const ALL: [QuickProtocol; 4] = [Self::Ssh, Self::Telnet, Self::Rdp, Self::Vnc];
+    pub const ALL: [QuickProtocol; 6] = [
+        Self::Ssh,
+        Self::Telnet,
+        Self::Rdp,
+        Self::Vnc,
+        Self::Sftp,
+        Self::Ftp,
+    ];
 
     /// The port used when the entry has none.
     pub const fn default_port(self) -> u16 {
         match self {
-            Self::Ssh => 22,
+            Self::Ssh | Self::Sftp => 22,
             Self::Telnet => 23,
             Self::Rdp => 3389,
             Self::Vnc => 5900,
+            Self::Ftp => FtpSecurity::ExplicitTls.default_port(),
         }
     }
 }
@@ -221,6 +233,8 @@ mod tests {
             ("win.example.com".into(), 3389)
         );
         assert_eq!(ok(QuickProtocol::Vnc, "kvm"), ("kvm".into(), 5900));
+        assert_eq!(ok(QuickProtocol::Sftp, "files"), ("files".into(), 22));
+        assert_eq!(ok(QuickProtocol::Ftp, "files"), ("files".into(), 21));
     }
 
     #[test]

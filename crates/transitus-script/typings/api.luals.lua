@@ -191,6 +191,19 @@
 ---@field line? integer
 ---@field source? string
 
+--- How an FTP session protects its connections.
+---@alias FtpSecurity "Plain"|"ExplicitTls"|"ImplicitTls"
+
+--- FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS).
+---@class FtpSessionConfig
+---@field credential? string
+---@field host string
+---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default.
+---@field port? integer
+---@field proxy? ProxyRef
+---@field security? FtpSecurity
+---@field username? string # The sign-in name; without one the user name of the credential is used.
+
 --- A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip.
 ---@class HighlightProfile
 ---@field id string
@@ -397,8 +410,43 @@
 ---@field port integer
 ---@field proxy? ProxyRef
 
+--- A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used.
+---@class ProtocolConfigSftp
+---@field protocol "Sftp"
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field auth_method SshAuthMethod
+---@field credential? string
+---@field host string
+---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
+---@field port integer
+---@field proxy? ProxyRef
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+
+--- A file session over legacy SCP, otherwise like [`Self::Sftp`].
+---@class ProtocolConfigScp
+---@field protocol "Scp"
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field auth_method SshAuthMethod
+---@field credential? string
+---@field host string
+---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
+---@field port integer
+---@field proxy? ProxyRef
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+
+--- A file session over FTP or FTPS.
+---@class ProtocolConfigFtp
+---@field protocol "Ftp"
+---@field credential? string
+---@field host string
+---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default.
+---@field port? integer
+---@field proxy? ProxyRef
+---@field security? FtpSecurity
+---@field username? string # The sign-in name; without one the user name of the credential is used.
+
 --- Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
----@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc
+---@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc|ProtocolConfigSftp|ProtocolConfigScp|ProtocolConfigFtp
 
 --- Chain through another session's connection (SSH ProxyJump-style).
 ---@class ProxyRefSession

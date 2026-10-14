@@ -51,10 +51,15 @@ impl TabTitleForm {
         &self.choice
     }
 
-    /// The modes a session of `kind` can pick: a remote desktop has no host title.
+    /// The modes a session of `kind` can pick: a remote desktop or file session has no host
+    /// title.
     pub fn modes(kind: ProtocolKind) -> &'static [TabTitleMode] {
         match kind {
-            ProtocolKind::Rdp | ProtocolKind::Vnc => &[
+            ProtocolKind::Rdp
+            | ProtocolKind::Vnc
+            | ProtocolKind::Sftp
+            | ProtocolKind::Scp
+            | ProtocolKind::Ftp => &[
                 TabTitleMode::Inherit,
                 TabTitleMode::Name,
                 TabTitleMode::Template,

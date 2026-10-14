@@ -138,11 +138,8 @@ struct Children {
 /// The address a session connects to: the host, or the device path for a serial session.
 pub fn host_of(session: &Session) -> &str {
     match &session.protocol {
-        ProtocolConfig::Ssh(config) => &config.host,
-        ProtocolConfig::Telnet(config) => &config.host,
-        ProtocolConfig::Rdp(config) => &config.host,
-        ProtocolConfig::Vnc(config) => &config.host,
         ProtocolConfig::Serial(config) => &config.port,
+        protocol => protocol.endpoint().map_or("", |(host, _)| host),
     }
 }
 

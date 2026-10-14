@@ -221,6 +221,22 @@ class Frame(TypedDict):
 	line: NotRequired[int | None]
 	source: NotRequired[str | None]
 
+# How an FTP session protects its connections.
+FtpSecurity: TypeAlias = Literal["Plain", "ExplicitTls", "ImplicitTls"]
+
+class FtpSessionConfig(TypedDict):
+	"""FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS)."""
+
+	credential: NotRequired[str | None]
+	host: str
+	passive: NotRequired[bool]
+	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default."""
+	port: NotRequired[int]
+	proxy: NotRequired[ProxyRef | None]
+	security: NotRequired[FtpSecurity]
+	username: NotRequired[str | None]
+	"""The sign-in name; without one the user name of the credential is used."""
+
 class HighlightProfile(TypedDict):
 	"""A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip."""
 
@@ -454,8 +470,54 @@ class ProtocolConfigVnc(TypedDict):
 	port: int
 	proxy: NotRequired[ProxyRef | None]
 
+class ProtocolConfigSftp(TypedDict):
+	"""A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used."""
+
+	protocol: Literal["Sftp"]
+	algorithm_profile: NotRequired[str | None]
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	auth_method: SshAuthMethod
+	credential: NotRequired[str | None]
+	host: str
+	options: NotRequired[SshSessionOptions]
+	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	transfer_mode: NotRequired[TransferMode]
+	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+
+class ProtocolConfigScp(TypedDict):
+	"""A file session over legacy SCP, otherwise like [`Self::Sftp`]."""
+
+	protocol: Literal["Scp"]
+	algorithm_profile: NotRequired[str | None]
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	auth_method: SshAuthMethod
+	credential: NotRequired[str | None]
+	host: str
+	options: NotRequired[SshSessionOptions]
+	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	transfer_mode: NotRequired[TransferMode]
+	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+
+class ProtocolConfigFtp(TypedDict):
+	"""A file session over FTP or FTPS."""
+
+	protocol: Literal["Ftp"]
+	credential: NotRequired[str | None]
+	host: str
+	passive: NotRequired[bool]
+	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default."""
+	port: NotRequired[int]
+	proxy: NotRequired[ProxyRef | None]
+	security: NotRequired[FtpSecurity]
+	username: NotRequired[str | None]
+	"""The sign-in name; without one the user name of the credential is used."""
+
 # Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
-ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc
+ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc | ProtocolConfigSftp | ProtocolConfigScp | ProtocolConfigFtp
 
 class ProxyRefSession(TypedDict):
 	"""Chain through another session's connection (SSH ProxyJump-style)."""

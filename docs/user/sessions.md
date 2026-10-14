@@ -2,7 +2,7 @@
 
 Audience: end users who save connections and open them as terminal tabs
 
-A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP, VNC, SFTP, SCP or FTP), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions, the terminal protocols and [file sessions](#file-sessions); RDP and VNC are in [Remote desktop](remote-desktop.md)
 
 ## Quickstart: connect over SSH
 
@@ -18,7 +18,7 @@ For a one-off connection without saving anything, use the [connect bar](#connect
 
 ## Connect bar
 
-The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP or VNC), one input and **Connect**. Press Alt+R to jump to it from anywhere, also from a terminal. Alt+R is not sent to the host, so a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it
+The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP, VNC, SFTP or FTP), one input and **Connect**. Press Alt+R to jump to it from anywhere, also from a terminal. Alt+R is not sent to the host, so a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it
 
 - Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
 - Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel
@@ -55,20 +55,23 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
-| Protocol | all | SSH, Telnet, Serial, RDP or VNC |
-| Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
+| Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
+| Host, Port | all but Serial | Defaults: SSH, SFTP and SCP 22, Telnet 23, RDP 3389, VNC 5900, FTP 21 (990 with implicit TLS) |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
-| Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
-| Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
-| Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
-| Custom algorithms | SSH | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
-| Kerberos delegation | SSH | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
+| Connect through | all but Serial | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
+| Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
+| Algorithm profile | SSH, SFTP, SCP | **Use default** or a saved [SSH algorithm profile](profiles.md) |
+| Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
+| Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
 | Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
 | Show in tab | all | What the session's tab shows: **Use the app setting** (the entry names the current app choice), **Session name**, **Session name and host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
 | Notes | all | Free-form text of any length, kept with the session, at the bottom of the **General** tab. Enter starts a new line and Tab moves on to the next field. It is not shown in the tree or on tabs and is not searched |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
+| Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
+| Username | FTP | The sign-in name. Empty uses the user name of the credential |
+| Passive mode | FTP | On by default; works through NAT and most firewalls |
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
@@ -177,6 +180,14 @@ Telnet sends everything, including passwords, unencrypted. A warning that cannot
 
 Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns
 
+## File sessions
+
+SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. The Sessions panel and the tab text show their type: SFTP, SCP, FTP, or FTPS for an FTP session that uses TLS
+
+- SFTP and SCP sessions connect over SSH with the same settings as an SSH session: authentication, algorithm profile, Kerberos delegation, smart card key, jump host or proxy, host keys and the administrator's locks. Their tab has no transfer mode or forwarding. Another session can use an SFTP or SCP session as its jump host
+- FTP sessions choose their encryption, user name and passive mode on the FTP tab. Plain FTP sends the password and the files unencrypted
+- Opening a file session is not available yet: it reports that the session type cannot be opened yet
+
 ## Terminal behaviour
 
 ### Keys and clipboard
@@ -228,7 +239,7 @@ Each session chooses what its tab shows, under **Tab text** on the General tab. 
 | Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
 | Template | Your own text, filled from the session's properties |
 
-RDP and VNC sessions have no host title, so they offer the app setting, **Session name** and **Template** only
+RDP, VNC and file sessions have no host title, so they offer the app setting, **Session name** and **Template** only
 
 A template is up to 200 characters. These placeholders are replaced with the session's values
 
@@ -238,7 +249,7 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | `{host}` | The host or device as saved in the session (an IP address if you typed one; the device for a serial session) |
 | `{port}` | The port, empty for a serial session |
 | `{user}` | The user name the connection uses, empty when none is known |
-| `{protocol}` | `ssh`, `telnet`, `serial`, `rdp` or `vnc` |
+| `{protocol}` | `ssh`, `telnet`, `serial`, `rdp`, `vnc`, `sftp`, `scp`, `ftp` or `ftps` |
 | `{folder}` | The name of the folder that holds the session, empty at the root |
 | `{title}` | The title the remote host set |
 

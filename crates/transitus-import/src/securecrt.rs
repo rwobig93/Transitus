@@ -18,10 +18,15 @@
 //! Not verified against real files (documented assumptions): the `RDP` protocol name and its
 //! `[RDP] Port` key, `SSH2 Authentications V2`, the numeric parity values above 2 (Win32 DCB order),
 //! and whether folder or session names are percent-encoded on disk (they are used as found).
+//! Also assumed: the `SFTP` and `FTP` protocol names of sessions SecureFX shares with SecureCRT,
+//! SFTP reading the SSH2 keys, and their `[SFTP] Port` / `[FTP] Port` keys. An FTP session's TLS
+//! settings are not read, so it is imported with explicit TLS: a plain-only server then refuses
+//! the connection rather than receiving the password in clear text.
 //!
 //! Passwords are never decrypted: password and login-script fields are reported as unmapped by
-//! name, and their values are dropped while parsing. Transitus has no username or port-forward
-//! fields on a session, so `Username` and the port-forward tables are unmapped too. The
+//! name, and their values are dropped while parsing. Transitus has no username (except on FTP
+//! sessions) or port-forward fields on a session, so `Username` and the port-forward tables are
+//! unmapped too. The
 //! multi-line `Description` becomes the session notes and its first non-empty line the
 //! description.
 //!
@@ -35,7 +40,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
+    DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
     RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
     StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
@@ -631,19 +636,24 @@ enum Kind {
     Telnet,
     Serial,
     Rdp,
+    Sftp,
+    Ftp,
 }
 
 impl Kind {
+    const ALL: [Self; 6] = [
+        Self::Ssh2,
+        Self::Telnet,
+        Self::Serial,
+        Self::Rdp,
+        Self::Sftp,
+        Self::Ftp,
+    ];
+
     fn from_name(name: &str) -> Option<Self> {
-        [
-            ("SSH2", Self::Ssh2),
-            ("Telnet", Self::Telnet),
-            ("Serial", Self::Serial),
-            ("RDP", Self::Rdp),
-        ]
-        .into_iter()
-        .find(|(label, _)| label.eq_ignore_ascii_case(name))
-        .map(|(_, kind)| kind)
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.label().eq_ignore_ascii_case(name))
     }
 
     fn label(self) -> &'static str {
@@ -652,15 +662,18 @@ impl Kind {
             Self::Telnet => "Telnet",
             Self::Serial => "Serial",
             Self::Rdp => "RDP",
+            Self::Sftp => "SFTP",
+            Self::Ftp => "FTP",
         }
     }
 
     fn default_port(self) -> u16 {
         match self {
-            Self::Ssh2 => 22,
+            Self::Ssh2 | Self::Sftp => 22,
             Self::Telnet => 23,
             Self::Serial => 0,
             Self::Rdp => 3389,
+            Self::Ftp => FtpSecurity::ExplicitTls.default_port(),
         }
     }
 }
@@ -715,12 +728,12 @@ impl MappedSession {
         let port = port(kind, fields)?;
         let mut key_file = None;
         let protocol = match kind {
-            Kind::Ssh2 => {
+            Kind::Ssh2 | Kind::Sftp => {
                 key_file = key_file_entry(fields.text("Identity Filename V2")?)?;
                 let auth_method =
                     ssh_auth_method(fields.text("SSH2 Authentications V2")?, &key_file);
                 read_firewall(fields)?;
-                ProtocolConfig::Ssh(SshSessionConfig {
+                let config = SshSessionConfig {
                     host: host.clone(),
                     port,
                     auth_method,
@@ -729,6 +742,33 @@ impl MappedSession {
                     proxy: None,
                     transfer_mode: TransferMode::default(),
                     ..Default::default()
+                };
+                if kind == Kind::Sftp {
+                    ProtocolConfig::Sftp(config)
+                } else {
+                    ProtocolConfig::Ssh(config)
+                }
+            }
+            // Fails closed: TLS settings are not read, so the session asks for TLS and a
+            // plain-only server is refused instead of being sent the password in clear text.
+            Kind::Ftp => {
+                read_firewall(fields)?;
+                let username = match fields.text("Username")? {
+                    Some(name) if FtpSessionConfig::validate_username(name).is_ok() => {
+                        Some(name.to_owned()).filter(|name| !name.is_empty())
+                    }
+                    Some(_) => {
+                        fields.used.remove("Username");
+                        None
+                    }
+                    None => None,
+                };
+                ProtocolConfig::Ftp(FtpSessionConfig {
+                    host: host.clone(),
+                    port,
+                    security: FtpSecurity::ExplicitTls,
+                    username,
+                    ..FtpSessionConfig::default()
                 })
             }
             Kind::Telnet => {

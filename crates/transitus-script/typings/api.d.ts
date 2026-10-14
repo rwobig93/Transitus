@@ -174,6 +174,22 @@ export interface Frame {
 	source?: string | null;
 }
 
+/** How an FTP session protects its connections. */
+export type FtpSecurity = "Plain" | "ExplicitTls" | "ImplicitTls";
+
+/** FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS). */
+export interface FtpSessionConfig {
+	credential?: string | null;
+	host: string;
+	/** Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default. */
+	passive?: boolean;
+	port?: number;
+	proxy?: ProxyRef | null;
+	security?: FtpSecurity;
+	/** The sign-in name; without one the user name of the credential is used. */
+	username?: string | null;
+}
+
 /** A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. */
 export interface HighlightProfile {
 	id: string;
@@ -300,7 +316,10 @@ export type ProtocolConfig =
 	| { protocol: "Telnet"; credential?: string | null; host: string; port: number; proxy?: ProxyRef | null; terminal_type: string }
 	| { protocol: "Serial"; baud_rate: number; credential?: string | null; data_bits: DataBits; flow_control: FlowControl; parity: Parity; port: string; stop_bits: StopBits }
 	| { protocol: "Rdp"; channels?: RdpChannelSettings; credential?: string | null; display: RdpDisplaySettings; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number; security?: RdpSecurity }
-	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null };
+	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null }
+	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Ftp"; credential?: string | null; host: string; passive?: boolean; port?: number; proxy?: ProxyRef | null; security?: FtpSecurity; username?: string | null };
 
 /** A proxy hop a session connects through: another session used as a jump host, or a standalone HTTP/SOCKS proxy. */
 export type ProxyRef =

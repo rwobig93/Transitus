@@ -33,10 +33,11 @@ pub use session::{
     RdpMonitorChoiceError, RdpSmartCardShare,
 };
 pub use session::{
-    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
-    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits,
-    TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
+    DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity, FtpSessionConfig,
+    MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
+    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
+    SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
+    VncDisplaySettings, VncSessionConfig,
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};

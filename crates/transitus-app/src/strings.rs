@@ -1017,13 +1017,7 @@ pub fn move_subject(name: Option<&str>, count: usize) -> String {
 }
 
 pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
-    match protocol {
-        ProtocolConfig::Ssh(_) => "SSH",
-        ProtocolConfig::Telnet(_) => "Telnet",
-        ProtocolConfig::Serial(_) => "Serial",
-        ProtocolConfig::Rdp(_) => "RDP",
-        ProtocolConfig::Vnc(_) => "VNC",
-    }
+    protocol.kind_label()
 }
 
 pub const fn move_error(error: MoveError) -> &'static str {
@@ -1428,6 +1422,28 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
         ProtocolKind::Serial => "Serial",
         ProtocolKind::Rdp => "RDP",
         ProtocolKind::Vnc => "VNC",
+        ProtocolKind::Sftp => "SFTP",
+        ProtocolKind::Scp => "SCP",
+        ProtocolKind::Ftp => "FTP",
+    }
+}
+
+// Session editor: FTP tab
+pub const EDITOR_LABEL_FTP_SECURITY: &str = "Encryption";
+pub const EDITOR_LABEL_FTP_USERNAME: &str = "Username";
+pub const EDITOR_PLACEHOLDER_FTP_USERNAME: &str = "From the credential";
+pub const EDITOR_FTP_PASSIVE: &str = "Passive mode";
+pub const EDITOR_FTP_PASSIVE_NOTE: &str =
+    "Transitus opens the data connections, which works through NAT and most firewalls";
+pub const EDITOR_FTP_PLAIN_WARNING: &str = "Plain FTP is not encrypted: the password and the files \
+    can be read on the network";
+
+pub const fn ftp_security_label(security: transitus_core::model::FtpSecurity) -> &'static str {
+    use transitus_core::model::FtpSecurity;
+    match security {
+        FtpSecurity::ExplicitTls => "FTPS, explicit TLS (AUTH TLS)",
+        FtpSecurity::ImplicitTls => "FTPS, implicit TLS",
+        FtpSecurity::Plain => "None (plain FTP)",
     }
 }
 
@@ -1532,6 +1548,9 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
         ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
+        ErrorKind::FtpUsernameInvalid => {
+            "The username is at most 255 bytes and has no control characters"
+        }
     }
 }
 
@@ -3932,6 +3951,8 @@ pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
         QuickProtocol::Telnet => "Telnet",
         QuickProtocol::Rdp => "RDP",
         QuickProtocol::Vnc => "VNC",
+        QuickProtocol::Sftp => "SFTP",
+        QuickProtocol::Ftp => "FTP",
     }
 }
 

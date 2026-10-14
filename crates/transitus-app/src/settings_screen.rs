@@ -4510,8 +4510,8 @@ mod tests {
             (SettingsSection::CustomThemes, 1),
             // No folders are listed until the app hands them over, so no Open buttons.
             (SettingsSection::FileSystem, 0),
-            // The Export button; Import is disabled until the import mode exists.
-            (SettingsSection::ImportExport, 1),
+            // The Export and Import buttons.
+            (SettingsSection::ImportExport, 2),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -4588,23 +4588,28 @@ mod tests {
         }
 
         #[test]
-        fn the_export_button_asks_for_the_export_window_and_import_is_not_offered_yet() {
+        fn the_export_and_import_buttons_ask_for_the_window_in_their_mode() {
             let (mut model, _dir) = first_options();
-            let sent = tap_section(&mut model, SettingsSection::ImportExport, Named::Space, 1);
+            let sent = tap_section(&mut model, SettingsSection::ImportExport, Named::Space, 2);
             assert!(
-                matches!(&sent[..], [one] if matches!(
-                    &one[..],
-                    [Message::OpenImportExport(Direction::Export)]
+                matches!(&sent[..], [export, import] if matches!(
+                    (&export[..], &import[..]),
+                    (
+                        [Message::OpenImportExport(Direction::Export)],
+                        [Message::OpenImportExport(Direction::Import)]
+                    )
                 )),
                 "{sent:?}"
             );
             for message in sent.into_iter().flatten() {
                 model.update(message);
             }
-            model.update(Message::OpenImportExport(Direction::Import));
             assert_eq!(
                 model.take_requests(),
-                [SettingsRequest::OpenImportExport(Direction::Export)]
+                [
+                    SettingsRequest::OpenImportExport(Direction::Export),
+                    SettingsRequest::OpenImportExport(Direction::Import)
+                ]
             );
         }
 

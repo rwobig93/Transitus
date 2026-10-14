@@ -248,6 +248,240 @@ pub fn export_group(kind: transitus_import::ItemKind, count: usize, expanded: bo
 pub fn export_group_count(kind: transitus_import::ItemKind, count: usize) -> String {
     format!("{}: {count}", item_kind_plural(kind))
 }
+
+pub const IMPORT_INTRO: &str = "Choose where to import from. Nothing changes until you have checked the preview and pressed Import";
+pub const IMPORT_SOURCE: &str = "Source";
+pub const IMPORT_FROM: &str = "Import from";
+pub const IMPORT_READ: &str = "Read";
+pub const IMPORT_BROWSE: &str = "Browse...";
+pub const IMPORT_PASSPHRASE: &str = "Passphrase of the export file";
+pub const IMPORT_REMMINA_PASSWORDS: &str = "Import saved passwords";
+pub const IMPORT_REMMINA_PASSWORDS_NOTE: &str = "Remmina's remmina.pref holds the key its saved passwords are encrypted with. They are decrypted in memory and go straight into the vault, which must be unlocked";
+pub const IMPORT_PREF_PLACEHOLDER: &str = "Path to remmina.pref";
+pub const IMPORT_PREVIEW_BUTTON: &str = "Preview";
+pub const IMPORT_READING: &str = "Reading the source...";
+pub const IMPORT_PICKING: &str = "Choose in the dialog";
+pub const IMPORT_PICK_FILE: &str = "Choose the file to import";
+pub const IMPORT_PICK_FOLDER: &str = "Choose the folder to import";
+pub const IMPORT_FILTER_SECURECRT: &str = "SecureCRT export or session";
+pub const IMPORT_FILTER_PUTTY: &str = "Registry export";
+pub const IMPORT_FILTER_REMMINA: &str = "Remmina profile";
+pub const IMPORT_FILTER_PREF: &str = "Remmina settings";
+pub const IMPORT_FILE_EMPTY: &str = "Enter or choose a file";
+pub const IMPORT_FOLDER_EMPTY: &str = "Enter or choose a folder";
+pub const IMPORT_PREF_EMPTY: &str =
+    "Enter or choose remmina.pref, or untick Import saved passwords";
+#[cfg(not(windows))]
+pub const IMPORT_REGISTRY_WINDOWS: &str = "the registry exists only on Windows";
+pub const IMPORT_ITEMS: &str = "What the source holds";
+pub const IMPORT_NOTHING: &str = "The source holds nothing to import";
+pub const IMPORT_CONFLICTS: &str = "Conflicts";
+pub const IMPORT_CONFLICTS_NOTE: &str = "These items exist with other content. Skip keeps yours, Rename imports a copy named \"(imported)\", Overwrite replaces yours. Credentials cannot be renamed";
+pub const IMPORT_ALL: &str = "Apply to all";
+pub const IMPORT_CHOOSE: &str = "Choose...";
+pub const IMPORT_UNMAPPED: &str = "Not imported";
+pub const IMPORT_UNMAPPED_NOTE: &str =
+    "Fields Transitus has no place for. Only their names are listed, never their values";
+pub const IMPORT_HOST_KEYS: &str = "PuTTY host keys";
+pub const IMPORT_HOST_KEYS_NOTE: &str = "Host keys PuTTY trusts are not imported. Transitus asks about each host when you first connect";
+pub const IMPORT_CREDENTIALS: &str = "Credentials";
+pub const IMPORT_CREDENTIALS_LOCKED: &str =
+    "The vault is locked. Unlock it to check and import them, or import without them";
+pub const IMPORT_CREDENTIALS_NO_VAULT: &str =
+    "There is no credential vault, so they can only be left out";
+pub const IMPORT_WITHOUT_CREDENTIALS: &str = "Import without credentials";
+pub const IMPORT_BUTTON: &str = "Import";
+pub const IMPORT_BACK: &str = "Back";
+pub const IMPORT_APPLYING: &str = "Importing...";
+pub const IMPORT_DONE: &str = "Import finished";
+pub const IMPORT_DONE_NOTE: &str = "Imported sessions show in the session tree";
+pub const IMPORT_MORE: &str = "Import more";
+pub const IMPORT_FAILED_TITLE: &str = "Import failed";
+pub const IMPORT_ADDED: &str = "Added";
+pub const IMPORT_OVERWRITTEN: &str = "Overwritten";
+pub const IMPORT_RENAMED: &str = "Imported as copies";
+pub const IMPORT_SKIPPED: &str = "Skipped";
+pub const IMPORT_NOT_IMPORTED: &str = "Fields not imported";
+pub const IMPORT_VAULT_LOCKED: &str =
+    "The vault is locked, so credentials cannot be imported. Unlock it or import without them";
+pub const IMPORT_CANCELLED: &str = "The import was stopped before anything was written";
+pub const IMPORT_INTERRUPTED: &str = "The import stopped unexpectedly. Nothing was written";
+pub const IMPORT_CLOSE_TITLE: &str = "Import running";
+pub const IMPORT_CLOSE_PROMPT: &str = "Closing stops the import if it has not started writing. Once it writes, it finishes, all or nothing";
+
+pub fn import_read_failed(reason: &str) -> String {
+    format!("The source could not be read: {reason}")
+}
+
+pub fn import_check_failed(reason: &str) -> String {
+    format!("The import cannot go ahead: {reason}")
+}
+
+pub fn import_failed(reason: &str) -> String {
+    format!("The import failed: {reason}")
+}
+
+pub const fn import_source(kind: crate::import_export::import_wizard::SourceKind) -> &'static str {
+    use crate::import_export::import_wizard::SourceKind;
+    match kind {
+        SourceKind::Transitus => "Transitus export file",
+        SourceKind::SecureCrt => "SecureCRT",
+        SourceKind::Putty => "PuTTY",
+        SourceKind::Remmina => "Remmina",
+        SourceKind::SshConfig => "OpenSSH config",
+    }
+}
+
+pub const fn import_origin(
+    kind: crate::import_export::import_wizard::SourceKind,
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    use crate::import_export::import_wizard::{Origin, SourceKind};
+    match (kind, origin) {
+        (SourceKind::SecureCrt, Origin::Folder) => "The Config or Sessions folder",
+        (SourceKind::SecureCrt, Origin::File) => "An Export Settings XML file or one session file",
+        (SourceKind::Putty, Origin::Registry) => "The Windows registry",
+        (SourceKind::Putty, Origin::File) => "A .reg export",
+        (SourceKind::Putty, Origin::Folder) => "A PuTTY folder (~/.putty)",
+        (SourceKind::Remmina, Origin::Folder) => "A folder of profiles",
+        (SourceKind::Remmina, Origin::File) => "One .remmina profile",
+        (_, Origin::Folder) => "A folder",
+        (_, Origin::File | Origin::Registry) => "A file",
+    }
+}
+
+pub const fn import_path_placeholder(
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    match origin {
+        crate::import_export::import_wizard::Origin::Folder => "Path to the folder",
+        _ => "Path to the file",
+    }
+}
+
+/// What to choose for a source, under its path.
+pub const fn import_source_note(
+    kind: crate::import_export::import_wizard::SourceKind,
+    origin: crate::import_export::import_wizard::Origin,
+) -> &'static str {
+    use crate::import_export::import_wizard::{Origin, SourceKind};
+    match (kind, origin) {
+        (SourceKind::Transitus, _) => {
+            "A .txexport file saved by Export, and the passphrase it was saved with"
+        }
+        (SourceKind::SecureCrt, Origin::Folder) => {
+            "SecureCRT keeps it in %APPDATA%\\VanDyke\\Config on Windows and ~/.vandyke/SecureCRT/Config on Linux. Passwords are not imported"
+        }
+        (SourceKind::SecureCrt, _) => {
+            "The XML file of Tools > Export Settings, or one session .ini file. Passwords are not imported"
+        }
+        (SourceKind::Putty, Origin::Registry) => "The sessions PuTTY saved for your Windows user",
+        (SourceKind::Putty, Origin::File) => {
+            "A file saved with regedit's Export of HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY"
+        }
+        (SourceKind::Putty, _) => "The folder that holds PuTTY's sessions folder",
+        (SourceKind::Remmina, Origin::Folder) => {
+            "Every .remmina profile in the folder, normally ~/.local/share/remmina"
+        }
+        (SourceKind::Remmina, _) => "One .remmina profile",
+        (SourceKind::SshConfig, _) => {
+            "An OpenSSH client configuration, normally ~/.ssh/config. Its Include files are read too"
+        }
+    }
+}
+
+pub const fn import_resolution(resolution: transitus_import::ConflictResolution) -> &'static str {
+    use transitus_import::ConflictResolution;
+    match resolution {
+        ConflictResolution::Skip => "Skip",
+        ConflictResolution::Rename => "Rename",
+        ConflictResolution::Overwrite => "Overwrite",
+    }
+}
+
+const fn item_kind_singular(kind: transitus_import::ItemKind) -> &'static str {
+    use transitus_import::ItemKind;
+    match kind {
+        ItemKind::Folder => "Folder",
+        ItemKind::Session => "Session",
+        ItemKind::ColorProfile => "Color profile",
+        ItemKind::HighlightProfile => "Highlight profile",
+        ItemKind::KeepaliveProfile => "Keepalive profile",
+        ItemKind::SshConfigProfile => "SSH config profile",
+        ItemKind::ButtonBar => "Button bar",
+        ItemKind::Credential => "Credential",
+    }
+}
+
+/// One previewed item: its kind and name.
+pub fn import_item(kind: transitus_import::ItemKind, name: &str) -> String {
+    format!("{}: {name}", item_kind_singular(kind))
+}
+
+pub fn import_host_key(host: &str, port: u16, algorithm: &str) -> String {
+    format!("{host}:{port} ({algorithm})")
+}
+
+pub fn import_summary(new: usize, identical: usize, conflicts: usize) -> String {
+    let conflicts_word = if conflicts == 1 {
+        "conflict"
+    } else {
+        "conflicts"
+    };
+    format!("{new} new, {identical} identical (skipped), {conflicts} {conflicts_word}")
+}
+
+/// A preview group's header; the marker says whether its lines are shown.
+pub fn import_group(
+    group: crate::import_export::import_wizard::Group,
+    count: usize,
+    expanded: bool,
+) -> String {
+    use crate::import_export::import_wizard::Group;
+    let marker = if expanded { "\u{25BE}" } else { "\u{25B8}" };
+    let label = match group {
+        Group::New => "New",
+        Group::Identical => "Identical, skipped",
+        Group::Unmapped => "Fields",
+        Group::HostKeys => "Host keys",
+    };
+    format!("{marker} {label}: {count}")
+}
+
+pub fn import_unmapped_field(field: &str, count: usize) -> String {
+    format!("{field} ({count})")
+}
+
+pub fn import_more(count: usize) -> String {
+    format!("and {count} more")
+}
+
+pub fn import_more_conflicts(count: usize) -> String {
+    let word = if count == 1 { "conflict" } else { "conflicts" };
+    format!("and {count} more {word}, which follow Apply to all")
+}
+
+pub fn import_unresolved(count: usize) -> String {
+    let word = if count == 1 {
+        "conflict needs"
+    } else {
+        "conflicts need"
+    };
+    format!("{count} {word} a choice before Import")
+}
+
+pub fn import_credentials_waiting(count: usize) -> String {
+    let word = if count == 1 {
+        "credential"
+    } else {
+        "credentials"
+    };
+    format!("The source holds {count} {word}")
+}
+
+pub fn import_count(label: &str, count: usize) -> String {
+    format!("{label}: {count}")
+}
 pub const FOLDER_SCRIPTS: &str = "Scripts";
 pub const FOLDER_SESSION_LOGS: &str = "Session logs";
 pub const FOLDER_THEMES: &str = "Themes";

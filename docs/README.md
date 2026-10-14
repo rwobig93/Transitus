@@ -66,7 +66,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Area | State |
 | --- | --- |
 | Credential vault | Connections, button bars and scripts use a vault created in the app only after a restart. Changing the master password and rotating the data key have no window yet ([Vault](user/vault.md)) |
-| Export and import | Export works from **Settings > Import and export**. Import (native files and the SecureCRT, PuTTY, Remmina and OpenSSH config importers) exists in the engine but is not reachable from the app, a command or a script call ([Import and export](user/import-export.md)) |
+| Export and import | Both work from **Settings > Import and export** only, not from a command or a script call. PuTTY host keys are listed but not imported ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |

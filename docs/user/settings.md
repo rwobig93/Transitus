@@ -121,7 +121,7 @@ A folder that does not exist yet (the vault folder before a vault is created, se
 
 ### Import and export
 
-The **Import and export** section has an **Export...** button that opens the Import and export window, where you choose what to export, see what the file will hold, set a passphrase and save one encrypted file. [Import and export](import-export.md#export-to-a-file) describes the window. **Import...** is disabled until import is available in the app; hover it for the reason
+The **Import and export** section has an **Export...** and an **Import...** button. Both open the Import and export window, on its **Export** or **Import** tab. Export saves what you choose to one encrypted file ([Export to a file](import-export.md#export-to-a-file)). Import reads a Transitus export file, SecureCRT, PuTTY, Remmina or an OpenSSH config, shows a preview with a choice for every conflict and then imports ([Import](import-export.md#import))
 
 ### Settings that only exist in the file
 
@@ -169,7 +169,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 
-To back up Transitus, copy the config and data folders while it is not running, or [export](import-export.md#export-to-a-file) your sessions, profiles and button bars to one encrypted file from **Settings > Import and export**. Importing that file is not yet available in the app
+To back up Transitus, copy the config and data folders while it is not running, or [export](import-export.md#export-to-a-file) your sessions, profiles and button bars to one encrypted file from **Settings > Import and export**, and [import](import-export.md#import) it there to restore
 
 ## Administrator policy
 

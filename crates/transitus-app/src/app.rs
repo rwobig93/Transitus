@@ -4904,9 +4904,10 @@ mod tests {
         assert_eq!(import_export_windows(&app), [window]);
         assert_eq!(
             app.import_export.direction(),
-            Some(export),
-            "import is not available yet"
+            Some(import_export::Direction::Import),
+            "the same window switches to import"
         );
+        drop(app.view(window));
 
         title_bar_close(&mut app, window);
         assert!(closing(&app, window), "an idle window closes at once");

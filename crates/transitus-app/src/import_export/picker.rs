@@ -15,9 +15,7 @@ use rfd::AsyncFileDialog;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickKind {
     SaveFile,
-    #[allow(dead_code, reason = "the import mode opens files")]
     OpenFile,
-    #[allow(dead_code, reason = "the import mode picks folders")]
     Folder,
 }
 
@@ -63,10 +61,6 @@ impl FileRequest {
         self
     }
 
-    #[allow(
-        dead_code,
-        reason = "the import mode starts in the importers' default folders"
-    )]
     #[must_use]
     pub fn directory(mut self, directory: impl Into<PathBuf>) -> Self {
         self.directory = Some(directory.into());

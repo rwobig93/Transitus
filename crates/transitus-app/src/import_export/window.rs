@@ -9,12 +9,13 @@
 use std::sync::{Arc, Mutex};
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, text};
+use iced::widget::{column, container};
 use iced::{Element, Length, Task, window};
 use transitus_vault::Vault;
 
 pub use super::export_view::Request;
 use super::export_view::{self, ExportState};
+use super::import_wizard::{self, Effect, ImportWizard, Locations};
 use super::picker::{FilePicker, NativePicker};
 use super::service::ImportExport;
 use crate::dialogs::ModalKeys;
@@ -39,21 +40,17 @@ pub enum Direction {
 impl Direction {
     pub const ALL: [Self; 2] = [Self::Export, Self::Import];
 
-    /// Whether the window can show this mode yet.
+    /// Whether the window can show this mode.
     pub fn is_available(self) -> bool {
-        matches!(self, Self::Export)
+        matches!(self, Self::Export | Self::Import)
     }
 }
-
-/// The state of the import mode.
-#[derive(Debug, Default)]
-pub struct ImportState;
 
 /// What the window shows.
 #[derive(Debug)]
 pub enum Mode {
     Export(Box<ExportState>),
-    Import(ImportState),
+    Import(Box<ImportWizard>),
 }
 
 impl Mode {
@@ -67,14 +64,14 @@ impl Mode {
     fn is_busy(&self) -> bool {
         match self {
             Self::Export(state) => state.is_busy(),
-            Self::Import(_) => false,
+            Self::Import(wizard) => wizard.is_busy(),
         }
     }
 
     fn cancel(&self) {
         match self {
             Self::Export(state) => state.cancel(),
-            Self::Import(_) => {}
+            Self::Import(wizard) => wizard.cancel(),
         }
     }
 }
@@ -85,6 +82,7 @@ pub enum Message {
     /// A mode tab.
     Switch(Direction),
     Export(export_view::Message),
+    Import(import_wizard::Message),
     /// Escape, or the window's close button: asks first while work runs.
     CloseRequested,
     /// "Keep waiting" on the close question.
@@ -188,7 +186,25 @@ impl ImportExportWindow {
                     Task::batch([task.map(Message::Export), focus]),
                 )
             }
-            Direction::Import => (Mode::Import(ImportState), Task::none()),
+            Direction::Import => {
+                let wizard = ImportWizard::new(self.vault, Locations::detect());
+                let focus = iced::widget::operation::focus(Id::new(import_wizard::FIRST_ID));
+                (Mode::Import(Box::new(wizard)), focus)
+            }
+        }
+    }
+
+    /// The task and request of an effect of the Import mode.
+    fn run(&self, effect: Option<Effect>, window: Option<window::Id>) -> Update {
+        let env = export_view::Env {
+            service: &self.service,
+            picker: self.picker.as_ref(),
+            window,
+        };
+        let (task, request) = Effect::run(effect, &env);
+        Update {
+            task: task.map(Message::Import),
+            request,
         }
     }
 
@@ -204,15 +220,21 @@ impl ImportExportWindow {
             Some(Mode::Export(export)) => {
                 export.set_vault(state, &self.service).map(Message::Export)
             }
-            Some(Mode::Import(_)) | None => Task::none(),
+            Some(Mode::Import(wizard)) => {
+                let effect = wizard.set_vault(state);
+                self.run(effect, None).task
+            }
+            None => Task::none(),
         }
     }
 
     /// Hands a message to the open mode; `window` is the window the state is shown in.
     pub fn update(&mut self, message: Message, window: Option<window::Id>) -> Update {
         let Some(open) = self.open.as_mut() else {
-            if let Message::Export(message) = message {
-                message.wipe();
+            match message {
+                Message::Export(message) => message.wipe(),
+                Message::Import(message) => message.wipe(),
+                _ => {}
             }
             return Update::task(Task::none());
         };
@@ -240,6 +262,18 @@ impl ImportExportWindow {
                     task: task.map(Message::Export),
                     request,
                 };
+            }
+            Message::Import(import_wizard::Message::Close) => {
+                return self.update(Message::CloseRequested, window);
+            }
+            Message::Import(message) => {
+                let Mode::Import(wizard) = &mut open.mode else {
+                    message.wipe();
+                    return Update::task(Task::none());
+                };
+                let effect = wizard.update(message);
+                open.asking &= open.mode.is_busy();
+                return self.run(effect, window);
             }
             Message::CloseRequested => {
                 if open.mode.is_busy() {
@@ -274,7 +308,7 @@ impl ImportExportWindow {
         let open = self.open.as_ref()?;
         let body: Element<'_, Message> = match &open.mode {
             Mode::Export(state) => state.view().map(Message::Export),
-            Mode::Import(_) => text(strings::IMPORT_NOT_AVAILABLE).into(),
+            Mode::Import(wizard) => wizard.view().map(Message::Import),
         };
         let available: Vec<Direction> = Direction::ALL
             .into_iter()
@@ -299,16 +333,20 @@ impl ImportExportWindow {
             return Some(keys.cancel(Message::CloseRequested).wrap(content));
         }
         // Both keys keep the window open; only the button closes it.
-        let question = Popup::new(
-            QUESTION_POPUP,
-            strings::IMPORT_EXPORT_CLOSE_TITLE,
-            Message::KeepOpen,
-        )
-        .text(strings::IMPORT_EXPORT_CLOSE_PROMPT)
-        .button(PopupButton::new(strings::IMPORT_EXPORT_KEEP_WAITING, Message::KeepOpen).safe())
-        .button(
-            PopupButton::new(strings::IMPORT_EXPORT_CLOSE_ANYWAY, Message::CloseAnyway).danger(),
-        );
+        let (title, prompt) = match open.mode.direction() {
+            Direction::Export => (
+                strings::IMPORT_EXPORT_CLOSE_TITLE,
+                strings::IMPORT_EXPORT_CLOSE_PROMPT,
+            ),
+            Direction::Import => (strings::IMPORT_CLOSE_TITLE, strings::IMPORT_CLOSE_PROMPT),
+        };
+        let question = Popup::new(QUESTION_POPUP, title, Message::KeepOpen)
+            .text(prompt)
+            .button(PopupButton::new(strings::IMPORT_EXPORT_KEEP_WAITING, Message::KeepOpen).safe())
+            .button(
+                PopupButton::new(strings::IMPORT_EXPORT_CLOSE_ANYWAY, Message::CloseAnyway)
+                    .danger(),
+            );
         let keys = keys
             .cancel(Message::KeepOpen)
             .default_action(Message::KeepOpen);
@@ -320,6 +358,14 @@ impl ImportExportWindow {
         match &self.open.as_ref()?.mode {
             Mode::Export(state) => Some(state),
             Mode::Import(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn import_wizard(&self) -> Option<&ImportWizard> {
+        match &self.open.as_ref()?.mode {
+            Mode::Import(wizard) => Some(wizard),
+            Mode::Export(_) => None,
         }
     }
 

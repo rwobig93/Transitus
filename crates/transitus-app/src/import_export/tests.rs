@@ -708,12 +708,6 @@ fn an_answer_to_an_older_preview_is_dropped() {
 fn the_window_opens_once_and_asks_before_closing_while_an_export_runs() {
     let picker = RecordingPicker::default();
     let mut window = ImportExportWindow::with_picker(Arc::new(picker.clone()));
-    assert!(
-        window.show(Direction::Import).is_none(),
-        "not available yet"
-    );
-    assert!(!window.is_open());
-
     assert!(window.show(Direction::Export).is_some());
     assert_eq!(window.direction(), Some(Direction::Export));
     assert_eq!(
@@ -796,9 +790,49 @@ fn the_export_mode_draws_its_controls_for_every_vault_state() {
                 .any(|(id, _)| *id == named(export_view::FIRST_ID)),
             "{vault:?}: {focusables:?}"
         );
-        // Six checkboxes, two passphrase fields, Show, Close and Export, plus the credentials
-        // box when the vault is unlocked or Unlock when it is locked.
-        let expected = if vault == VaultState::Missing { 11 } else { 12 };
+        // Two mode tabs, six checkboxes, two passphrase fields, Show, Close and Export, plus
+        // the credentials box when the vault is unlocked or Unlock when it is locked.
+        let expected = if vault == VaultState::Missing { 13 } else { 14 };
         assert_eq!(focusables.len(), expected, "{vault:?}: {focusables:?}");
     }
 }
+
+#[test]
+fn asking_for_the_other_mode_switches_unless_the_current_one_is_busy() {
+    let mut window = ImportExportWindow::with_picker(Arc::new(RecordingPicker::default()));
+    assert!(window.show(Direction::Import).is_some());
+    assert_eq!(window.direction(), Some(Direction::Import));
+    let _ = window.update(Message::Switch(Direction::Export), None);
+    assert_eq!(window.direction(), Some(Direction::Export));
+
+    let generation = window.export_state().expect("export").generation();
+    let send = |window: &mut ImportExportWindow, message| {
+        let _ = window.update(Message::Export(message), None);
+    };
+    send(
+        &mut window,
+        export_view::Message::Previewed(generation, Ok(Preview::of_sessions(&["web"]))),
+    );
+    send(
+        &mut window,
+        export_view::Message::Passphrase(PASSPHRASE.to_owned()),
+    );
+    send(
+        &mut window,
+        export_view::Message::Confirm(PASSPHRASE.to_owned()),
+    );
+    send(&mut window, export_view::Message::Export);
+    send(
+        &mut window,
+        export_view::Message::SavePicked(Some(PathBuf::from("out"))),
+    );
+    assert!(window.is_busy());
+    let _ = window.show(Direction::Import);
+    assert_eq!(
+        window.direction(),
+        Some(Direction::Export),
+        "a running export keeps its mode"
+    );
+}
+
+mod import_mode;

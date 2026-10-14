@@ -1,22 +1,37 @@
-//! The app side of `transitus-import`: which stores and vault an export reads, what the user's
-//! category choice selects, and the work that runs off the UI thread.
+//! The app side of `transitus-import`: which stores and vault an export reads and an import
+//! writes, what the user's category choice selects, and the work that runs off the UI thread.
 //!
 //! The stores are opened under the app's data folder with the app's backup count for each
-//! piece of work, so an export always sees what is saved at that moment. A credential export
-//! holds the shared vault for the whole export: the vault cannot lock halfway through, and a
-//! lock request waits for the export to end.
+//! piece of work, so an export or import always sees what is saved at that moment. A credential
+//! export holds the shared vault for the whole export: the vault cannot lock halfway through,
+//! and a lock request waits for the export to end. An import holds it the same way while it
+//! checks and writes.
+//!
+//! An import is read ([`ImportExport::read`]), checked against the stores
+//! ([`ImportExport::prepare`]) and applied ([`ImportExport::apply`]). Credentials in a source
+//! need an unlocked vault: while it is not, [`Prepared`] keeps them aside, so the user can
+//! unlock and check again or import without them.
 
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::Task;
+use transitus_core::button_bar::{HookError, ScriptHookId, ScriptHooks};
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_import::{
-    Exporter, ImportBundle, ImportError, ItemKind, Passphrase, Selection, Stores,
+    Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
+    ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PreviewItem, PuttyDir,
+    PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret, Resolutions,
+    SecureCrtImporter, Selection, SshConfigImporter, Stores, UnmappedField, format,
 };
+use transitus_script::host::{EngineRegistry, ScriptLibrary};
+use transitus_script::python::PythonRunner;
 use transitus_vault::Vault;
+use zeroize::Zeroize;
 
 use crate::session_lock::STORE_BACKUPS;
 use crate::strings;
@@ -280,8 +295,6 @@ pub enum ExportError {
     Write(AtomicWriteError),
     /// The window closed before the file was written.
     Cancelled,
-    /// The background work ended without an answer.
-    Interrupted,
 }
 
 impl From<ImportError> for ExportError {
@@ -297,7 +310,6 @@ impl fmt::Display for ExportError {
             Self::Import(error) => f.write_str(&strings::export_failed(&error.to_string())),
             Self::Write(error) => f.write_str(&strings::export_failed(&error.to_string())),
             Self::Cancelled => f.write_str(strings::EXPORT_CANCELLED),
-            Self::Interrupted => f.write_str(strings::EXPORT_INTERRUPTED),
         }
     }
 }
@@ -320,14 +332,17 @@ impl ImportExport {
         self.vault = vault;
     }
 
-    fn stores(&self) -> Result<Stores, ImportError> {
-        let data_dir = self.data_dir.as_deref().ok_or_else(|| {
+    fn data_dir(&self) -> Result<&Path, ImportError> {
+        self.data_dir.as_deref().ok_or_else(|| {
             ImportError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 strings::EXPORT_NO_DATA_FOLDER,
             ))
-        })?;
-        Ok(Stores::open(data_dir, STORE_BACKUPS)?)
+        })
+    }
+
+    fn stores(&self) -> Result<Stores, ImportError> {
+        Ok(Stores::open(self.data_dir()?, STORE_BACKUPS)?)
     }
 
     /// Runs `work` with an exporter over the stores and the plan's selection; with credentials
@@ -380,29 +395,388 @@ impl ImportExport {
     /// [`Self::preview`] off the UI thread; the error is the text the window shows.
     pub fn preview_task(&self, plan: ExportPlan) -> Task<Result<Preview, String>> {
         let service = self.clone();
-        Self::background(move || service.preview(plan))
+        Self::background(move || service.preview(plan), strings::EXPORT_INTERRUPTED)
     }
 
     /// [`Self::export`] off the UI thread; the error is the text the window shows.
     pub fn export_task(&self, job: ExportJob) -> Task<Result<Exported, String>> {
         let service = self.clone();
-        Self::background(move || service.export(&job))
+        Self::background(move || service.export(&job), strings::EXPORT_INTERRUPTED)
     }
 
-    /// Runs `work` on a blocking thread (key derivation and file access take a while).
-    fn background<T: Send + 'static>(
-        work: impl FnOnce() -> Result<T, ExportError> + Send + 'static,
+    /// Reads what `source` holds. Nothing is written.
+    pub fn read(&self, source: ImportSource) -> Result<Loaded, ImportFailure> {
+        let loaded = match source {
+            ImportSource::Native { path, passphrase } => read_bounded(&path, format::MAX_FILE_LEN)
+                .and_then(|bytes| NativeImporter::new(passphrase).parse(&bytes))
+                .map(Loaded::new),
+            ImportSource::SecureCrt(path) if path.is_dir() => {
+                SecureCrtImporter::new().import_dir(&path).map(Loaded::new)
+            }
+            ImportSource::SecureCrt(path) => {
+                SecureCrtImporter::new().import_file(&path).map(Loaded::new)
+            }
+            ImportSource::PuttyRegistry => Self::putty_registry().map(Loaded::putty),
+            ImportSource::PuttyRegFile(path) => read_bounded(&path, MAX_REG_EXPORT_BYTES)
+                .and_then(|bytes| PuttyImporter::reg_export().read(&bytes))
+                .map(Loaded::putty),
+            ImportSource::PuttyFolder(path) => {
+                PuttyImport::from_source(&PuttyDir::new(path)).map(Loaded::putty)
+            }
+            ImportSource::Remmina { path, secret } => {
+                Self::remmina(&path, secret.as_deref()).map(Loaded::new)
+            }
+            ImportSource::SshConfig(path) => {
+                SshConfigImporter::new().import_file(&path).map(Loaded::new)
+            }
+        };
+        loaded.map_err(ImportFailure::Read)
+    }
+
+    #[cfg(windows)]
+    fn putty_registry() -> Result<PuttyImport, ImportError> {
+        PuttyImport::from_source(&transitus_import::PuttyRegistry::new())
+    }
+
+    #[cfg(not(windows))]
+    fn putty_registry() -> Result<PuttyImport, ImportError> {
+        Err(ImportError::Invalid(
+            strings::IMPORT_REGISTRY_WINDOWS.to_owned(),
+        ))
+    }
+
+    /// Remmina profiles from a folder or one file; with `secret` (a `remmina.pref`) their saved
+    /// passwords too.
+    fn remmina(path: &Path, secret: Option<&Path>) -> Result<ImportBundle, ImportError> {
+        let mut importer = RemminaImporter::new();
+        if let Some(pref) = secret {
+            let mut bytes = read_bounded(pref, MAX_PREF_BYTES)?;
+            let secret = RemminaSecret::from_pref(&bytes);
+            bytes.zeroize();
+            importer = importer.with_password_decryption(secret?);
+        }
+        if path.is_dir() {
+            importer.import_dir(path)
+        } else {
+            importer.import_files(&[path.to_owned()])
+        }
+    }
+
+    /// Checks what was read against the stores. Credentials wait aside while the vault is not
+    /// unlocked; everything else is checked either way.
+    pub fn prepare(&self, loaded: Loaded) -> Result<Prepared, ImportFailure> {
+        let stores = self.stores().map_err(ImportFailure::Check)?;
+        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Check)?);
+        let Loaded { bundle, host_keys } = loaded;
+        let mut vault = self.lock_vault();
+        let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
+        if bundle.credentials.is_empty() || unlocked {
+            let target = Self::target(&stores, &hooks, vault.as_deref_mut());
+            let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
+            return Ok(Prepared {
+                preview,
+                waiting: None,
+                host_keys,
+            });
+        }
+        let rest = ImportBundle {
+            entities: bundle.entities.clone(),
+            credentials: Vec::new(),
+            unmapped: bundle.unmapped.clone(),
+        };
+        let preview = ImportPreview::new(rest, &ImportTarget::new(&stores, &hooks))
+            .map_err(ImportFailure::Check)?;
+        Ok(Prepared {
+            preview,
+            waiting: Some(bundle),
+            host_keys,
+        })
+    }
+
+    /// Writes a checked import with the user's resolutions, all or nothing. Nothing is written
+    /// once the job was cancelled; a write that has started finishes.
+    pub fn apply(&self, job: ApplyJob) -> Result<ImportReport, ImportFailure> {
+        if job.cancel.is_cancelled() {
+            return Err(ImportFailure::Cancelled);
+        }
+        let stores = self.stores().map_err(ImportFailure::Apply)?;
+        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Apply)?);
+        let mut vault = self.lock_vault();
+        let mut target = Self::target(&stores, &hooks, vault.as_deref_mut());
+        job.preview
+            .apply(&job.resolutions, &mut target)
+            .map_err(ImportFailure::Apply)
+    }
+
+    /// The shared vault, held until the guard drops; `None` without one.
+    fn lock_vault(&self) -> Option<MutexGuard<'_, Vault>> {
+        self.vault
+            .as_deref()
+            .map(|vault| vault.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn target<'a>(
+        stores: &'a Stores,
+        hooks: &'a ImportHooks,
+        vault: Option<&'a mut Vault>,
+    ) -> ImportTarget<'a> {
+        let target = ImportTarget::new(stores, hooks);
+        match vault {
+            Some(vault) => target.with_vault(vault),
+            None => target,
+        }
+    }
+
+    /// [`Self::read`] then [`Self::prepare`] off the UI thread; the error is the text the
+    /// window shows.
+    pub fn read_task(&self, source: ImportSource) -> Task<Result<Handoff<Prepared>, String>> {
+        let service = self.clone();
+        Self::background(
+            move || {
+                let loaded = service.read(source)?;
+                service.prepare(loaded).map(Handoff::new)
+            },
+            strings::IMPORT_INTERRUPTED,
+        )
+    }
+
+    /// [`Self::prepare`] off the UI thread.
+    pub fn prepare_task(&self, loaded: Loaded) -> Task<Result<Handoff<Prepared>, String>> {
+        let service = self.clone();
+        Self::background(
+            move || service.prepare(loaded).map(Handoff::new),
+            strings::IMPORT_INTERRUPTED,
+        )
+    }
+
+    /// [`Self::apply`] off the UI thread.
+    pub fn apply_task(&self, job: ApplyJob) -> Task<Result<ImportReport, String>> {
+        let service = self.clone();
+        Self::background(move || service.apply(job), strings::IMPORT_INTERRUPTED)
+    }
+
+    /// Runs `work` on a blocking thread (key derivation and file access take a while);
+    /// `interrupted` is the error when it ends without an answer.
+    fn background<T: Send + 'static, E: fmt::Display + Send + 'static>(
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+        interrupted: &'static str,
     ) -> Task<Result<T, String>> {
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(work)
-                    .await
-                    .unwrap_or(Err(ExportError::Interrupted))
-                    .map_err(|error| error.to_string())
+                match tokio::task::spawn_blocking(work).await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(_) => Err(interrupted.to_owned()),
+                }
             },
             std::convert::identity,
         )
     }
+}
+
+/// The largest `remmina.pref` read for its secret.
+const MAX_PREF_BYTES: usize = 1024 * 1024;
+
+/// Where an import reads from.
+pub enum ImportSource {
+    /// A Transitus export file and its passphrase.
+    Native {
+        path: PathBuf,
+        passphrase: Passphrase,
+    },
+    /// A SecureCRT `Config` or `Sessions` folder, or one XML or session file.
+    SecureCrt(PathBuf),
+    /// PuTTY's sessions in the Windows registry.
+    PuttyRegistry,
+    /// A `.reg` export of PuTTY's registry key.
+    PuttyRegFile(PathBuf),
+    /// A PuTTY data folder (`~/.putty`) with its `sessions` folder.
+    PuttyFolder(PathBuf),
+    /// A folder of `.remmina` profiles or one profile; with `secret` (a `remmina.pref`) their
+    /// saved passwords too.
+    Remmina {
+        path: PathBuf,
+        secret: Option<PathBuf>,
+    },
+    /// An OpenSSH client configuration file.
+    SshConfig(PathBuf),
+}
+
+/// What a source held, before it is checked against the stores.
+pub struct Loaded {
+    bundle: ImportBundle,
+    host_keys: Vec<PuttyHostKey>,
+}
+
+impl Loaded {
+    fn new(bundle: ImportBundle) -> Self {
+        Self {
+            bundle,
+            host_keys: Vec::new(),
+        }
+    }
+
+    fn putty(import: PuttyImport) -> Self {
+        Self {
+            bundle: import.bundle,
+            host_keys: import.host_keys,
+        }
+    }
+}
+
+/// A source checked against the stores: what each item would do, ready to apply.
+#[derive(Debug)]
+pub struct Prepared {
+    preview: ImportPreview,
+    /// The whole source while its credentials wait for an unlocked vault; `preview` then holds
+    /// everything else.
+    waiting: Option<ImportBundle>,
+    /// Host keys PuTTY trusts; never imported.
+    host_keys: Vec<PuttyHostKey>,
+}
+
+impl Prepared {
+    /// Every item in write order.
+    pub fn items(&self) -> &[PreviewItem] {
+        self.preview.items()
+    }
+
+    pub fn unmapped(&self) -> &[UnmappedField] {
+        self.preview.unmapped()
+    }
+
+    pub fn host_keys(&self) -> &[PuttyHostKey] {
+        &self.host_keys
+    }
+
+    /// The credentials waiting for an unlocked vault.
+    pub fn waiting_credentials(&self) -> usize {
+        self.waiting
+            .as_ref()
+            .map_or(0, |bundle| bundle.credentials.len())
+    }
+
+    /// Leaves the waiting credentials out of the import.
+    pub fn drop_credentials(&mut self) {
+        self.waiting = None;
+    }
+
+    /// The whole source again, to check with the vault unlocked; `None` when nothing waits.
+    pub fn recheck(&mut self) -> Option<Loaded> {
+        let bundle = self.waiting.take()?;
+        Some(Loaded {
+            bundle,
+            host_keys: std::mem::take(&mut self.host_keys),
+        })
+    }
+
+    /// The checked import to apply; waiting credentials stay out.
+    pub fn into_preview(self) -> ImportPreview {
+        self.preview
+    }
+}
+
+/// One import to write.
+pub struct ApplyJob {
+    pub preview: ImportPreview,
+    pub resolutions: Resolutions,
+    pub cancel: Cancel,
+}
+
+/// Why an import did not happen.
+#[derive(Debug)]
+pub enum ImportFailure {
+    /// The source could not be read.
+    Read(ImportError),
+    /// The source does not fit the stores (an unknown script hook, a bad item).
+    Check(ImportError),
+    /// Writing failed; what was written is rolled back.
+    Apply(ImportError),
+    /// The window closed before anything was written.
+    Cancelled,
+}
+
+impl fmt::Display for ImportFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Check(ImportError::VaultRequired) | Self::Apply(ImportError::VaultRequired) => {
+                f.write_str(strings::IMPORT_VAULT_LOCKED)
+            }
+            Self::Read(error) => f.write_str(&strings::import_read_failed(&error.to_string())),
+            Self::Check(error) => f.write_str(&strings::import_check_failed(&error.to_string())),
+            Self::Apply(error) => f.write_str(&strings::import_failed(&error.to_string())),
+            Self::Cancelled => f.write_str(strings::IMPORT_CANCELLED),
+        }
+    }
+}
+
+/// Carries a value that cannot be cloned through a message, which must be: the first taker
+/// gets it. Clones share it.
+pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Handoff<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(value))))
+    }
+
+    /// The value, unless a clone took it already.
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl<T> Clone for Handoff<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for Handoff<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Handoff(..)")
+    }
+}
+
+/// The script hooks an imported button bar may name: library scripts some engine runs, as the
+/// button bars resolve them.
+struct ImportHooks {
+    library: ScriptLibrary,
+    registry: EngineRegistry,
+}
+
+impl ImportHooks {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            library: ScriptLibrary::in_data_dir(data_dir),
+            registry: EngineRegistry::builtin(),
+        }
+    }
+}
+
+impl ScriptHooks for ImportHooks {
+    fn is_registered(&self, hook: &ScriptHookId) -> bool {
+        self.library.resolve(&hook.0).is_ok_and(|path| {
+            self.registry.resolve(&path).is_ok()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(PythonRunner::EXTENSION))
+        })
+    }
+
+    fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+        Err(HookError::EngineUnavailable)
+    }
+}
+
+/// The bytes of `path`, failing once they pass `limit`.
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ImportError> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ImportError::TooLarge { limit });
+    }
+    Ok(bytes)
 }
 
 /// `path` with the export extension when the user typed a name without any.

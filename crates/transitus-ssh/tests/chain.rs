@@ -155,6 +155,8 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     }

@@ -21,7 +21,9 @@
 //!
 //! Passwords are never decrypted: password and login-script fields are reported as unmapped by
 //! name, and their values are dropped while parsing. Transitus has no username or port-forward
-//! fields on a session, so `Username` and the port-forward tables are unmapped too.
+//! fields on a session, so `Username` and the port-forward tables are unmapped too. The
+//! multi-line `Description` becomes the session notes and its first non-empty line the
+//! description.
 //!
 //! The XML file of SecureCRT's "Export Settings" is read by [`xml`] into the same entries, so the
 //! mapping and the unmapped report are shared.
@@ -63,6 +65,8 @@ const FOLDER_DATA_FILE: &str = "__FolderData__.ini";
 const DEFAULT_SESSION_FILE: &str = "Default.ini";
 const DEFAULT_BAUD_RATE: u32 = 38_400;
 const DEFAULT_TERMINAL_TYPE: &str = "xterm";
+/// The one multi-string value whose lines are kept: they become the session notes.
+const DESCRIPTION_KEY: &str = "Description";
 
 /// Imports SecureCRT sessions. [`Importer::parse`] reads one session file (the fuzz target);
 /// [`SecureCrtImporter::import_dir`] reads a whole `Sessions` tree. Everything lands under one
@@ -296,6 +300,8 @@ impl Collector {
             tags: Vec::new(),
             protocol: mapped.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: mapped.description,
+            notes: mapped.notes,
             terminal: TerminalSettings::default(),
             order: None,
         });
@@ -350,12 +356,13 @@ impl Collector {
     }
 }
 
-/// One typed value of a session file. Only what mapping needs is kept: multi-string and binary
-/// contents are validated and dropped, and secrets never leave the parser.
+/// One typed value of a session file. Only what mapping needs is kept: binary contents and all
+/// multi-string lines but the description's are validated and dropped, and secrets never leave
+/// the parser.
 enum Value {
     Text(String),
     Dword(u32),
-    Multi,
+    Multi(Vec<String>),
     Binary,
     Secret,
 }
@@ -371,8 +378,15 @@ struct IniFile {
 }
 
 enum Pending {
-    Multi { name: String, left: usize },
-    Binary { name: String, left: usize },
+    Multi {
+        name: String,
+        left: usize,
+        lines: Vec<String>,
+    },
+    Binary {
+        name: String,
+        left: usize,
+    },
 }
 
 impl IniFile {
@@ -418,8 +432,8 @@ impl IniFile {
     fn line(&mut self, line: &str, pending: &mut Option<Pending>) -> Result<(), &'static str> {
         let indented = line.starts_with([' ', '\t']);
         match pending.take() {
-            Some(Pending::Multi { name, left }) if indented || line.is_empty() => {
-                self.continue_multi(pending, name, left)
+            Some(Pending::Multi { name, left, lines }) if indented || line.is_empty() => {
+                self.continue_multi(pending, name, left, lines, line)
             }
             Some(Pending::Binary { name, left }) if indented => {
                 let tokens = hex_byte_count(line)?;
@@ -440,10 +454,16 @@ impl IniFile {
         pending: &mut Option<Pending>,
         name: String,
         left: usize,
+        mut lines: Vec<String>,
+        line: &str,
     ) -> Result<(), &'static str> {
+        if name == DESCRIPTION_KEY {
+            // Each line is written after one indent character.
+            lines.push(line.strip_prefix([' ', '\t']).unwrap_or(line).to_owned());
+        }
         match left - 1 {
-            0 => self.push(name, Value::Multi),
-            left => *pending = Some(Pending::Multi { name, left }),
+            0 => self.push(name, Value::Multi(lines)),
+            left => *pending = Some(Pending::Multi { name, left, lines }),
         }
         Ok(())
     }
@@ -489,9 +509,13 @@ impl IniFile {
             "S" => self.push(name, Value::Text(value.to_owned())),
             "D" => self.push(name, Value::Dword(parse_dword(value)?)),
             "Z" => match parse_dword(value)? as usize {
-                0 => self.push(name, Value::Multi),
+                0 => self.push(name, Value::Multi(Vec::new())),
                 count if count <= MAX_MULTI_ENTRIES => {
-                    *pending = Some(Pending::Multi { name, left: count })
+                    *pending = Some(Pending::Multi {
+                        name,
+                        left: count,
+                        lines: Vec::new(),
+                    })
                 }
                 _ => return Err("multi-string count is too large"),
             },
@@ -571,6 +595,20 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The lines of a multi-string value; a key of another type stays unread (unmapped).
+    fn lines(&mut self, name: &str) -> &'a [String] {
+        match self.ini.get(name) {
+            Some(Entry {
+                name,
+                value: Value::Multi(lines),
+            }) => {
+                self.used.insert(name.as_str());
+                lines
+            }
+            _ => &[],
+        }
+    }
+
     /// A DWORD used as an on/off switch.
     fn flag(&mut self, name: &str) -> Result<bool> {
         Ok(self.dword(name)?.is_some_and(|value| value != 0))
@@ -634,6 +672,8 @@ struct MappedSession {
     protocol: ProtocolConfig,
     key_file: Option<VaultEntry>,
     unmapped: Vec<String>,
+    description: String,
+    notes: String,
 }
 
 impl MappedSession {
@@ -653,8 +693,21 @@ impl MappedSession {
             Kind::Serial => Self::serial(&mut fields)?,
             _ => Self::network(kind, &mut fields)?,
         };
+        mapped.read_notes(&mut fields);
         mapped.unmapped = fields.unread();
         Ok(Some(mapped))
+    }
+
+    /// The multi-line `Description` becomes the notes, its first non-empty line the description.
+    fn read_notes(&mut self, fields: &mut Fields<'_>) {
+        let lines = fields.lines(DESCRIPTION_KEY);
+        self.notes = lines.join("\n").trim().to_owned();
+        self.description = lines
+            .iter()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned();
     }
 
     fn network(kind: Kind, fields: &mut Fields<'_>) -> Result<Self> {
@@ -705,6 +758,8 @@ impl MappedSession {
             protocol,
             key_file,
             unmapped: Vec::new(),
+            description: String::new(),
+            notes: String::new(),
         })
     }
 
@@ -767,6 +822,8 @@ impl MappedSession {
             }),
             key_file: None,
             unmapped: Vec::new(),
+            description: String::new(),
+            notes: String::new(),
         })
     }
 }

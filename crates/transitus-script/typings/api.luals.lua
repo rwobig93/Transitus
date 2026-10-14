@@ -88,8 +88,10 @@
 ---@field profile Profile # The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
 
 ---@class CreateSessionRequest
+---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder to save the session in; top level when absent.
 ---@field name string
+---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig
 ---@field tags? string[]
 
@@ -513,9 +515,11 @@
 
 --- A saved session.
 ---@class Session
+---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder holding the session; null at the top level.
 ---@field id SessionId
 ---@field name string
+---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig # The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them.
 ---@field tags string[]
 

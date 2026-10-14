@@ -19,6 +19,8 @@ fn session(name: &str, protocol: ProtocolConfig, terminal: TerminalSettings) -> 
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal,
         order: None,
     }

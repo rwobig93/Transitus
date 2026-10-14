@@ -687,6 +687,8 @@ mod tests {
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         }

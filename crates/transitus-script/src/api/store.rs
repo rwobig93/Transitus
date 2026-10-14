@@ -73,7 +73,7 @@ impl ApiStore {
     }
 
     pub fn create_session(&self, request: CreateSessionRequest) -> Result<Session, ApiError> {
-        let session = domain::Session {
+        let mut session = domain::Session {
             id: SessionId::random(),
             name: valid_name(request.name)?,
             folder: request.folder,
@@ -82,7 +82,10 @@ impl ApiStore {
             schema_version: domain::Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),
             order: None,
+            description: String::new(),
+            notes: request.notes,
         };
+        session.set_description(&request.description);
         self.policy.check(None, &session)?;
         self.check_folder(session.folder)?;
         self.sessions.save(&session)?;

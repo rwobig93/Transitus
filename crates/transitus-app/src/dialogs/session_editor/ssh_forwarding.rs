@@ -777,6 +777,8 @@ mod tests {
             tags: vec!["lab".to_owned()],
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings {
                 logging: SessionLogging::On,
                 ..Default::default()
@@ -1019,6 +1021,8 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         };

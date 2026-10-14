@@ -334,6 +334,11 @@
     "CreateSessionRequest": {
       "additionalProperties": false,
       "properties": {
+        "description": {
+          "default": "",
+          "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
+          "type": "string"
+        },
         "folder": {
           "anyOf": [
             {
@@ -347,6 +352,11 @@
           "description": "The folder to save the session in; top level when absent."
         },
         "name": {
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "description": "Free-form notes; may span several lines.",
           "type": "string"
         },
         "protocol": {
@@ -1924,6 +1934,11 @@
     "Session": {
       "description": "A saved session.",
       "properties": {
+        "description": {
+          "default": "",
+          "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
+          "type": "string"
+        },
         "folder": {
           "anyOf": [
             {
@@ -1940,6 +1955,11 @@
           "$ref": "#/$defs/SessionId"
         },
         "name": {
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "description": "Free-form notes; may span several lines.",
           "type": "string"
         },
         "protocol": {

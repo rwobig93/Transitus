@@ -195,6 +195,8 @@ mod tests {
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings {
                 tab_title,
                 ..TerminalSettings::default()

@@ -107,9 +107,13 @@ class CreateProfileRequest(TypedDict):
 	"""The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."""
 
 class CreateSessionRequest(TypedDict):
+	description: NotRequired[str]
+	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
 	"""The folder to save the session in; top level when absent."""
 	name: str
+	notes: NotRequired[str]
+	"""Free-form notes; may span several lines."""
 	protocol: ProtocolConfig
 	tags: NotRequired[list[str]]
 
@@ -598,10 +602,14 @@ class SerialSessionConfig(TypedDict):
 class Session(TypedDict):
 	"""A saved session."""
 
+	description: NotRequired[str]
+	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
 	"""The folder holding the session; null at the top level."""
 	id: SessionId
 	name: str
+	notes: NotRequired[str]
+	"""Free-form notes; may span several lines."""
 	protocol: ProtocolConfig
 	"""The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them."""
 	tags: list[str]
@@ -805,7 +813,7 @@ class TransitusSessions:
 		"""Saved sessions, optionally only those directly in one folder."""
 	def get(self, *, id: SessionId) -> Session:
 		"""One saved session."""
-	def create(self, *, folder: FolderId | None = ..., name: str, protocol: ProtocolConfig, tags: builtins.list[str] = ...) -> Session:
+	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, tags: builtins.list[str] = ...) -> Session:
 		"""Saves a new session in an existing folder or at the top level."""
 	def update(self, *, session: Session) -> Session:
 		"""Replaces a saved session; fields an admin policy locks must stay unchanged."""

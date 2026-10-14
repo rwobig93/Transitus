@@ -294,6 +294,8 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     };

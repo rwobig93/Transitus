@@ -283,6 +283,30 @@ fn glib_escapes_in_values_are_decoded() {
 }
 
 #[test]
+fn notes_text_becomes_the_notes_with_its_escapes_decoded() {
+    let bundle = parse(&profile(
+        "RDP",
+        "server=h.test\nnotes_text=Rack\\s4\\nvia the lab jump",
+    ))
+    .expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    assert_eq!(session.notes, "Rack 4\nvia the lab jump");
+    assert_eq!(session.description, "");
+    assert!(bundle.unmapped.is_empty());
+}
+
+#[test]
+fn the_fixture_notes_reach_the_session() {
+    let bundle = import_fixtures();
+
+    assert_eq!(
+        session(&bundle, "win-jump").notes,
+        "Synthetic sample profile"
+    );
+}
+
+#[test]
 fn an_escaped_value_is_bounded_after_decoding() {
     let text = profile(
         "RDP",
@@ -357,7 +381,6 @@ fn fields_without_a_transitus_equivalent_are_reported_by_name_only() {
         "resolution_mode",
         "colordepth",
         "window_width",
-        "notes_text",
     ] {
         assert!(rdp.iter().any(|f| f == expected), "{expected} is unmapped");
     }
@@ -368,6 +391,7 @@ fn fields_without_a_transitus_equivalent_are_reported_by_name_only() {
         "group",
         "security",
         "gateway_server",
+        "notes_text",
     ] {
         assert!(!rdp.iter().any(|f| f == mapped), "{mapped} is mapped");
     }

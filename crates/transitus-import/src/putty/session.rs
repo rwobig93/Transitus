@@ -195,6 +195,8 @@ impl SessionMapper {
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         });

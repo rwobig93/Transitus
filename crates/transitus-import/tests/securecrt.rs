@@ -6,7 +6,7 @@ use transitus_core::model::{
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, Resolutions,
-    SecureCrtImporter, Stores, UnmappedField,
+    SecureCrtImporter, Stores,
 };
 use transitus_vault::EntryKind;
 
@@ -157,7 +157,6 @@ fn keys_without_a_transitus_equivalent_are_reported_by_name() {
         "Username",
         "Password V2",
         "Port Forward Table V2",
-        "Description",
         "Window Placement",
         "Emulation",
         "ANSI Color",
@@ -175,6 +174,7 @@ fn keys_without_a_transitus_equivalent_are_reported_by_name() {
         "Firewall Name",
         "SSH2 Authentications V2",
         "Is Session",
+        "Description",
     ] {
         assert!(!fields.iter().any(|f| f == mapped), "{mapped} is mapped");
     }
@@ -259,7 +259,41 @@ fn a_bom_and_crlf_lines_are_accepted() {
     let bundle = parse(text).expect("parse");
 
     assert_eq!(bundle.entities.sessions[0].name, "h.test");
-    assert_eq!(unmapped(&bundle, "h.test"), vec!["Description".to_owned()]);
+    assert_eq!(bundle.entities.sessions[0].notes, "one line");
+    assert!(unmapped(&bundle, "h.test").is_empty());
+}
+
+#[test]
+fn the_description_lines_become_the_notes_and_the_first_one_the_description() {
+    let bundle = import_fixtures();
+
+    let core = session(&bundle, "core-sw-1");
+    assert_eq!(core.description, "Core switch, rack 1");
+    assert_eq!(core.notes, "Core switch, rack 1\nSynthetic fixture");
+    let bastion = session(&bundle, "top-level");
+    assert_eq!(bastion.description, "");
+    assert_eq!(bastion.notes, "");
+}
+
+#[test]
+fn blank_description_lines_are_kept_in_the_notes_but_never_make_the_description() {
+    let text = "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\nZ:\"Description\"=00000004\n\t\n\t  first \n\t\n\tlast\n";
+
+    let bundle = parse(text).expect("parse");
+
+    let session = &bundle.entities.sessions[0];
+    assert_eq!(session.description, "first");
+    assert_eq!(session.notes, "first \n\nlast");
+}
+
+#[test]
+fn a_description_that_is_not_a_multi_string_stays_unmapped() {
+    let bundle =
+        parse("S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\nS:\"Description\"=text\n")
+            .expect("parse");
+
+    assert_eq!(bundle.entities.sessions[0].notes, "");
+    assert_eq!(unmapped(&bundle, "h.test"), ["Description"]);
 }
 
 #[test]
@@ -306,13 +340,7 @@ fn the_parsed_bundle_goes_through_the_shared_preview_and_apply() {
     let mut target = ImportTarget::new(&stores, &NoScriptEngine);
     let preview = ImportPreview::new(bundle, &target).expect("preview");
     assert!(preview.items().iter().all(|i| i.status == ItemStatus::New));
-    assert_eq!(
-        preview.unmapped(),
-        &[UnmappedField {
-            item: "bastion.example.test".into(),
-            field: "Description".into()
-        }]
-    );
+    assert!(preview.unmapped().is_empty());
     let report = preview
         .apply(&Resolutions::new(), &mut target)
         .expect("apply");

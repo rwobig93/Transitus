@@ -49,12 +49,28 @@ pub struct Session {
     /// sibling, then by the usual name rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+    /// A one-line summary shown in the session panel tooltip; never contains a line break.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Free-form notes; may span several lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 impl Session {
     /// Current schema version for [`Session`], consumed by storage
     /// migrations (2-2).
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Sets the one-line description: line breaks become single spaces and the ends are trimmed.
+    pub fn set_description(&mut self, text: &str) {
+        let lines: Vec<&str> = text
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        self.description = lines.join(" ");
+    }
 }
 
 /// Per-protocol session configuration. Every variant carries an optional
@@ -543,6 +559,8 @@ mod tests {
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         }
@@ -589,6 +607,47 @@ mod tests {
             !toml.contains("tab_title"),
             "an unchosen tab title stays out of the file: {toml}"
         );
+    }
+
+    #[test]
+    fn a_session_saved_before_description_and_notes_loads_empty_and_stays_without_them() {
+        let text = toml::to_string(&sample_session()).expect("serialize");
+        assert!(
+            !text.contains("description") && !text.contains("notes"),
+            "empty text is not written: {text}"
+        );
+        let older: Session = toml::from_str(&text).expect("an older file loads");
+
+        assert_eq!((older.description.as_str(), older.notes.as_str()), ("", ""));
+        assert_eq!(toml::to_string(&older).expect("serialize"), text);
+    }
+
+    #[test]
+    fn a_description_and_notes_round_trip_through_toml_and_json() {
+        let original = Session {
+            description: "Core switch".into(),
+            notes: "Rack 4\nvia the lab jump\n".into(),
+            ..sample_session()
+        };
+
+        let text = toml::to_string(&original).expect("serialize");
+        assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn the_description_is_set_as_one_trimmed_line() {
+        let mut session = sample_session();
+
+        session.set_description("  Core switch \r\n\n rack 4 \rspare ");
+        assert_eq!(session.description, "Core switch rack 4 spare");
+
+        session.set_description("\n \r\n");
+        assert_eq!(session.description, "");
     }
 
     fn ssh_mut(session: &mut Session) -> &mut SshSessionConfig {

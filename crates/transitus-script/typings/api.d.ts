@@ -85,9 +85,13 @@ export interface CreateProfileRequest {
 }
 
 export interface CreateSessionRequest {
+	/** One line summarising the session; line breaks are replaced by spaces when saved. */
+	description?: string;
 	/** The folder to save the session in; top level when absent. */
 	folder?: FolderId | null;
 	name: string;
+	/** Free-form notes; may span several lines. */
+	notes?: string;
 	protocol: ProtocolConfig;
 	tags?: string[];
 }
@@ -439,10 +443,14 @@ export interface SerialSessionConfig {
 
 /** A saved session. */
 export interface Session {
+	/** One line summarising the session; line breaks are replaced by spaces when saved. */
+	description?: string;
 	/** The folder holding the session; null at the top level. */
 	folder?: FolderId | null;
 	id: SessionId;
 	name: string;
+	/** Free-form notes; may span several lines. */
+	notes?: string;
 	/** The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them. */
 	protocol: ProtocolConfig;
 	tags: string[];

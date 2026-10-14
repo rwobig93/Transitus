@@ -10,7 +10,7 @@
 //! tunnel, an RD gateway or a VNC repeater cannot be expressed, so it is left out and
 //! reported, because importing it would connect around that hop. Other protocols (SPICE, NX,
 //! X2Go, WWW, SFTP, ...) are skipped and reported as an unmapped `protocol`, and a profile
-//! with no `server` as an unmapped `server`.
+//! with no `server` as an unmapped `server`. The `notes_text` becomes the session notes.
 //!
 //! Ids derive from the profile's file name (SHA-256), so importing the same directory again
 //! finds its earlier items as identical instead of adding duplicates.
@@ -237,6 +237,8 @@ impl<'a> Collector<'a> {
             tags: Vec::new(),
             protocol: config.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: mapped.notes,
             terminal: TerminalSettings::default(),
             order: None,
         });

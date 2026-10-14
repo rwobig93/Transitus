@@ -249,6 +249,50 @@ async fn an_update_keeps_the_terminal_settings_and_order_the_gui_stored() {
 }
 
 #[tokio::test]
+async fn an_update_keeps_the_description_and_notes_and_the_description_stays_one_line() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let created = f
+        .call(
+            "sessions.create",
+            json!({
+                "name": "sw",
+                "folder": folder["id"],
+                "protocol": ssh_protocol(),
+                "description": "Core switch\nrack 4",
+                "notes": "Rack 4\nvia the lab jump",
+            }),
+        )
+        .await
+        .expect("create");
+    assert_eq!(created["description"], "Core switch rack 4");
+    assert_eq!(created["notes"], "Rack 4\nvia the lab jump");
+
+    let mut renamed = created.clone();
+    renamed["name"] = json!("sw-renamed");
+    let updated = f
+        .call("sessions.update", json!({ "session": renamed }))
+        .await
+        .expect("update");
+
+    assert_eq!(updated["description"], "Core switch rack 4");
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(id).expect("session");
+    assert_eq!(stored.description, "Core switch rack 4");
+    assert_eq!(stored.notes, "Rack 4\nvia the lab jump");
+
+    let mut edited = updated.clone();
+    edited["description"] = json!("a\r\nb");
+    edited["notes"] = json!("");
+    let edited = f
+        .call("sessions.update", json!({ "session": edited }))
+        .await
+        .expect("update");
+    assert_eq!(edited["description"], "a b");
+    assert_eq!(edited["notes"], "");
+}
+
+#[tokio::test]
 async fn writes_publish_events_carrying_ids_only() {
     let f = fixture();
     let mut events = f.api.events().subscribe();

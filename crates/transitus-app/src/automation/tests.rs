@@ -546,6 +546,8 @@ fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
             host: "10.0.0.1".to_owned(),
             ..Default::default()
         }),
+        description: String::new(),
+        notes: String::new(),
     }
 }
 

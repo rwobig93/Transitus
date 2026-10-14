@@ -164,6 +164,8 @@ fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
         terminal: TerminalSettings::default(),
         order: None,
     }
@@ -412,6 +414,26 @@ fn a_top_level_session_round_trips_without_a_folder() {
     assert_eq!(target.load(&jump), Some(jump));
     assert_eq!(target.load(&other), Some(other));
     assert_eq!(target.count::<Folder>(), 1);
+}
+
+#[test]
+fn the_description_and_notes_of_a_session_round_trip() {
+    let source = Install::new();
+    let mut described = ssh_session("described", None);
+    described.description = "Core switch".into();
+    described.notes = "Rack 4\nvia the lab jump".into();
+    source.save(&described);
+    let file = source.export(&Selection {
+        sessions: vec![described.id],
+        ..Selection::default()
+    });
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    let imported = target.load(&described).expect("session");
+    assert_eq!(imported.description, "Core switch");
+    assert_eq!(imported.notes, "Rack 4\nvia the lab jump");
 }
 
 #[test]

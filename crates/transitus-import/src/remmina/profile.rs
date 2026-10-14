@@ -81,6 +81,8 @@ pub(super) struct Mapped {
     /// `None` for a profile Transitus cannot represent (then `unmapped` names the reason).
     pub config: Option<Config>,
     pub unmapped: Vec<String>,
+    /// The decoded `notes_text`; empty when the profile has none.
+    pub notes: String,
 }
 
 impl Mapped {
@@ -110,6 +112,7 @@ impl<'a> ProfileMapper<'a> {
         let group = Self::group(file.take("group"))?;
         let name = file.take("name");
         let server = file.take("server");
+        let notes = file.take("notes_text").unwrap_or_default();
         let name = name
             .or_else(|| server.clone())
             .unwrap_or_else(|| "Remmina profile".to_owned());
@@ -145,6 +148,7 @@ impl<'a> ProfileMapper<'a> {
             key,
             config,
             unmapped: extra,
+            notes,
         })
     }
 

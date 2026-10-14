@@ -423,6 +423,8 @@ impl SessionForm {
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
             terminal: TerminalSettings::default(),
             order: None,
         };

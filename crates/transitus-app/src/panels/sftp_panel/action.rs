@@ -119,14 +119,17 @@ pub struct PlanItem<S> {
 
 impl<S> PlanItem<S> {
     /// A job fails when its destination exists, unless the user chose Replace for it: the
-    /// answer to the question is the only way a transfer overwrites.
+    /// answer to the question is the only way a transfer overwrites. A failed job keeps its
+    /// temporary file so it can be resumed.
     pub fn options(&self) -> TransferOptions {
         let conflict = if self.overwrite {
             ConflictPolicy::Overwrite
         } else {
             ConflictPolicy::Fail
         };
-        TransferOptions::default().with_conflict(conflict)
+        TransferOptions::default()
+            .with_conflict(conflict)
+            .keeping_partial_on_failure()
     }
 }
 
@@ -448,6 +451,8 @@ mod tests {
 
         assert_eq!(plain.options().conflict, ConflictPolicy::Fail);
         assert_eq!(replaced.options().conflict, ConflictPolicy::Overwrite);
+        assert!(plain.options().keep_partial_on_failure);
+        assert!(replaced.options().keep_partial_on_failure);
     }
 
     #[test]

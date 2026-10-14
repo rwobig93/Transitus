@@ -21,7 +21,9 @@
 //!
 //! [`TransferQueue::cancel`] on a queued job cancels it at once. On a running job it moves to
 //! `Cancelling` and trips the job's [`CancelToken`]; the backend stops at its next chunk,
-//! removes its temporary file and returns [`TransferError::Cancelled`]. A backend never reports
+//! removes its temporary file and returns [`TransferError::Cancelled`]. A failed job keeps that
+//! file only when it asked to ([`TransferOptions::keep_partial_on_failure`]) or runs under
+//! [`ConflictPolicy::Resume`]. A backend never reports
 //! `Completed` for data it did not fully write and put in place: [`TransferState::Completed`]
 //! means the destination holds the whole file.
 //!
@@ -106,12 +108,26 @@ pub enum ConflictPolicy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransferOptions {
     pub conflict: ConflictPolicy,
+    /// Keep the temporary file when the job fails, so a later [`ConflictPolicy::Resume`] can
+    /// continue from it. A user cancel still removes it.
+    pub keep_partial_on_failure: bool,
 }
 
 impl TransferOptions {
     pub fn with_conflict(mut self, conflict: ConflictPolicy) -> Self {
         self.conflict = conflict;
         self
+    }
+
+    pub fn keeping_partial_on_failure(mut self) -> Self {
+        self.keep_partial_on_failure = true;
+        self
+    }
+
+    /// Whether a backend leaves its temporary file in place after ending with `error`.
+    pub fn keeps_partial_after(&self, error: &TransferError) -> bool {
+        self.conflict == ConflictPolicy::Resume
+            || (self.keep_partial_on_failure && !matches!(error, TransferError::Cancelled))
     }
 }
 
@@ -202,6 +218,14 @@ impl TransferJob {
         }
         self.state = next;
         Ok(())
+    }
+
+    /// Whether a resume can continue this job: an SFTP transfer that failed after some bytes
+    /// moved, so its temporary file was kept. SCP has no temporary file to continue from.
+    pub fn resumable(&self) -> bool {
+        self.protocol == TransferProtocol::Sftp
+            && matches!(self.state, TransferState::Failed(_))
+            && self.bytes_done > 0
     }
 
     /// Progress from 0 to 1, `None` while the total is unknown.
@@ -699,10 +723,16 @@ impl TransferQueue {
                 return false;
             }
             let mut entry = state.jobs.remove(index);
+            let kept = entry.job.bytes_done;
             // Allowed: checked above.
             let _ = entry.job.transition(TransferState::Queued);
             if let Some(conflict) = conflict {
                 entry.job.options.conflict = conflict;
+            }
+            // A resume keeps what is in place, so a second failure before the backend reports
+            // progress leaves the job resumable.
+            if entry.job.options.conflict == ConflictPolicy::Resume {
+                entry.job.bytes_done = kept;
             }
             entry.cancel = CancelToken::new();
             state.jobs.push(entry);
@@ -828,6 +858,11 @@ mod tests {
                         }
                     }
                     "fail" => Err(TransferError::Remote("no space left".into())),
+                    "fail-late" => {
+                        ctx.progress.set_total(100);
+                        ctx.progress.set_done(40);
+                        Err(TransferError::Remote("connection lost".into()))
+                    }
                     "panic" => panic!("backend bug"),
                     "skip" => Ok(TransferOutcome::Skipped),
                     _ => {
@@ -1207,6 +1242,66 @@ mod tests {
             "a plain retry keeps it"
         );
         queue.wait(untouched).await;
+    }
+
+    #[tokio::test]
+    async fn only_an_sftp_job_that_failed_after_moving_bytes_is_resumable() {
+        let script = Arc::new(Script::default());
+        let queue = queue_with(&script);
+        queue.register_backend(TransferProtocol::Scp, script.clone());
+        let late = queue.enqueue(upload("fail-late")).unwrap();
+        let early = queue.enqueue(upload("fail")).unwrap();
+        let done = queue.enqueue(upload("ok")).unwrap();
+        let scp = queue
+            .enqueue(TransferRequest::upload(
+                TransferProtocol::Scp,
+                "local.bin",
+                "fail-late",
+            ))
+            .unwrap();
+        for id in [late, early, done, scp] {
+            queue.wait(id).await;
+        }
+
+        let resumable = |id| queue.job(id).unwrap().resumable();
+        assert!(resumable(late));
+        assert!(!resumable(early), "no bytes moved, so no part to continue");
+        assert!(!resumable(done));
+        assert!(!resumable(scp), "SCP has no temporary file");
+    }
+
+    #[tokio::test]
+    async fn a_resume_keeps_the_bytes_in_place_and_a_plain_retry_starts_from_zero() {
+        let script = Arc::new(Script::default());
+        let queue = queue_with(&script);
+        let late = queue.enqueue(upload("fail-late")).unwrap();
+        let restarted = queue.enqueue(upload("fail-late")).unwrap();
+        queue.wait(late).await;
+        queue.wait(restarted).await;
+
+        // A running blocker holds the queue, so the requeued jobs can be looked at before they
+        // run again.
+        queue.set_max_concurrent(1);
+        let blocker = queue.enqueue(upload("block")).unwrap();
+        until(|| queue.job(blocker).is_some_and(|j| j.state.is_active())).await;
+        assert!(queue.retry_with(late, ConflictPolicy::Resume));
+        assert!(queue.retry_with(restarted, ConflictPolicy::Overwrite));
+
+        assert_eq!(queue.job(late).unwrap().bytes_done, 40);
+        assert_eq!(queue.job(restarted).unwrap().bytes_done, 0);
+        queue.cancel_all();
+    }
+
+    #[test]
+    fn a_cancel_discards_the_partial_even_when_failures_keep_it() {
+        let keeping = TransferOptions::default().keeping_partial_on_failure();
+        let failure = TransferError::Remote("connection lost".into());
+
+        assert!(keeping.keeps_partial_after(&failure));
+        assert!(!keeping.keeps_partial_after(&TransferError::Cancelled));
+        assert!(!TransferOptions::default().keeps_partial_after(&failure));
+        let resume = TransferOptions::default().with_conflict(ConflictPolicy::Resume);
+        assert!(resume.keeps_partial_after(&TransferError::Cancelled));
     }
 
     #[tokio::test]

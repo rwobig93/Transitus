@@ -45,7 +45,7 @@
 //! becomes a [`Message`] the mouse paths use too (`Transfer` is the context menu's Upload and
 //! Download message and what a drag release sends), so a keyboard transfer is planned by the
 //! same `plan_upload`/`plan_download` and the same questions as a dragged one. The
-//! buttons (including the queue's Cancel, Retry and Remove) are focusable `key_button`s. There
+//! buttons (including the queue's Cancel, Retry, Resume and Remove) are focusable `key_button`s. There
 //! is no button between the panes: the context menu, the keys and drag and drop transfer.
 //!
 //! The Menu key or Shift+F10 on a list opens the context menu of the selected entry (see
@@ -86,7 +86,9 @@
 //! Rename (`name (2)`, next free number) or Cancel, and with several conflicts also Replace
 //! all, Rename all and Cancel all (`conflict` holds the rules). Only the answer to that question
 //! makes a job overwrite; every other job keeps the default of failing when its destination
-//! exists, and a retried job resumes from its temporary file (see [`SftpPanel::retry`]).
+//! exists. A job that fails part way keeps its temporary file, and its row offers Resume (continue
+//! from those bytes) next to Restart (from zero, see [`SftpPanel::retry`]); SCP rows only offer
+//! Restart.
 //!
 //! # Permissions
 //!
@@ -138,7 +140,9 @@ use transitus_ssh::sftp::{
     DeleteLimits, DeletePlan, DeleteReport, EntryKind, FileEntry, PlanSkip, RemoteFs, plan_delete,
     plan_download, plan_download_to, plan_upload, plan_upload_to,
 };
-use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name, remote_join};
+use transitus_ssh::transfer::paths::{
+    display_safe, format_size, part_path, remote_file_name, remote_join, remote_part_path,
+};
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, DestinationProbe, TransferDirection, TransferId, TransferJob,
     TransferProtocol, TransferQueue, TransferRequest, TransferState,
@@ -443,7 +447,12 @@ pub enum Message {
     },
     Tick,
     Cancel(TransferId),
+    /// Starts a failed or cancelled transfer again from zero.
     Retry(TransferId),
+    /// Continues a failed transfer from the temporary file it left.
+    Resume(TransferId),
+    /// The temporary files of removed transfers were cleaned up (best effort).
+    PartsDiscarded,
     Remove(TransferId),
     ClearFinished,
     DismissNotice,
@@ -571,6 +580,11 @@ pub enum Effect {
     Delete {
         plan: DeletePlan,
         cancel: CancelToken,
+    },
+    /// Removes the temporary files that removed transfers left, local ones and server ones.
+    DiscardParts {
+        local: Vec<PathBuf>,
+        remote: Vec<String>,
     },
 }
 
@@ -715,6 +729,18 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
                 .map_err(|err| display_safe(&err.to_string())),
         ),
         Effect::Delete { plan, cancel } => Message::Deleted(plan.execute(&*remote, &cancel).await),
+        Effect::DiscardParts {
+            local,
+            remote: parts,
+        } => {
+            for part in local {
+                let _ = tokio::fs::remove_file(part).await;
+            }
+            for part in parts {
+                let _ = remote.remove_file(&part).await;
+            }
+            Message::PartsDiscarded
+        }
     }
 }
 
@@ -1435,13 +1461,27 @@ impl SftpPanel {
                 self.retry(id);
                 Vec::new()
             }
-            Message::Remove(id) => {
-                self.queue.remove(id);
+            Message::Resume(id) => {
+                self.queue.retry_with(id, ConflictPolicy::Resume);
                 Vec::new()
             }
+            Message::PartsDiscarded => Vec::new(),
+            Message::Remove(id) => {
+                let job = self.queue.job(id);
+                match job.filter(|_| self.queue.remove(id)) {
+                    Some(job) => self.discard_parts(&[job]),
+                    None => Vec::new(),
+                }
+            }
             Message::ClearFinished => {
+                let finished: Vec<_> = self
+                    .queue
+                    .snapshot()
+                    .into_iter()
+                    .filter(|job| job.state.is_finished())
+                    .collect();
                 self.queue.clear_finished();
-                Vec::new()
+                self.discard_parts(&finished)
             }
             Message::DismissNotice => {
                 self.notice = None;
@@ -1658,9 +1698,9 @@ impl SftpPanel {
         self.notice = Some(join_notice(notice, &notes));
     }
 
-    /// Puts a transfer back in the queue. One that stopped part way continues from its
-    /// temporary file (Resume), without a question; one that failed because the name exists is
-    /// tried as it was, so it never overwrites what the user was not asked about.
+    /// Starts a transfer again from zero, without a question. One that failed because the name
+    /// exists is tried as it was, so it never overwrites what the user was not asked about.
+    /// Continuing from the temporary file is the separate Resume button.
     fn retry(&mut self, id: TransferId) {
         let exists = self.queue.job(id).is_some_and(|job| {
             matches!(&job.state, TransferState::Failed(reason) if reason.ends_with(EXISTS_ENDING))
@@ -1668,8 +1708,45 @@ impl SftpPanel {
         if exists {
             self.queue.retry(id);
         } else {
-            self.queue.retry_with(id, ConflictPolicy::Resume);
+            self.queue.retry_with(id, ConflictPolicy::Overwrite);
         }
+    }
+
+    /// Removes the temporary files that removed SFTP jobs left behind, unless a job still
+    /// waiting or running writes to the same one.
+    fn discard_parts(&self, gone: &[TransferJob]) -> Vec<Effect> {
+        let busy: Vec<_> = self
+            .queue
+            .snapshot()
+            .into_iter()
+            .filter(|job| !job.state.is_finished())
+            .collect();
+        let (mut local, mut remote) = (Vec::new(), Vec::new());
+        for job in gone.iter().filter(|job| {
+            job.protocol == TransferProtocol::Sftp
+                && matches!(
+                    job.state,
+                    TransferState::Failed(_) | TransferState::Cancelled
+                )
+        }) {
+            let shared = busy.iter().any(|other| {
+                other.protocol == job.protocol
+                    && other.direction == job.direction
+                    && other.local_path == job.local_path
+                    && other.remote_path == job.remote_path
+            });
+            if shared {
+                continue;
+            }
+            match job.direction {
+                TransferDirection::Download => local.push(part_path(&job.local_path)),
+                TransferDirection::Upload => remote.push(remote_part_path(&job.remote_path)),
+            }
+        }
+        if local.is_empty() && remote.is_empty() {
+            return Vec::new();
+        }
+        vec![Effect::DiscardParts { local, remote }]
     }
 
     /// Whether a job that finished changed something the pane shows.
@@ -2493,10 +2570,28 @@ fn job_row(job: &TransferJob) -> Element<'static, Message> {
             )]
         }
         TransferState::Cancelling => Vec::new(),
-        TransferState::Failed(_) | TransferState::Cancelled => vec![
-            small_button(strings::SFTP_RETRY, Some(Message::Retry(job.id))),
-            small_button(strings::SFTP_REMOVE, Some(Message::Remove(job.id))),
-        ],
+        TransferState::Failed(_) | TransferState::Cancelled => {
+            let resumable = job.resumable();
+            // SCP has no temporary file to continue from, so it can only start over.
+            let again = if resumable || job.protocol == TransferProtocol::Scp {
+                strings::SFTP_RESTART
+            } else {
+                strings::SFTP_RETRY
+            };
+            let mut buttons = Vec::new();
+            if resumable {
+                buttons.push(small_button(
+                    strings::SFTP_RESUME,
+                    Some(Message::Resume(job.id)),
+                ));
+            }
+            buttons.push(small_button(again, Some(Message::Retry(job.id))));
+            buttons.push(small_button(
+                strings::SFTP_REMOVE,
+                Some(Message::Remove(job.id)),
+            ));
+            buttons
+        }
         TransferState::Completed | TransferState::Skipped => {
             vec![small_button(
                 strings::SFTP_REMOVE,
@@ -4393,25 +4488,42 @@ mod tests {
         assert!(notice.ends_with("2 existing items skipped"), "{notice}");
     }
 
-    /// Fails its first run with `first`, then completes; remembers the policy of each run.
+    /// Bytes the first run of [`Flaky`] gets through before it fails.
+    const FLAKY_MOVED: u64 = 40;
+
+    /// What a run of [`Flaky`] was handed: the policy and the bytes already in place.
+    type Run = (ConflictPolicy, u64);
+
+    /// Fails its first run with `first` after moving [`FLAKY_MOVED`] bytes, then completes;
+    /// remembers what each run was handed.
     struct Flaky {
         first: std::sync::Mutex<Option<TransferError>>,
-        seen: Arc<std::sync::Mutex<Vec<ConflictPolicy>>>,
+        seen: Arc<std::sync::Mutex<Vec<Run>>>,
     }
 
     impl TransferBackend for Flaky {
         fn run(
             &self,
             job: TransferJob,
-            _ctx: TransferContext,
+            ctx: TransferContext,
         ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
-            self.seen.lock().unwrap().push(job.options.conflict);
+            self.seen
+                .lock()
+                .unwrap()
+                .push((job.options.conflict, job.bytes_done));
             let failure = self.first.lock().unwrap().take();
+            if failure.is_some() {
+                ctx.progress.set_done(FLAKY_MOVED);
+            }
             Box::pin(async move { failure.map_or(Ok(TransferOutcome::Completed), Err) })
         }
     }
 
-    async fn retried_policies(first: TransferError) -> Vec<ConflictPolicy> {
+    /// Fails a download, presses `button` on its row and returns what each run was handed.
+    async fn pressed_after_failure(
+        first: TransferError,
+        button: fn(TransferId) -> Message,
+    ) -> Vec<Run> {
         let fs = MemoryFs::new();
         let dir = tempfile::tempdir().unwrap();
         let queue = TransferQueue::current();
@@ -4434,17 +4546,37 @@ mod tests {
             .unwrap();
         queue.wait(id).await;
 
-        rig.send(Message::Retry(id)).await;
+        rig.send(button(id)).await;
         queue.wait(id).await;
 
         seen.lock().unwrap().clone()
     }
 
-    #[tokio::test]
-    async fn retry_resumes_an_interrupted_transfer_without_asking() {
-        let policies = retried_policies(TransferError::Remote("connection lost".to_owned())).await;
+    fn connection_lost() -> TransferError {
+        TransferError::Remote("connection lost".to_owned())
+    }
 
-        assert_eq!(policies, [ConflictPolicy::Fail, ConflictPolicy::Resume]);
+    #[tokio::test]
+    async fn resume_continues_an_interrupted_transfer_from_the_bytes_in_place() {
+        let runs = pressed_after_failure(connection_lost(), Message::Resume).await;
+
+        assert_eq!(
+            runs,
+            [
+                (ConflictPolicy::Fail, 0),
+                (ConflictPolicy::Resume, FLAKY_MOVED)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_starts_an_interrupted_transfer_again_from_zero() {
+        let runs = pressed_after_failure(connection_lost(), Message::Retry).await;
+
+        assert_eq!(
+            runs,
+            [(ConflictPolicy::Fail, 0), (ConflictPolicy::Overwrite, 0)]
+        );
     }
 
     #[tokio::test]
@@ -4452,9 +4584,12 @@ mod tests {
         let error = TransferError::Exists("f.bin".to_owned());
         assert!(error.to_string().ends_with(EXISTS_ENDING));
 
-        let policies = retried_policies(error).await;
+        let runs = pressed_after_failure(error, Message::Retry).await;
 
-        assert_eq!(policies, [ConflictPolicy::Fail, ConflictPolicy::Fail]);
+        assert_eq!(
+            runs.iter().map(|run| run.0).collect::<Vec<_>>(),
+            [ConflictPolicy::Fail, ConflictPolicy::Fail]
+        );
     }
 
     #[tokio::test]
@@ -5202,6 +5337,145 @@ mod tests {
         let mut texts = Texts(Vec::new());
         Probe::new(panel.content()).operate(&mut texts);
         texts.0
+    }
+
+    /// The buttons a job row shows and the messages they send, in tab order.
+    fn row_buttons(job: &TransferJob) -> (Vec<String>, Vec<String>) {
+        use crate::panels::focus_probe::Probe;
+
+        let mut texts = Texts(Vec::new());
+        Probe::new(job_row(job)).operate(&mut texts);
+        let buttons = [
+            strings::SFTP_CANCEL,
+            strings::SFTP_RETRY,
+            strings::SFTP_RESTART,
+            strings::SFTP_RESUME,
+            strings::SFTP_REMOVE,
+        ];
+        let labels = texts
+            .0
+            .into_iter()
+            .filter(|text| buttons.contains(&text.as_str()))
+            .collect();
+        let sent = Probe::new(job_row(job))
+            .activate_each(Named::Space)
+            .concat();
+        (labels, shown(&sent))
+    }
+
+    #[tokio::test]
+    async fn a_failed_sftp_job_offers_resume_only_when_bytes_moved_and_scp_only_restart() {
+        let queue = TransferQueue::current();
+        queue.register_backend(TransferProtocol::Sftp, Arc::new(Hold));
+        let id = queue
+            .enqueue(TransferRequest::upload(
+                TransferProtocol::Sftp,
+                "dir/name.bin",
+                "/srv/name.bin",
+            ))
+            .unwrap();
+        let mut job = queue.job(id).unwrap();
+        queue.cancel_all();
+        job.state = TransferState::Failed("connection lost".to_owned());
+        let resume = format!("Resume({id:?})");
+        let retry = format!("Retry({id:?})");
+
+        job.bytes_done = 4096;
+        let (labels, sent) = row_buttons(&job);
+        assert_eq!(labels, ["Resume", "Restart", "Remove"]);
+        assert_eq!(sent[..2], [resume.clone(), retry.clone()]);
+
+        job.bytes_done = 0;
+        let (labels, sent) = row_buttons(&job);
+        assert_eq!(labels, ["Retry", "Remove"]);
+        assert_eq!(sent[0], retry);
+
+        job.state = TransferState::Cancelled;
+        job.bytes_done = 4096;
+        assert_eq!(row_buttons(&job).0, ["Retry", "Remove"]);
+
+        job.state = TransferState::Failed("connection lost".to_owned());
+        job.protocol = TransferProtocol::Scp;
+        let (labels, sent) = row_buttons(&job);
+        assert_eq!(labels, ["Restart", "Remove"]);
+        assert!(!sent.contains(&resume), "{sent:?}");
+    }
+
+    /// A download and an upload that both fail at once (the source is missing, the target is a
+    /// folder), each with a temporary file standing in for what a failed transfer keeps.
+    async fn failed_jobs_with_parts(rig: &mut Rig) -> (TransferId, TransferId, PathBuf) {
+        rig.fs.add_dir("/srv/up.bin");
+        std::fs::write(rig.local_file("up.bin"), b"data").unwrap();
+        let queue = rig.panel.queue().clone();
+        let down = queue
+            .enqueue(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/missing.bin",
+                rig.local_file("big.bin"),
+            ))
+            .unwrap();
+        let up = queue
+            .enqueue(TransferRequest::upload(
+                TransferProtocol::Sftp,
+                rig.local_file("up.bin"),
+                "/srv/up.bin",
+            ))
+            .unwrap();
+        rig.finish_transfers().await;
+        for id in [down, up] {
+            assert!(matches!(
+                queue.job(id).unwrap().state,
+                TransferState::Failed(_)
+            ));
+        }
+        let part = part_path(&rig.local_file("big.bin"));
+        std::fs::write(&part, b"half").unwrap();
+        rig.fs.add_file("/srv/up.bin.transitus-part", b"half");
+        (down, up, part)
+    }
+
+    #[tokio::test]
+    async fn removing_failed_jobs_deletes_the_parts_they_kept() {
+        let mut rig = Rig::new().await;
+        let (down, _, part) = failed_jobs_with_parts(&mut rig).await;
+
+        rig.send(Message::Remove(down)).await;
+        assert!(!part.exists());
+        assert!(rig.fs.exists("/srv/up.bin.transitus-part"));
+
+        rig.send(Message::ClearFinished).await;
+        assert!(!rig.fs.exists("/srv/up.bin.transitus-part"));
+    }
+
+    #[tokio::test]
+    async fn a_part_that_another_job_still_writes_is_not_deleted() {
+        let mut rig = Rig::new().await;
+        let (down, _, part) = failed_jobs_with_parts(&mut rig).await;
+        let queue = rig.panel.queue().clone();
+        queue.register_backend(TransferProtocol::Sftp, Arc::new(Hold));
+        let again = queue
+            .enqueue(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/missing.bin",
+                rig.local_file("big.bin"),
+            ))
+            .unwrap();
+        until_active(&queue, again).await;
+
+        assert!(rig.panel.step(Message::Remove(down)).is_empty());
+
+        assert!(part.exists());
+        queue.cancel_all();
+    }
+
+    async fn until_active(queue: &TransferQueue, id: TransferId) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !queue.job(id).is_some_and(|job| job.state.is_active()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the job starts");
     }
 
     #[tokio::test]

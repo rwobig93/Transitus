@@ -97,11 +97,11 @@ When one action sends several items and more than one already exists, the popup 
 
 ### The transfer queue
 
-Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Retry** repeats a failed or cancelled one without asking again (an SFTP transfer continues from the part already received; SCP starts over), **Remove** drops a row, **Clear finished** drops every finished row, and **Dismiss** closes a notice
+Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP transfer that failed part way from the bytes already received (the connection must still be open), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
 ## Safety
 
-- A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name
+- A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name. A failed SFTP transfer keeps its `.transitus-part` file next to the destination so **Resume** can continue from it, and a cancel removes it
 - Downloads never copy the server's permission bits, so a downloaded file is not executable unless you make it so. Uploads create files with the server's default mode. Changing a mode is always an explicit action
 - Names and error text from the server are shown with control characters replaced, and a downloaded name can never leave the folder you chose
 - On Windows the local pane shows only `read-only` or `read-write` and cannot change permissions

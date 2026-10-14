@@ -354,6 +354,51 @@ async fn a_session_needs_an_existing_folder_and_a_name() {
 }
 
 #[tokio::test]
+async fn ftp_settings_with_an_injected_user_name_are_refused_on_create_and_update() {
+    let f = fixture();
+    let ftp = |username: &str| json!({ "protocol": "Ftp", "host": "ftp", "username": username });
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({ "name": "f", "protocol": ftp("ops\r\nDELE /etc") }),
+        )
+        .await
+        .expect_err("a line break in the user name");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    assert!(f.api.store().sessions(None).expect("sessions").is_empty());
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "f", "protocol": ftp("ops") }),
+        )
+        .await
+        .expect("a clean user name");
+    let mut injected = created.clone();
+    injected["protocol"]["username"] = json!("ops\nQUIT");
+    let refused = f
+        .call("sessions.update", json!({ "session": injected }))
+        .await
+        .expect_err("a line break in the user name");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    let mut no_host = created.clone();
+    no_host["protocol"]["host"] = json!(" ");
+    let refused = f
+        .call("sessions.update", json!({ "session": no_host }))
+        .await
+        .expect_err("an empty host");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(id).expect("session");
+    assert_eq!(stored.protocol, created_protocol(&created));
+}
+
+fn created_protocol(created: &Value) -> domain::ProtocolConfig {
+    serde_json::from_value(created["protocol"].clone()).expect("protocol")
+}
+
+#[tokio::test]
 async fn a_session_without_a_folder_is_created_and_moved_at_the_top_level() {
     let f = fixture();
     let folder = f.folder("Lab", None).await;

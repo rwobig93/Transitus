@@ -16,6 +16,13 @@ pub mod vt_parser;
 #[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
 pub mod scp_wire;
 
+pub mod ftp_listing;
+/// The FTP listing and reply readers of transitus-ftp, compiled in by path. Both files are std
+/// only by rule; their `listing_sources_are_self_contained` test keeps them so in `cargo xtask ci`.
+#[path = "../../crates/transitus-ftp/src/listing.rs"]
+pub mod ftp_listing_parser;
+#[path = "../../crates/transitus-ftp/src/reply.rs"]
+pub mod ftp_reply;
 pub mod import_native;
 pub mod import_putty;
 pub mod import_remmina;

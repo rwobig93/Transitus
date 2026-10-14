@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
     self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
-    SessionId, SshConfigProfile, TerminalSettings,
+    ProtocolConfig, SessionId, SshConfigProfile, TerminalSettings,
 };
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
@@ -86,6 +86,7 @@ impl ApiStore {
             notes: request.notes,
         };
         session.set_description(&request.description);
+        valid_protocol(&session.protocol)?;
         self.policy.check(None, &session)?;
         self.check_folder(session.folder)?;
         self.sessions.save(&session)?;
@@ -102,6 +103,7 @@ impl ApiStore {
         next.terminal = previous.terminal.clone();
         next.order = previous.order;
         next.name = valid_name(next.name)?;
+        valid_protocol(&next.protocol)?;
         self.policy.check(Some(&previous), &next)?;
         if next.folder != previous.folder {
             self.check_folder(next.folder)?;
@@ -307,4 +309,15 @@ fn valid_name(name: String) -> Result<String, ApiError> {
         return Err(ApiError::invalid("the name is empty"));
     }
     Ok(trimmed.to_owned())
+}
+
+/// Refuses protocol settings the GUI editor would not save (an FTP user name with a line break
+/// would smuggle a second command into the sign-in).
+fn valid_protocol(protocol: &ProtocolConfig) -> Result<(), ApiError> {
+    match protocol {
+        ProtocolConfig::Ftp(ftp) => ftp
+            .validate()
+            .map_err(|err| ApiError::invalid(format!("invalid FTP settings: {err}"))),
+        _ => Ok(()),
+    }
 }

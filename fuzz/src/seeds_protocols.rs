@@ -3,12 +3,14 @@
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`
 //! regenerates `fuzz/corpus/{ssh_known_hosts,ssh_proxy,ssh_socks,ssh_x11,transfer_names,
-//! telnet_session,rdp_smartcard_decode}/`. The seeds are the vectors of the unit tests of the
-//! parsers (`known_hosts.rs`, `proxy.rs`, `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the
-//! telnet `iac` and `negotiate` tests, `smartcard/decode.rs`) laid out in each target's input
-//! format. The always-on `protocol_corpora_replay_cleanly` test runs them, and every saved
-//! reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also replays the
-//! committed `import_*` corpora (copies of the `transitus-import` fixtures, not generated here).
+//! telnet_session,rdp_smartcard_decode,ftp_listing}/` (`write_ftp_seeds` writes the last one
+//! alone). The seeds are the vectors of the unit tests of the parsers (`known_hosts.rs`,
+//! `proxy.rs`, `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the telnet `iac` and `negotiate`
+//! tests, `smartcard/decode.rs`, transitus-ftp `listing.rs` and `reply.rs`) laid out in each
+//! target's input format. The always-on `protocol_corpora_replay_cleanly` test runs them, and
+//! every saved reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also
+//! replays the committed `import_*` corpora (copies of the `transitus-import` fixtures, not
+//! generated here).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,9 +21,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
-    import_native, import_putty, import_remmina, import_securecrt, import_securecrt_xml,
-    import_ssh_config, rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts, ssh_proxy, ssh_socks,
-    ssh_x11, telnet_session, transfer_names,
+    ftp_listing, import_native, import_putty, import_remmina, import_securecrt,
+    import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts,
+    ssh_proxy, ssh_socks, ssh_x11, telnet_session, transfer_names,
 };
 
 /// Same key as in `transitus-ssh/src/hostkey.rs` tests (RSA 1024, a legal but weak size).
@@ -884,6 +886,129 @@ fn write_rdp_smartcard_seeds() {
     raw("raw_garbage", &[0xFF; 80]);
 }
 
+// ftp_listing
+
+fn write_ftp_listing_seeds() {
+    let target = "ftp_listing";
+    // Header byte: mode in bits 0-1 (0 MLSD, 1 LIST, 2 replies, 3 MLST), chunk selector in 2-4.
+    let seed = |name: &str, mode: u8, chunk: u8, lines: &[&str]| {
+        let text = lines.join("\r\n");
+        write_seed(target, name, &moded(mode | (chunk << 2), text.as_bytes()));
+    };
+    seed(
+        "mlsd",
+        0,
+        0,
+        &[
+            "type=cdir; /srv",
+            "type=pdir; ..",
+            "type=file;size=1234;modify=20261013120000;UNIX.mode=0644; a b.txt",
+            "type=dir;modify=20261013120000; sub",
+            "type=OS.unix=slink:/etc;size=4; etc",
+            "",
+        ],
+    );
+    seed(
+        "mlsd_hostile_names",
+        0,
+        1,
+        &[
+            "type=file; ../escape",
+            "type=file; a/b",
+            "type=file; .",
+            "type=file;",
+            "size=x;type=file; keep",
+            "type=file; no line end",
+        ],
+    );
+    seed(
+        "list_unix",
+        1,
+        3,
+        &[
+            "total 12",
+            "-rw-r--r--   1 ftp  ftp      1234 Jan 02 10:30 a  b.txt",
+            "drwxr-sr-t 2 0 0 4096 Dec 31 23:59 later",
+            "lrwxrwxrwx 1 u g 7 Mar  3  2020 here -> there",
+            "-rwsr-Sr-x 1 owner 5 Oct 13 11:00 x",
+            "",
+        ],
+    );
+    seed(
+        "list_dos",
+        1,
+        4,
+        &[
+            "01-16-20  09:41PM       <DIR>          My Folder",
+            "12-01-1999  12:05AM  77 old.txt",
+            "01-16-20  13:41PM  <DIR>  x",
+            "",
+        ],
+    );
+    seed(
+        "list_hostile",
+        1,
+        0,
+        &[
+            "drwxr-xr-x 2 u g 4096 Jan 1 10:00 ..",
+            "-rw-r--r-- 1 u g 1 Foo 1 10:00 x",
+            "?rw-r--r-- 1 u g 1 Jan 1 10:00 x",
+            "-rw-r--r-- 1 u g 99999999999999999999999 Jan 1 10:00 big",
+            "",
+        ],
+    );
+    seed(
+        "replies",
+        2,
+        2,
+        &[
+            "220 Welcome",
+            "211-Features:",
+            " MLST type*;size*;",
+            " EPSV",
+            "211 End",
+            "229 Entering Extended Passive Mode (|||6446|)",
+            "227 Entering Passive Mode (192,168,1,2,195,80).",
+            "257 \"/x\"\"y\" created",
+            "213 1234",
+            "230-Hello",
+            "200 not the end",
+            "230 Done",
+            "",
+        ],
+    );
+    seed(
+        "replies_hostile",
+        2,
+        5,
+        &[
+            "229 (|||0|)",
+            "227 (256,2,3,4,5,6)",
+            "257 \"unterminated",
+            "550 bad\u{1b}[2Jname",
+            "600 nope",
+            "",
+        ],
+    );
+    seed(
+        "mlst",
+        3,
+        0,
+        &[
+            " type=file;size=3; /srv/data/a.txt",
+            " type=dir; /",
+            " type=cdir; /srv",
+            " type=dir; /srv/",
+            "20000229235960.123",
+            "00010101000000",
+            "",
+        ],
+    );
+    let mut long = moded(2, b"220 ok\r\n");
+    long.extend(std::iter::repeat_n(b'a', 8 * 1024 + 1));
+    write_seed(target, "reply_line_too_long", &long);
+}
+
 #[test]
 #[ignore = "regenerates the committed seed corpus"]
 fn write_protocol_seeds() {
@@ -894,6 +1019,13 @@ fn write_protocol_seeds() {
     write_transfer_names_seeds();
     write_telnet_seeds();
     write_rdp_smartcard_seeds();
+    write_ftp_listing_seeds();
+}
+
+#[test]
+#[ignore = "regenerates the committed ftp_listing seed corpus"]
+fn write_ftp_seeds() {
+    write_ftp_listing_seeds();
 }
 
 /// Feeds every file in `dir` to `run`.
@@ -935,6 +1067,7 @@ fn protocol_corpora_replay_cleanly() {
         ("import_putty", import_putty::run as fn(&[u8])),
         ("import_remmina", import_remmina::run as fn(&[u8])),
         ("import_ssh_config", import_ssh_config::run as fn(&[u8])),
+        ("ftp_listing", ftp_listing::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

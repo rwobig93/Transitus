@@ -6858,6 +6858,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "transitus-ftp"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls-platform-verifier",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "transitus-core",
+ "transitus-proto",
+ "transitus-ssh",
+ "x509-cert",
+]
+
+[[package]]
 name = "transitus-import"
 version = "0.1.0"
 dependencies = [

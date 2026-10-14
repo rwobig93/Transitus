@@ -59,6 +59,8 @@ pub enum TransferProtocol {
     Sftp,
     /// Legacy SCP over an exec channel (5-12).
     Scp,
+    /// FTP or FTPS (`transitus-ftp`), run by the same file-system backend as SFTP.
+    Ftp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -220,11 +222,13 @@ impl TransferJob {
         Ok(())
     }
 
-    /// Whether a resume can continue this job: an SFTP transfer that failed after some bytes
-    /// moved, so its temporary file was kept. SCP has no temporary file to continue from.
+    /// Whether a resume can continue this job: an SFTP or FTP transfer that failed after some
+    /// bytes moved, so its temporary file was kept. SCP has no temporary file to continue from.
     pub fn resumable(&self) -> bool {
-        self.protocol == TransferProtocol::Sftp
-            && matches!(self.state, TransferState::Failed(_))
+        matches!(
+            self.protocol,
+            TransferProtocol::Sftp | TransferProtocol::Ftp
+        ) && matches!(self.state, TransferState::Failed(_))
             && self.bytes_done > 0
     }
 
@@ -1245,26 +1249,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_an_sftp_job_that_failed_after_moving_bytes_is_resumable() {
+    async fn only_an_sftp_or_ftp_job_that_failed_after_moving_bytes_is_resumable() {
         let script = Arc::new(Script::default());
         let queue = queue_with(&script);
         queue.register_backend(TransferProtocol::Scp, script.clone());
+        queue.register_backend(TransferProtocol::Ftp, script.clone());
         let late = queue.enqueue(upload("fail-late")).unwrap();
         let early = queue.enqueue(upload("fail")).unwrap();
         let done = queue.enqueue(upload("ok")).unwrap();
-        let scp = queue
-            .enqueue(TransferRequest::upload(
-                TransferProtocol::Scp,
-                "local.bin",
-                "fail-late",
-            ))
-            .unwrap();
-        for id in [late, early, done, scp] {
+        let on = |protocol| TransferRequest::upload(protocol, "local.bin", "fail-late");
+        let scp = queue.enqueue(on(TransferProtocol::Scp)).unwrap();
+        let ftp = queue.enqueue(on(TransferProtocol::Ftp)).unwrap();
+        for id in [late, early, done, scp, ftp] {
             queue.wait(id).await;
         }
 
         let resumable = |id| queue.job(id).unwrap().resumable();
         assert!(resumable(late));
+        assert!(resumable(ftp), "FTP keeps a temporary file like SFTP");
         assert!(!resumable(early), "no bytes moved, so no part to continue");
         assert!(!resumable(done));
         assert!(!resumable(scp), "SCP has no temporary file");

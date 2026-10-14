@@ -107,6 +107,15 @@ pub enum Event {
     FileDropped(PathBuf),
 }
 
+impl Event {
+    /// Whether the event is the progress timer, which cannot change windows, tabs or their
+    /// status: the app leaves its window pass out for it (about five times a second while a
+    /// transfer runs).
+    pub fn is_progress(&self) -> bool {
+        matches!(self, Self::Tick)
+    }
+}
+
 impl From<HostEvent> for Event {
     fn from(event: HostEvent) -> Self {
         match event {

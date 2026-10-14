@@ -274,6 +274,9 @@ pub struct App {
     connect_bar: ConnectBar,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
+    /// How often [`App::after_windows_changed`] ran, for tests of what skips it.
+    #[cfg(test)]
+    window_passes: usize,
 }
 
 impl App {
@@ -447,6 +450,8 @@ impl App {
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             paste_reviews: PasteReviews::default(),
+            #[cfg(test)]
+            window_passes: 0,
         };
         (app, open.map(Message::Windows))
     }
@@ -906,7 +911,11 @@ impl App {
                 return Task::none();
             }
             Message::Sftp(event) => {
+                let progress = event.is_progress();
                 let task = self.sftp.update(&mut self.panels, event);
+                if progress {
+                    return task;
+                }
                 return Task::batch([task, self.after_windows_changed()]);
             }
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
@@ -1473,6 +1482,10 @@ impl App {
     /// what the windows' workspaces report to the sessions (resize the remote side, tear down
     /// on `TabClosed` from any window, reconnect a restored layout).
     fn after_windows_changed(&mut self) -> Task<Message> {
+        #[cfg(test)]
+        {
+            self.window_passes += 1;
+        }
         // A viewer whose window closed gives up its file's data.
         let windows = &self.windows;
         self.viewers
@@ -1645,11 +1658,14 @@ impl App {
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let view = self.framed_view(window);
         match self.windows.role(window) {
-            // While a dialog is open elsewhere Tab must not leave it for this window, so its
-            // focusable widgets (title bar included) are hidden from focus traversal.
-            Some(WindowRole::Main | WindowRole::Workspace) => {
-                focus::inert_when(view, self.modal_open() && !self.modal_in(window))
-            }
+            // While a dialog is open elsewhere, or a file-manager tab moves focus in another
+            // workspace window, Tab must not leave it for this window, so its focusable
+            // widgets (title bar included) are hidden from focus traversal.
+            Some(WindowRole::Main | WindowRole::Workspace) => focus::inert_when(
+                view,
+                (self.modal_open() && !self.modal_in(window))
+                    || self.files_window().is_some_and(|files| files != window),
+            ),
             _ => view,
         }
     }
@@ -2080,6 +2096,8 @@ impl App {
     fn keyboard_owner(&self) -> KeyboardOwner {
         if self.modal_open() {
             KeyboardOwner::Modal
+        } else if let Some(window) = self.files_window() {
+            KeyboardOwner::Files(window)
         } else if self.panels.dock().focus().is_some()
             || self.connect_bar.is_focused()
             || self
@@ -2097,6 +2115,18 @@ impl App {
         } else {
             KeyboardOwner::Workspace
         }
+    }
+
+    /// The workspace window other than the main one that has the keyboard while its active tab is
+    /// a file-manager tab: Tab moves focus there, and no other window takes part in it.
+    fn files_window(&self) -> Option<window::Id> {
+        let window = self.windows.registry().focused()?;
+        let workspace = self.windows.workspace(window)?;
+        (window != self.windows.main_window()
+            && workspace
+                .active_tab()
+                .is_some_and(|tab| tab.content().files().is_some()))
+        .then_some(window)
     }
 
     /// Gives the session tree its store; returns the task that loads it.
@@ -5121,6 +5151,67 @@ mod tests {
             KeyboardOwner::Modal,
             "a session prompt is a modal too"
         );
+    }
+
+    #[test]
+    fn tab_moves_focus_in_a_workspace_window_whose_active_tab_is_a_file_manager() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let files = crate::workspace::Content::Files(Box::new(crate::files::FilesTab::new(
+            "alice@files:22",
+            "SFTP",
+            std::sync::Arc::new(crate::file_browser::OsFs),
+            None,
+        )));
+        let (placement, _) = app.windows.open_session("files", None, files);
+        let window = placement.window;
+        assert_ne!(window, main);
+
+        // Another window has the keyboard, or nobody does: the window's tab is not asked.
+        assert_eq!(app.files_window(), None);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        focus_window(&mut app, main);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+
+        focus_window(&mut app, window);
+        assert_eq!(app.files_window(), Some(window));
+        let owner = app.keyboard_owner();
+        assert_eq!(owner, KeyboardOwner::Files(window));
+        assert_eq!(
+            FocusKeys::scope(owner),
+            Some(focus::FocusScope::Window(window)),
+            "only that window's Tab moves focus"
+        );
+        assert_eq!(FocusKeys::subscription(owner, main).units(), 1);
+        drop(app.subscription());
+        drop(app.view(window));
+        drop(app.view(main));
+
+        focus_window(&mut app, main);
+        assert_eq!(app.files_window(), None, "the keyboard left the window");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+    }
+
+    #[test]
+    fn a_progress_tick_of_a_browser_skips_the_window_pass() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let passes = |app: &App| app.window_passes;
+
+        let before = passes(&app);
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Tick));
+        let _ = app.update(Message::FilesHost(None, HostEvent::Tick));
+        assert_eq!(
+            passes(&app),
+            before,
+            "the timers leave windows and tabs alone"
+        );
+
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Released));
+        assert_eq!(passes(&app), before + 1, "other drawer events still run it");
     }
 
     /// Opens a modal over the main window: the question before the window mode switches.

@@ -4554,6 +4554,9 @@ pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved ses
 /// Shown when Reconnect cannot read the saved session again because it was deleted.
 pub const TAB_MENU_SESSION_GONE: &str =
     "The saved session no longer exists, so Reconnect used the settings the tab opened with";
+/// Shown when Reconnect finds the saved session is now an SFTP or SCP session, which a terminal
+/// tab cannot connect.
+pub const TAB_MENU_SESSION_NOW_FILES: &str = "The saved session is now an SFTP or SCP session, so this terminal tab cannot reconnect to it. Open the session from the session list to browse its files";
 
 // Standalone GUI (18-1)
 #[cfg(windows)]

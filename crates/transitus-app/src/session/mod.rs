@@ -1073,6 +1073,13 @@ impl Sessions {
                 return None;
             }
         };
+        // A terminal tab whose session became a file session cannot open a shell to it; its
+        // file-manager tab opens from the session list.
+        if current.files.is_none() && spec.files.is_some() {
+            self.prompts
+                .notice(strings::TAB_MENU_SESSION_NOW_FILES.to_owned());
+            return None;
+        }
         let mut spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);

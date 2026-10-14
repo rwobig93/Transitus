@@ -2,7 +2,7 @@
 //! SSH server (russh) and Telnet server, and a harness that drives [`Sessions`] with real
 //! `WindowModes` and delivers pump events without iced.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -846,6 +846,13 @@ pub struct Harness {
     pub x11_answer: Option<bool>,
     /// Every trusted X11 question asked so far.
     pub x11_asked: Vec<TrustedX11Request>,
+    /// How an FTPS certificate question is answered: `Some(decision)` presses that button,
+    /// `None` leaves the dialog open.
+    pub certificate_answer: Option<transitus_ftp::TrustDecision>,
+    /// FTPS certificate questions answered so far.
+    pub certificates_answered: usize,
+    /// Answers for the next auth prompts, one field each, used before `password`.
+    pub auth_answers: VecDeque<Vec<String>>,
     /// Auth prompts answered so far.
     pub prompts_answered: usize,
     pub dir: tempfile::TempDir,
@@ -874,6 +881,9 @@ impl Harness {
             password: None,
             x11_answer: None,
             x11_asked: Vec::new(),
+            certificate_answer: None,
+            certificates_answered: 0,
+            auth_answers: VecDeque::new(),
             prompts_answered: 0,
             dir,
         }
@@ -918,19 +928,34 @@ impl Harness {
         // open waits its turn.
         loop {
             match self.sessions.prompts.showing() {
-                Some(Showing::Auth) => match self.password.clone() {
-                    Some(password) => {
-                        self.prompt(Prompt::Input(0, password));
-                        self.prompt(Prompt::Submit);
-                        self.prompts_answered += 1;
+                Some(Showing::Auth) => {
+                    let answers = self
+                        .auth_answers
+                        .pop_front()
+                        .or_else(|| self.password.clone().map(|password| vec![password]));
+                    match answers {
+                        Some(answers) => {
+                            for (index, answer) in answers.into_iter().enumerate() {
+                                self.prompt(Prompt::Input(index, answer));
+                            }
+                            self.prompt(Prompt::Submit);
+                            self.prompts_answered += 1;
+                        }
+                        None => self.prompt(Prompt::Cancel),
                     }
-                    None => self.prompt(Prompt::Cancel),
-                },
+                }
                 Some(Showing::HostKey) => self.prompt(Prompt::HostKey(
                     transitus_ssh::hostkey::HostKeyPromptResponse::AcceptOnce,
                 )),
                 Some(Showing::TrustedX11) => match self.x11_answer {
                     Some(allow) => self.prompt(Prompt::TrustedX11(allow)),
+                    None => break,
+                },
+                Some(Showing::Certificate) => match self.certificate_answer {
+                    Some(decision) => {
+                        self.prompt(Prompt::Certificate(decision));
+                        self.certificates_answered += 1;
+                    }
                     None => break,
                 },
                 Some(Showing::Other) | None => break,

@@ -35,6 +35,8 @@ pub enum Protocol {
     Ssh,
     Telnet,
     Serial,
+    /// FTP or FTPS: a file session, which opens a file-manager tab and never has this bar.
+    Ftp,
 }
 
 /// A standing security warning (see the module docs).

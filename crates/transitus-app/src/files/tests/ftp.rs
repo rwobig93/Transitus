@@ -1,0 +1,347 @@
+//! FTP and FTPS file-manager tabs against transitus-ftp's scripted test server: sign-in from
+//! the vault, the password prompt and a refused sign-in, the plain-FTP warning, the certificate
+//! question (reject, trust once, remember, changed), a quick connect that never signs in
+//! unencrypted and a transfer that resumes after its data connection dropped.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use transitus_core::logging::Secret;
+use transitus_core::model::{CredentialRef, FtpSecurity, FtpSessionConfig};
+use transitus_ftp::{
+    CertificateTrust, Fingerprint, MemoryPinStore, PinStore, TrustDecision, UNENCRYPTED_WARNING,
+};
+use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+use self::server::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, USER, noise};
+use super::*;
+
+#[path = "../../../../transitus-ftp/tests/common/mod.rs"]
+mod server;
+
+/// A harness that asks FTP questions through the dialogs it answers: `password` for a password
+/// prompt (cancel without one), the certificate as `certificate_answer` says.
+fn ftp_harness(password: Option<&str>) -> Harness {
+    let (hub, rx) = PromptHub::new();
+    let connector = SystemConnector {
+        env: ConnectEnv {
+            data_dir: None,
+            verifier: Arc::new(PinnedHostKeys::new(None)),
+            prompter: Arc::new(hub.clone()),
+            auth: AuthFactory {
+                sources: AuthSources::prompts_only(),
+                vault: None,
+                unlock: None,
+                counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
+                pkcs11_module: None,
+            },
+            serial_ports: SerialPorts::Fake(FakeBackend::new()),
+            chain_probe: ResourceProbe::new(),
+            rules: AlgorithmRules::default(),
+        },
+    };
+    let mut h = Harness::new(connector).answering(rx, password);
+    h.sessions.set_prompt_hub(hub);
+    h
+}
+
+/// A rig whose FTP tabs trust only the certificates pinned in `pins`.
+fn ftp_rig(password: Option<&str>, pins: &Arc<MemoryPinStore>) -> Rig {
+    let mut rig = Rig::with(ftp_harness(password));
+    let pins: Arc<dyn PinStore> = pins.clone();
+    rig.files
+        .use_ftp_trust(Arc::new(CertificateTrust::pins_only(pins)));
+    rig
+}
+
+/// A saved FTP session of `server`.
+fn saved(
+    server: &FtpServer,
+    security: FtpSecurity,
+    username: Option<&str>,
+    credential: Option<CredentialRef>,
+) -> ConnectSpec {
+    let session = Session {
+        id: SessionId::random(),
+        name: "files".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Ftp(FtpSessionConfig {
+            host: "127.0.0.1".into(),
+            port: server.addr.port(),
+            security,
+            username: username.map(str::to_owned),
+            credential,
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    ConnectSpec::from_session(
+        &session,
+        &HashMap::<SessionId, Session>::new(),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("ftp spec")
+}
+
+fn endpoint(server: &FtpServer) -> String {
+    format!("127.0.0.1:{}", server.addr.port())
+}
+
+impl Rig {
+    fn queue(&self, tab: TabId) -> TransferQueue {
+        self.tab(tab)
+            .and_then(FilesTab::queue)
+            .expect("queue")
+            .clone()
+    }
+
+    fn reconnect(&mut self, tab: TabId) {
+        let _ = self.files.reconnect(
+            tab,
+            &mut self.h.sessions,
+            &self.h.effective,
+            &self.h.locked,
+            &mut self.h.windows,
+        );
+    }
+
+    /// The reason `tab` is down, once it is.
+    async fn down_reason(&mut self, tab: TabId) -> String {
+        self.until(tab, |status| matches!(status, Status::Down(Some(_))))
+            .await;
+        match self.tab(tab).map(FilesTab::status) {
+            Some(Status::Down(Some(reason))) => reason.clone(),
+            other => panic!("not down: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_ftp_tab_asks_for_its_password_warns_lists_and_downloads() {
+    let server = FtpServer::start(Options::plain()).await;
+    server.fs.add_file("/hello.txt", b"hello over ftp");
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    let spec = saved(&server, FtpSecurity::Plain, Some(USER), None);
+    assert_eq!(spec.files, Some(FileProtocol::Ftp));
+
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    let files = rig.tab(tab).expect("tab");
+    assert_eq!(files.warnings(), [UNENCRYPTED_WARNING.message.to_owned()]);
+    assert!(
+        files.status_words().starts_with("FTP - alice@"),
+        "{}",
+        files.status_words()
+    );
+    assert_eq!(rig.h.prompts_answered, 1, "the password was asked for");
+    assert_eq!(rig.h.certificates_answered, 0);
+
+    rig.load(tab).await;
+    assert!(
+        rig.names(tab, Side::Remote)
+            .contains(&"hello.txt".to_owned())
+    );
+    rig.download(tab, "hello.txt").await;
+    let id = rig.jobs(tab)[0].id;
+    assert_eq!(rig.jobs(tab)[0].protocol, TransferProtocol::Ftp);
+    assert_eq!(
+        bounded(rig.queue(tab).wait(id)).await.map(|job| job.state),
+        Some(TransferState::Completed)
+    );
+    assert_eq!(
+        std::fs::read(rig.local.path().join("hello.txt")).unwrap(),
+        b"hello over ftp"
+    );
+    assert!(server.log().contains(&format!("USER {USER}")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_cut_off_mid_way_resumes_from_its_part() {
+    let server = FtpServer::start(Options::plain()).await;
+    let data = noise(300_000, 7);
+    server.fs.add_file("/big.bin", &data);
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    rig.load(tab).await;
+
+    server.cut_next_transfer(CutAfter(100_000));
+    rig.download(tab, "big.bin").await;
+    bounded(async {
+        while !rig.jobs(tab).first().is_some_and(TransferJob::resumable) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let job = rig.jobs(tab)[0].clone();
+    assert!(!rig.local.path().join("big.bin").exists());
+
+    rig.send(tab, Browser::Resume(job.id)).await;
+    assert_eq!(
+        bounded(rig.queue(tab).wait(job.id))
+            .await
+            .map(|job| job.state),
+        Some(TransferState::Completed)
+    );
+    assert!(std::fs::read(rig.local.path().join("big.bin")).unwrap() == data);
+    let rest = format!("REST {}", job.bytes_done);
+    assert!(server.log().contains(&rest), "{:?}", server.log());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_sign_in_asks_again_and_a_reconnect_reuses_what_was_typed() {
+    let server = FtpServer::start(Options::plain()).await;
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.auth_answers = VecDeque::from([
+        vec!["wrong".to_owned()],
+        vec![USER.to_owned(), PASSWORD.to_owned()],
+    ]);
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some("bob"), None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(
+        rig.h.prompts_answered, 2,
+        "password, then user name and password"
+    );
+    assert_eq!(server.count("PASS"), 2);
+    assert!(server.log().contains(&"USER bob".to_owned()));
+    assert!(server.log().contains(&format!("USER {USER}")));
+
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    rig.reconnect(tab);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(
+        rig.h.prompts_answered, 2,
+        "the typed sign-in is kept for the tab"
+    );
+    assert_eq!(server.count("PASS"), 3);
+
+    // Without an answer the sign-in is cancelled and the tab says so.
+    let other = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);
+    assert_eq!(rig.down_reason(other).await, strings::FTP_SIGN_IN_CANCELLED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_vault_credential_signs_in_without_a_prompt() {
+    let server = FtpServer::start(Options::plain()).await;
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())))
+        .with_username(USER)
+        .expect("username");
+    vault.put_entry(&entry).expect("credential");
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(Arc::new(Mutex::new(vault)), None);
+
+    let tab = rig.open(
+        saved(&server, FtpSecurity::Plain, None, Some(entry.id)),
+        None,
+    );
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(rig.h.prompts_answered, 0);
+    assert!(server.log().contains(&format!("USER {USER}")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_certificate_is_asked_about_rejected_or_trusted_for_the_session() {
+    let cert = TestCert::generate();
+    let server = FtpServer::start(Options::tls(Security::Explicit, &cert)).await;
+    let pins = Arc::new(MemoryPinStore::default());
+    let mut rig = ftp_rig(Some(PASSWORD), &pins);
+    let spec = saved(&server, FtpSecurity::ExplicitTls, Some(USER), None);
+
+    // The password is answered at once; the certificate question stays open and marks the
+    // connecting tab as waiting.
+    let tab = rig.open(spec, None);
+    bounded(async {
+        loop {
+            rig.h.pump();
+            let waiting = rig
+                .files
+                .connecting(&rig.h.windows)
+                .any(|(connecting, spec)| connecting == tab && rig.h.sessions.waits_on(spec));
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    rig.h.certificate_answer = Some(TrustDecision::Reject);
+    assert!(rig.down_reason(tab).await.contains("rejected"));
+    assert_eq!(rig.h.certificates_answered, 1);
+    assert_eq!(
+        server.count("USER"),
+        0,
+        "nothing signs in over an untrusted TLS"
+    );
+
+    rig.h.certificate_answer = Some(TrustDecision::AcceptOnce);
+    rig.reconnect(tab);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(rig.h.certificates_answered, 2);
+    let files = rig.tab(tab).expect("tab");
+    assert!(files.warnings().is_empty(), "FTPS has no warning");
+    assert!(files.status_words().starts_with("FTPS - "));
+    assert_eq!(pins.pinned(&endpoint(&server)).expect("pins"), None);
+
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    rig.reconnect(tab);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(rig.h.certificates_answered, 2, "trusted for the session");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_certificate_is_never_trusted_once_and_an_update_pins_it() {
+    let cert = TestCert::generate();
+    let server = FtpServer::start(Options::tls(Security::Implicit, &cert)).await;
+    let pins = Arc::new(MemoryPinStore::default());
+    pins.pin(&endpoint(&server), Fingerprint::of(b"the old certificate"))
+        .expect("pin");
+    let mut rig = ftp_rig(Some(PASSWORD), &pins);
+    rig.h.certificate_answer = Some(TrustDecision::AcceptOnce);
+
+    let tab = rig.open(
+        saved(&server, FtpSecurity::ImplicitTls, Some(USER), None),
+        None,
+    );
+    assert!(rig.down_reason(tab).await.contains("rejected"));
+    assert_eq!(rig.h.certificates_answered, 1);
+
+    rig.h.certificate_answer = Some(TrustDecision::AcceptAndRemember);
+    rig.reconnect(tab);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(
+        pins.pinned(&endpoint(&server)).expect("pins"),
+        Some(cert.fingerprint())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_ftp_connect_requires_tls_and_never_sends_the_password_in_clear() {
+    let server = FtpServer::start(Options::plain()).await;
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    let spec = ConnectSpec::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Ftp,
+            username: Some(USER.into()),
+            host: "127.0.0.1".into(),
+            port: server.addr.port(),
+        },
+        &ProxyMode::System,
+    )
+    .expect("quick ftp");
+
+    let tab = rig.open(spec, None);
+    assert!(rig.down_reason(tab).await.contains("refused TLS"));
+    assert_eq!(server.count("AUTH"), 1);
+    assert_eq!(server.count("USER"), 0);
+    assert_eq!(server.count("PASS"), 0);
+}

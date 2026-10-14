@@ -1124,12 +1124,18 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
     format!("the folder is nested deeper than {limit} levels")
 }
 
-// --- File-manager tabs: SFTP and SCP sessions (21-15) ---
+// --- File-manager tabs: SFTP, SCP and FTP sessions (21-15, 21-16) ---
 pub const FILES_SFTP: &str = "SFTP";
 pub const FILES_SCP: &str = "SCP";
+pub const FILES_FTP: &str = "FTP";
+pub const FILES_FTPS: &str = "FTPS";
 pub const FILES_RECONNECT: &str = "Reconnect";
 pub const FILES_NOT_A_FILE_SESSION: &str =
-    "The session is no longer an SFTP or SCP session; open it again from the session tree";
+    "The session is no longer an SFTP, SCP or FTP session; open it again from the session tree";
+pub const FTP_SIGN_IN: &str = "Sign in to the FTP server";
+pub const FTP_SIGN_IN_CANCELLED: &str = "sign-in cancelled";
+pub const FTP_USERNAME_FIELD: &str = "User name";
+pub const FTP_PASSWORD_FIELD: &str = "Password";
 
 pub fn files_connecting(endpoint: &str) -> String {
     format!("Connecting to {endpoint}")
@@ -2665,6 +2671,7 @@ pub const fn session_protocol_label(protocol: SessionProtocol) -> &'static str {
         SessionProtocol::Ssh => "SSH",
         SessionProtocol::Telnet => "Telnet",
         SessionProtocol::Serial => "Serial",
+        SessionProtocol::Ftp => "FTP",
     }
 }
 

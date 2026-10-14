@@ -17,7 +17,7 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 
 ## File-manager sessions
 
-A session whose type is **SFTP** or **SCP** opens a file-manager tab instead of a terminal: the same two panes and transfer queue fill the whole tab. Create one with **New session** and pick the type, or connect to `host` with **SFTP** in the connect bar. It connects like an SSH session, with the same host key check, password or key prompts, vault credential and jump hosts, and uses one SSH connection per tab
+A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab instead of a terminal: the same two panes and transfer queue fill the whole tab. Create one with **New session** and pick the type, or connect to `host` with **SFTP** or **FTP** in the connect bar. An SFTP or SCP session connects like an SSH session, with the same host key check, password or key prompts, vault credential and jump hosts, and uses one SSH connection per tab. FTP sessions are described in [FTP and FTPS sessions](#ftp-and-ftps-sessions)
 
 1. Double-click the session in the session tree. A tab opens and its top line says `Connecting to user@host:port`
 2. Once it says `SFTP - user@host:port`, browse and transfer as described in [Browse and transfer](#browse-and-transfer)
@@ -36,6 +36,17 @@ A session whose type is **SFTP** or **SCP** opens a file-manager tab instead of 
 - Closing the tab cancels its transfers, deletes the temporary files of transfers that stopped and then closes the connection. A temporary file on a server the tab is no longer connected to stays there
 - After a restart, a restored layout reconnects its file-manager tabs in place
 - A session that uses legacy algorithms shows the same standing warning as an SSH tab, in the tab's top line
+
+### FTP and FTPS sessions
+
+An FTP session opens the same file-manager tab, with listing, transfers, **Resume**, rename, delete and new folder. Its top line says `FTPS - user@host:port` for an encrypted session and `FTP - user@host:port` for plain FTP
+
+- **Encryption** on the session's FTP tab picks explicit FTPS (`AUTH TLS`, the default), implicit FTPS or plain FTP. Explicit FTPS never falls back to plain FTP: a server that refuses TLS shows `the server refused TLS` and nothing is signed in. **FTP** in the connect bar always uses explicit FTPS
+- Plain FTP sends the user name, the password and the files unencrypted. Its tab shows a red warning in the top line for as long as it is connected, and the warning cannot be dismissed
+- The user name is the session's, else the vault credential's, else `anonymous`. The password comes from the vault credential. Without one, a named user is asked for the password before connecting. If the server refuses the sign-in, Transitus asks for the user name and password again, up to three attempts. What you type is used for the tab's reconnects until it closes and is never saved
+- The first time an FTPS server presents a certificate this computer does not trust, a dialog shows its fingerprint, subject, issuer and expiry, like an RDP certificate. **Reject** (the default) does not connect, **Trust for this session** trusts it until Transitus closes, and **Trust and remember** saves it in `<data folder>/ftp/certificates`. A remembered certificate that changes is never trusted for one session: **Update and connect** replaces it, and an administrator can remove that choice
+- The session's jump host or proxy carries the connections, including the data connections. Active mode (**Passive mode** off) works only on a direct connection
+- An FTP tab opens a few connections to the server as it needs them, so a server that goes away shows as failing actions rather than a lost connection. A transfer that failed part way resumes from its `.transitus-part` file with **Resume**, over a new connection
 
 ## Browse and transfer
 
@@ -154,11 +165,11 @@ To keep the window quick, the viewer reads only so much
 
 ### The transfer queue
 
-Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP transfer that failed part way from the bytes already received (in the drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
+Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP or FTP transfer that failed part way from the bytes already received (in the drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP or FTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
 ## Safety
 
-- A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name. A failed SFTP transfer keeps its `.transitus-part` file next to the destination so **Resume** can continue from it, and a cancel removes it
+- A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name. A failed SFTP or FTP transfer keeps its `.transitus-part` file next to the destination so **Resume** can continue from it, and a cancel removes it
 - Downloads never copy the server's permission bits, so a downloaded file is not executable unless you make it so. Uploads create files with the server's default mode. Changing a mode is always an explicit action
 - Names and error text from the server are shown with control characters replaced, and a downloaded name can never leave the folder you chose
 - On Windows the local pane shows only `read-only` or `read-write` and cannot change permissions

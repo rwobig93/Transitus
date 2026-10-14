@@ -72,7 +72,7 @@ impl OpenWork<'_> {
                     link: vnc_link(vnc.state()),
                 });
             } else if let Some(files) = self.windows.files_tab(tab) {
-                // SFTP and SCP run over SSH.
+                // File sessions count as SSH: the update service has no file protocol.
                 open.push(Activity::Session {
                     protocol: SessionProtocol::Ssh,
                     link: files_link(files.status()),
@@ -107,6 +107,8 @@ fn terminal_protocol(protocol: Protocol) -> SessionProtocol {
         Protocol::Ssh => SessionProtocol::Ssh,
         Protocol::Telnet => SessionProtocol::Telnet,
         Protocol::Serial => SessionProtocol::Serial,
+        // Never a terminal; file sessions count as SSH like the file-manager tabs above.
+        Protocol::Ftp => SessionProtocol::Ssh,
     }
 }
 

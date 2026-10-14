@@ -39,34 +39,32 @@ const MAX_REASON_CHARS: usize = 200;
 /// Connects an SFTP or SCP session's tab (see the module docs).
 pub struct SshFiles {
     dialer: SshDialer,
-    protocol: FileProtocol,
+    label: &'static str,
     mode: TransferMode,
 }
 
 impl SshFiles {
-    /// The recipe of file session `spec`, dialled through `sessions`; the error is a notice.
+    /// The recipe of SFTP or SCP session `spec`, dialled through `sessions`; the error is a
+    /// notice.
     pub fn new(spec: &ConnectSpec, sessions: &Sessions) -> Result<Self, String> {
-        let protocol = spec
-            .files
-            .ok_or_else(|| strings::FILES_NOT_A_FILE_SESSION.to_owned())?;
-        let dialer = sessions.file_dialer(spec)?;
-        let mode = match protocol {
-            FileProtocol::Sftp => TransferMode::Sftp,
-            FileProtocol::Scp => TransferMode::Scp,
+        let (mode, label) = match spec.files {
+            Some(FileProtocol::Sftp) => (TransferMode::Sftp, strings::FILES_SFTP),
+            Some(FileProtocol::Scp) => (TransferMode::Scp, strings::FILES_SCP),
+            Some(FileProtocol::Ftp) | None => {
+                return Err(strings::FILES_NOT_A_FILE_SESSION.to_owned());
+            }
         };
+        let dialer = sessions.file_dialer(spec)?;
         Ok(Self {
             dialer,
-            protocol,
+            label,
             mode,
         })
     }
 
     /// What the tab's status line calls the connection.
     pub fn label(&self) -> &'static str {
-        match self.protocol {
-            FileProtocol::Sftp => strings::FILES_SFTP,
-            FileProtocol::Scp => strings::FILES_SCP,
-        }
+        self.label
     }
 }
 

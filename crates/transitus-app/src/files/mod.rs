@@ -1,6 +1,6 @@
-//! File-manager tabs: a file session (SFTP or SCP; FTP plugs in the same way) opens a workspace
-//! tab whose body is the dual-pane file browser (`file_browser`): this computer on the left,
-//! the server on the right, the transfer queue beside them.
+//! File-manager tabs: a file session (SFTP, SCP or FTP) opens a workspace tab whose body is the
+//! dual-pane file browser (`file_browser`): this computer on the left, the server on the right,
+//! the transfer queue beside them.
 //!
 //! # Layout of the code
 //!
@@ -8,6 +8,8 @@
 //!   queue and the current connection, with a status line;
 //! - [`ssh`] connects SFTP and SCP sessions ([`ssh::SshFiles`]) over the terminal sessions' SSH
 //!   dialer (same host key verifier, prompts, credentials, algorithms and jump chain);
+//! - [`ftp`] connects FTP and FTPS sessions ([`ftp::FtpFiles`]) with the same prompt dialogs,
+//!   vault and proxy or jump chain, and one FTPS certificate trust for the app;
 //! - this file is the registry, [`FileSessions`]: it opens the tabs, starts their connections
 //!   and routes what the connection tasks report (one hub, tagged with the tab), like `vnc`.
 //!
@@ -22,7 +24,7 @@
 //!
 //! # Lifecycle
 //!
-//! 1. A saved or quick SFTP/SCP session goes through the terminal sessions' resolution
+//! 1. A saved or quick SFTP/SCP/FTP session goes through the terminal sessions' resolution
 //!    (saved spec, credential username, vault unlock, username prompt); `Sessions` hands the
 //!    resolved spec back ([`crate::session::FileOpen`]) instead of opening a terminal, and the app
 //!    calls [`FileSessions::open_ssh`]. A restored layout's `files` placeholder comes the same
@@ -40,6 +42,7 @@
 //!    cache (the copies of server files opened from it) is removed with the tab's browser, on
 //!    every close path; the app clears the cache folders a killed process left at start.
 
+pub mod ftp;
 pub mod ssh;
 pub mod tab;
 #[cfg(test)]
@@ -62,7 +65,7 @@ pub use self::tab::{FilesTab, Status, TabMessage};
 use crate::file_browser::{
     self, FileCache, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
 };
-use crate::session::spec::ConnectSpec;
+use crate::session::spec::{ConnectSpec, FileProtocol};
 use crate::session::{FileOpen, Sessions};
 use crate::strings;
 use crate::window_modes::{self, WindowModes};
@@ -153,6 +156,19 @@ pub enum Message {
 pub enum Origin {
     /// An SFTP or SCP session (`spec.files`).
     Ssh(Box<ConnectSpec>),
+    /// An FTP or FTPS session, with what was typed to sign in to it in this tab.
+    Ftp {
+        spec: Box<ConnectSpec>,
+        typed: ftp::TypedLogin,
+    },
+}
+
+impl Origin {
+    pub fn spec(&self) -> &ConnectSpec {
+        match self {
+            Self::Ssh(spec) | Self::Ftp { spec, .. } => spec,
+        }
+    }
 }
 
 /// What opening a file-manager tab needs (see the module docs).
@@ -162,7 +178,7 @@ pub struct OpenRequest {
     pub key: String,
     /// `user@host:port`, shown in the status line.
     pub endpoint: String,
-    /// "SFTP", "SCP": what the status line calls the connection.
+    /// "SFTP", "SCP", "FTP", "FTPS": what the status line calls the connection.
     pub protocol: &'static str,
     pub rule: Option<TitleRule>,
     pub origin: Origin,
@@ -205,6 +221,8 @@ pub struct FileSessions {
     local_start: Option<PathBuf>,
     /// Where the tabs keep the files they download to open.
     cache: FileCache,
+    /// FTPS certificate trust of every FTP tab, made on first use ([`Self::ftp_trust`]).
+    ftp_trust: Option<Arc<transitus_ftp::CertificateTrust>>,
 }
 
 impl Default for FileSessions {
@@ -217,6 +235,7 @@ impl Default for FileSessions {
             local: Arc::new(OsFs),
             local_start: None,
             cache: FileCache::unset(),
+            ftp_trust: None,
         }
     }
 }
@@ -248,8 +267,8 @@ impl FileSessions {
         self.local_start = Some(start.to_owned());
     }
 
-    /// Opens the tab of a resolved SFTP or SCP session (see the module docs); a session that
-    /// cannot be dialled shows a notice instead.
+    /// Opens the tab of a resolved file session, SFTP, SCP or FTP (see the module docs); a
+    /// session that cannot be dialled shows a notice instead.
     pub fn open_ssh(
         &mut self,
         open: FileOpen,
@@ -258,28 +277,57 @@ impl FileSessions {
         windows: &mut WindowModes,
     ) -> Opened {
         let FileOpen { spec, tab } = open;
-        let recipe = match ssh::SshFiles::new(&spec, sessions) {
-            Ok(recipe) => recipe,
-            Err(notice) => {
-                sessions.notify(notice);
-                return Opened::none();
-            }
+        let Some((protocol, recipe, origin)) =
+            self.recipe(spec, sessions, ftp::TypedLogin::default())
+        else {
+            return Opened::none();
         };
+        let spec = origin.spec();
         let request = OpenRequest {
             title: spec.title.clone(),
             key: spec.key.to_string(),
             endpoint: spec.endpoint(),
-            protocol: recipe.label(),
+            protocol,
             rule: Some(TitleRule::new(
                 &spec.terminal.tab_title,
                 tab_title,
                 spec.title_context(),
             )),
-            origin: Origin::Ssh(Box::new(spec)),
-            recipe: Arc::new(recipe),
+            origin,
+            recipe,
             tab,
         };
         self.open(request, windows)
+    }
+
+    /// What connects `spec`, its status line name and its origin; a session that cannot be
+    /// dialled shows a notice instead. `typed` is what an FTP tab was given to sign in.
+    fn recipe(
+        &mut self,
+        spec: ConnectSpec,
+        sessions: &mut Sessions,
+        typed: ftp::TypedLogin,
+    ) -> Option<(&'static str, Arc<dyn FileConnect>, Origin)> {
+        let built = match spec.files {
+            Some(FileProtocol::Ftp) => {
+                let trust = self.ftp_trust(sessions);
+                ftp::FtpFiles::new(&spec, sessions, trust, typed.clone()).map(|recipe| {
+                    let label = recipe.label();
+                    let spec = Box::new(spec);
+                    (
+                        label,
+                        Arc::new(recipe) as Arc<dyn FileConnect>,
+                        Origin::Ftp { spec, typed },
+                    )
+                })
+            }
+            _ => ssh::SshFiles::new(&spec, sessions).map(|recipe| {
+                let label = recipe.label();
+                let origin = Origin::Ssh(Box::new(spec));
+                (label, Arc::new(recipe) as Arc<dyn FileConnect>, origin)
+            }),
+        };
+        built.map_err(|notice| sessions.notify(notice)).ok()
     }
 
     /// Opens a file-manager tab (or connects the tab named in the request) and starts its
@@ -480,27 +528,25 @@ impl FileSessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Task<Message> {
-        let Some(record) = self.tabs.get_mut(&tab) else {
+        let Some(record) = self.tabs.get(&tab) else {
             return Task::none();
         };
-        match &record.origin {
-            Origin::Ssh(spec) => {
-                let Some(spec) = sessions.spec_again(spec, effective, locked) else {
-                    return Task::none();
-                };
-                let recipe = match ssh::SshFiles::new(&spec, sessions) {
-                    Ok(recipe) => recipe,
-                    Err(notice) => {
-                        sessions.notify(notice);
-                        return Task::none();
-                    }
-                };
-                if let Some(files) = windows.files_tab_mut(tab) {
-                    files.retarget(&spec.endpoint(), recipe.label());
-                }
-                record.recipe = Arc::new(recipe);
-                record.origin = Origin::Ssh(Box::new(spec));
-            }
+        let typed = match &record.origin {
+            Origin::Ssh(_) => ftp::TypedLogin::default(),
+            Origin::Ftp { typed, .. } => typed.clone(),
+        };
+        let Some(spec) = sessions.spec_again(record.origin.spec(), effective, locked) else {
+            return Task::none();
+        };
+        let Some((protocol, recipe, origin)) = self.recipe(spec, sessions, typed) else {
+            return Task::none();
+        };
+        if let Some(files) = windows.files_tab_mut(tab) {
+            files.retarget(&origin.spec().endpoint(), protocol);
+        }
+        if let Some(record) = self.tabs.get_mut(&tab) {
+            record.recipe = recipe;
+            record.origin = origin;
         }
         self.start(tab, windows)
     }
@@ -511,15 +557,14 @@ impl FileSessions {
         self.tabs.remove(&tab);
     }
 
-    /// The SSH specs of the tabs still connecting, for the status marks of tabs a prompt waits
-    /// on.
+    /// The specs of the tabs still connecting, for the status marks of tabs a prompt waits on.
     pub fn connecting<'a>(
         &'a self,
         windows: &'a WindowModes,
     ) -> impl Iterator<Item = (TabId, &'a ConnectSpec)> + 'a {
         self.tabs.iter().filter_map(move |(tab, record)| {
-            let Origin::Ssh(spec) = &record.origin;
-            (self.state(windows, *tab) == Some(ConnState::Connecting)).then_some((*tab, &**spec))
+            (self.state(windows, *tab) == Some(ConnState::Connecting))
+                .then_some((*tab, record.origin.spec()))
         })
     }
 

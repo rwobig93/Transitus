@@ -1,5 +1,8 @@
 //! File-manager tabs against the in-process SSH server: SFTP and SCP sessions open, list,
 //! transfer, survive a dropped connection with a resumable transfer, restore and close cleanly.
+//! FTP and FTPS tabs are in [`ftp`].
+
+mod ftp;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,12 +117,16 @@ struct Rig {
 
 impl Rig {
     fn new(server: &SshServer) -> Self {
+        Self::with(harness(server))
+    }
+
+    fn with(h: Harness) -> Self {
         let mut files = FileSessions::default();
         let hub = files.take_hub();
         let local = tempfile::tempdir().expect("local folder");
         files.start_local_panes_in(local.path());
         Self {
-            h: harness(server),
+            h,
             files,
             hub,
             local,

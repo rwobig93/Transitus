@@ -1376,7 +1376,7 @@ impl Connector for SystemConnector {
         }
         match &spec.target {
             Target::Ssh(ssh) => self.ssh_dialer(ssh, spec.terminal.keepalive_profile),
-            Target::Telnet { .. } | Target::Serial(_) => {
+            Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) => {
                 Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
             }
         }
@@ -1402,6 +1402,8 @@ impl Connector for SystemConnector {
                 rows,
             ),
             Target::Serial(serial) => Ok(self.launch_serial(serial)),
+            // A file session opens a file-manager tab (`files`), never a terminal.
+            Target::Ftp(_) => Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned()),
         }
     }
 }

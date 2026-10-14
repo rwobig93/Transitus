@@ -34,11 +34,12 @@
 //!   weakly; `None` while disconnected). Open channels on it; the session owns its lifetime.
 //!   [`sftp`] opens the SFTP panel of a connected SSH tab on request (bar button).
 //! - Serial break/DTR/RTS: [`Sessions::serial_control`].
-//! - File sessions (SFTP, SCP): a spec with `files` set goes through the same resolution
+//! - File sessions (SFTP, SCP, FTP): a spec with `files` set goes through the same resolution
 //!   (username, vault unlock, prompt) and comes back as a [`FileOpen`]
 //!   ([`Sessions::take_file_opens`]) instead of a terminal tab; `files` opens its tab, dials
-//!   with [`Sessions::file_dialer`] and reads it again on a reconnect with
-//!   [`Sessions::spec_again`].
+//!   SSH with [`Sessions::file_dialer`] (FTP asks its questions through
+//!   [`Sessions::prompt_hub`] and reads the vault from [`Sessions::vault_access`]) and reads
+//!   it again on a reconnect with [`Sessions::spec_again`].
 
 // The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
@@ -260,6 +261,8 @@ pub struct Sessions {
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
+    /// The connection side of [`Self::prompts`], for file sessions that ask outside SSH (FTP).
+    prompt_hub: Option<PromptHub>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
     /// Usernames entered this run, by session key (the model has no username); a credential's
@@ -303,6 +306,7 @@ impl Sessions {
             chains: None,
             verifier: None,
             hub_rx: None,
+            prompt_hub: None,
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
@@ -371,6 +375,7 @@ impl Sessions {
         unlock: Option<UnlockHub>,
     ) {
         let (hub, rx) = PromptHub::new();
+        self.prompt_hub = Some(hub.clone());
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
             data_dir,
         )));
@@ -550,6 +555,35 @@ impl Sessions {
     /// `open_system`.
     pub fn chain_source(&self) -> Option<ChainSource> {
         self.chains.clone()
+    }
+
+    /// Where file sessions that ask outside SSH (FTP: passwords, certificates) put their
+    /// questions, shown in this registry's dialogs. `None` until `open_system`.
+    pub fn prompt_hub(&self) -> Option<PromptHub> {
+        self.prompt_hub.clone()
+    }
+
+    /// Tests: file sessions ask through `hub` (whose receiver the test reads).
+    #[cfg(test)]
+    pub fn set_prompt_hub(&mut self, hub: PromptHub) {
+        self.prompt_hub = Some(hub);
+    }
+
+    /// The vault a file session of `spec` reads its credential from, and where a locked read
+    /// asks to unlock it: nowhere for a connect started by automation (`spec.unattended`).
+    pub fn vault_access(
+        &self,
+        spec: &ConnectSpec,
+    ) -> (Option<Arc<Mutex<Vault>>>, Option<UnlockHub>) {
+        let unlock = self.unlock.clone().filter(|_| !spec.unattended);
+        (self.vault.clone(), unlock)
+    }
+
+    /// Tests: file sessions read credentials from `vault`, asking `unlock` while it is locked.
+    #[cfg(test)]
+    pub fn set_vault(&mut self, vault: Arc<Mutex<Vault>>, unlock: Option<UnlockHub>) {
+        self.vault = Some(vault);
+        self.unlock = unlock;
     }
 
     /// The file sessions resolved since the last call; the app opens their tabs (`files`).
@@ -1528,16 +1562,17 @@ fn clamp_u16(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX).max(1)
 }
 
-/// Whether connecting `target` talks SSH to `host` (on `port`, when given): the destination or
-/// a jump host.
+/// Whether connecting `target` talks to `host` (on `port`, when given) in a way that can ask:
+/// SSH or FTP to the destination, or SSH to a jump host.
 fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
-    let Target::Ssh(ssh) = target else {
-        return false;
+    let (destination, chain) = match target {
+        Target::Ssh(ssh) => ((&ssh.host, ssh.port), &ssh.chain),
+        Target::Ftp(ftp) => ((&ftp.config.host, ftp.config.port), &ftp.chain),
+        Target::Telnet { .. } | Target::Serial(_) => return false,
     };
     let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);
-    is(&ssh.host, ssh.port)
-        || ssh
-            .chain
+    is(destination.0, destination.1)
+        || chain
             .as_ref()
             .is_some_and(|chain| chain.hops().iter().any(|hop| is(hop.host(), hop.port())))
 }

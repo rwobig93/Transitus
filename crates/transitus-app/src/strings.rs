@@ -4026,6 +4026,9 @@ pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";
 pub const TAB_MENU_PROPERTIES: &str = "Properties";
 pub const TAB_MENU_CLOSE: &str = "Close";
+pub const TAB_MENU_CLOSE_RIGHT: &str = "Close tabs to the right";
+pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
+pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
 /// Shown when Reconnect cannot read the saved session again because it was deleted.

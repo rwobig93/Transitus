@@ -1075,6 +1075,8 @@ impl App {
                         workspace::Message::CloseTab(tab),
                     )))
                 }),
+            // The workspace closes these itself and the host never allows them.
+            TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers => Task::none(),
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)
@@ -4914,8 +4916,22 @@ mod tests {
         .await;
     }
 
+    /// What the host allows: the four actions it decides. The workspace decides the bulk closes.
     fn offers(app: &App, tab: TabId) -> [bool; 4] {
-        TabAction::ALL.map(|action| app.tab_menu_state(tab).enabled(action))
+        let state = app.tab_menu_state(tab);
+        assert!(
+            TabAction::BULK_CLOSE
+                .into_iter()
+                .all(|action| !state.enabled(action)),
+            "the host leaves the bulk closes to the workspace"
+        );
+        [
+            TabAction::Disconnect,
+            TabAction::Reconnect,
+            TabAction::Properties,
+            TabAction::Close,
+        ]
+        .map(|action| state.enabled(action))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

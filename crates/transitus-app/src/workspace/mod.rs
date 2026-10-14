@@ -69,14 +69,16 @@
 //!
 //! # The tab menu
 //!
-//! Every tab has a context menu (`tab_menu`) with Disconnect, Reconnect, Properties and Close.
+//! Every tab has a context menu (`tab_menu`) with Disconnect, Reconnect, Properties, Close and
+//! Close tabs to the right, Close tabs to the left and Close other tabs (of the tab's tile).
 //! A right press on any tab opens it ([`Message::TabMenu`]); so do the Menu key and Shift+F10
 //! on a tab that has keyboard focus ([`Message::TabMenuKey`]), which a user reaches by moving
 //! focus out of the terminal (F6) and tabbing to the tab. A click never focuses a tab, so the
 //! terminal keeps those keys until then. The workspace does not know whether a tab has a
 //! connection or a saved session: the host answers every update with
-//! [`Workspace::set_open_tab_menu`], and chosen items other than Close come back as
-//! [`Event::TabAction`] (Close closes the tab like its button). Enter typed into the terminal of
+//! [`Workspace::set_open_tab_menu`], and chosen items other than the closes come back as
+//! [`Event::TabAction`] (the closes close tabs like their buttons, each reported by
+//! [`Event::TabClosed`]; the workspace itself enables the three that close several). Enter typed into the terminal of
 //! a tab whose session is down is not sent: it is reported as [`Event::ReconnectRequested`].
 //!
 //! # Persistence
@@ -623,9 +625,28 @@ impl Workspace {
         self.tab_menu.tab()
     }
 
-    /// Sets which actions the open tab menu allows (none open: nothing changes).
+    /// Sets which actions the open tab menu allows (none open: nothing changes). The bulk closes
+    /// are the workspace's to decide: each is on when the tab's tile has a tab for it to close.
     pub fn set_open_tab_menu(&mut self, allowed: TabMenuState) {
+        let Some(tab) = self.tab_menu.tab() else {
+            return;
+        };
+        let order = self.tile_order(tab);
+        let allowed = TabAction::BULK_CLOSE
+            .into_iter()
+            .fold(allowed, |state, action| {
+                state.allowing(action, !action.bulk_close(&order, tab).is_empty())
+            });
         self.tab_menu.set_allowed(allowed);
+    }
+
+    /// The tabs of the tile that holds `tab`, left to right; none if there is no such tab.
+    fn tile_order(&self, tab: TabId) -> Vec<TabId> {
+        self.tiling
+            .find_tab(tab)
+            .and_then(|(pane, _)| self.tiling.tile(pane))
+            .map(|tile| tile.tabs().iter().map(Tab::id).collect())
+            .unwrap_or_default()
     }
 
     /// Marks exactly the tabs in `members` as receiving lines from the send panel.
@@ -829,6 +850,14 @@ impl Workspace {
             Message::TabMenuClose => task = self.tab_menu.close(),
             Message::TabAction(tab, TabAction::Close) => {
                 self.close_tab(tab);
+            }
+            Message::TabAction(
+                tab,
+                action @ (TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers),
+            ) => {
+                for id in action.bulk_close(&self.tile_order(tab), tab) {
+                    self.close_tab(id);
+                }
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
         }
@@ -1781,6 +1810,133 @@ mod tests {
         );
         assert!(!workspace.contains_tab(first));
         assert!(workspace.contains_tab(second));
+    }
+
+    /// Whether the open menu of `tab` offers Close tabs to the right, to the left and Close
+    /// other tabs, after the host answered with a state that allows nothing else.
+    fn bulk_closes_offered(workspace: &mut Workspace, tab: TabId) -> [bool; 3] {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::context_menu::{MenuNode, context_menu};
+
+        send(workspace, Message::TabMenu(tab, Point::ORIGIN));
+        workspace.set_open_tab_menu(TabMenuState::default());
+        let view = context_menu(
+            iced::widget::text("tab"),
+            workspace.tab_menu.entries(tab),
+            workspace.tab_menu.state_for(tab),
+        );
+        let enabled: Vec<bool> = collect::<MenuNode, Message>(view.into())
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { enabled, .. } => Some(enabled),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect();
+        send(workspace, Message::TabMenuClose);
+        enabled[enabled.len() - 3..]
+            .try_into()
+            .expect("three items")
+    }
+
+    #[test]
+    fn the_bulk_closes_are_offered_only_where_the_tile_has_a_tab_for_them() {
+        let mut workspace = empty();
+        let only = open(&mut workspace, "only");
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, only),
+            [false, false, false],
+            "the only tab"
+        );
+
+        let (second, third) = (open(&mut workspace, "b"), open(&mut workspace, "c"));
+
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, only),
+            [true, false, true],
+            "the first tab"
+        );
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, second),
+            [true, true, true],
+            "a middle tab"
+        );
+        assert_eq!(
+            bulk_closes_offered(&mut workspace, third),
+            [false, true, true],
+            "the last tab"
+        );
+    }
+
+    #[test]
+    fn a_bulk_close_closes_the_tabs_of_its_tile_on_that_side_and_reports_each_once() {
+        let cases = [
+            (TabAction::CloseRight, vec!["a", "b"]),
+            (TabAction::CloseLeft, vec!["b", "c", "d"]),
+            (TabAction::CloseOthers, vec!["b"]),
+        ];
+        for (action, remaining) in cases {
+            let mut workspace = empty();
+            let tabs: Vec<TabId> = ["a", "b", "c", "d"]
+                .into_iter()
+                .map(|title| open(&mut workspace, title))
+                .collect();
+            let pane = workspace.focused_pane();
+            send(&mut workspace, Message::Split(pane, Axis::Vertical));
+            let elsewhere = open(&mut workspace, "elsewhere");
+            workspace.take_events();
+
+            send(&mut workspace, Message::TabAction(tabs[1], action));
+
+            assert_eq!(
+                titles(&workspace),
+                [
+                    remaining
+                        .iter()
+                        .map(|t| (*t).to_owned())
+                        .collect::<Vec<_>>(),
+                    vec!["elsewhere".to_owned()]
+                ],
+                "{action:?}"
+            );
+            let events = workspace.take_events();
+            let mut closed_ids: Vec<TabId> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::TabClosed { tab, .. } => Some(*tab),
+                    _ => None,
+                })
+                .collect();
+            closed_ids.sort();
+            let mut gone: Vec<TabId> = tabs
+                .iter()
+                .copied()
+                .filter(|tab| !workspace.contains_tab(*tab))
+                .collect();
+            gone.sort();
+            assert_eq!(closed_ids, gone, "{action:?}: one TabClosed per closed tab");
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Event::TabAction { .. })),
+                "{action:?} is the workspace's own"
+            );
+            assert!(workspace.contains_tab(elsewhere));
+        }
+    }
+
+    #[test]
+    fn a_bulk_close_on_a_tab_with_nothing_to_close_does_nothing() {
+        let mut workspace = empty();
+        let (first, _second) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+        workspace.take_events();
+
+        send(
+            &mut workspace,
+            Message::TabAction(first, TabAction::CloseLeft),
+        );
+
+        assert_eq!(workspace.tabs().count(), 2);
+        assert!(workspace.take_events().is_empty());
     }
 
     #[test]

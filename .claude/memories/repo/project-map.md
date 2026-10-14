@@ -175,6 +175,7 @@ No prose, no exhaustive file listings.
 - xtask/src/commands/lint/toolchain_pins.rs - ToolchainPinCheck (rust-toolchain.toml vs Dockerfile ARG and script image tags; add new pin files to SOURCES); release_guard.rs - xtask release-guard (run by build:linux, not in ci)
 - scripts/ - thin wrappers (`xtask.ps1`, `xtask.sh`) and host setup scripts; no logic duplicated from xtask
 - scripts/linux-check.sh - clippy + tests of given packages on Linux in the CI Rust image with SoftHSM2, python3 and TRANSITUS_REQUIRE_SOFTHSM=1/TRANSITUS_REQUIRE_PYTHON=1 (Docker, named volumes; the transitus-linux-target volume is shared across worktrees, set TRANSITUS_LINUX_TARGET_VOLUME per worktree)
+- scripts/pre-merge-check.sh - before an MR push: `xtask ci` on the host then `linux-check.sh --workspace` with TRANSITUS_LINUX_NEXTEST=1 (CI test:linux parity); TRANSITUS_LINUX_REPEAT=N repeats the Linux run
 - scripts/{sftp,scp,kerberos}-e2e.sh - Docker interop tests against real OpenSSH (SFTP, SCP -O + transfer benchmark) and an MIT KDC (Kerberos); not part of cargo xtask ci; rdp-e2e.sh = RDP interop + channel tests (xrdp, FUSE for drive)
 - scripts/vnc-e2e.sh - local Docker run of the ci/vnc-interop.yml cases
 - scripts/fuzz-docker.sh - run/check/test/seeds of fuzz/ in the rust:1.98.1 container (named volumes, FUZZ_TARGET_VOLUME); wraps `cargo xtask fuzz`

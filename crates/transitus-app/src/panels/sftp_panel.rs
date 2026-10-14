@@ -325,6 +325,12 @@ impl SftpHost {
         self.broadcast(panels, &Message::DragCancelled)
     }
 
+    /// Whether a panel receives files dropped on the main window now (a file-manager tab under
+    /// it then does not).
+    pub fn takes_drop(&self, panels: &Panels<app::Message>) -> bool {
+        self.drop_target(panels).is_some()
+    }
+
     /// The panel that receives files dropped on the window: the focused one, otherwise the
     /// most recently opened one that is visible.
     fn drop_target(&self, panels: &Panels<app::Message>) -> Option<PanelId> {

@@ -64,6 +64,7 @@
 //! policy is enforced where settings are resolved (`transitus_core::settings`); no code here
 //! may rely on a disabled control for protection.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -89,6 +90,8 @@ use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEdit
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
+use crate::file_browser::HostEvent;
+use crate::files::{self, FileSessions};
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
@@ -173,6 +176,10 @@ pub enum Message {
     RemoteDisplay(crate::widgets::remote_display::Message),
     /// VNC sessions (7-9): connection events, routed to their tabs.
     Vnc(crate::vnc::Message),
+    /// File-manager tabs of SFTP and SCP sessions: connection reports, routed to their tabs.
+    Files(files::Message),
+    /// The file-manager tabs' timer, drag release and file drops (with the window of a drop).
+    FilesHost(Option<window::Id>, HostEvent),
     /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
     Rdp(rdp_session::Message),
     /// Scripting (8-2): automation host calls, script runs and the scripts panel.
@@ -255,6 +262,8 @@ pub struct App {
     session_sftp: SessionSftp,
     /// VNC session tabs (7-9).
     vnc: crate::vnc::VncSessions,
+    /// File-manager tabs of SFTP and SCP sessions.
+    files: FileSessions,
     /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
     rdp: RdpSessions,
     /// The automation host and script runs (8-2).
@@ -432,6 +441,7 @@ impl App {
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
+            files: FileSessions::default(),
             rdp,
             automation: Automation::default(),
             updates: Updates::default(),
@@ -950,6 +960,24 @@ impl App {
                     .update(message, &mut self.windows)
                     .map(Message::Vnc);
             }
+            Message::Files(message) => {
+                return self
+                    .files
+                    .update(message, &mut self.windows)
+                    .map(Message::Windows);
+            }
+            // The OS drop is lost: files dropped on the window never reach what a dialog covers.
+            Message::FilesHost(_, HostEvent::FileDropped(_)) if self.modal_open() => {}
+            // An SFTP drawer open over the main window takes the drop (`SftpHost`).
+            Message::FilesHost(window, HostEvent::FileDropped(_))
+                if window == Some(self.windows.main_window())
+                    && self.sftp.takes_drop(&self.panels) => {}
+            Message::FilesHost(window, event) => {
+                return self
+                    .files
+                    .host_event(window, event, &mut self.windows)
+                    .map(Message::Windows);
+            }
             Message::Rdp(message) => {
                 // Only the dialogs open tabs; session events (up to a frame rate of them) leave
                 // the windows alone.
@@ -1137,11 +1165,15 @@ impl App {
         TabMenuState::default()
             .allowing(
                 TabAction::Disconnect,
-                bars(BarAction::Disconnect) || vnc.is_some_and(VncTab::can_disconnect),
+                bars(BarAction::Disconnect)
+                    || vnc.is_some_and(VncTab::can_disconnect)
+                    || self.files.can_disconnect(&self.windows, tab),
             )
             .allowing(
                 TabAction::Reconnect,
-                bars(BarAction::Reconnect) || vnc.is_some_and(VncTab::can_reconnect),
+                bars(BarAction::Reconnect)
+                    || vnc.is_some_and(VncTab::can_reconnect)
+                    || self.files.can_reconnect(&self.windows, tab),
             )
             .allowing(
                 TabAction::Properties,
@@ -1196,6 +1228,7 @@ impl App {
                 };
                 match self.status_bar_message(tab, button) {
                     Some(message) => self.route(message),
+                    None if self.files.contains(tab) => self.files_connection_action(tab, action),
                     None => self.vnc_connection_action(tab, action),
                 }
             }
@@ -1352,12 +1385,24 @@ impl App {
     fn refresh_tab_status(&mut self) {
         let mut waiting = self.sessions.tabs_waiting();
         waiting.extend(self.rdp.tabs_waiting());
+        waiting.extend(
+            self.files
+                .connecting(&self.windows)
+                .filter(|(_, spec)| self.sessions.waits_on(spec))
+                .map(|(tab, _)| tab),
+        );
+        let files: HashMap<TabId, workspace::ConnState> = self
+            .windows
+            .files_tabs()
+            .map(|(tab, files)| (tab, files.conn_state()))
+            .collect();
         let signal = |tab| workspace::TabSignal {
             connection: self
                 .sessions
                 .state(tab)
                 .or_else(|| self.rdp.state(tab))
                 .map(workspace::ConnState::from)
+                .or_else(|| files.get(&tab).copied())
                 .unwrap_or_default(),
             prompting: waiting.contains(&tab),
         };
@@ -1466,6 +1511,7 @@ impl App {
                     self.session_sftp
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
+                self.files.tab_closed(*tab);
             }
             // 7-14: VNC tabs raise the same remote display events as RDP ones.
             tasks.push(
@@ -1506,8 +1552,51 @@ impl App {
             self.session_sftp
                 .reconcile(&self.sessions, &mut self.sftp, &mut self.panels),
         );
+        tasks.push(self.open_file_sessions());
         self.sync_button_bar();
         Task::batch(tasks)
+    }
+
+    /// Opens the file-manager tabs of the SFTP and SCP sessions the session registry resolved
+    /// (a connect, a username prompt answered, a restored layout).
+    fn open_file_sessions(&mut self) -> Task<Message> {
+        let opens = self.sessions.take_file_opens();
+        if opens.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for open in opens {
+            let opened = self.files.open_ssh(
+                open,
+                &mut self.sessions,
+                &self.settings.effective().tab_title,
+                &mut self.windows,
+            );
+            tasks.push(opened.task.map(Message::Files));
+            tasks.push(opened.windows.map(Message::Windows));
+        }
+        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
+        if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
+            tasks.push(self.panels.focus_workspace());
+        }
+        Task::batch(tasks)
+    }
+
+    /// Ends or restarts the connection of file-manager tab `tab`.
+    fn files_connection_action(&mut self, tab: TabId, action: TabAction) -> Task<Message> {
+        if action == TabAction::Disconnect {
+            self.files.disconnect(tab, &mut self.windows);
+            return Task::none();
+        }
+        self.files
+            .reconnect(
+                tab,
+                &mut self.sessions,
+                self.settings.effective(),
+                self.settings.locked(),
+                &mut self.windows,
+            )
+            .map(Message::Files)
     }
 
     /// Tells the button bar panel which session its buttons send to (the session tab of the
@@ -1898,6 +1987,9 @@ impl App {
                 .map(|(_, message)| Message::ConnectBar(message)),
             self.chrome_subscription(),
             self.sftp_subscription(),
+            self.files
+                .subscription(&self.windows)
+                .map(|(window, event)| Message::FilesHost(window, event)),
             self.session_tree_subscription(),
             self.button_bar_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
@@ -1993,9 +2085,14 @@ impl App {
             || self
                 .windows
                 .workspace(self.windows.main_window())
-                .is_some_and(workspace::Workspace::prompt_has_focus)
+                .is_some_and(|workspace| {
+                    workspace.prompt_has_focus()
+                        || workspace
+                            .active_tab()
+                            .is_some_and(|tab| tab.content().files().is_some())
+                })
         {
-            // A connect bar, like a panel, moves focus with Tab.
+            // A connect bar and a file-manager tab, like a panel, move focus with Tab.
             KeyboardOwner::Panel
         } else {
             KeyboardOwner::Workspace

@@ -73,6 +73,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::dialogs::home::DialogOwner;
 use crate::dialogs::popup::{self, Popup};
+use crate::files::FilesTab;
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::monitors;
 use crate::settings_screen::SettingsModel;
@@ -357,6 +358,35 @@ impl WindowModes {
     ) -> Option<(&mut RemoteDisplay, &mut T)> {
         let window = self.find_tab(tab)?;
         self.workspace_mut(window)?.display_tab_mut(tab)
+    }
+
+    /// The file-manager tab `tab`, in whichever window it is.
+    pub fn files_tab(&self, tab: TabId) -> Option<&FilesTab> {
+        self.workspace(self.find_tab(tab)?)?.files(tab)
+    }
+
+    /// The file-manager tab `tab`, in whichever window it is.
+    pub fn files_tab_mut(&mut self, tab: TabId) -> Option<&mut FilesTab> {
+        let window = self.find_tab(tab)?;
+        self.workspace_mut(window)?.files_mut(tab)
+    }
+
+    /// Every file-manager tab of every window.
+    pub fn files_tabs(&self) -> impl Iterator<Item = (TabId, &FilesTab)> {
+        self.workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| Some((tab.id(), tab.content().files()?)))
+    }
+
+    /// The window of the file-manager tab whose own id is `id` ([`FilesTab::id`]).
+    fn window_of_files(&self, id: u64) -> Option<window::Id> {
+        self.workspaces()
+            .find(|(_, workspace)| {
+                workspace
+                    .tabs()
+                    .any(|tab| tab.content().files().is_some_and(|files| files.id() == id))
+            })
+            .map(|(window, _)| window)
     }
 
     /// Puts a protocol's chrome on remote display tab `tab`, in whichever window it is.
@@ -740,6 +770,11 @@ impl WindowModes {
     }
 
     fn route_workspace(&mut self, id: window::Id, message: workspace::Message) -> Task<Message> {
+        // A file-manager tab's background work finds the tab after it moved to another window.
+        let id = match &message {
+            workspace::Message::Files(files) => self.window_of_files(files.tab()).unwrap_or(id),
+            _ => id,
+        };
         let Some(workspace) = self.workspace_mut(id) else {
             // The window closed (or the main workspace went with a mode switch) meanwhile.
             return Task::none();

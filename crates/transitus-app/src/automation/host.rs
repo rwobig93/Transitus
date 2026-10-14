@@ -133,7 +133,8 @@ impl Live<'_> {
                 let kind = match tab.content() {
                     Content::Terminal(_) => TabKind::Terminal,
                     Content::RemoteDisplay(_) => TabKind::RemoteDisplay,
-                    Content::Placeholder { .. } => return None,
+                    // The API has no file-manager tab kind yet.
+                    Content::Placeholder { .. } | Content::Files(_) => return None,
                 };
                 let session = match tab.session().and_then(|key| key.parse().ok()) {
                     Some(SessionKey::Saved(id)) => Some(id),
@@ -162,7 +163,7 @@ impl Live<'_> {
             .and_then(|open| match open.content() {
                 Content::Terminal(_) => Some((open.id(), TabKind::Terminal)),
                 Content::RemoteDisplay(_) => Some((open.id(), TabKind::RemoteDisplay)),
-                Content::Placeholder { .. } => None,
+                Content::Placeholder { .. } | Content::Files(_) => None,
             })
             .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
     }

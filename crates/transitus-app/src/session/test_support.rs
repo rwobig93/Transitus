@@ -270,7 +270,27 @@ pub struct SshServer {
     log: Log,
     scp_root: tempfile::TempDir,
     kill: watch::Sender<bool>,
+    /// Counts [`cut`](Self::cut)s; a connection ends when it changes.
+    cuts: watch::Sender<u64>,
+    /// TCP connections whose relay is still running.
+    open: Arc<AtomicUsize>,
     accept: tokio::task::JoinHandle<()>,
+}
+
+/// Counts one relayed connection in [`SshServer::connections`] until dropped.
+struct OpenConnection(Arc<AtomicUsize>);
+
+impl OpenConnection {
+    fn new(open: &Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::SeqCst);
+        Self(open.clone())
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SshServer {
@@ -298,10 +318,14 @@ impl SshServer {
         let addr = listener.local_addr().expect("addr");
         let log: Log = Arc::default();
         let (kill, _) = watch::channel(false);
+        let (cuts, _) = watch::channel(0_u64);
         let scp_root = tempfile::tempdir().expect("scp root");
         let scp = ScpServer::new(scp_root.path());
         let accept_log = log.clone();
         let accept_kill = kill.clone();
+        let accept_cuts = cuts.clone();
+        let open: Arc<AtomicUsize> = Arc::default();
+        let accept_open = open.clone();
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((mut tcp, _)) = listener.accept().await else {
@@ -309,9 +333,13 @@ impl SshServer {
                 };
                 let (mut relay, server_end) = tokio::io::duplex(64 * 1024);
                 let mut killed = accept_kill.subscribe();
+                let mut cut = accept_cuts.subscribe();
+                let counted = OpenConnection::new(&accept_open);
                 tokio::spawn(async move {
+                    let _counted = counted;
                     tokio::select! {
                         _ = killed.wait_for(|k| *k) => {}
+                        _ = cut.changed() => {}
                         _ = tokio::io::copy_bidirectional(&mut tcp, &mut relay) => {}
                     }
                 });
@@ -337,8 +365,20 @@ impl SshServer {
             log,
             scp_root,
             kill,
+            cuts,
+            open,
             accept,
         }
+    }
+
+    /// Drops every open connection abruptly, like a network failure; new ones are accepted.
+    pub fn cut(&self) {
+        self.cuts.send_modify(|cuts| *cuts += 1);
+    }
+
+    /// How many client connections are open now.
+    pub fn connections(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
     }
 
     /// The directory the absolute remote paths of `scp` resolve below.

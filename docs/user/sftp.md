@@ -2,7 +2,7 @@
 
 Audience: end users who copy files to and from SSH servers
 
-Each connected SSH session can open a two-pane file browser: your computer on the left, the server on the right, with a queue of transfers below. It reuses the session's connection, so it never asks for a password again
+Each connected SSH session can open a two-pane file browser: your computer on the left, the server on the right, with a queue of transfers beside them. It reuses the session's connection, so it never asks for a password again. An SFTP or SCP session opens the same browser as a tab of its own, with no terminal ([File-manager sessions](#file-manager-sessions))
 
 ## Quickstart: upload a file
 
@@ -15,6 +15,28 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 
 Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
 
+## File-manager sessions
+
+A session whose type is **SFTP** or **SCP** opens a file-manager tab instead of a terminal: the same two panes and transfer queue fill the whole tab. Create one with **New session** and pick the type, or connect to `host` with **SFTP** in the connect bar. It connects like an SSH session, with the same host key check, password or key prompts, vault credential and jump hosts, and uses one SSH connection per tab
+
+1. Double-click the session in the session tree. A tab opens and its top line says `Connecting to user@host:port`
+2. Once it says `SFTP - user@host:port`, browse and transfer as described in [Browse and transfer](#browse-and-transfer)
+3. Close the tab when you are done
+
+| Task | How |
+| --- | --- |
+| Disconnect, reconnect | The tab's right-click menu, Ctrl+Shift+D and Ctrl+Shift+R, or **Reconnect** in the tab's top line once it is disconnected. A saved session is read again on reconnect, so edits apply |
+| Continue a transfer the connection broke off | Reconnect, then choose **Resume** on its row. It continues from the bytes already transferred |
+| Drop files from your file manager | Drop them on the window: they upload into the server folder of the file-manager tab shown in the focused tile. An SFTP drawer open over the window takes them instead |
+| Move between controls | Tab and Shift+Tab, as in a panel |
+
+- An **SCP** session never uses SFTP: the server side is the typed path box of [Servers without SFTP](#servers-without-sftp-typed-paths), and the bytes move over SCP. Choose **SFTP** for a server that has it
+- An **SFTP** session needs the server's `sftp` subsystem: on a server without it the tab says `SFTP is not available on this server`. Use an **SCP** session there
+- When the connection ends (the server goes away, the network drops, or you disconnect) the tab, both panes and the queue stay. Running transfers stop as `Failed` and keep what they received, so **Resume** after a reconnect does not start over. SCP transfers have no temporary file and can only be restarted
+- Closing the tab cancels its transfers, deletes the temporary files of transfers that stopped and then closes the connection. A temporary file on a server the tab is no longer connected to stays there
+- After a restart, a restored layout reconnects its file-manager tabs in place
+- A session that uses legacy algorithms shows the same standing warning as an SSH tab, in the tab's top line
+
 ## Browse and transfer
 
 | Task | How |
@@ -25,11 +47,11 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 | Download | Select an item in the server pane, then press F5 or Ctrl+Enter, or right-click it and choose **Download**. Or drag it onto the local pane |
 | Folders | Transfer a folder to copy everything below it, up to 50,000 entries and 32 levels deep. A bigger folder is refused: transfer it in parts |
 | Change server permissions | Select an item, type the mode in **Permissions (octal)** (3 or 4 digits, for example `644`) and choose **Apply** |
-| Create a server folder | Choose **New folder** under the server list, type a name and choose **Create** (or press Enter). The listing refreshes and the new folder is selected. Escape or **Cancel** closes the name row |
-| Rename a server item | Select it, choose **Rename**, edit the name and choose **Rename** (or press Enter) |
-| Delete a server item | Select a file, link or folder, choose **Delete** and answer the question under the list, for example `Delete logs and its 12 items?`. Choose **Delete** to go ahead; **Cancel** (or Escape) removes nothing |
+| Create a folder | Choose **New folder** under either list, type a name and choose **Create** (or press Enter). The listing refreshes and the new folder is selected. Escape or **Cancel** closes the name row |
+| Rename an item | Select it in either list, choose **Rename**, edit the name and choose **Rename** (or press Enter) |
+| Delete an item | Select a file, link or folder in either list, choose **Delete** and answer the question, for example `Delete logs and its 12 items?`. Choose **Delete** to go ahead; **Cancel** (or Escape) removes nothing |
 
-A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders, renames and deletes work in the server pane only
+A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. On Windows a name on this computer also cannot hold `\ < > : " | ? *`. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders, renames and deletes work in both panes; deleting on this computer follows the same rules as on the server below, and your home folder is never deleted
 
 ### Deleting on the server
 
@@ -52,14 +74,14 @@ Right-click a row to select it and open a menu at the pointer with the actions t
 | **Open** | Both. Disabled for a file: `Only folders open` | Double-click, Enter |
 | **Upload** | This computer. Disabled until the server folder is known | F5, Ctrl+Enter, drag to the server pane |
 | **Download** | Server | F5, Ctrl+Enter, drag to the local pane |
-| **Rename**, **Delete**, **New folder** | Server | The buttons of the same name, F2, Delete, F7 |
+| **Rename**, **Delete**, **New folder** | Both | The buttons of the same name, F2, Delete, F7 |
 | **Permissions** | Server | Moves the cursor to the **Permissions (octal)** box |
 
 Use the arrow keys, Home and End to move through the menu, Enter or Space to choose and Escape to close it. Clicking anywhere else only closes it. A disabled item shows the reason where its key would be
 
 ### From the keyboard
 
-Everything above works without a mouse. Press F6 to move into the panel, then Tab and Shift+Tab to step through the controls. Each file list is one stop: a frame around the list shows it has the keyboard. The buttons are stops too (Enter or Space presses a button). With a list focused:
+Everything above works without a mouse. Press F6 to move into the panel (in a file-manager tab the controls are reached directly), then Tab and Shift+Tab to step through the controls. Each file list is one stop: a frame around the list shows it has the keyboard. The buttons are stops too (Enter or Space presses a button). With a list focused:
 
 | Key | Effect |
 | --- | --- |
@@ -67,9 +89,9 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | Enter | Open the selected folder |
 | Backspace | Go up one folder |
 | Left, Right | Move to the **This computer** or the **Server** list |
-| F7 | Create a folder in the server folder shown (server list only). The cursor moves to the name row |
-| F2 | Rename the selected server item (server list only). The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
-| Delete | Ask to delete the selected server item (server list only). The cursor moves to **Cancel** when the question appears; Tab reaches **Delete**, Enter presses the focused button and Escape cancels |
+| F7 | Create a folder in the folder the list shows. The cursor moves to the name row |
+| F2 | Rename the selected item. The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
+| Delete | Ask to delete the selected item. The cursor moves to **Cancel** when the question appears; Tab reaches **Delete**, Enter presses the focused button and Escape cancels |
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks as the right-click menu and drag and drop, and holding the key starts only one transfer |
 | Menu key or Shift+F10 | Open the right-click menu below the selected row. Escape closes it and the cursor returns to the list |
 
@@ -117,7 +139,7 @@ To keep the window quick, the viewer reads only so much
 
 ### The transfer queue
 
-Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP transfer that failed part way from the bytes already received (the connection must still be open), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
+Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP transfer that failed part way from the bytes already received (in the drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
 ## Safety
 
@@ -149,7 +171,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 - A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
-- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open** and **Upload**
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open**, **Upload**, **Rename**, **Delete** and **New folder**
 - A name that already exists asks first, as in the browser ([When the name already exists](#when-the-name-already-exists)). A download looks at the local folder. An upload asks the server with one short extra `scp` command per item, so with several files there are several short checks before the question. SCP cannot say what the server holds for a download, so **Replace** is offered there only when the existing local item is a file. If the server cannot answer a check (permission denied, a device that refuses the command), no question is asked for that item and the transfer itself stops with `already exists` or `cannot check whether ... exists` instead of overwriting. For a folder upload the question is about the folder itself, not the files in it
 - The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server, and **Replace** writes over the existing file in place
 

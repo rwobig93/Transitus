@@ -150,6 +150,8 @@ use transitus_ssh::transfer::{
 };
 
 use self::action::TransferAction;
+#[cfg(test)]
+pub use self::browser::Load;
 pub use self::browser::{Pane, Side};
 
 use self::conflict::ConflictQueue;
@@ -535,6 +537,70 @@ impl FileBrowser {
             || self.delete.is_some()
             || self.drag.is_some()
             || self.menu.is_open()
+    }
+
+    /// Points the browser at a new connection to the same server (a reconnect): the server
+    /// pane lists its folder again over `remote` (the home folder when it showed none), or
+    /// becomes the typed path box. The queue stays, so a job that failed when the old
+    /// connection ended can resume over the backend the new connection registered on it.
+    /// Whatever was under way on the server side belonged to the old connection and is dropped.
+    pub fn rebind(&mut self, remote: RemoteSide) -> Task<Message> {
+        let (fs, probe, protocol) = match remote {
+            RemoteSide::Browse { fs, protocol } => (Some(fs), None, protocol),
+            RemoteSide::Typed { probe } => (None, probe, TransferProtocol::Scp),
+        };
+        self.remote = fs;
+        self.probe = probe;
+        self.protocol = protocol;
+        self.action = None;
+        if self
+            .delete
+            .as_ref()
+            .is_some_and(|ask| ask.side == Side::Remote)
+        {
+            self.cancel_delete();
+        }
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.side == Side::Remote)
+        {
+            self.edit = None;
+        }
+        let effects = if self.is_typed() {
+            self.notice = Some(strings::SFTP_TYPED_NOTICE.to_owned());
+            Vec::new()
+        } else if self.server.path().is_empty() {
+            self.server.begin_load();
+            vec![Effect::ResolveHome]
+        } else {
+            vec![self.reload(Side::Remote)]
+        };
+        self.tasks(effects)
+    }
+
+    /// Closes the browser for good: cancels every unfinished transfer now and returns the rest,
+    /// which waits (at most `wait`) for the cancelled jobs to stop and then removes the
+    /// temporary files the failed and cancelled ones kept. Run it before the connection closes,
+    /// so the server's temporary files can go too.
+    pub fn shut_down(&self, wait: Duration) -> impl Future<Output = ()> + Send + 'static {
+        self.queue.cancel_all();
+        let queue = self.queue.clone();
+        let filesystems = self.filesystems();
+        async move {
+            let mut changes = queue.subscribe();
+            let stopped = async {
+                while queue.has_unfinished() {
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(wait, stopped).await;
+            for effect in state::discard_parts_of(&queue, &queue.snapshot()) {
+                let _ = tokio::time::timeout(wait, filesystems.clone().run(effect)).await;
+            }
+        }
     }
 }
 

@@ -85,6 +85,25 @@ pub enum Target {
     Serial(SerialSessionConfig),
 }
 
+/// The file-manager tab an SSH-based file session opens instead of a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileProtocol {
+    /// Browses and transfers over SFTP.
+    Sftp,
+    /// Transfers over legacy SCP with typed remote paths; the `sftp` subsystem is never used.
+    Scp,
+}
+
+impl FileProtocol {
+    /// The `{protocol}` of the tab title.
+    pub fn title_name(self) -> &'static str {
+        match self {
+            Self::Sftp => "sftp",
+            Self::Scp => "scp",
+        }
+    }
+}
+
 /// Everything needed to open one session tab and connect it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectSpec {
@@ -100,13 +119,16 @@ pub struct ConnectSpec {
     /// The name of the folder holding the saved session, read only when its tab title shows
     /// it ([`folder_for_title`]).
     pub folder: Option<String>,
+    /// An SFTP or SCP session: the SSH target opens a file-manager tab (`files`), never a
+    /// terminal.
+    pub files: Option<FileProtocol>,
 }
 
 /// Why a session cannot be connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
-    /// A protocol this terminal path does not open: RDP and VNC have their own, file sessions
-    /// cannot be opened yet.
+    /// A protocol this path does not open: RDP and VNC have their own, FTP sessions cannot be
+    /// opened yet.
     Unsupported(&'static str),
     /// The saved session is gone.
     NotFound,
@@ -132,31 +154,34 @@ impl ConnectSpec {
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
         let chain = || resolve_chain(session, lookup, proxy, locked_proxy);
+        let files = match &session.protocol {
+            ProtocolConfig::Sftp(_) => Some(FileProtocol::Sftp),
+            ProtocolConfig::Scp(_) => Some(FileProtocol::Scp),
+            _ => None,
+        };
         let target = match &session.protocol {
-            ProtocolConfig::Ssh(ssh) => Target::Ssh(SshTarget {
-                host: ssh.host.clone(),
-                port: ssh.port,
-                username: None,
-                auth_method: ssh.auth_method.clone(),
-                credential: ssh.credential,
-                algorithm_profile: ssh.algorithm_profile,
-                transfer_mode: ssh.transfer_mode,
-                chain: chain()?,
-                options: ssh.options.clone(),
-                forward_policy: ForwardPolicy::LOOPBACK_ONLY,
-                denied: Vec::new(),
-            }),
+            ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
+                Target::Ssh(SshTarget {
+                    host: ssh.host.clone(),
+                    port: ssh.port,
+                    username: None,
+                    auth_method: ssh.auth_method.clone(),
+                    credential: ssh.credential,
+                    algorithm_profile: ssh.algorithm_profile,
+                    transfer_mode: ssh.transfer_mode,
+                    chain: chain()?,
+                    options: ssh.options.clone(),
+                    forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+                    denied: Vec::new(),
+                })
+            }
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.clone(),
                 chain: chain()?,
                 username: None,
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.clone()),
-            ProtocolConfig::Rdp(_)
-            | ProtocolConfig::Vnc(_)
-            | ProtocolConfig::Sftp(_)
-            | ProtocolConfig::Scp(_)
-            | ProtocolConfig::Ftp(_) => {
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) | ProtocolConfig::Ftp(_) => {
                 return Err(SpecError::Unsupported(session.protocol.kind_label()));
             }
         };
@@ -167,6 +192,7 @@ impl ConnectSpec {
             terminal: session.terminal.clone(),
             unattended: false,
             folder: None,
+            files,
         })
     }
 
@@ -177,8 +203,9 @@ impl ConnectSpec {
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
         let chain = quick_chain(&request.host, request.port, proxy)
             .map_err(|err| SpecError::Chain(err.to_string()))?;
+        let files = (request.protocol == QuickProtocol::Sftp).then_some(FileProtocol::Sftp);
         let target = match request.protocol {
-            QuickProtocol::Ssh => Target::Ssh(SshTarget {
+            QuickProtocol::Ssh | QuickProtocol::Sftp => Target::Ssh(SshTarget {
                 host: request.host.clone(),
                 port: request.port,
                 username: request.username.clone(),
@@ -204,7 +231,6 @@ impl ConnectSpec {
             },
             QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
             QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
-            QuickProtocol::Sftp => return Err(SpecError::Unsupported("SFTP")),
             QuickProtocol::Ftp => return Err(SpecError::Unsupported("FTP")),
         };
         Ok(Self {
@@ -214,6 +240,7 @@ impl ConnectSpec {
             terminal: TerminalSettings::default(),
             unattended: false,
             folder: None,
+            files,
         })
     }
 
@@ -221,7 +248,11 @@ impl ConnectSpec {
     /// SSH target has a user.
     pub fn title_context(&self) -> TitleContext {
         let (protocol, host, port) = match &self.target {
-            Target::Ssh(ssh) => ("ssh", Some(ssh.host.clone()), Some(ssh.port)),
+            Target::Ssh(ssh) => (
+                self.files.map_or("ssh", FileProtocol::title_name),
+                Some(ssh.host.clone()),
+                Some(ssh.port),
+            ),
             Target::Telnet { config, .. } => {
                 ("telnet", Some(config.host.clone()), Some(config.port))
             }
@@ -1061,9 +1092,35 @@ mod tests {
     }
 
     #[test]
-    fn file_sessions_cannot_be_opened_yet_and_say_which_type() {
+    fn sftp_and_scp_sessions_open_files_and_ftp_cannot_be_opened_yet() {
         let ssh = ssh_session("files", None);
         let config = ssh.protocol.ssh().expect("ssh settings").clone();
+        for (protocol, files, title) in [
+            (
+                ProtocolConfig::Sftp(config.clone()),
+                FileProtocol::Sftp,
+                "sftp",
+            ),
+            (
+                ProtocolConfig::Scp(config.clone()),
+                FileProtocol::Scp,
+                "scp",
+            ),
+        ] {
+            let session = Session {
+                protocol,
+                ..ssh.clone()
+            };
+            let spec = ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false)
+                .expect("a file session connects over SSH");
+            assert_eq!(spec.files, Some(files));
+            assert!(matches!(&spec.target, Target::Ssh(target) if target.host == config.host));
+            assert_eq!(spec.title_context().protocol, title);
+        }
+        let plain =
+            ConnectSpec::from_session(&ssh, &store(&[]), &ProxyMode::System, false).expect("ssh");
+        assert_eq!(plain.files, None, "an SSH session stays a terminal");
+
         let ftp = |security| {
             ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
                 host: "ftp.example".into(),
@@ -1072,8 +1129,6 @@ mod tests {
             })
         };
         for (protocol, label) in [
-            (ProtocolConfig::Sftp(config.clone()), "SFTP"),
-            (ProtocolConfig::Scp(config), "SCP"),
             (ftp(transitus_core::model::FtpSecurity::Plain), "FTP"),
             (ftp(transitus_core::model::FtpSecurity::ImplicitTls), "FTPS"),
         ] {
@@ -1089,17 +1144,25 @@ mod tests {
                 format!("{label} sessions cannot be opened yet")
             );
         }
-        for (protocol, label) in [(QuickProtocol::Sftp, "SFTP"), (QuickProtocol::Ftp, "FTP")] {
-            let quick = QuickConnect {
-                protocol,
-                username: Some("ops".into()),
-                host: "files.example".into(),
-                port: protocol.default_port(),
-            };
-            assert_eq!(
-                ConnectSpec::quick(&quick, &ProxyMode::System),
-                Err(SpecError::Unsupported(label))
-            );
+        let sftp = QuickConnect {
+            protocol: QuickProtocol::Sftp,
+            username: Some("ops".into()),
+            host: "files.example".into(),
+            port: QuickProtocol::Sftp.default_port(),
+        };
+        let spec = ConnectSpec::quick(&sftp, &ProxyMode::System).expect("quick sftp");
+        assert_eq!(spec.files, Some(FileProtocol::Sftp));
+        assert_eq!(spec.username(), Some("ops"));
+        let ftp = QuickConnect {
+            protocol: QuickProtocol::Ftp,
+            port: QuickProtocol::Ftp.default_port(),
+            ..sftp.clone()
+        };
+        assert_eq!(
+            ConnectSpec::quick(&ftp, &ProxyMode::System),
+            Err(SpecError::Unsupported("FTP"))
+        );
+        for quick in [sftp, ftp] {
             let key = SessionKey::Quick(quick);
             assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
         }

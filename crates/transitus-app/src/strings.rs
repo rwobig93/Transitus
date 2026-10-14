@@ -1103,6 +1103,34 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
     format!("the folder is nested deeper than {limit} levels")
 }
 
+// --- File-manager tabs: SFTP and SCP sessions (21-15) ---
+pub const FILES_SFTP: &str = "SFTP";
+pub const FILES_SCP: &str = "SCP";
+pub const FILES_RECONNECT: &str = "Reconnect";
+pub const FILES_NOT_A_FILE_SESSION: &str =
+    "The session is no longer an SFTP or SCP session; open it again from the session tree";
+
+pub fn files_connecting(endpoint: &str) -> String {
+    format!("Connecting to {endpoint}")
+}
+
+pub fn files_connected(protocol: &str, endpoint: &str) -> String {
+    format!("{protocol} - {endpoint}")
+}
+
+pub fn files_disconnected(endpoint: &str) -> String {
+    format!(
+        "Disconnected from {endpoint}; transfers that stopped can be resumed after reconnecting"
+    )
+}
+
+pub fn files_down(endpoint: &str, reason: &str) -> String {
+    format!(
+        "Not connected to {endpoint}: {reason}. Transfers that stopped can be resumed after \
+         reconnecting"
+    )
+}
+
 pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
     format!("{name} cannot be sent over SCP: {reason}")
 }

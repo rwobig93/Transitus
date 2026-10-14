@@ -186,7 +186,7 @@ SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. 
 
 - SFTP and SCP sessions connect over SSH with the same settings as an SSH session: authentication, algorithm profile, Kerberos delegation, smart card key, jump host or proxy, host keys and the administrator's locks. Their tab has no transfer mode or forwarding. Another session can use an SFTP or SCP session as its jump host
 - FTP sessions choose their encryption, user name and passive mode on the FTP tab. Plain FTP sends the password and the files unencrypted
-- Opening a file session is not available yet: it reports that the session type cannot be opened yet
+- Opening an SFTP or SCP session opens a file-manager tab with this computer and the server side by side ([File-manager sessions](sftp.md#file-manager-sessions)). Opening an FTP session is not available yet: it reports that the session type cannot be opened yet
 
 ## Terminal behaviour
 

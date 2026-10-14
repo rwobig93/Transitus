@@ -1,0 +1,579 @@
+//! File-manager tabs: a file session (SFTP or SCP; FTP plugs in the same way) opens a workspace
+//! tab whose body is the dual-pane file browser (`file_browser`): this computer on the left,
+//! the server on the right, the transfer queue beside them.
+//!
+//! # Layout of the code
+//!
+//! - [`tab`] is the tab ([`FilesTab`], the content of a `Content::Files`): the browser, its
+//!   queue and the current connection, with a status line;
+//! - [`ssh`] connects SFTP and SCP sessions ([`ssh::SshFiles`]) over the terminal sessions' SSH
+//!   dialer (same host key verifier, prompts, credentials, algorithms and jump chain);
+//! - this file is the registry, [`FileSessions`]: it opens the tabs, starts their connections
+//!   and routes what the connection tasks report (one hub, tagged with the tab), like `vnc`.
+//!
+//! # The protocol seam
+//!
+//! The registry and the tab know no protocol. A protocol implements [`FileConnect`]: given the
+//! tab's queue (none on the first connect) it connects and returns a [`Link`] - the server side
+//! for the browser (a `RemoteFs` to browse, or typed paths), the queue with its transfer backend
+//! registered, standing warnings, a future that ends with the connection and a guard that holds
+//! it open. [`FileSessions::open`] takes an [`OpenRequest`] with that recipe and an [`Origin`]
+//! (what to read again on a reconnect); [`FileSessions::reconnect`] has one arm per origin.
+//!
+//! # Lifecycle
+//!
+//! 1. A saved or quick SFTP/SCP session goes through the terminal sessions' resolution
+//!    (saved spec, credential username, vault unlock, username prompt); `Sessions` hands the
+//!    resolved spec back ([`crate::session::FileOpen`]) instead of opening a terminal, and the app
+//!    calls [`FileSessions::open_ssh`]. A restored layout's `files` placeholder comes the same
+//!    way, through `Sessions::restore`, and is replaced in place.
+//! 2. The tab connects on a background task: one connection per tab. Listings and transfers
+//!    run on background tasks too; nothing polls the connection: its end arrives as
+//!    [`Message::Ended`] from a task waiting on it.
+//! 3. A connection that ends (lost, or Disconnect) leaves the tab with its panes and queue:
+//!    running transfers fail and keep the part they wrote. Reconnect (status line, tab menu,
+//!    Ctrl+Shift+R) connects again into the same tab; the queue gets the new backend and the
+//!    browser the new server side, so Resume continues a failed transfer from its part.
+//! 4. Closing the tab (any path) drops it: its transfers are cancelled, their temporary files
+//!    removed and then the connection closed, on a bounded background task. The app reports the
+//!    close to [`FileSessions::tab_closed`], which forgets the tab's record (the place for
+//!    per-tab cleanup such as a download cache).
+
+pub mod ssh;
+pub mod tab;
+#[cfg(test)]
+mod tests;
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use iced::{Subscription, Task, window};
+use tokio::sync::mpsc;
+use transitus_core::settings::{EffectiveSettings, LockedFields};
+use transitus_core::tab_title::TabTitle;
+use transitus_ssh::BoxFuture;
+use transitus_ssh::transfer::TransferQueue;
+
+pub use self::tab::{FilesTab, Status, TabMessage};
+use crate::file_browser::{self, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target};
+use crate::session::spec::ConnectSpec;
+use crate::session::{FileOpen, Sessions};
+use crate::strings;
+use crate::window_modes::{self, WindowModes};
+use crate::windows::FromWindow;
+use crate::workspace::{self, ConnState, Content, TabId, TitleRule};
+
+/// What a protocol's connect hands a tab once the server is reachable (see the module docs).
+pub struct Link {
+    /// The queue the connect was given (a new one on the first connect), with the backend of
+    /// `remote`'s protocol registered on it.
+    pub queue: TransferQueue,
+    pub remote: RemoteSide,
+    /// Shown in the tab for the connection's life (legacy algorithms, an unencrypted protocol).
+    pub warnings: Vec<String>,
+    /// Ends when the connection ends by itself, with the reason to show.
+    pub ended: BoxFuture<'static, String>,
+    /// Holds the connection open; dropping it closes the connection and all opened on it.
+    pub connection: Box<dyn Any + Send + Sync>,
+}
+
+/// Connects one tab's server, again on every reconnect (see the module docs).
+pub trait FileConnect: Send + Sync {
+    /// Connects and returns the link. `queue` is the tab's queue from its first connection on:
+    /// register the backend on it, so failed jobs resume over the new connection; `None` the
+    /// first time (create one, `TransferQueue::current()`). The error is the text to show.
+    fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>>;
+}
+
+/// A task of a connection, aborted when dropped.
+pub struct Spawned(tokio::task::AbortHandle);
+
+impl Spawned {
+    pub fn new<T>(task: &tokio::task::JoinHandle<T>) -> Self {
+        Self(task.abort_handle())
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A value handed over once inside a (cloneable) message; what nobody takes is dropped with
+/// the last clone.
+pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Handoff<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(value))))
+    }
+
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl<T> Clone for Handoff<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for Handoff<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Handoff")
+    }
+}
+
+/// What the connection tasks report. Routed by `App::update` to [`FileSessions::update`].
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// The connect of `tab`'s connection number `generation` finished.
+    Connected {
+        tab: TabId,
+        generation: u64,
+        link: Handoff<Result<Link, String>>,
+    },
+    /// That connection ended by itself.
+    Ended {
+        tab: TabId,
+        generation: u64,
+        reason: String,
+    },
+}
+
+/// What a tab connects, for reading it again on a reconnect.
+pub enum Origin {
+    /// An SFTP or SCP session (`spec.files`).
+    Ssh(Box<ConnectSpec>),
+}
+
+/// What opening a file-manager tab needs (see the module docs).
+pub struct OpenRequest {
+    pub title: String,
+    /// The key the tab carries for a layout restore (a session key, never a credential).
+    pub key: String,
+    /// `user@host:port`, shown in the status line.
+    pub endpoint: String,
+    /// "SFTP", "SCP": what the status line calls the connection.
+    pub protocol: &'static str,
+    pub rule: Option<TitleRule>,
+    pub origin: Origin,
+    pub recipe: Arc<dyn FileConnect>,
+    /// Connect in this tab (a restored placeholder, or the session's own tab) when it can hold
+    /// the browser; otherwise a new tab opens.
+    pub tab: Option<TabId>,
+}
+
+/// What opening a tab asks the app to run.
+#[must_use]
+pub struct Opened {
+    pub task: Task<Message>,
+    pub windows: Task<window_modes::Message>,
+}
+
+impl Opened {
+    fn none() -> Self {
+        Self {
+            task: Task::none(),
+            windows: Task::none(),
+        }
+    }
+}
+
+struct Record {
+    origin: Origin,
+    recipe: Arc<dyn FileConnect>,
+}
+
+/// The file-manager tab registry. See the module docs.
+pub struct FileSessions {
+    hub: mpsc::UnboundedSender<Message>,
+    /// Taken by the first connect, which starts the task that reads it.
+    hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
+    tabs: BTreeMap<TabId, Record>,
+    /// This computer, for the local panes.
+    local: Arc<dyn LocalFs>,
+    /// Where the local panes start; the home folder when `None`.
+    local_start: Option<PathBuf>,
+}
+
+impl Default for FileSessions {
+    fn default() -> Self {
+        let (hub, rx) = mpsc::unbounded_channel();
+        Self {
+            hub,
+            hub_rx: Some(rx),
+            tabs: BTreeMap::new(),
+            local: Arc::new(OsFs),
+            local_start: None,
+        }
+    }
+}
+
+impl fmt::Debug for FileSessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileSessions")
+            .field("tabs", &self.tabs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FileSessions {
+    /// The hub's receiver, for tests that deliver connection reports without iced.
+    #[cfg(test)]
+    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
+        self.hub_rx.take().expect("the hub is read once")
+    }
+
+    /// Tests: local panes start in `start`.
+    #[cfg(test)]
+    pub fn start_local_panes_in(&mut self, start: &std::path::Path) {
+        self.local_start = Some(start.to_owned());
+    }
+
+    /// Opens the tab of a resolved SFTP or SCP session (see the module docs); a session that
+    /// cannot be dialled shows a notice instead.
+    pub fn open_ssh(
+        &mut self,
+        open: FileOpen,
+        sessions: &mut Sessions,
+        tab_title: &TabTitle,
+        windows: &mut WindowModes,
+    ) -> Opened {
+        let FileOpen { spec, tab } = open;
+        let recipe = match ssh::SshFiles::new(&spec, sessions) {
+            Ok(recipe) => recipe,
+            Err(notice) => {
+                sessions.notify(notice);
+                return Opened::none();
+            }
+        };
+        let request = OpenRequest {
+            title: spec.title.clone(),
+            key: spec.key.to_string(),
+            endpoint: spec.endpoint(),
+            protocol: recipe.label(),
+            rule: Some(TitleRule::new(
+                &spec.terminal.tab_title,
+                tab_title,
+                spec.title_context(),
+            )),
+            origin: Origin::Ssh(Box::new(spec)),
+            recipe: Arc::new(recipe),
+            tab,
+        };
+        self.open(request, windows)
+    }
+
+    /// Opens a file-manager tab (or connects the tab named in the request) and starts its
+    /// connection.
+    pub fn open(&mut self, request: OpenRequest, windows: &mut WindowModes) -> Opened {
+        let OpenRequest {
+            title,
+            key,
+            endpoint,
+            protocol,
+            rule,
+            origin,
+            recipe,
+            tab,
+        } = request;
+        let fresh = || {
+            Content::Files(Box::new(FilesTab::new(
+                &endpoint,
+                protocol,
+                self.local.clone(),
+                self.local_start.clone(),
+            )))
+        };
+        let reused = tab.filter(|&tab| match windows.files_tab_mut(tab) {
+            Some(files) => {
+                files.retarget(&endpoint, protocol);
+                true
+            }
+            None => windows.replace_placeholder(tab, fresh()),
+        });
+        let (tab, window_task) = match reused {
+            Some(tab) => (tab, Task::none()),
+            None => {
+                let (placement, task) = windows.open_session(title, Some(key), fresh());
+                (placement.tab, task)
+            }
+        };
+        if let Some(rule) = rule {
+            windows.set_tab_title_rule(tab, rule);
+        }
+        self.tabs.insert(tab, Record { origin, recipe });
+        Opened {
+            task: self.start(tab, windows),
+            windows: window_task,
+        }
+    }
+
+    /// Starts a connection for `tab` with its recipe, replacing the one it has.
+    fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
+        let Some(recipe) = self.tabs.get(&tab).map(|record| record.recipe.clone()) else {
+            return Task::none();
+        };
+        let Some(files) = windows.files_tab_mut(tab) else {
+            return Task::none();
+        };
+        let (generation, queue) = files.begin();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            files.down(strings::SESSION_NO_RUNTIME.to_owned());
+            return Task::none();
+        };
+        let hub = self.hub.clone();
+        let connect = runtime.spawn(async move {
+            let result = recipe.connect(queue).await;
+            let _ = hub.send(Message::Connected {
+                tab,
+                generation,
+                link: Handoff::new(result),
+            });
+        });
+        files.keep(Spawned::new(&connect));
+        self.listen()
+    }
+
+    /// The task reading the hub, started once (by the first connect).
+    fn listen(&mut self) -> Task<Message> {
+        match self.hub_rx.take() {
+            Some(rx) => Task::run(
+                iced::futures::stream::unfold(rx, |mut rx| async move {
+                    let message = rx.recv().await?;
+                    Some((message, rx))
+                }),
+                std::convert::identity,
+            ),
+            None => Task::none(),
+        }
+    }
+
+    /// Hands a connection report to its tab, wherever the tab is now; reports of a closed tab
+    /// or an older connection are dropped (a link nobody takes closes).
+    pub fn update(
+        &mut self,
+        message: Message,
+        windows: &mut WindowModes,
+    ) -> Task<window_modes::Message> {
+        match message {
+            Message::Connected {
+                tab,
+                generation,
+                link,
+            } => {
+                let Some(result) = link.take() else {
+                    return Task::none();
+                };
+                let window = windows.find_tab(tab);
+                let Some(files) = windows
+                    .files_tab_mut(tab)
+                    .filter(|files| files.generation() == generation)
+                else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(mut link) => {
+                        let ended =
+                            std::mem::replace(&mut link.ended, Box::pin(std::future::pending()));
+                        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                            let hub = self.hub.clone();
+                            let watch = runtime.spawn(async move {
+                                let reason = ended.await;
+                                let _ = hub.send(Message::Ended {
+                                    tab,
+                                    generation,
+                                    reason,
+                                });
+                            });
+                            files.keep(Spawned::new(&watch));
+                        }
+                        let task = files.connected(link);
+                        window.map_or_else(Task::none, |window| route(window, task))
+                    }
+                    Err(reason) => {
+                        files.down(reason);
+                        Task::none()
+                    }
+                }
+            }
+            Message::Ended {
+                tab,
+                generation,
+                reason,
+            } => {
+                if let Some(files) = windows
+                    .files_tab_mut(tab)
+                    .filter(|files| files.generation() == generation)
+                {
+                    files.down(reason);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Whether `tab` is a file-manager tab of this registry.
+    pub fn contains(&self, tab: TabId) -> bool {
+        self.tabs.contains_key(&tab)
+    }
+
+    /// The connection state of file-manager tab `tab`.
+    pub fn state(&self, windows: &WindowModes, tab: TabId) -> Option<ConnState> {
+        windows.files_tab(tab).map(FilesTab::conn_state)
+    }
+
+    /// Whether the tab menu offers Disconnect: the tab is connected or connecting.
+    pub fn can_disconnect(&self, windows: &WindowModes, tab: TabId) -> bool {
+        self.contains(tab)
+            && matches!(
+                self.state(windows, tab),
+                Some(ConnState::Live | ConnState::Connecting)
+            )
+    }
+
+    /// Whether the tab menu offers Reconnect: the tab is connected or down.
+    pub fn can_reconnect(&self, windows: &WindowModes, tab: TabId) -> bool {
+        self.contains(tab)
+            && matches!(
+                self.state(windows, tab),
+                Some(ConnState::Live | ConnState::Down)
+            )
+    }
+
+    /// Ends `tab`'s connection; the tab, its panes and its transfers stay.
+    pub fn disconnect(&mut self, tab: TabId, windows: &mut WindowModes) {
+        if let Some(files) = windows.files_tab_mut(tab) {
+            files.disconnect();
+        }
+    }
+
+    /// Connects `tab` again into the same tab. A saved session is read again first, so edits
+    /// since the tab opened apply; one that can no longer be connected leaves the tab as it is,
+    /// with a notice.
+    pub fn reconnect(
+        &mut self,
+        tab: TabId,
+        sessions: &mut Sessions,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let Some(record) = self.tabs.get_mut(&tab) else {
+            return Task::none();
+        };
+        match &record.origin {
+            Origin::Ssh(spec) => {
+                let Some(spec) = sessions.spec_again(spec, effective, locked) else {
+                    return Task::none();
+                };
+                let recipe = match ssh::SshFiles::new(&spec, sessions) {
+                    Ok(recipe) => recipe,
+                    Err(notice) => {
+                        sessions.notify(notice);
+                        return Task::none();
+                    }
+                };
+                if let Some(files) = windows.files_tab_mut(tab) {
+                    files.retarget(&spec.endpoint(), recipe.label());
+                }
+                record.recipe = Arc::new(recipe);
+                record.origin = Origin::Ssh(Box::new(spec));
+            }
+        }
+        self.start(tab, windows)
+    }
+
+    /// A tab closed (any path; the tab itself already cancelled its transfers and closes its
+    /// connection): forgets its record. Per-tab cleanup beyond the tab belongs here.
+    pub fn tab_closed(&mut self, tab: TabId) {
+        self.tabs.remove(&tab);
+    }
+
+    /// The SSH specs of the tabs still connecting, for the status marks of tabs a prompt waits
+    /// on.
+    pub fn connecting<'a>(
+        &'a self,
+        windows: &'a WindowModes,
+    ) -> impl Iterator<Item = (TabId, &'a ConnectSpec)> + 'a {
+        self.tabs.iter().filter_map(move |(tab, record)| {
+            let Origin::Ssh(spec) = &record.origin;
+            (self.state(windows, *tab) == Some(ConnState::Connecting)).then_some((*tab, &**spec))
+        })
+    }
+
+    /// The browsers' timer, drag release and file-drop listeners, for every window's tabs.
+    pub fn subscription(&self, windows: &WindowModes) -> Subscription<FromWindow<HostEvent>> {
+        HostEvent::subscription(
+            windows
+                .files_tabs()
+                .filter_map(|(_, files)| files.browser()),
+        )
+    }
+
+    /// Delivers a shared event: the timer and a release to every tab, a file dropped on
+    /// `window` to the tab that takes drops there ([`Self::drop_target`]).
+    pub fn host_event(
+        &mut self,
+        window: Option<window::Id>,
+        event: HostEvent,
+        windows: &mut WindowModes,
+    ) -> Task<window_modes::Message> {
+        let targets: Vec<TabId> = match &event {
+            HostEvent::FileDropped(_) => window
+                .and_then(|window| self.drop_target(window, windows))
+                .into_iter()
+                .collect(),
+            HostEvent::Tick | HostEvent::Released => {
+                windows.files_tabs().map(|(tab, _)| tab).collect()
+            }
+        };
+        let message = event.message();
+        Task::batch(
+            targets
+                .into_iter()
+                .map(|tab| self.deliver(tab, message.clone(), windows)),
+        )
+    }
+
+    /// The tab that takes files dropped on `window`: the active tab of its focused tile when
+    /// that is a file-manager tab, otherwise the newest one shown in a tile.
+    pub fn drop_target(&self, window: window::Id, windows: &WindowModes) -> Option<TabId> {
+        let workspace = windows.workspace(window)?;
+        let mut open: Vec<TabId> = workspace
+            .tabs()
+            .filter(|tab| tab.content().files().is_some())
+            .map(workspace::Tab::id)
+            .collect();
+        open.sort();
+        let focused = workspace.active_tab().map(workspace::Tab::id);
+        let visible: Vec<TabId> = workspace.visible_tabs().map(workspace::Tab::id).collect();
+        pick_drop_target(&open, focused.as_ref(), |tab| visible.contains(tab)).copied()
+    }
+
+    fn deliver(
+        &mut self,
+        tab: TabId,
+        message: file_browser::Message,
+        windows: &mut WindowModes,
+    ) -> Task<window_modes::Message> {
+        let window = windows.find_tab(tab);
+        match (window, windows.files_tab_mut(tab)) {
+            (Some(window), Some(files)) => route(window, files.deliver(message)),
+            _ => Task::none(),
+        }
+    }
+}
+
+/// A tab's task as the windows' message that brings its results back to the tab.
+fn route(window: window::Id, task: Task<TabMessage>) -> Task<window_modes::Message> {
+    task.map(move |message| {
+        window_modes::Message::Workspace(window, workspace::Message::Files(message))
+    })
+}

@@ -18,6 +18,7 @@ use iced::{Element, Length, Task};
 use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
 
 use super::Message;
+use crate::files::FilesTab;
 use crate::strings;
 use crate::theme::TabStatus;
 use crate::widgets::remote_display::RemoteDisplay;
@@ -27,6 +28,9 @@ use crate::widgets::terminal::{Terminal, TerminalTheme};
 pub const KIND_TERMINAL: &str = "terminal";
 /// The persisted name of [`Content::RemoteDisplay`] (7-2).
 pub const KIND_REMOTE_DISPLAY: &str = "remote-display";
+/// The persisted name of [`Content::Files`]; a restored one is a placeholder until its session
+/// connects into it.
+pub const KIND_FILES: &str = "files";
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -62,6 +66,10 @@ pub enum Content {
     /// A remote desktop (RDP 7-2, VNC 7-9). The session behind it is owned by whoever opened
     /// the tab, like a terminal's; a protocol's own controls are the tab's [`Chrome`].
     RemoteDisplay(Box<RemoteDisplay>),
+    /// A file-manager tab (SFTP, SCP): the dual-pane browser of a file session, owned by
+    /// `files` like a terminal's session is by `session`. Its messages carry the tab's own id
+    /// and are routed to it by the workspace.
+    Files(Box<FilesTab>),
 }
 
 impl Content {
@@ -71,34 +79,49 @@ impl Content {
             Self::Terminal(_) => KIND_TERMINAL,
             Self::Placeholder { kind } => kind,
             Self::RemoteDisplay(_) => KIND_REMOTE_DISPLAY,
+            Self::Files(_) => KIND_FILES,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
+            Self::Placeholder { .. } | Self::RemoteDisplay(_) | Self::Files(_) => None,
         }
     }
 
     pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
+            Self::Placeholder { .. } | Self::RemoteDisplay(_) | Self::Files(_) => None,
         }
     }
 
     pub fn display(&self) -> Option<&RemoteDisplay> {
         match self {
             Self::RemoteDisplay(display) => Some(display),
-            Self::Terminal(_) | Self::Placeholder { .. } => None,
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::Files(_) => None,
         }
     }
 
     pub fn display_mut(&mut self) -> Option<&mut RemoteDisplay> {
         match self {
             Self::RemoteDisplay(display) => Some(display),
-            Self::Terminal(_) | Self::Placeholder { .. } => None,
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::Files(_) => None,
+        }
+    }
+
+    pub fn files(&self) -> Option<&FilesTab> {
+        match self {
+            Self::Files(files) => Some(files),
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
+        }
+    }
+
+    pub fn files_mut(&mut self) -> Option<&mut FilesTab> {
+        match self {
+            Self::Files(files) => Some(files),
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
         }
     }
 
@@ -107,6 +130,7 @@ impl Content {
         match self {
             Self::Terminal(terminal) => terminal.view(theme).map(Message::Terminal),
             Self::RemoteDisplay(display) => display.view().map(Message::RemoteDisplay),
+            Self::Files(files) => files.view().map(Message::Files),
             Self::Placeholder { kind } => container(text(strings::workspace_placeholder(kind)))
                 .center(Length::Fill)
                 .into(),

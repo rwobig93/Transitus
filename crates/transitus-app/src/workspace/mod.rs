@@ -54,6 +54,9 @@
 //!   [`ChromeMessage`]s and names the tab in the saved layout. The host that owns the session
 //!   reaches its chrome and display together with [`Workspace::display_tab_mut`]. A protocol
 //!   without chrome (RDP) leaves it off.
+//! - File sessions (SFTP, SCP): a [`Content::Files`] tab holds the session's file browser;
+//!   its [`Message::Files`] carry the tab's own id and are routed to it here, and its host
+//!   (`files`) reaches it with [`Workspace::files_mut`].
 //!
 //! # New tabs: the connect prompt
 //!
@@ -163,6 +166,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::dialogs::session_editor::SessionInfo;
+use crate::files::{FilesTab, TabMessage};
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
 use crate::style;
@@ -292,6 +296,8 @@ pub enum Message {
     TabMenuClose,
     /// An item of a tab's menu was chosen (see [`Event::TabAction`]).
     TabAction(TabId, TabAction),
+    /// A message of a file-manager tab, routed to the tab with that id.
+    Files(TabMessage),
 }
 
 impl Message {
@@ -302,6 +308,7 @@ impl Message {
             Self::Terminal(message) => message.is_focus_request(),
             Self::Focus(_) | Self::TabPressed(..) => true,
             Self::RemoteDisplay(message) => message.claims_keyboard(),
+            Self::Files(message) => message.claims_keyboard(),
             // It may hand a display the keyboard a focused panel held.
             Self::Action(Action::DisplayKeyboard) => true,
             _ => false,
@@ -754,6 +761,7 @@ impl Workspace {
                 | Message::TabMenu(..)
                 | Message::TabMenuKey(_)
                 | Message::TabMenuClose
+                | Message::Files(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -860,6 +868,7 @@ impl Workspace {
                 }
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
+            Message::Files(message) => task = self.route_files(message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -954,7 +963,8 @@ impl Workspace {
                             released.push(Event::RemoteDisplay { tab: id, event });
                         }
                     }
-                    Content::RemoteDisplay(_) | Content::Placeholder { .. } => {}
+                    Content::RemoteDisplay(_) | Content::Placeholder { .. } | Content::Files(_) => {
+                    }
                 }
             }
         }
@@ -1012,6 +1022,51 @@ impl Workspace {
             self.events.push(Event::KeyboardGained { tab });
         }
         task
+    }
+
+    /// Hands a file-manager tab's message to that tab. Working in it focuses its tile; the
+    /// status line's Reconnect goes to the host like the tab menu's.
+    fn route_files(&mut self, message: TabMessage) -> Task<Message> {
+        let id = message.tab();
+        let Some(tab) = self
+            .tiling
+            .tabs()
+            .find(|tab| tab.content().files().is_some_and(|files| files.id() == id))
+            .map(Tab::id)
+        else {
+            return Task::none();
+        };
+        if message.is_reconnect() {
+            self.events.push(Event::TabAction {
+                tab,
+                action: TabAction::Reconnect,
+            });
+            return Task::none();
+        }
+        if message.claims_keyboard()
+            && let Some((pane, _)) = self.tiling.find_tab(tab)
+        {
+            // The host takes the keyboard from a focused panel for this (`claims_keyboard`).
+            self.keyboard = true;
+            self.tiling.set_focus(pane);
+        }
+        self.files_mut(tab)
+            .map_or_else(Task::none, |files| files.update(message))
+            .map(Message::Files)
+    }
+
+    /// The file-manager tab `id`.
+    pub fn files_mut(&mut self, id: TabId) -> Option<&mut FilesTab> {
+        self.tiling.tab_mut(id)?.content_mut().files_mut()
+    }
+
+    /// The file-manager tab `id`.
+    pub fn files(&self, id: TabId) -> Option<&FilesTab> {
+        self.tiling
+            .tabs()
+            .find(|tab| tab.id() == id)?
+            .content()
+            .files()
     }
 
     /// Hands a message of a tab's chrome to that chrome.
@@ -1396,7 +1451,8 @@ impl Workspace {
 }
 
 /// The tab for one saved tab: a fresh terminal for `terminal`, a placeholder for a kind this
-/// build cannot create. `number` names tabs whose saved title is empty.
+/// build cannot create and for a file-manager tab ([`content::KIND_FILES`]), which its session
+/// replaces when it connects. `number` names tabs whose saved title is empty.
 fn restored_tab(
     tracker: &LiveTracker,
     policy: &SharedEscapePolicy,
@@ -1627,6 +1683,21 @@ mod tests {
 
     fn placeholder() -> Content {
         Content::Placeholder { kind: "x".into() }
+    }
+
+    #[test]
+    fn a_saved_files_tab_restores_as_a_placeholder_with_its_kind_and_key() {
+        let saved = SavedTab {
+            title: "files".into(),
+            kind: content::KIND_FILES.into(),
+            session: Some("quick:sftp:h:22".into()),
+        };
+        let tab = restored_tab(&LiveTracker::default(), &policy(), &saved, 1);
+        assert!(
+            matches!(tab.content(), Content::Placeholder { kind } if kind == content::KIND_FILES)
+        );
+        assert_eq!(tab.kind(), content::KIND_FILES, "saved again as it was");
+        assert_eq!(tab.session(), Some("quick:sftp:h:22"));
     }
 
     fn open(workspace: &mut Workspace, title: &str) -> TabId {

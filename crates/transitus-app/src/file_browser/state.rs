@@ -10,7 +10,7 @@ use transitus_ssh::sftp::mode;
 use transitus_ssh::transfer::paths::{display_safe, part_path, remote_part_path};
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferProtocol,
-    TransferState,
+    TransferQueue, TransferState,
 };
 
 use super::action::{ActionItem, Folder, TransferAction};
@@ -838,38 +838,7 @@ impl FileBrowser {
     /// Removes the temporary files that removed SFTP jobs left behind, unless a job still
     /// waiting or running writes to the same one.
     pub(super) fn discard_parts(&self, gone: &[TransferJob]) -> Vec<Effect> {
-        let busy: Vec<_> = self
-            .queue
-            .snapshot()
-            .into_iter()
-            .filter(|job| !job.state.is_finished())
-            .collect();
-        let (mut local, mut remote) = (Vec::new(), Vec::new());
-        for job in gone.iter().filter(|job| {
-            job.protocol == TransferProtocol::Sftp
-                && matches!(
-                    job.state,
-                    TransferState::Failed(_) | TransferState::Cancelled
-                )
-        }) {
-            let shared = busy.iter().any(|other| {
-                other.protocol == job.protocol
-                    && other.direction == job.direction
-                    && other.local_path == job.local_path
-                    && other.remote_path == job.remote_path
-            });
-            if shared {
-                continue;
-            }
-            match job.direction {
-                TransferDirection::Download => local.push(part_path(&job.local_path)),
-                TransferDirection::Upload => remote.push(remote_part_path(&job.remote_path)),
-            }
-        }
-        if local.is_empty() && remote.is_empty() {
-            return Vec::new();
-        }
-        vec![Effect::DiscardParts { local, remote }]
+        discard_parts_of(&self.queue, gone)
     }
 
     /// Whether a job that finished changed something the pane shows.
@@ -1028,4 +997,40 @@ impl FileBrowser {
             None => Task::none(),
         }
     }
+}
+
+/// The effect that removes the temporary files the `gone` SFTP jobs of `queue` left behind,
+/// unless a job of `queue` still waiting or running writes to the same one.
+pub(super) fn discard_parts_of(queue: &TransferQueue, gone: &[TransferJob]) -> Vec<Effect> {
+    let busy: Vec<_> = queue
+        .snapshot()
+        .into_iter()
+        .filter(|job| !job.state.is_finished())
+        .collect();
+    let (mut local, mut remote) = (Vec::new(), Vec::new());
+    for job in gone.iter().filter(|job| {
+        job.protocol == TransferProtocol::Sftp
+            && matches!(
+                job.state,
+                TransferState::Failed(_) | TransferState::Cancelled
+            )
+    }) {
+        let shared = busy.iter().any(|other| {
+            other.protocol == job.protocol
+                && other.direction == job.direction
+                && other.local_path == job.local_path
+                && other.remote_path == job.remote_path
+        });
+        if shared {
+            continue;
+        }
+        match job.direction {
+            TransferDirection::Download => local.push(part_path(&job.local_path)),
+            TransferDirection::Upload => remote.push(remote_part_path(&job.remote_path)),
+        }
+    }
+    if local.is_empty() && remote.is_empty() {
+        return Vec::new();
+    }
+    vec![Effect::DiscardParts { local, remote }]
 }

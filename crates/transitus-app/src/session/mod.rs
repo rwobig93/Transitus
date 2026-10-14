@@ -34,6 +34,11 @@
 //!   weakly; `None` while disconnected). Open channels on it; the session owns its lifetime.
 //!   [`sftp`] opens the SFTP panel of a connected SSH tab on request (bar button).
 //! - Serial break/DTR/RTS: [`Sessions::serial_control`].
+//! - File sessions (SFTP, SCP): a spec with `files` set goes through the same resolution
+//!   (username, vault unlock, prompt) and comes back as a [`FileOpen`]
+//!   ([`Sessions::take_file_opens`]) instead of a terminal tab; `files` opens its tab, dials
+//!   with [`Sessions::file_dialer`] and reads it again on a reconnect with
+//!   [`Sessions::spec_again`].
 
 // The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
@@ -91,7 +96,7 @@ use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target}
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
-    SerialPorts, SystemConnector,
+    SerialPorts, SshDialer, SystemConnector,
 };
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -233,6 +238,14 @@ enum Resolution {
     Prompt(ConnectSpec),
 }
 
+/// An SFTP or SCP session whose username is known, for the file-manager tabs (`files`) to open:
+/// in `tab` (a restored placeholder or its own tab reconnecting) or in a new tab.
+#[derive(Debug)]
+pub struct FileOpen {
+    pub spec: ConnectSpec,
+    pub tab: Option<TabId>,
+}
+
 /// Opens 5-4 chain connectors whose SSH hops log in as the given username.
 pub type ChainSource =
     Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
@@ -260,6 +273,8 @@ pub struct Sessions {
     log: LogSettings,
     /// The app-wide tab title as of the last connect, for sessions that follow it.
     tab_title_default: TabTitle,
+    /// File sessions resolved since the app last took them ([`Self::take_file_opens`]).
+    file_opens: Vec<FileOpen>,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -301,6 +316,7 @@ impl Sessions {
                 directory: None,
             },
             tab_title_default: TabTitle::app_default(),
+            file_opens: Vec::new(),
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -536,6 +552,30 @@ impl Sessions {
         self.chains.clone()
     }
 
+    /// The file sessions resolved since the last call; the app opens their tabs (`files`).
+    pub fn take_file_opens(&mut self) -> Vec<FileOpen> {
+        std::mem::take(&mut self.file_opens)
+    }
+
+    /// Dials the SSH connections of a file session (`spec.files`), with this registry's
+    /// verifier, prompt dialogs and credentials; every dial is a new connection.
+    pub fn file_dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
+        let connector = self
+            .connector
+            .as_ref()
+            .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+        connector.dialer(spec)
+    }
+
+    /// Whether a host key or authentication prompt waits on a connection to where `spec`
+    /// goes (its destination or one of its jump hosts).
+    pub fn waits_on(&self, spec: &ConnectSpec) -> bool {
+        self.prompts.askers().any(|asker| match asker {
+            Asker::Host { host, port } => reaches(&spec.target, host, port),
+            Asker::Tab(_) => false,
+        })
+    }
+
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
     /// SFTP panel; the session stays as it is).
     pub fn notify(&mut self, text: String) {
@@ -660,6 +700,10 @@ impl Sessions {
                 return self.focus(outcome);
             }
         };
+        if spec.files.is_some() {
+            self.file_opens.push(FileOpen { spec, tab });
+            return Effects::none();
+        }
         match tab {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
@@ -982,42 +1026,11 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> bool {
-        let Some(entry) = self.entries.get(&tab) else {
+        let Some(current) = self.entries.get(&tab).map(|entry| entry.spec.clone()) else {
             return false;
         };
-        let SessionKey::Saved(id) = entry.spec.key else {
-            return true;
-        };
-        let (unattended, username) = (
-            entry.spec.unattended,
-            entry.spec.username().map(str::to_owned),
-        );
-        let spec = match self.saved_spec(id, effective, locked) {
-            Ok(spec) => spec,
-            Err(SpecError::NotFound) => {
-                // Without a data directory there is no store to have lost the session from.
-                if self.data_dir.is_some() {
-                    self.prompts
-                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
-                }
-                return true;
-            }
-            Err(error) => {
-                self.prompts.notice(strings::spec_error(&error));
-                return false;
-            }
-        };
-        let mut spec = spec
-            .with_forward_policy(forward_policy::forward_policy(effective))
-            .with_forwarding_gate(&effective.ssh_forwarding_gate);
-        spec.unattended = unattended;
-        // Never asks again: the name this tab connected with stands in for a prompt.
-        let spec = match (self.resolve_username(spec, true), username) {
-            (Resolution::Ready(spec), _) => spec,
-            (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
-                spec.with_username(name)
-            }
-            (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => return true,
+        let Some(spec) = self.spec_again(&current, effective, locked) else {
+            return false;
         };
         if let Some(entry) = self.entries.get_mut(&tab) {
             if entry.status.endpoint() != spec.endpoint()
@@ -1029,6 +1042,50 @@ impl Sessions {
             entry.spec = spec;
         }
         true
+    }
+
+    /// The spec a reconnect of a tab that connected with `current` uses: a saved session as the
+    /// store holds it now, `current` itself for a quick tab or a deleted session (after a
+    /// notice). It never asks for a username again: the name `current` connected with stands
+    /// in for the prompt. `None` when the session cannot be connected any more, after a notice
+    /// says why.
+    pub fn spec_again(
+        &mut self,
+        current: &ConnectSpec,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<ConnectSpec> {
+        let SessionKey::Saved(id) = current.key else {
+            return Some(current.clone());
+        };
+        let spec = match self.saved_spec(id, effective, locked) {
+            Ok(spec) => spec,
+            Err(SpecError::NotFound) => {
+                // Without a data directory there is no store to have lost the session from.
+                if self.data_dir.is_some() {
+                    self.prompts
+                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                return Some(current.clone());
+            }
+            Err(error) => {
+                self.prompts.notice(strings::spec_error(&error));
+                return None;
+            }
+        };
+        let mut spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
+        spec.unattended = current.unattended;
+        Some(
+            match (self.resolve_username(spec, true), current.username()) {
+                (Resolution::Ready(spec), _) => spec,
+                (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
+                    spec.with_username(name)
+                }
+                (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => current.clone(),
+            },
+        )
     }
 
     /// Ends the tab's connection and keeps the tab.

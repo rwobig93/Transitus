@@ -77,6 +77,10 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 cosmic-text = "0.15.0"
 # `fontdb::Database` for the bundled-fonts-only context; same version cosmic-text 0.15 uses.
 fontdb = "0.23.0"
+# The file viewer decodes PNG, JPEG, GIF (first frame), BMP and WebP into pixels for iced; the
+# decoders are listed one by one so no other format reaches the app. Same version iced already
+# resolves (crates.io latest 0.25.10, MIT OR Apache-2.0).
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 # `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.

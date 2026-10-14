@@ -1022,6 +1022,81 @@ pub const fn terminal_paste_note(bracketed: bool) -> &'static str {
     }
 }
 
+// --- File viewer window ---
+pub const VIEWER_MODE_TEXT: &str = "Text";
+pub const VIEWER_MODE_IMAGE: &str = "Image";
+pub const VIEWER_MODE_HEX: &str = "Hex";
+pub const VIEWER_WRAP: &str = "Wrap lines";
+pub const VIEWER_FIND: &str = "Find";
+pub const VIEWER_FIND_PLACEHOLDER: &str = "Find in file";
+pub const VIEWER_FIND_NEXT: &str = "Next";
+pub const VIEWER_FIND_PREVIOUS: &str = "Previous";
+pub const VIEWER_FIND_CLOSE: &str = "Done";
+pub const VIEWER_FIND_NONE: &str = "No matches";
+pub const VIEWER_FIT: &str = "Fit to window";
+pub const VIEWER_ACTUAL_SIZE: &str = "100%";
+pub const VIEWER_CLOSE: &str = "Close";
+pub const VIEWER_LOADING: &str = "Loading...";
+
+pub fn viewer_load_failed(reason: &str) -> String {
+    format!("The file cannot be shown: {reason}")
+}
+
+pub fn viewer_find_position(position: usize, total: usize, capped: bool) -> String {
+    if capped {
+        format!("{position} of {total}+")
+    } else {
+        format!("{position} of {total}")
+    }
+}
+
+/// A byte count in KiB or MiB, or bytes below 1 KiB.
+pub fn viewer_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * KIB;
+    if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+pub fn viewer_file_size(bytes: u64) -> String {
+    format!("Size: {}", viewer_size(bytes))
+}
+
+pub fn viewer_image_size(width: u32, height: u32) -> String {
+    format!("{width} x {height} pixels")
+}
+
+pub fn viewer_hex_truncated(shown: usize, total: u64) -> String {
+    format!(
+        "Showing the first {} of {}",
+        viewer_size(shown as u64),
+        viewer_size(total)
+    )
+}
+
+pub fn viewer_text_too_large(limit: u64) -> String {
+    format!(
+        "This file is larger than {}, the most shown as text. It is shown as hex instead.",
+        viewer_size(limit)
+    )
+}
+
+pub fn viewer_image_too_large(limit: u64) -> String {
+    format!(
+        "This image is larger than {}, the most that is decoded. It is shown as hex instead.",
+        viewer_size(limit)
+    )
+}
+
+pub fn viewer_image_rejected(reason: &str) -> String {
+    format!("This image cannot be shown ({reason}). It is shown as hex instead.")
+}
+
 // --- Paste review popup ---
 pub const PASTE_REVIEW_ASK: &str = "Ask before pasting text with line breaks";
 pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Terminal input";

@@ -95,6 +95,26 @@ When one action sends several items and more than one already exists, the popup 
 
 **Cancel** skips only the item in front of you and moves on to the next one. The second row disappears on the last existing item. A name that appears between the question and the transfer still makes that transfer fail with `already exists`: a transfer never overwrites anything you were not asked about
 
+### The file viewer
+
+A file on this computer, or a remote file you have downloaded, can be read inside Transitus in a viewer window. The window is read-only, so nothing in it changes the file, and you can open as many as you like, even several for one file. Escape or **Close** closes it
+
+The viewer looks at the start of the file and chooses a view; the toolbar switches between the views the file supports
+
+| View | Shown for | Details |
+| --- | --- | --- |
+| **Text** | UTF-8 text, and UTF-16 text that starts with a byte order mark, with few control characters | Monospace text you can select and copy. **Wrap lines** turns word wrap on or off; without it a long line scrolls sideways. **Find** (or Ctrl+F) opens a search bar: type to select the first match (letter case is ignored), Enter or **Next** goes to the next match, **Previous** goes back, and both wrap around. Escape closes the bar first |
+| **Image** | PNG, JPEG, GIF (the first frame), BMP and WebP, recognised by their first bytes and not by the file name | **Fit to window** scales a large image down to the window; **100%** shows one image pixel per screen pixel and scrolls |
+| **Hex** | Every file, and the only view of a binary file | Three columns: the offset, the bytes in hex, and the bytes as ASCII (`.` for anything unprintable) |
+
+To keep the window quick, the viewer reads only so much
+
+| View | Limit |
+| --- | --- |
+| Text | Files up to 10 MiB. A larger text file opens as hex with a notice |
+| Image | Files up to 50 MiB and no more than 16384 pixels wide or high. A larger or damaged image opens as hex with a notice that says why |
+| Hex | The first 1 MiB. The status line under the dump says how much of the file is shown |
+
 ### The transfer queue
 
 Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP transfer that failed part way from the bytes already received (the connection must still be open), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice

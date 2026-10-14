@@ -37,7 +37,9 @@
 //! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
 //! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`)
 //! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`);
-//! [`App::update`] keeps each window and its state in step. All of them are dialog windows
+//! file viewers ([`App::open_viewer`], any number, state in `viewers`) are read-only windows
+//! opened by a [`Message::ViewerRequest`]; [`App::update`] keeps each window and its state in
+//! step. All of them are dialog windows
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
 //!
@@ -109,6 +111,7 @@ use crate::theme::{self, ThemeCatalog};
 use crate::theme_store::ThemeStore;
 use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
+use crate::viewer::{self, ViewerRequest, Viewers};
 use crate::vnc::tab::VncTab;
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
@@ -183,6 +186,11 @@ pub enum Message {
     ConnectBar(connect_bar::Message),
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
+    /// Opens a file viewer window for a local file (`viewer`).
+    #[allow(dead_code, reason = "the file browser's View action sends it")]
+    ViewerRequest(ViewerRequest),
+    /// The content of a file viewer window.
+    Viewer(window::Id, viewer::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -228,6 +236,8 @@ pub struct App {
     profile_editors: ProfileEditors,
     /// The custom theme editor, drawn in its own window (`WindowRole::ThemeEditor`).
     theme_editors: ThemeEditors,
+    /// The file viewers, one per `WindowRole::FileViewer` window.
+    viewers: Viewers,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -408,6 +418,7 @@ impl App {
             bulk_editors: BulkEditors::default(),
             profile_editors: ProfileEditors::default(),
             theme_editors: ThemeEditors::default(),
+            viewers: Viewers::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
@@ -847,6 +858,18 @@ impl App {
             }
             Message::ProfileEditors(message) => return self.route_profile_editors(message),
             Message::ThemeEditor(message) => return self.route_theme_editor(message),
+            Message::ViewerRequest(request) => return self.open_viewer(request),
+            Message::Viewer(window, message) => {
+                let updated = self.viewers.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::Viewer(window, message));
+                if updated.closed && self.windows.role(window) == Some(WindowRole::FileViewer) {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
+            }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
@@ -1381,6 +1404,10 @@ impl App {
     /// what the windows' workspaces report to the sessions (resize the remote side, tear down
     /// on `TabClosed` from any window, reconnect a restored layout).
     fn after_windows_changed(&mut self) -> Task<Message> {
+        // A viewer whose window closed gives up its file's data.
+        let windows = &self.windows;
+        self.viewers
+            .retain_open(|window| windows.role(window) == Some(WindowRole::FileViewer));
         // The toolbar's connect bar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some() || self.connect_bar.is_focused());
@@ -1626,6 +1653,14 @@ impl App {
                     .map_or_else(|| space().into(), |view| view.map(Message::ThemeEditor));
                 ChildWindows::frame(slim, editor)
             }
+            // Empty while closing; the viewer's own keys keep Tab inside the window.
+            Some(WindowRole::FileViewer) => {
+                let viewer = self
+                    .viewers
+                    .view(window)
+                    .map(move |message| Message::Viewer(window, message));
+                ChildWindows::frame(slim, viewer)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -1816,6 +1851,7 @@ impl App {
             Some(WindowRole::SessionProperties) => self.session_editors.title(window),
             Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
+            Some(WindowRole::FileViewer) => self.viewers.title(window),
             _ => self.windows.title(window),
         }
     }
@@ -1837,6 +1873,9 @@ impl App {
             self.session_lock.subscription().map(Message::SessionLock),
             SessionEditors::close_requests()
                 .map(|(window, message)| Message::SessionProperties(window, message)),
+            self.viewers
+                .subscription()
+                .map(|(window, message)| Message::Viewer(window, message)),
         ])
     }
 
@@ -2183,6 +2222,17 @@ impl App {
             .open(window, target, credentials, policy, index)
             .map(move |message| Message::SessionProperties(window, message));
         // The editor's first focus request has to find the window's widgets.
+        open.chain(load)
+    }
+
+    /// Opens a file viewer window for the file of `request`. Every request opens a window of its
+    /// own, so one file can be viewed twice.
+    fn open_viewer(&mut self, request: ViewerRequest) -> Task<Message> {
+        let (window, open) = self.open_child(ChildKind::FileViewer);
+        let load = self
+            .viewers
+            .open(window, request)
+            .map(move |message| Message::Viewer(window, message));
         open.chain(load)
     }
 
@@ -4232,6 +4282,50 @@ mod tests {
         assert!(!app.modal_open());
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
         drop(app.view(main));
+    }
+
+    // ---- File viewer windows ----
+
+    fn viewer_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::FileViewer)
+            .collect()
+    }
+
+    #[test]
+    fn every_viewer_request_opens_a_window_and_closing_it_frees_the_viewer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let request = |name: &str| {
+            Message::ViewerRequest(ViewerRequest::Open {
+                path: dir.path().join(name),
+                title: name.to_owned(),
+            })
+        };
+
+        let opened = app.update(request("a.txt"));
+        let _ = app.update(request("a.txt"));
+        let windows = viewer_windows(&app);
+        assert_eq!(windows.len(), 2, "one window per request");
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(
+            app.title(window),
+            strings::secondary_window_title(Some("a.txt"))
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let _ = app.update(Message::Viewer(window, viewer::Message::Close));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert_eq!(viewer_windows(&app).len(), 1);
+        assert_eq!(
+            app.viewers.title(window),
+            strings::secondary_window_title(None),
+            "its viewer is dropped"
+        );
     }
 
     // ---- Theme editor window (20-24) ----

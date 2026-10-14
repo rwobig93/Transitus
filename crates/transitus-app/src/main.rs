@@ -35,6 +35,7 @@ mod theme;
 mod theme_store;
 mod title_bar;
 mod updates;
+mod viewer;
 mod vnc;
 mod widgets;
 mod window_modes;

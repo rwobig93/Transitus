@@ -49,6 +49,7 @@ pub enum WindowKey {
     Credentials,
     ThemeEditor,
     BulkProperties,
+    FileViewer,
 }
 
 impl WindowKey {
@@ -62,6 +63,7 @@ impl WindowKey {
             Self::Credentials => "credentials",
             Self::ThemeEditor => "theme-editor",
             Self::BulkProperties => "bulk-properties",
+            Self::FileViewer => "file-viewer",
         }
     }
 }

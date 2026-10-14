@@ -101,6 +101,24 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 
 With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
 
+### File system
+
+The **File system** section lists the folders Transitus reads and writes, each with its full path and an **Open** button that shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
+
+| Folder | What it is |
+| --- | --- |
+| Application | The folder the program runs from. In portable mode it holds the `data` folder |
+| Configuration | Your settings, panel and workspace layout and window sizes; see [Where files live](#where-files-live) |
+| Data | Sessions, folders, profiles, button bars, send groups, trusted host keys, the script library, downloaded updates and everything else not listed here |
+| Logs | The application log |
+| Backups | Backup copies kept for the data |
+| Vault | The [credential vault](vault.md#files) |
+| Scripts | The script library, inside the data folder |
+| Session logs | Session transcripts, inside the data folder |
+| Themes | Custom theme files, inside the configuration folder |
+
+A folder that does not exist yet (the vault folder before a vault is created, session logs before the first transcript) has its **Open** button disabled; hover it for the reason. Nothing in this section creates a folder. If the file manager cannot be started, the reason is shown above the section. In portable mode a note says that everything is kept in the `data` folder next to the program
+
 ### Settings that only exist in the file
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)

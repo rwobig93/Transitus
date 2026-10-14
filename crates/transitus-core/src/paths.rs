@@ -73,6 +73,7 @@ pub enum PathsError {
 /// application directories (see [`os_dirs`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
+    app_dir: PathBuf,
     config_dir: PathBuf,
     data_dir: PathBuf,
     backup_dir: PathBuf,
@@ -95,6 +96,7 @@ impl AppPaths {
         if exe_dir.join(PORTABLE_MARKER_FILE_NAME).is_file() {
             let data_dir = exe_dir.join("data");
             return Ok(Self {
+                app_dir: exe_dir.to_path_buf(),
                 config_dir: data_dir.join("config"),
                 backup_dir: data_dir.join("backups"),
                 log_dir: data_dir.join("logs"),
@@ -105,6 +107,7 @@ impl AppPaths {
 
         let dirs = os_dirs()?;
         Ok(Self {
+            app_dir: exe_dir.to_path_buf(),
             config_dir: dirs.config_dir,
             backup_dir: dirs.data_dir.join("backups"),
             log_dir: dirs.data_dir.join("logs"),
@@ -117,6 +120,11 @@ impl AppPaths {
     /// executable at resolve time.
     pub fn is_portable(&self) -> bool {
         self.portable
+    }
+
+    /// The folder the program runs from; in portable mode it holds the `data` folder.
+    pub fn app_dir(&self) -> &Path {
+        &self.app_dir
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -139,6 +147,21 @@ impl AppPaths {
     /// [`AppPaths::ensure_all`]: it exists once a vault was created there.
     pub fn vault_dir(&self) -> PathBuf {
         self.data_dir.join("vault")
+    }
+
+    /// The custom theme files folder, `{config_dir}/themes`. Created when a theme is saved.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    /// The script library folder, `{data_dir}/scripts`.
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.data_dir.join("scripts")
+    }
+
+    /// Where session transcripts are written, `{data_dir}/session-logs`.
+    pub fn session_log_dir(&self) -> PathBuf {
+        self.data_dir.join("session-logs")
     }
 
     /// Creates every directory this `AppPaths` resolves to, with the
@@ -189,6 +212,12 @@ mod tests {
         assert!(portable.backup_dir().starts_with(exe_dir.path()));
         assert!(portable.log_dir().starts_with(exe_dir.path()));
         assert_eq!(portable.vault_dir(), portable.data_dir().join("vault"));
+        assert_eq!(portable.scripts_dir(), portable.data_dir().join("scripts"));
+        assert_eq!(
+            portable.session_log_dir(),
+            portable.data_dir().join("session-logs")
+        );
+        assert_eq!(portable.themes_dir(), portable.config_dir().join("themes"));
 
         let non_portable_exe_dir = tempfile::tempdir().expect("tempdir");
         let non_portable = AppPaths::resolve_from(non_portable_exe_dir.path()).expect("resolve");
@@ -198,5 +227,17 @@ mod tests {
                 .data_dir()
                 .starts_with(non_portable_exe_dir.path())
         );
+    }
+
+    #[test]
+    fn the_app_dir_is_the_executable_directory_in_both_modes() {
+        let exe_dir = tempfile::tempdir().expect("tempdir");
+        let standard = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+        assert_eq!(standard.app_dir(), exe_dir.path());
+
+        std::fs::write(exe_dir.path().join(PORTABLE_MARKER_FILE_NAME), b"").expect("marker");
+        let portable = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+        assert_eq!(portable.app_dir(), exe_dir.path());
+        assert_eq!(portable.data_dir().parent(), Some(portable.app_dir()));
     }
 }

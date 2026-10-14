@@ -1,4 +1,4 @@
-//! Opening the release page and a folder with the platform's handler (15-7).
+//! Opening a link or a folder with the platform's handler.
 //!
 //! The only link the update UI ever opens is the release page of the signed release, and only
 //! when it is an https link on the release server's origin ([`release_page`]; the engine checks

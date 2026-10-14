@@ -18,11 +18,13 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use iced::advanced::widget::Id;
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length, Padding, Task};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
+use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
     ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
@@ -37,6 +39,7 @@ use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use crate::dialogs::popup::{self, Popup};
 use crate::local_time::LocalTime;
+use crate::opener::{Opener, SystemOpener};
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::style;
@@ -542,9 +545,16 @@ settings_sections! {
     PanelsSending => strings::SECTION_PANELS_SENDING,
     SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
     CustomThemes => strings::SECTION_CUSTOM_THEMES,
+    FileSystem => strings::SECTION_FILE_SYSTEM,
 }
 
 impl SettingsSection {
+    /// The widget id of the entry in the section list, so the keyboard focus can follow the
+    /// selection.
+    fn id(self) -> Id {
+        Id::from(format!("settings-section-{}", self.title()))
+    }
+
     /// The section shown first: the policy problems when there are any, since an administrator
     /// value that was ignored is worth seeing before anything else.
     fn first(has_policy_issues: bool) -> Self {
@@ -563,6 +573,8 @@ pub enum Message {
     SectionSelected(SettingsSection),
     /// Up or Down in the section list moved the selection one entry.
     SectionStepped(ArrowKey),
+    /// The Open button of a folder in the File system section.
+    OpenFolder(FolderKind),
     ThemeSelected(ThemeChoice),
     /// A custom theme was picked, by id.
     CustomThemeSelected(String),
@@ -652,6 +664,72 @@ impl std::fmt::Display for ThemeOption {
     }
 }
 
+/// A folder the File system section lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderKind {
+    Application,
+    Configuration,
+    Data,
+    Logs,
+    Backups,
+    Vault,
+    Scripts,
+    SessionLogs,
+    Themes,
+}
+
+impl FolderKind {
+    /// Every folder in the order the section lists them.
+    pub const ALL: [Self; 9] = [
+        Self::Application,
+        Self::Configuration,
+        Self::Data,
+        Self::Logs,
+        Self::Backups,
+        Self::Vault,
+        Self::Scripts,
+        Self::SessionLogs,
+        Self::Themes,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Application => strings::FOLDER_APPLICATION,
+            Self::Configuration => strings::FOLDER_CONFIGURATION,
+            Self::Data => strings::FOLDER_DATA,
+            Self::Logs => strings::FOLDER_LOGS,
+            Self::Backups => strings::FOLDER_BACKUPS,
+            Self::Vault => strings::FOLDER_VAULT,
+            Self::Scripts => strings::FOLDER_SCRIPTS,
+            Self::SessionLogs => strings::FOLDER_SESSION_LOGS,
+            Self::Themes => strings::FOLDER_THEMES,
+        }
+    }
+
+    /// Where the folder is for `paths`.
+    pub fn path(self, paths: &AppPaths) -> PathBuf {
+        match self {
+            Self::Application => paths.app_dir().to_path_buf(),
+            Self::Configuration => paths.config_dir().to_path_buf(),
+            Self::Data => paths.data_dir().to_path_buf(),
+            Self::Logs => paths.log_dir().to_path_buf(),
+            Self::Backups => paths.backup_dir().to_path_buf(),
+            Self::Vault => paths.vault_dir(),
+            Self::Scripts => paths.scripts_dir(),
+            Self::SessionLogs => paths.session_log_dir(),
+            Self::Themes => paths.themes_dir(),
+        }
+    }
+}
+
+/// One folder of the File system section: where it is and whether it exists yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FolderRow {
+    kind: FolderKind,
+    path: PathBuf,
+    exists: bool,
+}
+
 /// State of the settings screen.
 pub struct SettingsModel {
     config_dir: PathBuf,
@@ -686,6 +764,11 @@ pub struct SettingsModel {
     pending_theme_delete: Option<String>,
     /// The section shown on the right.
     selected: SettingsSection,
+    /// The folders the File system section lists; none until the app hands them over.
+    paths: Option<AppPaths>,
+    opener: Box<dyn Opener>,
+    /// Why the last Open button press failed.
+    open_error: Option<String>,
 }
 
 impl SettingsModel {
@@ -740,7 +823,59 @@ impl SettingsModel {
             requests: Vec::new(),
             pending_theme_delete: None,
             selected,
+            paths: None,
+            opener: Box::new(SystemOpener),
+            open_error: None,
         }
+    }
+
+    /// Sets the folders the File system section lists.
+    pub fn set_paths(&mut self, paths: AppPaths) {
+        self.paths = Some(paths);
+    }
+
+    /// Replaces what the Open buttons open folders with.
+    #[cfg(test)]
+    fn with_opener(mut self, opener: impl Opener + 'static) -> Self {
+        self.opener = Box::new(opener);
+        self
+    }
+
+    /// The folders of the File system section, each with whether it exists.
+    fn folders(&self) -> Vec<FolderRow> {
+        let Some(paths) = &self.paths else {
+            return Vec::new();
+        };
+        FolderKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let path = kind.path(paths);
+                let exists = path.is_dir();
+                FolderRow { kind, path, exists }
+            })
+            .collect()
+    }
+
+    /// Shows a folder in the file manager. A folder that does not exist is not opened, and
+    /// nothing here creates one.
+    fn open_folder(&mut self, kind: FolderKind) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let path = kind.path(paths);
+        self.open_error = match self.opener.open_folder(&path) {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, folder = ?kind, "could not open a folder");
+                Some(err.to_string())
+            }
+        };
+    }
+
+    /// Moves keyboard focus to the selected entry of the section list, after Up or Down changed
+    /// the selection.
+    pub fn focus_selected_section<M: Send + 'static>(&self) -> Task<M> {
+        iced::widget::operation::focus(self.selected.id())
     }
 
     /// The directory the settings are loaded from and saved to.
@@ -1338,6 +1473,10 @@ impl SettingsModel {
                 self.step_section(key);
                 return;
             }
+            Message::OpenFolder(kind) => {
+                self.open_folder(kind);
+                return;
+            }
             Message::ThemeSelected(theme) => Edit::Theme(theme),
             Message::CustomThemeSelected(id) => {
                 if !self.knows_custom_theme(&id) {
@@ -1544,8 +1683,11 @@ impl SettingsModel {
         if let Some(reason) = &self.save_error {
             errors = errors.push(text(strings::settings_save_failed(reason)).style(text::danger));
         }
+        if let Some(reason) = &self.open_error {
+            errors = errors.push(text(strings::folder_open_failed(reason)).style(text::danger));
+        }
         let mut right = column![].width(Length::Fill);
-        if self.load_error.is_some() || self.save_error.is_some() {
+        if self.load_error.is_some() || self.save_error.is_some() || self.open_error.is_some() {
             right = right.push(container(errors).padding(Padding {
                 bottom: 0.0,
                 ..Padding::new(16.0)
@@ -1604,6 +1746,7 @@ impl SettingsModel {
                 section.title().to_owned()
             };
             key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
+                .id(section.id())
                 .width(Length::Fill)
                 .style(move |theme, status| style::nav_item(theme, status, selected))
                 .on_press(Message::SectionSelected(section))
@@ -1729,7 +1872,27 @@ impl SettingsModel {
                     .style(secondary_text),
             ),
             SettingsSection::CustomThemes => self.custom_themes_card(themes),
+            SettingsSection::FileSystem => self.file_system_card(),
         })
+    }
+
+    fn file_system_card<'a>(&self) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(SettingsSection::FileSystem.title()).push(
+            text(strings::FILE_SYSTEM_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        );
+        if self.paths.as_ref().is_some_and(AppPaths::is_portable) {
+            card = card.push(
+                text(strings::FILE_SYSTEM_PORTABLE)
+                    .size(style::TEXT_SM)
+                    .style(secondary_text),
+            );
+        }
+        for folder in self.folders() {
+            card = card.push(folder_view(&folder));
+        }
+        card
     }
 
     fn custom_themes_card<'a>(&'a self, themes: &'a ThemeCatalog) -> SectionCard<'a, Message> {
@@ -1997,6 +2160,26 @@ pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
 
 /// Width of the section list on the left.
 const SECTION_LIST_WIDTH: f32 = 232.0;
+
+/// One folder of the File system section: its name, its path and the Open button, which says
+/// why it is unavailable while the folder does not exist.
+fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
+    let reason = (!folder.exists).then_some(strings::FOLDER_MISSING);
+    let open = key_button(text(strings::BUTTON_OPEN_FOLDER))
+        .style(style::button_secondary)
+        .on_press_maybe(folder.exists.then_some(Message::OpenFolder(folder.kind)));
+    row![
+        text(folder.kind.label()).width(140),
+        text(folder.path.display().to_string())
+            .size(style::TEXT_SM)
+            .style(secondary_text)
+            .width(Length::Fill),
+        with_reason(open, reason, Position::Top),
+    ]
+    .spacing(style::SPACE_SM)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
 
 /// The Default / Yes / No list of a host key row, showing the user's own choice.
 fn host_key_select<'a>(
@@ -3958,7 +4141,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 11] = [
+    const LISTED_TITLES: [&str; 12] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
@@ -3970,6 +4153,7 @@ mod tests {
         strings::SECTION_PANELS_SENDING,
         strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_CUSTOM_THEMES,
+        strings::SECTION_FILE_SYSTEM,
     ];
 
     #[test]
@@ -4259,7 +4443,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 11] = [
+        const CONTROLS: [(SettingsSection, usize); 12] = [
             // Theme, window mode and title bar lists.
             (SettingsSection::Appearance, 3),
             // The OSC 52 list.
@@ -4283,6 +4467,8 @@ mod tests {
             (SettingsSection::SshHostKeys, 3),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
+            // No folders are listed until the app hands them over, so no Open buttons.
+            (SettingsSection::FileSystem, 0),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -4750,6 +4936,200 @@ mod tests {
             let keys = SettingsSection::SshHostKeys;
 
             assert_eq!(stops(&mut model, keys), count(keys) - 2);
+        }
+    }
+
+    mod file_system {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        use iced::keyboard::key::Named;
+
+        use super::*;
+        use crate::panels::focus_probe::{Probe, named};
+
+        /// Records the folders it is asked to open, or fails every time.
+        #[derive(Clone, Default)]
+        struct FolderLog {
+            opened: Arc<Mutex<Vec<PathBuf>>>,
+            fail: bool,
+        }
+
+        impl FolderLog {
+            fn opened(&self) -> Vec<PathBuf> {
+                self.opened.lock().expect("lock").clone()
+            }
+        }
+
+        impl Opener for FolderLog {
+            fn open_url(&mut self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn open_folder(&mut self, dir: &Path) -> io::Result<()> {
+                if self.fail {
+                    return Err(io::Error::other("no file manager"));
+                }
+                self.opened.lock().expect("lock").push(dir.to_path_buf());
+                Ok(())
+            }
+        }
+
+        /// Portable paths below a temp dir.
+        fn portable_paths() -> (AppPaths, tempfile::TempDir) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("portable"), b"").expect("marker");
+            (AppPaths::resolve_from(dir.path()).expect("paths"), dir)
+        }
+
+        fn create_all(paths: &AppPaths) {
+            for kind in FolderKind::ALL {
+                std::fs::create_dir_all(kind.path(paths)).expect("folder");
+            }
+        }
+
+        fn model_for(paths: &AppPaths, log: &FolderLog) -> (SettingsModel, tempfile::TempDir) {
+            let (model, dir) = model_with(LockedFields::default());
+            let mut model = model.with_opener(log.clone());
+            model.set_paths(paths.clone());
+            model.selected = SettingsSection::FileSystem;
+            (model, dir)
+        }
+
+        #[test]
+        fn the_section_lists_every_app_paths_folder() {
+            let (paths, _exe) = portable_paths();
+            let (model, _dir) = model_for(&paths, &FolderLog::default());
+
+            let listed: Vec<_> = model.folders().into_iter().map(|f| f.path).collect();
+
+            assert_eq!(
+                listed,
+                [
+                    paths.app_dir().to_path_buf(),
+                    paths.config_dir().to_path_buf(),
+                    paths.data_dir().to_path_buf(),
+                    paths.log_dir().to_path_buf(),
+                    paths.backup_dir().to_path_buf(),
+                    paths.vault_dir(),
+                    paths.scripts_dir(),
+                    paths.session_log_dir(),
+                    paths.themes_dir(),
+                ]
+            );
+            let (bare, _dir) = model_with(LockedFields::default());
+            assert!(
+                bare.folders().is_empty(),
+                "nothing before the app sets paths"
+            );
+        }
+
+        #[test]
+        fn each_open_button_opens_its_own_folder() {
+            let (paths, _exe) = portable_paths();
+            create_all(&paths);
+            let log = FolderLog::default();
+            let (mut model, _dir) = model_for(&paths, &log);
+            let list = model.sections().len();
+            let themes = ThemeCatalog::builtin();
+
+            let sent = Probe::new(model.view(&themes))
+                .activate_each(Named::Space)
+                .split_off(list);
+
+            assert_eq!(sent.len(), FolderKind::ALL.len(), "one button per folder");
+            for (kind, messages) in FolderKind::ALL.into_iter().zip(sent) {
+                assert!(
+                    matches!(messages[..], [Message::OpenFolder(k)] if k == kind),
+                    "{kind:?}: {messages:?}"
+                );
+                model.update(Message::OpenFolder(kind));
+            }
+            let expected: Vec<_> = FolderKind::ALL.iter().map(|k| k.path(&paths)).collect();
+            assert_eq!(log.opened(), expected);
+            assert!(model.open_error.is_none());
+        }
+
+        #[test]
+        fn a_missing_folder_has_no_usable_button_and_nothing_creates_it() {
+            let (paths, _exe) = portable_paths();
+            let log = FolderLog::default();
+            let (model, _dir) = model_for(&paths, &log);
+            let list = model.sections().len();
+            let themes = ThemeCatalog::builtin();
+
+            let existing: Vec<_> = model
+                .folders()
+                .iter()
+                .filter(|f| f.exists)
+                .map(|f| f.kind)
+                .collect();
+            let sent = Probe::new(model.view(&themes))
+                .activate_each(Named::Space)
+                .split_off(list);
+
+            // The program's own folder is the only one that exists.
+            assert_eq!(existing, [FolderKind::Application]);
+            assert_eq!(
+                sent.len(),
+                1,
+                "only the existing folder has a usable button"
+            );
+            assert!(matches!(
+                sent[0][..],
+                [Message::OpenFolder(FolderKind::Application)]
+            ));
+            assert!(log.opened().is_empty());
+            assert!(!paths.data_dir().exists(), "viewing creates nothing");
+        }
+
+        #[test]
+        fn an_open_failure_shows_in_the_error_line_until_the_next_success() {
+            let (paths, _exe) = portable_paths();
+            create_all(&paths);
+            let failing = FolderLog {
+                fail: true,
+                ..FolderLog::default()
+            };
+            let (mut model, _dir) = model_for(&paths, &failing);
+
+            model.update(Message::OpenFolder(FolderKind::Data));
+
+            assert_eq!(model.open_error.as_deref(), Some("no file manager"));
+            let _ = model.view(&ThemeCatalog::builtin());
+
+            let working = FolderLog::default();
+            model.opener = Box::new(working.clone());
+            model.update(Message::OpenFolder(FolderKind::Data));
+            assert!(model.open_error.is_none());
+            assert_eq!(working.opened(), [paths.data_dir().to_path_buf()]);
+        }
+
+        #[test]
+        fn focus_follows_the_selection_after_up_and_down_in_the_section_list() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            let themes = ThemeCatalog::builtin();
+            assert_eq!(model.selected, SettingsSection::Appearance);
+
+            let focused_after = |model: &SettingsModel| {
+                let mut probe = Probe::new(model.view(&themes));
+                let ran = probe.apply(model.focus_selected_section::<Message>());
+                assert_eq!(ran, 1);
+                probe.focused()
+            };
+
+            model.update(Message::SectionStepped(ArrowKey::Down));
+            assert_eq!(model.selected, SettingsSection::Security);
+            assert_eq!(
+                focused_after(&model),
+                Some(named(SettingsSection::Security.id()))
+            );
+
+            model.update(Message::SectionStepped(ArrowKey::Up));
+            assert_eq!(
+                focused_after(&model),
+                Some(named(SettingsSection::Appearance.id()))
+            );
         }
     }
 }

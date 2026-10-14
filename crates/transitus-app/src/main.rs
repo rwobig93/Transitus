@@ -19,6 +19,7 @@ mod layout;
 mod local_time;
 mod monitor_windows;
 mod monitors;
+mod opener;
 mod os_contrast;
 mod panels;
 mod rdp_session;

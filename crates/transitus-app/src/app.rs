@@ -262,6 +262,7 @@ impl App {
         let mut window_states = ChildWindows::default();
         let window_notice = window_states.load(paths.config_dir());
         let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
+        app.settings.set_paths(paths.clone());
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
@@ -623,6 +624,7 @@ impl App {
             Message::OpenSettings => return self.open_settings(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
+                let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
                 let was_asking = self.settings.is_asking_theme_delete();
                 self.settings.update(message);
                 let question = if self.settings.is_asking_theme_delete() && !was_asking {
@@ -630,7 +632,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let requests = Task::batch([self.apply_settings_requests(), question]);
+                // Up and Down in the section list select an entry; focus goes with it.
+                let focus = if stepped {
+                    self.settings.focus_selected_section()
+                } else {
+                    Task::none()
+                };
+                let requests = Task::batch([self.apply_settings_requests(), question, focus]);
                 if local_api {
                     self.sync_local_api();
                 }
@@ -3305,6 +3313,26 @@ mod tests {
         let again = app.update(Message::OpenSettings);
         assert_eq!(settings_windows(&app), [window], "no second window");
         assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn stepping_the_settings_section_list_moves_keyboard_focus_with_the_selection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::OpenSettings);
+
+        let picked = app.update(Message::Settings(
+            settings_screen::Message::SectionSelected(settings_screen::SettingsSection::Security),
+        ));
+        let stepped = app.update(Message::Settings(settings_screen::Message::SectionStepped(
+            crate::widgets::key_hook::ArrowKey::Down,
+        )));
+
+        assert_eq!(
+            stepped.units(),
+            picked.units() + 1,
+            "stepping adds one focus request"
+        );
     }
 
     #[test]

@@ -125,6 +125,27 @@ pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scro
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
+// Settings screen: File system section
+pub const SECTION_FILE_SYSTEM: &str = "File system";
+pub const FILE_SYSTEM_INTRO: &str = "The folders Transitus reads and writes. Open shows one in the file manager. Folders are never created from here";
+pub const FILE_SYSTEM_PORTABLE: &str =
+    "Portable mode: everything is kept in the data folder next to the program";
+pub const BUTTON_OPEN_FOLDER: &str = "Open";
+pub const FOLDER_MISSING: &str = "This folder does not exist yet";
+pub const FOLDER_APPLICATION: &str = "Application";
+pub const FOLDER_CONFIGURATION: &str = "Configuration";
+pub const FOLDER_DATA: &str = "Data";
+pub const FOLDER_LOGS: &str = "Logs";
+pub const FOLDER_BACKUPS: &str = "Backups";
+pub const FOLDER_VAULT: &str = "Vault";
+pub const FOLDER_SCRIPTS: &str = "Scripts";
+pub const FOLDER_SESSION_LOGS: &str = "Session logs";
+pub const FOLDER_THEMES: &str = "Themes";
+
+pub fn folder_open_failed(reason: &str) -> String {
+    format!("The folder could not be opened: {reason}")
+}
+
 // Settings screen: policy lock indicators
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";

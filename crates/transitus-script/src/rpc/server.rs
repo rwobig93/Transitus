@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,7 +15,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use zeroize::Zeroizing;
 
-use super::auth::{Authenticator, Denial, Principal, RateLimit, Scope, TokenBucket, TokenId};
+use super::auth::{
+    Authenticator, Clock, Denial, Principal, RateLimit, Scope, TokenBucket, TokenId,
+};
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::{Endpoint, Listener, RpcError};
 use crate::api::{Api, CancelToken, Request};
@@ -62,6 +64,8 @@ pub struct RpcConfig {
     /// Connections served at once; more are told the server is busy.
     pub max_connections: usize,
     pub rate_limit: RateLimit,
+    /// Time source of the rate limit.
+    pub clock: Clock,
     /// How long a new connection may take to authenticate.
     pub auth_timeout: Duration,
 }
@@ -72,6 +76,7 @@ impl Default for RpcConfig {
             max_request_bytes: 1024 * 1024,
             max_connections: 16,
             rate_limit: RateLimit::default(),
+            clock: Clock::default(),
             auth_timeout: Duration::from_secs(10),
         }
     }
@@ -190,7 +195,7 @@ where
 {
     let (read, writer) = tokio::io::split(stream);
     let mut connection = Connection {
-        bucket: TokenBucket::new(shared.config.rate_limit, Instant::now()),
+        bucket: TokenBucket::new(shared.config.rate_limit, shared.config.clock.now()),
         reader: BufReader::new(read),
         writer,
         principal: None,
@@ -278,7 +283,7 @@ where
                 return Ok(self.close_unless_authenticated());
             }
         };
-        if !self.bucket.try_take(Instant::now()) {
+        if !self.bucket.try_take(self.shared.config.clock.now()) {
             let fault = RpcFault::new(RpcErrorCode::RateLimited, "too many requests, slow down");
             self.reply(incoming.id, Err(fault)).await?;
             return Ok(self.close_unless_authenticated());

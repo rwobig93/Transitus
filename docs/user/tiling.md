@@ -38,7 +38,7 @@ What a tab shows is chosen per session and for the whole app, and is applied whe
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
 
-Each session tab shows the state of its session as a colored stripe on its left edge and a mark before its title, so the state reads without color too. Hover over the mark to read the state. When several apply, the first one in this table wins
+Each session tab shows the state of its session as a colored stripe on its left edge, a thin border of the same color and a mark before its title, so the state reads without color too. Hover over the mark to read the state. When several apply, the first one in this table wins
 
 | State | Stripe | Mark |
 | --- | --- | --- |

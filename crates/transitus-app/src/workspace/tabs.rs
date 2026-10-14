@@ -35,7 +35,13 @@ const NEW_TAB_ICON_SIZE: f32 = 18.0;
 const NEW_TAB_SIZE: f32 = 28.0;
 
 /// Width of the status color stripe on a tab's left edge.
-const STATUS_STRIPE_WIDTH: f32 = 3.0;
+const STATUS_STRIPE_WIDTH: f32 = 4.0;
+
+/// Width of the status colored border around a tab.
+const STATUS_BORDER_WIDTH: f32 = 1.0;
+
+/// Width of the ring around the tab a dragged tab would drop onto.
+const DROP_RING_WIDTH: f32 = 2.0;
 
 /// Widest a tab's title text is drawn, in logical pixels; longer text is clipped.
 const TAB_TITLE_WIDTH: f32 = 160.0;
@@ -504,7 +510,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .height(Length::Shrink);
         let body = container(row)
             .id(TabScroll::tab_id(tab.id()))
-            .style(move |theme: &Theme| tab_style(theme, active, hovered));
+            .style(move |theme: &Theme| tab_style(theme, active, hovered, status));
 
         let mut area = mouse_area(with_menu(tab.id(), underlined(body, active), ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
@@ -614,24 +620,28 @@ fn status_cue(status: TabStatus) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The status stripe: the status color, rounded with the tab's top left corner.
+/// The status stripe: the status color, rounded with the tab's top left corner inside the border.
 fn stripe_style(theme: &Theme, status: TabStatus) -> container::Style {
     container::Style {
         background: Some(Derived::tab_status(theme, status).into()),
         border: Border {
-            radius: border::top_left(style::RADIUS_SM),
+            radius: border::top_left(style::RADIUS_SM - STATUS_BORDER_WIDTH),
             ..Border::default()
         },
         ..container::Style::default()
     }
 }
 
-/// The shared tab look; a drop slot under a dragged tab takes the hover fill and a ring.
-fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
+/// The shared tab look with a border in the status color; a drop slot under a dragged tab takes
+/// the hover fill and a ring that replaces the border.
+fn tab_style(theme: &Theme, active: bool, drop_slot: bool, status: TabStatus) -> container::Style {
     let mut tab = style::tab(theme, active, drop_slot);
     if drop_slot {
         tab.border.color = theme.extended_palette().primary.strong.color;
-        tab.border.width = 2.0;
+        tab.border.width = DROP_RING_WIDTH;
+    } else {
+        tab.border.color = Derived::tab_status(theme, status);
+        tab.border.width = STATUS_BORDER_WIDTH;
     }
     tab
 }
@@ -647,10 +657,11 @@ mod tests {
     fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let fill = |active| match tab_style(&theme, active, false).background {
-                Some(iced::Background::Color(color)) => color,
-                other => panic!("tab fill is a color, got {other:?}"),
-            };
+            let fill =
+                |active| match tab_style(&theme, active, false, TabStatus::Neutral).background {
+                    Some(iced::Background::Color(color)) => color,
+                    other => panic!("tab fill is a color, got {other:?}"),
+                };
 
             let ratio = fill(true).relative_contrast(fill(false));
 
@@ -1088,8 +1099,13 @@ mod tests {
                     other => panic!("the stripe is a color, got {other:?}"),
                 };
                 assert_eq!(stripe, Derived::tab_status(&theme, status));
+                let ring = tab_style(&theme, false, true, status).border;
+                assert_eq!(ring.width, DROP_RING_WIDTH);
+                assert_eq!(ring.color, theme.extended_palette().primary.strong.color);
                 for active in [false, true] {
-                    let tab = tab_style(&theme, active, false);
+                    let tab = tab_style(&theme, active, false, status);
+                    assert_eq!(tab.border.color, stripe, "{status:?} border");
+                    assert_eq!(tab.border.width, STATUS_BORDER_WIDTH);
                     let Some(iced::Background::Color(fill)) = tab.background else {
                         panic!("tab fill is a color");
                     };

@@ -3328,7 +3328,7 @@ mod tests {
         let opened_at = request(&app, ChildKind::Settings);
         assert_eq!(opened_at.size, ChildKind::Settings.default_size());
         assert!(
-            matches!(opened_at.position, Position::Specific(at) if at == Point::new(440.0, 230.0)),
+            matches!(opened_at.position, Position::Specific(at) if at == Point::new(280.0, 160.0)),
             "centered over the main window: {:?}",
             opened_at.position
         );

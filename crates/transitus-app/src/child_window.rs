@@ -70,9 +70,8 @@ impl ChildKind {
     /// The size the first window of this kind opens at.
     pub fn default_size(self) -> Size {
         match self {
-            Self::Settings | Self::SessionProperties | Self::BulkProperties => {
-                Size::new(720.0, 640.0)
-            }
+            Self::Settings => Size::new(1040.0, 780.0),
+            Self::SessionProperties | Self::BulkProperties => Size::new(720.0, 640.0),
             Self::Credentials => Size::new(640.0, 560.0),
             Self::Profiles => Size::new(980.0, 720.0),
             Self::ThemeEditor => Size::new(860.0, 720.0),
@@ -82,7 +81,8 @@ impl ChildKind {
     /// The smallest the window can be made.
     pub fn min_size(self) -> Size {
         match self {
-            Self::Settings | Self::Credentials => Size::new(480.0, 360.0),
+            Self::Settings => Size::new(720.0, 500.0),
+            Self::Credentials => Size::new(480.0, 360.0),
             Self::SessionProperties | Self::BulkProperties => Size::new(560.0, 420.0),
             Self::Profiles => Size::new(720.0, 480.0),
             Self::ThemeEditor => Size::new(680.0, 420.0),
@@ -317,6 +317,32 @@ mod tests {
             "the minimum wins on a tiny monitor"
         );
         assert_eq!(request.settings().min_size, Some(min));
+    }
+
+    #[test]
+    fn the_settings_window_is_wide_enough_for_its_section_list_and_fits_a_small_monitor() {
+        assert_eq!(ChildKind::Settings.default_size(), Size::new(1040.0, 780.0));
+        assert_eq!(ChildKind::Settings.min_size(), Size::new(720.0, 500.0));
+        assert_eq!(
+            ChildKind::SessionProperties.default_size(),
+            Size::new(720.0, 640.0),
+            "the other windows keep their size"
+        );
+        let children = ChildWindows::default();
+
+        let size = |monitor| {
+            children
+                .request(ChildKind::Settings, None, Some(monitor))
+                .settings()
+                .size
+        };
+
+        assert_eq!(size(MONITOR), ChildKind::Settings.default_size());
+        assert_eq!(
+            size(Size::new(1366.0, 768.0)),
+            Size::new(1040.0, 768.0),
+            "taller than the monitor: shortened to it"
+        );
     }
 
     #[test]

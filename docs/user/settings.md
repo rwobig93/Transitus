@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. Each section of the window has a colored title bar with the section name centered in it
+Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. The window lists the sections on the left and shows only the selected one on the right, under a colored title bar with the section name centered in it. It opens on **Appearance**. Choose a section with the mouse, or Tab to the list and press Enter or Space; with the list focused, Up and Down select the section above or below. The selected section is marked with `>` as well as a filled background. The window opens at 1040 by 780 pixels, can be made as small as 720 by 500, and remembers the size you give it
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
@@ -39,7 +39,7 @@ The **Session tab text** settings are read when a tab connects or reconnects, so
 
 The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
-If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
+If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Load and save errors are shown above the selected section
 
 ### Theme
 

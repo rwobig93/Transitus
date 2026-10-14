@@ -101,6 +101,8 @@ pub const SECTION_SMART_CARD: &str = "Smart cards";
 pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
+/// Leads the policy problems entry of the settings section list.
+pub const SETTINGS_ISSUES_MARK: &str = "\u{26A0}";
 
 // Settings screen: field labels
 pub const LABEL_THEME: &str = "Theme";

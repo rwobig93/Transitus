@@ -362,6 +362,8 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     let closable = tiling.len() > 1;
     PaneGrid::new(&tiling.grid, |pane, tile, _| {
         let focused = pane == focus;
+        // An empty tile keeps the idle border: its only cue of focus is the button's own ring.
+        let ring = focused && tile.active_tab().is_some();
         let hover = ctx.drag.and_then(TabDrag::hover);
         let bar = BarContext {
             dragging: ctx.drag.is_some(),
@@ -378,7 +380,7 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
         };
         let mut title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
             .padding(2)
-            .style(move |theme: &Theme| title_bar_style(theme, focused));
+            .style(move |theme: &Theme| title_bar_style(theme, focused, ring));
         if closable {
             title_bar = title_bar.controls(controls(pane)).always_show_controls();
         }
@@ -389,7 +391,7 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
         };
         pane_grid::Content::new(body(pane, tile, ctx, zone))
             .title_bar(title_bar)
-            .style(move |theme: &Theme| content_style(theme, focused))
+            .style(move |theme: &Theme| content_style(theme, ring))
     })
     .spacing(SPACING)
     .min_size(MIN_TILE_SIZE)
@@ -525,7 +527,7 @@ fn icon_button<'a>(
         .into()
 }
 
-fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
+fn title_bar_style(theme: &Theme, focused: bool, ring: bool) -> container::Style {
     let fill = if focused {
         Derived::raised_fill(theme)
     } else {
@@ -535,20 +537,20 @@ fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
     container::Style {
         text_color: Some(theme.palette().text),
         background: Some(fill.into()),
-        border: tile_border(theme, focused, border::top(style::RADIUS_SM)),
+        border: tile_border(theme, ring, border::top(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
-fn content_style(theme: &Theme, focused: bool) -> container::Style {
+fn content_style(theme: &Theme, ring: bool) -> container::Style {
     container::Style {
-        border: tile_border(theme, focused, border::radius(style::RADIUS_SM)),
+        border: tile_border(theme, ring, border::radius(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
-fn tile_border(theme: &Theme, focused: bool, radius: border::Radius) -> Border {
-    let (color, width) = if focused {
+fn tile_border(theme: &Theme, ring: bool, radius: border::Radius) -> Border {
+    let (color, width) = if ring {
         (
             theme.extended_palette().primary.strong.color,
             FOCUSED_BORDER_WIDTH,
@@ -1451,11 +1453,40 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_focused_tile_shows_only_the_idle_border() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+
+        let tracker = LiveTracker::default();
+        let empty = Tiling::new();
+        let filled = tiles_with(&tracker, 1, &["a"]);
+        let size = iced::Size::new(300, 200);
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let page = theme.palette().background;
+            let idle = rgb8(Derived::border(&theme));
+            let focus = rgb8(theme.extended_palette().primary.strong.color);
+            let draw = |tiling: &Tiling| render(view(tiling, &plain_ctx()), &theme, size, page);
+            let (empty, filled) = (draw(&empty), draw(&filled));
+
+            // Left, right and bottom edges, then the top edge drawn by the title bar.
+            for (x, y) in [(0, 100), (299, 100), (150, 199), (150, 0)] {
+                assert_eq!(empty.rgb(x, y), idle, "{}: empty ({x}, {y})", app_theme.id);
+                assert_eq!(filled.rgb(x, y), focus, "{}: tab ({x}, {y})", app_theme.id);
+            }
+            // The second pixel in is the body inset of the empty tile, never the focus color.
+            for (x, y) in [(1, 100), (298, 100), (150, 198)] {
+                assert_ne!(empty.rgb(x, y), focus, "{}: empty ({x}, {y})", app_theme.id);
+                assert_eq!(filled.rgb(x, y), focus, "{}: tab ({x}, {y})", app_theme.id);
+            }
+        }
+    }
+
+    #[test]
     fn the_title_bar_border_matches_the_tile_border() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             for focused in [false, true] {
-                let bar = title_bar_style(&theme, focused).border;
+                let bar = title_bar_style(&theme, focused, focused).border;
                 let tile = content_style(&theme, focused).border;
 
                 assert_eq!(bar.color, tile.color, "{}", app_theme.id);
@@ -1469,8 +1500,8 @@ mod tests {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             assert_ne!(
-                title_bar_style(&theme, true).background,
-                title_bar_style(&theme, false).background,
+                title_bar_style(&theme, true, true).background,
+                title_bar_style(&theme, false, false).background,
                 "{}",
                 app_theme.id
             );

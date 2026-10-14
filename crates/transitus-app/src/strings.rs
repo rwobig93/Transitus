@@ -940,6 +940,27 @@ pub fn sftp_plan_failed(reason: &str) -> String {
     format!("Cannot start the transfer: {reason}")
 }
 
+// --- File browser: open, open with and view ---
+pub const SFTP_MENU_OPEN_WITH: &str = "Open with...";
+pub const SFTP_MENU_VIEW: &str = "View";
+pub const SFTP_MENU_VIEW_KEYS: &str = "F3";
+pub const SFTP_MENU_ONLY_FILES: &str = "Only files open";
+pub const SFTP_MENU_NOT_OPENABLE: &str = "Only files and folders open";
+/// Title of the dialog that picks a program when the desktop has no application chooser.
+pub const FILE_PICK_PROGRAM: &str = "Choose an application";
+
+pub fn file_downloading(name: &str) -> String {
+    format!("Downloading {name} to open it")
+}
+
+pub fn file_open_failed(name: &str, reason: &str) -> String {
+    format!("Cannot open {name}: {reason}")
+}
+
+pub fn file_cache_failed(name: &str, reason: &str) -> String {
+    format!("Cannot download {name} to open it: {reason}")
+}
+
 // --- SFTP panel: create and rename (17-42) ---
 pub const SFTP_NEW_FOLDER: &str = "New folder";
 pub const SFTP_RENAME: &str = "Rename";
@@ -1413,6 +1434,11 @@ pub const VIEWER_FIT: &str = "Fit to window";
 pub const VIEWER_ACTUAL_SIZE: &str = "100%";
 pub const VIEWER_CLOSE: &str = "Close";
 pub const VIEWER_LOADING: &str = "Loading...";
+pub const VIEWER_OPEN_DEFAULT: &str = "Open with default app";
+
+pub fn viewer_open_failed(reason: &str) -> String {
+    format!("The file cannot be opened: {reason}")
+}
 
 pub fn viewer_load_failed(reason: &str) -> String {
     format!("The file cannot be shown: {reason}")
@@ -4170,7 +4196,6 @@ pub const SFTP_MENU_TRANSFER_KEYS: &str = "F5";
 pub const SFTP_MENU_RENAME_KEYS: &str = "F2";
 pub const SFTP_MENU_NEW_FOLDER_KEYS: &str = "F7";
 pub const SFTP_MENU_DELETE_KEYS: &str = "Delete";
-pub const SFTP_MENU_ONLY_FOLDERS: &str = "Only folders open";
 pub const SFTP_MENU_NO_SERVER_FOLDER: &str = "No server folder yet";
 pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
 pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";

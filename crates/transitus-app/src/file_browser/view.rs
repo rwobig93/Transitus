@@ -12,8 +12,9 @@ use super::conflict::Answer;
 use super::message::Message;
 use super::typed::{PathProblem, RemotePath};
 use super::{
-    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FileBrowser, GAP, MAX_ROWS,
-    MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, SIZE_WIDTH, SMALL_TEXT_SIZE, TEXT_SIZE,
+    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FileAction, FileBrowser, GAP,
+    MAX_ROWS, MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, SIZE_WIDTH, SMALL_TEXT_SIZE,
+    TEXT_SIZE,
 };
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
@@ -37,6 +38,7 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
     match command {
         PaneCommand::Step(step) => Message::Moved(side, step),
         PaneCommand::Open => Message::OpenSelected(side),
+        PaneCommand::View => Message::File(side, FileAction::View),
         PaneCommand::Parent => Message::Up(side),
         PaneCommand::Transfer => Message::Transfer(side),
         PaneCommand::ToPane(target) => Message::FocusPane(target),

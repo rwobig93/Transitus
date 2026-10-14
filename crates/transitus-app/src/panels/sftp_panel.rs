@@ -36,9 +36,10 @@ use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue}
 
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot};
 use crate::file_browser::{
-    BrowserSpec, FileBrowser, HostEvent, OsFs, RemoteSide, pick_drop_target,
+    BrowserSpec, FileBrowser, FileCache, HostEvent, OsFs, RemoteSide, pick_drop_target,
 };
 pub use crate::file_browser::{Message, NameProblem, PathProblem, Side};
+use crate::viewer::ViewerRequest;
 use crate::windows::FromWindow;
 use crate::{app, strings};
 
@@ -141,6 +142,7 @@ impl SftpPanel {
         remote: RemoteSide,
         queue: TransferQueue,
         local_start: Option<PathBuf>,
+        cache: &FileCache,
     ) -> (Self, Task<Message>) {
         let id = key.panel_id();
         let (browser, load) = FileBrowser::open(BrowserSpec {
@@ -151,6 +153,7 @@ impl SftpPanel {
             local_start,
         });
         let title = strings::sftp_title(&display_safe(session_name));
+        let browser = browser.with_cache(cache);
         (Self { id, title, browser }, load)
     }
 
@@ -219,12 +222,27 @@ impl PanelHost<app::Message> for SftpPanel {
 
 /// The SFTP panels of the app: opens and closes one per connected session and routes their
 /// messages and shared subscriptions. `App` holds one.
-#[derive(Default)]
 pub struct SftpHost {
     panels: Vec<(SftpKey, PanelId)>,
+    /// Where the drawers keep the files they download to open.
+    cache: FileCache,
+}
+
+impl Default for SftpHost {
+    fn default() -> Self {
+        Self {
+            panels: Vec::new(),
+            cache: FileCache::unset(),
+        }
+    }
 }
 
 impl SftpHost {
+    /// The drawers opened from now on keep the files they download to open in `cache`.
+    pub fn use_cache(&mut self, cache: FileCache) {
+        self.cache = cache;
+    }
+
     /// Opens the panel for a connected session (see the module docs). Fails if the panel of
     /// that key already exists. The returned task loads both panes.
     pub fn open_for_session(
@@ -242,6 +260,7 @@ impl SftpHost {
             remote,
             spec.queue,
             spec.local_start,
+            &self.cache,
         );
         self.register(panels, spec.key, opened)
     }
@@ -260,6 +279,7 @@ impl SftpHost {
             remote,
             spec.queue,
             spec.local_start,
+            &self.cache,
         );
         self.register(panels, spec.key, opened)
     }
@@ -311,6 +331,12 @@ impl SftpHost {
         event: Event,
     ) -> Task<app::Message> {
         match event {
+            Event::Panel(_, Message::ViewReady { path, title }) => {
+                Task::done(app::Message::ViewerRequest(ViewerRequest::Open {
+                    path,
+                    title,
+                }))
+            }
             Event::Panel(id, message) => {
                 let claims = message.claims_keyboard();
                 let task = Self::deliver(panels, &id, message);
@@ -467,6 +493,7 @@ mod tests {
             remote,
             spec.queue,
             spec.local_start,
+            &FileCache::unset(),
         )
         .0
     }

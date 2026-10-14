@@ -90,7 +90,7 @@ use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEdit
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
-use crate::file_browser::HostEvent;
+use crate::file_browser::{FileCache, HostEvent};
 use crate::files::{self, FileSessions};
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
@@ -197,7 +197,6 @@ pub enum Message {
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
     /// Opens a file viewer window for a local file (`viewer`).
-    #[allow(dead_code, reason = "the file browser's View action sends it")]
     ViewerRequest(ViewerRequest),
     /// The content of a file viewer window.
     Viewer(window::Id, viewer::Message),
@@ -323,6 +322,11 @@ impl App {
             .service_mut()
             .set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
+        // Copies of server files opened from a browser; a killed run left its folders behind.
+        let file_cache = FileCache::new(paths.data_dir().join("file-cache"));
+        file_cache.clear_stale();
+        app.files.use_cache(file_cache.clone());
+        app.sftp.use_cache(file_cache);
         if let Some(panel) = app
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -1512,6 +1516,11 @@ impl App {
             // A tab's menu: the protocol modules do not see it.
             if let workspace::Event::TabAction { tab, action } = &event {
                 tasks.push(self.tab_action(*tab, *action));
+                continue;
+            }
+            // A file-manager tab shows a file on this computer in a viewer window.
+            if let workspace::Event::ViewFile(request) = event {
+                tasks.push(self.open_viewer(request));
                 continue;
             }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.

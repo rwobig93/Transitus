@@ -138,6 +138,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
@@ -150,6 +151,9 @@ windows-sys = { version = "0.61.2", features = [
 # 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
+# Open with... asks the OpenURI desktop portal (OpenFile with ask = true); zbus already builds with async-io for the
+# keyring, and only the open_uri portal is compiled in.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "open_uri"] }
 
 # Embeds the exe icon on Windows targets (build.rs); MIT, maintained fork of winres.
 [build-dependencies]

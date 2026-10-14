@@ -71,7 +71,9 @@ Right-click a row to select it and open a menu at the pointer with the actions t
 
 | Item | List | Same as |
 | --- | --- | --- |
-| **Open** | Both. Disabled for a file: `Only folders open` | Double-click, Enter |
+| **Open** | Both. A folder opens in the pane, a file in its default application | Double-click, Enter |
+| **Open with...** | Both, files only (greyed out with `Only files open`) | Choose the application, see [Open, Open with and View](#open-open-with-and-view) |
+| **View** | Both, files only | F3 |
 | **Upload** | This computer. Disabled until the server folder is known | F5, Ctrl+Enter, drag to the server pane |
 | **Download** | Server | F5, Ctrl+Enter, drag to the local pane |
 | **Rename**, **Delete**, **New folder** | Both | The buttons of the same name, F2, Delete, F7 |
@@ -86,7 +88,8 @@ Everything above works without a mouse. Press F6 to move into the panel (in a fi
 | Key | Effect |
 | --- | --- |
 | Up, Down, Home, End | Move the selection. The list scrolls to keep it in view |
-| Enter | Open the selected folder |
+| Enter | Open the selected folder, or the selected file in its default application |
+| F3 | Show the selected file in the viewer |
 | Backspace | Go up one folder |
 | Left, Right | Move to the **This computer** or the **Server** list |
 | F7 | Create a folder in the folder the list shows. The cursor moves to the name row |
@@ -117,9 +120,21 @@ When one action sends several items and more than one already exists, the popup 
 
 **Cancel** skips only the item in front of you and moves on to the next one. The second row disappears on the last existing item. A name that appears between the question and the transfer still makes that transfer fail with `already exists`: a transfer never overwrites anything you were not asked about
 
+### Open, Open with and View
+
+A file in either list offers three actions, in the right-click menu and on the keys above
+
+| Action | Effect |
+| --- | --- |
+| **Open** | Opens the file in the application your system uses for that type. Double-click and Enter do the same. Programs and scripts (`.exe`, `.bat`, `.cmd`, `.ps1`, `.js`, `.desktop` and similar) are never started this way: a notice says so |
+| **Open with...** | Shows the system's own application chooser (the **Open with** dialog on Windows, the desktop portal's chooser on Linux) and opens the file with the application you pick. Where the desktop has no chooser, a file dialog asks for the program to run instead |
+| **View** | Shows the file in the built-in viewer below |
+
+A file on the server is downloaded first, through the transfer queue (so its progress shows in the queue, and **Cancel** stops it), into a private cache folder in Transitus's data folder. The action runs on that copy when the download is done. The copy is read-only and edits to it are never sent back to the server. The copy is deleted when its tab or drawer closes, and a folder a crashed run left behind is cleared the next time Transitus starts. Each action starts a new download, so opening the same file twice downloads it twice
+
 ### The file viewer
 
-A file on this computer, or a remote file you have downloaded, can be read inside Transitus in a viewer window. The window is read-only, so nothing in it changes the file, and you can open as many as you like, even several for one file. Escape or **Close** closes it
+A file on this computer, or a remote file you have downloaded, can be read inside Transitus in a viewer window. The window is read-only, so nothing in it changes the file, and you can open as many as you like, even several for one file. **Open with default app** in the toolbar hands the same file to its default application Escape or **Close** closes it
 
 The viewer looks at the start of the file and chooses a view; the toolbar switches between the views the file supports
 
@@ -171,7 +186,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 - A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
-- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open**, **Upload**, **Rename**, **Delete** and **New folder**
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open**, **Open with...**, **View**, **Upload**, **Rename**, **Delete** and **New folder**
 - A name that already exists asks first, as in the browser ([When the name already exists](#when-the-name-already-exists)). A download looks at the local folder. An upload asks the server with one short extra `scp` command per item, so with several files there are several short checks before the question. SCP cannot say what the server holds for a download, so **Replace** is offered there only when the existing local item is a file. If the server cannot answer a check (permission denied, a device that refuses the command), no question is asked for that item and the transfer itself stops with `already exists` or `cannot check whether ... exists` instead of overwriting. For a folder upload the question is about the folder itself, not the files in it
 - The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server, and **Replace** writes over the existing file in place
 
@@ -183,6 +198,8 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
+| "Cannot open NAME: ..." | The system has no application for the type, the file is a program or script, or the file is gone | Use **Open with...** or **View** |
+| "Cannot download NAME to open it: ..." | The cache folder cannot be written | Free disk space or check the data folder's permissions |
 | Transfer `Failed: ... the server's shell is not a POSIX shell ...` | An SCP path needs quoting (a space, a quote, `&`, `%`, a letter outside A-Z, a leading digit) and the server runs Windows `cmd` or PowerShell, or has no shell | Use a path made only of the plain characters listed in [SCP](#servers-without-sftp-typed-paths). To upload a file with such a name, upload it into a plain folder: then only the folder is on the command line |
 | Transfer `Failed: ... already exists` | The name appeared after the question was answered, and a transfer never overwrites on its own | Rename or remove the existing item, then start the transfer again |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |

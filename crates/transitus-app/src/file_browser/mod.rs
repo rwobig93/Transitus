@@ -40,8 +40,9 @@
 //!
 //! Each pane's list is a focusable region (`pane_keys`), reached with Tab after its path box.
 //! With it focused: Up, Down, Home and End move the selection (the browser scrolls to keep it in
-//! view), Enter opens a folder, Backspace goes up, Left and Right move focus to the local or
-//! the server list, and F5 or Ctrl+Enter send the selection to the other pane. Every key
+//! view), Enter opens a folder (a file opens with its default application), F3 views a file,
+//! Backspace goes up, Left and Right move focus to the local or the server list, and F5 or
+//! Ctrl+Enter send the selection to the other pane. Every key
 //! becomes a [`Message`] the mouse paths use too (`Transfer` is the context menu's Upload and
 //! Download message and what a drag release sends), so a keyboard transfer is planned by the
 //! same `plan_upload`/`plan_download` and the same questions as a dragged one. The
@@ -57,12 +58,21 @@
 //!
 //! # Context menu
 //!
-//! A right press on a row selects it and opens a menu at the pointer (`menu`): Open, Download or
-//! Upload, Rename, Delete and New folder, and on the server list Permissions. Each item sends
+//! A right press on a row selects it and opens a menu at the pointer (`menu`): Open, Open with...
+//! and View, Download or Upload, Rename, Delete and New folder, and on the server list
+//! Permissions. Each item sends
 //! the message of the button or key that does the same, so it adds no new operation. On a
 //! browser without SFTP the same menu opens on the server pane with what needs a listing
 //! disabled and the reason shown. Closing the menu gives the keyboard back to the list, except
 //! after an item that moves focus itself (Rename, New folder, Permissions).
+//!
+//! # Open, Open with and View
+//!
+//! A file offers **Open** (its default application), **Open with...** (the platform's
+//! application chooser) and **View** (the built-in viewer, which the host shows through
+//! [`Message::ViewReady`]); see `open`. A file on the server is downloaded through the queue into
+//! the browser's cache folder first and acted on when the download completes; the cache goes with
+//! the browser ([`FileBrowser::with_cache`]).
 //!
 //! # Create and rename
 //!
@@ -122,6 +132,7 @@
 
 mod action;
 mod browser;
+mod cache;
 mod conflict;
 mod effect;
 mod host;
@@ -129,6 +140,7 @@ mod local_fs;
 mod lookup;
 mod menu;
 mod message;
+mod open;
 mod state;
 mod typed;
 mod view;
@@ -154,6 +166,7 @@ use self::action::TransferAction;
 pub use self::browser::Load;
 pub use self::browser::{Pane, Side};
 
+pub use self::cache::FileCache;
 use self::conflict::ConflictQueue;
 pub use self::effect::Filesystems;
 pub use self::host::{HostEvent, pick_drop_target};
@@ -161,6 +174,8 @@ use self::local_fs::LocalDeletePlan;
 pub use self::local_fs::{LocalFs, OsFs};
 use self::menu::PanelMenu;
 pub use self::message::{Effect, Message};
+pub use self::open::FileAction;
+use self::open::FileOpens;
 pub use self::typed::PathProblem;
 use crate::strings;
 
@@ -429,6 +444,8 @@ pub struct FileBrowser {
     /// A pane whose selection the keyboard moved: `update` scrolls it into view.
     reveal: Option<Side>,
     menu: PanelMenu,
+    /// Files being opened, opened with or viewed, and the cache folder of the ones from the server.
+    opens: FileOpens,
 }
 
 impl FileBrowser {
@@ -451,6 +468,7 @@ impl FileBrowser {
             RemoteSide::Browse { fs, protocol } => (Some(fs), None, protocol),
             RemoteSide::Typed { probe } => (None, probe, TransferProtocol::Scp),
         };
+        let opens = FileOpens::new(&spec.scope);
         let mut browser = Self {
             scope: spec.scope,
             remote,
@@ -476,6 +494,7 @@ impl FileBrowser {
             visible: true,
             reveal: None,
             menu: PanelMenu::new(),
+            opens,
         };
         let mut effects = Vec::new();
         if browser.is_typed() {

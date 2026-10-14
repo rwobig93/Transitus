@@ -27,6 +27,7 @@ use crate::panels::row_cues;
 use crate::widgets::key_select::SelectMove;
 
 mod local;
+mod open_files;
 
 #[test]
 fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
@@ -146,6 +147,32 @@ fn jobs(rig: &Rig) -> Vec<TransferJob> {
     rig.browser.queue().snapshot()
 }
 
+/// The messages `task` yields without waiting for a timer or a thread.
+pub(crate) fn outputs<M: 'static>(task: Task<M>) -> Vec<M> {
+    use std::task::{Context, Poll, Waker};
+
+    use iced::futures::StreamExt;
+
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let mut context = Context::from_waker(Waker::noop());
+    let mut messages = Vec::new();
+    // A task yields to the runtime once before it starts, so a few polls get past that; one
+    // that is still waiting after them yields nothing here.
+    let mut idle = 0;
+    loop {
+        let next = std::pin::pin!(stream.next());
+        match std::future::Future::poll(next, &mut context) {
+            Poll::Ready(Some(iced_runtime::Action::Output(message))) => messages.push(message),
+            Poll::Ready(Some(_)) => {}
+            Poll::Ready(None) => return messages,
+            Poll::Pending if idle < 8 => idle += 1,
+            Poll::Pending => return messages,
+        }
+    }
+}
+
 #[tokio::test]
 async fn opening_fills_both_panes_from_their_start_folders() {
     let fs = MemoryFs::new();
@@ -186,7 +213,11 @@ async fn folders_open_on_double_click_and_up_goes_back() {
 
     rig.send(Message::Activated(Side::Remote, "a.txt".to_owned()))
         .await;
-    assert_eq!(rig.browser.remote_path(), "/srv/docs", "files do not open");
+    assert_eq!(
+        rig.browser.remote_path(),
+        "/srv/docs",
+        "a file does not navigate"
+    );
 
     rig.send(Message::Up(Side::Remote)).await;
     rig.send(Message::Up(Side::Remote)).await;
@@ -4269,7 +4300,9 @@ async fn a_right_press_on_a_row_selects_it_and_opens_the_menu_of_its_pane() {
     assert_eq!(
         menu_items(&rig.browser),
         [
-            off("Open", strings::SFTP_MENU_ONLY_FOLDERS),
+            on("Open"),
+            on("Open with..."),
+            on("View"),
             on("Download"),
             on("Rename"),
             on("Delete"),
@@ -4291,7 +4324,9 @@ async fn a_right_press_on_a_row_selects_it_and_opens_the_menu_of_its_pane() {
     assert_eq!(
         menu_items(&rig.browser),
         [
-            off("Open", strings::SFTP_MENU_ONLY_FOLDERS),
+            on("Open"),
+            on("Open with..."),
+            on("View"),
             on("Upload"),
             on("Rename"),
             on("Delete"),
@@ -4311,7 +4346,7 @@ async fn each_menu_item_sends_the_message_of_its_toolbar_button_and_then_closes(
     use crate::panels::focus_probe::Probe;
 
     let mut rig = menu_rig().await;
-    rig.send(Message::Pressed(Side::Remote, "docs".to_owned()))
+    rig.send(Message::Pressed(Side::Remote, "zed.txt".to_owned()))
         .await;
     rig.send(Message::DragCancelled).await;
 
@@ -4330,6 +4365,8 @@ async fn each_menu_item_sends_the_message_of_its_toolbar_button_and_then_closes(
 
     let items = [
         "OpenSelected(Remote)",
+        "File(Remote, OpenWith)",
+        "File(Remote, View)",
         "Transfer(Remote)",
         "RenameStart(Remote)",
         "DeleteStart(Remote)",
@@ -4460,7 +4497,9 @@ async fn the_typed_pane_menu_disables_what_needs_sftp_and_says_why() {
     assert_eq!(
         menu_items(&rig.browser),
         [
-            off("Open", strings::SFTP_MENU_ONLY_FOLDERS),
+            on("Open"),
+            on("Open with..."),
+            on("View"),
             on("Upload"),
             on("Rename"),
             on("Delete"),

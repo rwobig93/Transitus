@@ -36,8 +36,9 @@
 //!    browser the new server side, so Resume continues a failed transfer from its part.
 //! 4. Closing the tab (any path) drops it: its transfers are cancelled, their temporary files
 //!    removed and then the connection closed, on a bounded background task. The app reports the
-//!    close to [`FileSessions::tab_closed`], which forgets the tab's record (the place for
-//!    per-tab cleanup such as a download cache).
+//!    close to [`FileSessions::tab_closed`], which forgets the tab's record. The tab's download
+//!    cache (the copies of server files opened from it) is removed with the tab's browser, on
+//!    every close path; the app clears the cache folders a killed process left at start.
 
 pub mod ssh;
 pub mod tab;
@@ -58,7 +59,9 @@ use transitus_ssh::BoxFuture;
 use transitus_ssh::transfer::TransferQueue;
 
 pub use self::tab::{FilesTab, Status, TabMessage};
-use crate::file_browser::{self, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target};
+use crate::file_browser::{
+    self, FileCache, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
+};
 use crate::session::spec::ConnectSpec;
 use crate::session::{FileOpen, Sessions};
 use crate::strings;
@@ -200,6 +203,8 @@ pub struct FileSessions {
     local: Arc<dyn LocalFs>,
     /// Where the local panes start; the home folder when `None`.
     local_start: Option<PathBuf>,
+    /// Where the tabs keep the files they download to open.
+    cache: FileCache,
 }
 
 impl Default for FileSessions {
@@ -211,6 +216,7 @@ impl Default for FileSessions {
             tabs: BTreeMap::new(),
             local: Arc::new(OsFs),
             local_start: None,
+            cache: FileCache::unset(),
         }
     }
 }
@@ -224,6 +230,12 @@ impl fmt::Debug for FileSessions {
 }
 
 impl FileSessions {
+    /// The tabs opened from now on keep the files they download to open in `cache`; the folder
+    /// of a tab goes with the tab.
+    pub fn use_cache(&mut self, cache: FileCache) {
+        self.cache = cache;
+    }
+
     /// The hub's receiver, for tests that deliver connection reports without iced.
     #[cfg(test)]
     pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
@@ -284,12 +296,15 @@ impl FileSessions {
             tab,
         } = request;
         let fresh = || {
-            Content::Files(Box::new(FilesTab::new(
-                &endpoint,
-                protocol,
-                self.local.clone(),
-                self.local_start.clone(),
-            )))
+            Content::Files(Box::new(
+                FilesTab::new(
+                    &endpoint,
+                    protocol,
+                    self.local.clone(),
+                    self.local_start.clone(),
+                )
+                .with_cache(self.cache.clone()),
+            ))
         };
         let reused = tab.filter(|&tab| match windows.files_tab_mut(tab) {
             Some(files) => {

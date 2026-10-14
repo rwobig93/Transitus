@@ -1426,7 +1426,8 @@ impl Sessions {
             workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)
             | workspace::Event::TabAction { .. }
-            | workspace::Event::ReconnectRequested { .. } => Effects::none(),
+            | workspace::Event::ReconnectRequested { .. }
+            | workspace::Event::ViewFile(_) => Effects::none(),
         }
     }
 

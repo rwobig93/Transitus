@@ -11,6 +11,7 @@ use super::action::{Folder, PlanItem};
 use super::browser::{Listing, Side};
 use super::conflict::Answer;
 use super::lookup::{CheckTarget, Found, Lookup};
+use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
 use crate::widgets::key_select::SelectMove;
 
@@ -34,12 +35,29 @@ pub enum Message {
     Listed(Side, u64, Result<Listing, String>),
     /// A row was pressed (selects it and starts a drag).
     Pressed(Side, String),
-    /// A row was double-clicked (opens a folder).
+    /// A row was double-clicked (opens a folder, or a file with its default application).
     Activated(Side, String),
     /// The keyboard moved the selection of this pane.
     Moved(Side, SelectMove),
-    /// The keyboard opened the selected entry of this pane (a folder opens, a file does not).
+    /// The keyboard opened the selected entry of this pane (a folder opens, a file opens with its
+    /// default application).
     OpenSelected(Side),
+    /// Open, Open with or View the selected file of this pane (a menu item or F3).
+    File(Side, FileAction),
+    /// An open or open with ended.
+    Opened(OpenResult),
+    /// The program picked for Open with when the desktop has no chooser; `None` when the user
+    /// cancelled.
+    ProgramPicked {
+        file: PathBuf,
+        program: Option<PathBuf>,
+    },
+    /// A file on this computer is ready to be viewed. The host shows it in the viewer; the
+    /// browser itself does nothing with the message.
+    ViewReady {
+        path: PathBuf,
+        title: String,
+    },
     /// The keyboard moved focus to this pane's list (handled by `update`: it is a widget task).
     FocusPane(Side),
     /// A pane's list scrolled: its offset and visible height.
@@ -132,6 +150,7 @@ impl Message {
                 | Self::Activated(Side::Remote, _)
                 | Self::Moved(Side::Remote, _)
                 | Self::OpenSelected(Side::Remote)
+                | Self::File(Side::Remote, _)
                 | Self::ChmodEdited(_)
                 | Self::ChmodApply
                 | Self::ChmodFocus

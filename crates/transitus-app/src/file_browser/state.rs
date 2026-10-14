@@ -19,6 +19,7 @@ use super::conflict::{Answer, ConflictQueue, Progress};
 use super::lookup::{Found, Lookup};
 use super::menu::MenuTarget;
 use super::message::{Effect, Message, Planned};
+use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
 use super::{
     ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeletePhase, Drag, EXISTS_ENDING,
@@ -399,6 +400,17 @@ impl FileBrowser {
                     None => Vec::new(),
                 }
             }
+            Message::File(side, action) => {
+                self.start_file(side, action);
+                Vec::new()
+            }
+            Message::Opened(OpenResult::Failed(notice)) => {
+                self.notice = Some(notice);
+                Vec::new()
+            }
+            Message::Opened(_) | Message::ProgramPicked { .. } | Message::ViewReady { .. } => {
+                Vec::new()
+            }
             Message::FocusPane(_) => Vec::new(),
             Message::Scrolled(side, offset, height) => {
                 self.pane_mut(side)
@@ -607,17 +619,22 @@ impl FileBrowser {
         }
     }
 
-    /// Opens `name` in the pane when it is a folder (or a link, which may lead to one).
+    /// Opens `name` in the pane when it is a folder (or a link, which may lead to one); a file
+    /// opens with its default application.
     pub(super) fn open_entry(&mut self, side: Side, name: &str) -> Vec<Effect> {
-        let opens = self
-            .pane(side)
-            .entry(name)
-            .is_some_and(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Symlink));
-        if opens {
-            let path = self.pane(side).child(name);
-            vec![self.load(side, path)]
-        } else {
-            Vec::new()
+        let Some(entry) = self.pane(side).entry(name).cloned() else {
+            return Vec::new();
+        };
+        match entry.kind {
+            EntryKind::Dir | EntryKind::Symlink => {
+                let path = self.pane(side).child(name);
+                vec![self.load(side, path)]
+            }
+            EntryKind::File => {
+                self.begin_file(side, &entry, FileAction::Open);
+                Vec::new()
+            }
+            EntryKind::Other => Vec::new(),
         }
     }
 
@@ -856,6 +873,7 @@ impl FileBrowser {
 
     /// Notices jobs that finished since the last tick and refreshes the pane each one changed.
     pub(super) fn tick(&mut self) -> Vec<Effect> {
+        self.settle_files();
         let jobs = self.queue.snapshot();
         let mut refresh = Vec::new();
         for job in &jobs {
@@ -910,6 +928,10 @@ impl FileBrowser {
         match message {
             Message::ContextClose => return self.menu.close(),
             Message::ChmodFocus => return widget::operation::focus(self.chmod_input_id()),
+            Message::Opened(OpenResult::NeedsProgram(file)) => return self.pick_program(file),
+            Message::ProgramPicked { file, program } => {
+                return self.run_program(&file, program);
+            }
             Message::ContextOpen(side, Some(_), _) => {
                 // A right press takes keyboard focus into the list, as a left press does.
                 let focus = widget::operation::focus(self.list_id(side));
@@ -959,6 +981,7 @@ impl FileBrowser {
         let scroll = self.reveal_task();
         Task::batch([
             self.tasks(effects),
+            self.file_tasks(),
             scroll,
             focus,
             delete_focus,

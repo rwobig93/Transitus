@@ -21,9 +21,10 @@ use transitus_ssh::transfer::paths::display_safe;
 
 use super::{Link, Spawned};
 use crate::dialogs::popup;
-use crate::file_browser::{self, BrowserSpec, FileBrowser, LocalFs};
+use crate::file_browser::{self, BrowserSpec, FileBrowser, FileCache, LocalFs};
 use crate::strings;
 use crate::style;
+use crate::viewer::ViewerRequest;
 use crate::widgets::key_button::key_button;
 use crate::workspace::ConnState;
 
@@ -65,6 +66,19 @@ impl TabMessage {
     /// menu's.
     pub fn is_reconnect(&self) -> bool {
         matches!(self.input, Input::Reconnect)
+    }
+
+    /// The file the browser asks the host to show in the viewer, if this message is that ask.
+    pub fn view_request(&self) -> Option<ViewerRequest> {
+        match &self.input {
+            Input::Browser(file_browser::Message::ViewReady { path, title }) => {
+                Some(ViewerRequest::Open {
+                    path: path.clone(),
+                    title: title.clone(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Whether the user is working in the tab (a press, typing, or a question that puts the
@@ -120,6 +134,8 @@ pub struct FilesTab {
     local: Arc<dyn LocalFs>,
     /// Where the local pane starts; the home folder when `None`.
     local_start: Option<PathBuf>,
+    /// Where the browser keeps the files it downloads to open.
+    cache: FileCache,
     /// Created by the first connection, kept across reconnects.
     browser: Option<FileBrowser>,
     queue: Option<TransferQueue>,
@@ -146,11 +162,20 @@ impl FilesTab {
             warnings: Vec::new(),
             local,
             local_start,
+            cache: FileCache::unset(),
             browser: None,
             queue: None,
             connection: None,
             tasks: Vec::new(),
         }
+    }
+
+    /// The browser keeps the files it downloads to open in `cache`; its folder goes with the
+    /// tab.
+    #[must_use]
+    pub fn with_cache(mut self, cache: FileCache) -> Self {
+        self.cache = cache;
+        self
     }
 
     /// Identifies the tab's messages and widgets for its whole life.
@@ -236,7 +261,7 @@ impl FilesTab {
                     local: self.local.clone(),
                     local_start: self.local_start.clone(),
                 });
-                self.browser = Some(browser);
+                self.browser = Some(browser.with_cache(&self.cache));
                 load
             }
         };

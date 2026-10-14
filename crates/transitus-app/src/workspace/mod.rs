@@ -170,6 +170,7 @@ use crate::files::{FilesTab, TabMessage};
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
 use crate::style;
+use crate::viewer::ViewerRequest;
 use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
@@ -214,6 +215,8 @@ pub enum Event {
     /// Enter was pressed in the terminal of a disconnected tab: the host reconnects it if the
     /// session offers that. The key itself is not sent anywhere.
     ReconnectRequested { tab: TabId },
+    /// A file-manager tab asks to show a file on this computer in a viewer window.
+    ViewFile(ViewerRequest),
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -1041,6 +1044,10 @@ impl Workspace {
                 tab,
                 action: TabAction::Reconnect,
             });
+            return Task::none();
+        }
+        if let Some(request) = message.view_request() {
+            self.events.push(Event::ViewFile(request));
             return Task::none();
         }
         if message.claims_keyboard()

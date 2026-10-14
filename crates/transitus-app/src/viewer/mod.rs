@@ -43,16 +43,16 @@ use self::find::{Find, Match};
 use self::hex::HexScroll;
 use self::load::{Document, Loader, Mode, Notice, Picture};
 use crate::dialogs::ModalKeys;
+use crate::opener::{FileOpener, SystemOpener};
 use crate::strings;
 use crate::style;
 use crate::theme;
 use crate::widgets::key_button::key_button;
 
 /// What the rest of the app can ask of the viewer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewerRequest {
     /// Show the local file `path` in a window named `title` (usually the file name).
-    #[allow(dead_code, reason = "the file browser's View action sends it")]
     Open { path: PathBuf, title: String },
 }
 
@@ -71,6 +71,10 @@ pub enum Message {
     FindChanged(String),
     FindNext,
     FindPrevious,
+    /// Open the file in its default application.
+    OpenDefault,
+    /// The default application was started, or the reason it was not.
+    DefaultOpened(Result<(), String>),
     /// Escape: closes the find bar, else the window.
     Cancel,
     Close,
@@ -236,11 +240,21 @@ enum State {
     Ready(Box<Ready>),
 }
 
+/// The file a viewer shows and how to open it in its default application.
+struct Viewed {
+    path: PathBuf,
+    opener: Arc<dyn FileOpener>,
+}
+
 /// One viewer window.
 pub struct FileViewer {
     title: String,
     state: State,
     find_id: Id,
+    /// Known for a window opened on a file; the toolbar offers the default application then.
+    file: Option<Viewed>,
+    /// Why the default application could not be started, shown under the toolbar.
+    problem: Option<String>,
 }
 
 impl FileViewer {
@@ -249,11 +263,35 @@ impl FileViewer {
             title,
             state: State::Loading,
             find_id: Id::unique(),
+            file: None,
+            problem: None,
         }
+    }
+
+    fn with_file(mut self, path: PathBuf, opener: Arc<dyn FileOpener>) -> Self {
+        self.file = Some(Viewed { path, opener });
+        self
     }
 
     fn update(&mut self, message: Message) -> Update {
         match message {
+            Message::OpenDefault => {
+                let Some(Viewed { path, opener }) = &self.file else {
+                    return Update::task(Task::none());
+                };
+                self.problem = None;
+                let (path, opener) = (path.clone(), opener.clone());
+                return Update::task(Task::perform(
+                    async move { opener.open_file(&path).map_err(|error| error.to_string()) },
+                    Message::DefaultOpened,
+                ));
+            }
+            Message::DefaultOpened(result) => {
+                self.problem = result
+                    .err()
+                    .map(|reason| strings::viewer_open_failed(&reason));
+                return Update::task(Task::none());
+            }
             Message::Loaded(result) => {
                 let result = Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
                 self.state = match result {
@@ -331,6 +369,16 @@ impl FileViewer {
 
     fn ready_view<'a>(&'a self, ready: &'a Ready) -> Element<'a, Message> {
         let mut page = column![self.toolbar(ready)];
+        if let Some(problem) = &self.problem {
+            page = page.push(
+                container(
+                    text(problem.as_str())
+                        .size(style::TEXT_SM)
+                        .style(text::danger),
+                )
+                .padding(style::SPACE_SM),
+            );
+        }
         if ready.find.is_open() && ready.mode == Mode::Text {
             page = page.push(self.find_bar(ready));
         }
@@ -400,11 +448,15 @@ impl FileViewer {
             }
             Mode::Hex => {}
         }
-        tools = tools.push(space::horizontal()).push(Self::tool(
-            strings::VIEWER_CLOSE,
-            Message::Close,
-            false,
-        ));
+        tools = tools.push(space::horizontal());
+        if self.file.is_some() {
+            tools = tools.push(Self::tool(
+                strings::VIEWER_OPEN_DEFAULT,
+                Message::OpenDefault,
+                false,
+            ));
+        }
+        tools = tools.push(Self::tool(strings::VIEWER_CLOSE, Message::Close, false));
         container(tools)
             .padding(style::SPACE_SM)
             .width(Length::Fill)
@@ -516,17 +568,30 @@ impl FileViewer {
 }
 
 /// The open viewer windows.
-#[derive(Default)]
 pub struct Viewers {
     open: HashMap<window::Id, FileViewer>,
     loader: Loader,
+    opener: Arc<dyn FileOpener>,
+}
+
+impl Default for Viewers {
+    fn default() -> Self {
+        Self {
+            open: HashMap::new(),
+            loader: Loader::default(),
+            opener: Arc::new(SystemOpener),
+        }
+    }
 }
 
 impl Viewers {
     /// Starts showing the file of `request` in the just opened `window`.
     pub fn open(&mut self, window: window::Id, request: ViewerRequest) -> Task<Message> {
         let ViewerRequest::Open { path, title } = request;
-        self.open.insert(window, FileViewer::new(title));
+        self.open.insert(
+            window,
+            FileViewer::new(title).with_file(path.clone(), self.opener.clone()),
+        );
         let loader = self.loader;
         Task::perform(
             async move {

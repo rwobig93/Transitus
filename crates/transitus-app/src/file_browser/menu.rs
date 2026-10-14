@@ -13,7 +13,7 @@ use iced::advanced::widget::Id;
 use iced::{Element, Point, Task};
 use transitus_ssh::sftp::EntryKind;
 
-use super::{FileBrowser, Message, Side};
+use super::{FileAction, FileBrowser, Message, Side};
 use crate::strings;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 
@@ -102,6 +102,7 @@ impl Message {
         matches!(
             self,
             Self::OpenSelected(_)
+                | Self::File(..)
                 | Self::Transfer(_)
                 | Self::RenameStart(_)
                 | Self::DeleteStart(_)
@@ -184,10 +185,23 @@ impl FileBrowser {
         }
     }
 
-    /// The menu of the selected row of `side`: open, transfer, then what changes the entry.
+    /// The menu of the selected row of `side`: open, open with and view, transfer, then what
+    /// changes the entry.
     fn row_entries(&self, side: Side) -> Vec<MenuEntry<Message>> {
         let mut entries = vec![
             self.open_item(side),
+            self.file_item(
+                strings::SFTP_MENU_OPEN_WITH,
+                side,
+                FileAction::OpenWith,
+                None,
+            ),
+            self.file_item(
+                strings::SFTP_MENU_VIEW,
+                side,
+                FileAction::View,
+                Some(strings::SFTP_MENU_VIEW_KEYS),
+            ),
             self.transfer_item(side),
             MenuEntry::Separator,
         ];
@@ -199,16 +213,41 @@ impl FileBrowser {
         entries
     }
 
-    /// Open: a folder (or a link, which may lead to one) opens in the pane.
+    /// Open: a folder (or a link, which may lead to one) opens in the pane, a file in its
+    /// default application.
     fn open_item(&self, side: Side) -> MenuEntry<Message> {
-        let opens = self
-            .pane(side)
-            .selected_entry()
-            .is_some_and(|entry| matches!(entry.kind, EntryKind::Dir | EntryKind::Symlink));
+        let opens = self.pane(side).selected_entry().is_some_and(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::Dir | EntryKind::Symlink | EntryKind::File
+            )
+        });
         gated(
             MenuItem::new(strings::SFTP_MENU_OPEN, Message::OpenSelected(side))
                 .shortcut(strings::SFTP_MENU_OPEN_KEYS),
-            (!opens).then_some(strings::SFTP_MENU_ONLY_FOLDERS),
+            (!opens).then_some(strings::SFTP_MENU_NOT_OPENABLE),
+        )
+    }
+
+    /// Open with... and View: only a file can be handed to an application or the viewer.
+    fn file_item(
+        &self,
+        label: &'static str,
+        side: Side,
+        action: FileAction,
+        keys: Option<&'static str>,
+    ) -> MenuEntry<Message> {
+        let is_file = self
+            .pane(side)
+            .selected_entry()
+            .is_some_and(|entry| entry.kind == EntryKind::File);
+        let item = MenuItem::new(label, Message::File(side, action));
+        gated(
+            match keys {
+                Some(keys) => item.shortcut(keys),
+                None => item,
+            },
+            (!is_file).then_some(strings::SFTP_MENU_ONLY_FILES),
         )
     }
 

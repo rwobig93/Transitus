@@ -208,11 +208,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_fails_to_dial() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
+        // Bound but never listening, so no parallel test can be handed the port.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
             .expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        drop(listener);
+        let port = socket.local_addr().expect("addr").port();
         assert!(Dialer::tcp("127.0.0.1", port).dial().await.is_err());
+        drop(socket);
     }
 }

@@ -455,14 +455,12 @@ async fn dynamic_forward_maps_failures_to_socks_replies() {
         .unwrap();
     let addr = active.local_addr().unwrap();
 
-    // Nothing listens on the destination: connection refused.
-    let dead_port = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // Nothing listens on the destination: connection refused. The socket stays bound so no
+    // parallel test can be handed the port.
+    let dead = ClosedPort::reserve();
     let mut tcp = TcpStream::connect(addr).await.unwrap();
     assert_eq!(
-        socks_connect(&mut tcp, &localhost_bytes(), dead_port).await,
+        socks_connect(&mut tcp, &localhost_bytes(), dead.port()).await,
         5
     );
 

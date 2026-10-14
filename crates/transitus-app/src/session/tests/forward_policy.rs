@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use transitus_core::model::{
     ForwardingFeature, PortForwardSpec, ProtocolConfig, Session, SessionId, SshAuthMethod,
     SshForwardingGate, SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
@@ -19,7 +19,7 @@ use super::{
     BarAction, ConnectSpec, Harness, SshServer, TabId, Warning, bar, close_tab, connect,
     is_connected, saved, states_until, system_harness, wait_for_screen,
 };
-use crate::session::test_support::{FakeXServer, wait_until};
+use crate::session::test_support::{ClosedPort, FakeXServer, wait_until};
 
 fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
@@ -126,12 +126,6 @@ fn denied(feature: ForwardingFeature) -> Warning {
     Warning::ForwardingDenied(feature)
 }
 
-/// A local port nothing listens on.
-async fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    listener.local_addr().expect("addr").port()
-}
-
 /// Gives a forward driver, were there one, time to start what it would start.
 async fn settle(h: &mut Harness) {
     for _ in 0..50 {
@@ -143,7 +137,10 @@ async fn settle(h: &mut Harness) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_port_forwarding_off_starts_no_forward_and_says_so_once() {
     let server = SshServer::start().await;
-    let port = free_port().await;
+    // Held (bound, never listening) until the forward must bind it, so no parallel test can be
+    // handed the port in between.
+    let closed = ClosedPort::reserve();
+    let port = closed.port();
     let options = forwarding(vec![
         local("127.0.0.1", port, false),
         remote(),
@@ -186,6 +183,7 @@ async fn turning_port_forwarding_off_starts_no_forward_and_says_so_once() {
     assert!(logged(&server, "tcpip-forward:").is_empty());
     close_tab(&mut h, tab);
 
+    drop(closed);
     // The same session under no policy does forward.
     let mut open = harness(&server, SshForwardingGate::default());
     let tab = connected(&mut open, spec_with(&server, options)).await;

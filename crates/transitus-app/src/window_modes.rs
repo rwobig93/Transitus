@@ -95,6 +95,15 @@ pub fn focus_question<M: Send + 'static>() -> Task<M> {
     popup::focus(MODE_SWITCH_POPUP)
 }
 
+/// The kind of the exit popup, shown when the main window is closed with sessions active.
+const EXIT_POPUP: &str = "exit-sessions";
+
+/// Moves keyboard focus to the exit question's Cancel button, so an Enter typed in passing keeps
+/// the app open.
+pub fn focus_exit_question<M: Send + 'static>() -> Task<M> {
+    popup::focus(EXIT_POPUP)
+}
+
 const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
 const WORKSPACE_WINDOW_SIZE: Size = Size::new(960.0, 640.0);
@@ -109,6 +118,9 @@ pub enum Message {
     Workspace(window::Id, workspace::Message),
     ConfirmModeSwitch,
     CancelModeSwitch,
+    /// The user accepted closing the application with sessions active.
+    ConfirmExit,
+    CancelExit,
     /// A display message from a monitor window (7-3, `monitor_windows`).
     Monitor(monitor_windows::Message),
     /// The title bar the app draws on that window (`title_bar`).
@@ -159,6 +171,9 @@ pub struct WindowModes {
     config_dir: Option<PathBuf>,
     /// A switch waiting for the user's confirmation.
     pending_switch: Option<WindowMode>,
+    /// A close of the main window waiting for the user's confirmation, with the number of active
+    /// sessions it would end.
+    pending_exit: Option<usize>,
     /// Workspace events for the session integration, tagged with their window.
     events: Vec<(window::Id, workspace::Event)>,
     /// The main window closed; the app is exiting.
@@ -210,6 +225,7 @@ impl WindowModes {
             escape_policy,
             config_dir: None,
             pending_switch: None,
+            pending_exit: None,
             events: Vec::new(),
             shutting_down: false,
             monitors: MonitorWindows::default(),
@@ -231,7 +247,7 @@ impl WindowModes {
             Some(saved) => saved.resolve(&monitors(), MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
             None => Placement::opening(MAIN_WINDOW_SIZE),
         };
-        WindowRequest::restored(placement, MAIN_WINDOW_MIN_SIZE)
+        WindowRequest::restored(placement, MAIN_WINDOW_MIN_SIZE).asking_before_close()
     }
 
     /// Saves and restores the main workspace's layout in `config_dir` (now and after every
@@ -374,6 +390,11 @@ impl WindowModes {
     /// The mode a switch is waiting to be confirmed for.
     pub fn pending_switch(&self) -> Option<WindowMode> {
         self.pending_switch
+    }
+
+    /// The number of active sessions a close of the main window waits on the user for.
+    pub fn pending_exit(&self) -> Option<usize> {
+        self.pending_exit
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -552,6 +573,19 @@ impl WindowModes {
         self.registry.set_title_bar(style)
     }
 
+    // ---- Exit ----
+
+    /// The main window was asked to close (OS close or its title bar) while `active` sessions are
+    /// connected or connecting: closes it when there are none, else waits for
+    /// [`Message::ConfirmExit`]. [`Self::close_window`] never asks.
+    pub fn request_exit(&mut self, active: usize) -> Task<Message> {
+        if active == 0 {
+            return self.registry.close(self.main);
+        }
+        self.pending_exit = Some(active);
+        Task::none()
+    }
+
     // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
@@ -680,6 +714,14 @@ impl WindowModes {
                 self.pending_switch = None;
                 Task::none()
             }
+            Message::ConfirmExit => match self.pending_exit.take() {
+                Some(_) => self.registry.close(self.main),
+                None => Task::none(),
+            },
+            Message::CancelExit => {
+                self.pending_exit = None;
+                Task::none()
+            }
             Message::Monitor(message) => {
                 let window = message.window();
                 let (event, task) = self.monitors.update(&mut self.registry, message);
@@ -751,6 +793,7 @@ impl WindowModes {
                 self.children.save();
                 self.shutting_down = true;
                 self.pending_switch = None;
+                self.pending_exit = None;
                 if let Some(workspace) = self.main_workspace.take() {
                     self.retire(self.main, workspace);
                 }
@@ -822,8 +865,18 @@ impl WindowModes {
         }
     }
 
-    /// The question shown while a mode switch waits for confirmation.
+    /// The question shown while an exit or a mode switch waits for confirmation.
     pub fn confirmation_view(&self) -> Option<Popup<'_, Message>> {
+        if let Some(sessions) = self.pending_exit {
+            return Some(Popup::confirm(
+                EXIT_POPUP,
+                strings::EXIT_CONFIRM_TITLE,
+                strings::exit_confirm(sessions),
+                strings::EXIT_CONFIRM_ACCEPT,
+                Message::ConfirmExit,
+                Message::CancelExit,
+            ));
+        }
         self.pending_switch?;
         let tabs = self
             .main_workspace
@@ -1174,6 +1227,118 @@ mod tests {
             WindowMode::Central,
             "a stale confirm does nothing"
         );
+    }
+
+    // ---- Closing the application ----
+
+    fn main_lifecycle(h: &Harness) -> Option<windows::Lifecycle> {
+        h.modes
+            .registry()
+            .info(h.modes.main_window())
+            .map(|info| info.lifecycle)
+    }
+
+    #[test]
+    fn the_main_window_reports_a_close_request_instead_of_closing() {
+        let request = WindowModes::main_request(&ChildWindows::default(), Vec::new);
+        assert!(!request.settings().exit_on_close_request);
+    }
+
+    #[test]
+    fn closing_the_main_window_without_active_sessions_closes_it_at_once() {
+        let mut h = Harness::new(WindowMode::Central);
+
+        let task = h.modes.request_exit(0);
+
+        assert_eq!(task.units(), 1);
+        assert_eq!(h.modes.pending_exit(), None);
+        assert!(h.modes.confirmation_view().is_none());
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Closing));
+    }
+
+    #[test]
+    fn closing_the_main_window_with_active_sessions_asks_and_cancel_keeps_the_app_open() {
+        let mut h = Harness::new(WindowMode::Central);
+
+        let task = h.modes.request_exit(2);
+
+        assert_eq!(task.units(), 0, "nothing closes yet");
+        assert_eq!(h.modes.pending_exit(), Some(2));
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+        drop(h.modes.confirmation_view().expect("question shown"));
+
+        h.send(Message::CancelExit);
+
+        assert_eq!(h.modes.pending_exit(), None);
+        assert!(h.modes.confirmation_view().is_none());
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+        assert!(!h.modes.is_shutting_down());
+        let stale = h.modes.update(Message::ConfirmExit, &mut h.settings);
+        assert_eq!(stale.units(), 0, "a stale confirm does nothing");
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+    }
+
+    #[test]
+    fn accepting_the_exit_question_closes_the_main_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let _ = h.modes.request_exit(1);
+
+        let task = h.modes.update(Message::ConfirmExit, &mut h.settings);
+
+        assert_eq!(task.units(), 1);
+        assert_eq!(h.modes.pending_exit(), None);
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Closing));
+        h.window_event(h.modes.main_window(), window::Event::Closed);
+        assert!(h.modes.is_shutting_down());
+    }
+
+    #[test]
+    fn closing_a_window_directly_never_asks() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+
+        let task = h.modes.close_window(main);
+
+        assert_eq!(task.units(), 1);
+        assert_eq!(h.modes.pending_exit(), None);
+        h.window_event(main, window::Event::Closed);
+        assert!(h.modes.is_shutting_down());
+    }
+
+    #[test]
+    fn the_exit_question_names_the_sessions_and_both_answers_use_the_keyboard() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::{Probe, named};
+
+        assert_eq!(
+            strings::exit_confirm(1),
+            "1 session is still active. Closing Transitus disconnects it."
+        );
+        assert_eq!(
+            strings::exit_confirm(3),
+            "3 sessions are still active. Closing Transitus disconnects them."
+        );
+
+        let mut h = Harness::new(WindowMode::Central);
+        let _ = h.modes.request_exit(3);
+        let view = || h.modes.confirmation_view().expect("question shown").view();
+        let mut probe = Probe::new(view());
+        assert_eq!(probe.apply(focus_exit_question::<Message>()), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named(popup::focus_id(EXIT_POPUP))),
+            "Cancel, not the destructive answer"
+        );
+        assert_eq!(probe.focused_position(), Some(0), "Cancel comes first");
+
+        let mut probe = Probe::new(view());
+        let pressed: Vec<String> = probe
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+        assert_eq!(pressed, ["[CancelExit]", "[ConfirmExit]"]);
     }
 
     /// The mode-switch question is a decision that closes tabs: it takes keyboard focus when it

@@ -1679,6 +1679,19 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
 pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
 
+// --- Closing the application with active sessions ---
+pub const EXIT_CONFIRM_TITLE: &str = "Close Transitus";
+pub const EXIT_CONFIRM_ACCEPT: &str = "Close application";
+
+/// Asks before closing the main window ends `sessions` connected or connecting sessions.
+pub fn exit_confirm(sessions: usize) -> String {
+    if sessions == 1 {
+        "1 session is still active. Closing Transitus disconnects it.".to_owned()
+    } else {
+        format!("{sessions} sessions are still active. Closing Transitus disconnects them.")
+    }
+}
+
 /// The title of a window holding its own tabs: its active tab's title, if it has one.
 pub fn secondary_window_title(active_tab: Option<&str>) -> String {
     match active_tab {

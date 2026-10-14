@@ -558,6 +558,47 @@ impl App {
         });
     }
 
+    /// How many sessions are connected or connecting right now. Counted from what is open, not
+    /// from the update service's cached snapshot, which only refreshes while that service runs.
+    fn active_session_count(&mut self) -> usize {
+        let Self {
+            sessions,
+            rdp,
+            windows,
+            panels,
+            sftp,
+            ..
+        } = self;
+        updates::OpenWork {
+            sessions,
+            rdp,
+            windows,
+            panels,
+            sftp,
+        }
+        .activities()
+        .iter()
+        .filter(|activity| {
+            matches!(activity, transitus_update::Activity::Session { .. }) && activity.is_active()
+        })
+        .count()
+    }
+
+    /// The main window was asked to close: closes it, or asks first while sessions are active
+    /// (the question is drawn in the main window, which comes forward).
+    fn request_exit(&mut self) -> Task<Message> {
+        let active = self.active_session_count();
+        let close = self.windows.request_exit(active).map(Message::Windows);
+        if self.windows.pending_exit().is_none() {
+            return close;
+        }
+        let main = self.windows.main_window();
+        self.windows
+            .focus_window(main)
+            .map(Message::Windows)
+            .chain(window_modes::focus_exit_question())
+    }
+
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
     /// last one closes; hands on what that released (a remote display's held keys). Opening one
     /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and ends an SFTP
@@ -677,6 +718,15 @@ impl App {
             Message::SessionProperties(_, session_editor::Message::ManageCredentials)
             | Message::BulkProperties(_, session_editor::Message::ManageCredentials) => {
                 return self.open_vault_manager();
+            }
+            // Closing the main window ends the app, so it asks first while sessions are active:
+            // from the OS close button and from its own title bar.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+            | Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::Main) => {
+                return self.request_exit();
             }
             // The credential manager's close button asks the manager first, like the editor's.
             Message::SessionProperties(window, session_editor::Message::CloseRequested)
@@ -1828,6 +1878,7 @@ impl App {
             || self.folder_picker.is_some()
             || self.panels.has_popup()
             || self.windows.pending_switch().is_some()
+            || self.windows.pending_exit().is_some()
             || self.updates.is_modal()
     }
 
@@ -3500,7 +3551,7 @@ mod tests {
     }
 
     #[test]
-    fn the_close_button_closes_a_properties_window_but_never_the_main_window() {
+    fn the_close_button_closes_a_properties_window_and_the_main_window_without_sessions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_editors(&dir);
         let main = app.windows.main_window();
@@ -3517,8 +3568,8 @@ mod tests {
             main,
             session_editor::Message::CloseRequested,
         ));
-        assert!(!closing(&app, main));
-        assert!(!app.windows.is_shutting_down());
+        assert!(closing(&app, main), "no session is active: it closes");
+        assert!(!app.windows.is_shutting_down(), "until iced reports it");
     }
 
     #[test]
@@ -4977,6 +5028,100 @@ mod tests {
 
         app.sessions.disconnect(quick);
         assert_eq!(offers(&app, quick), [false, true, false, true], "ended");
+    }
+
+    fn main_closing(app: &App) -> bool {
+        app.windows
+            .registry()
+            .info(app.windows.main_window())
+            .is_some_and(|info| info.lifecycle == windows::Lifecycle::Closing)
+    }
+
+    fn close_main(app: &mut App) {
+        let main = app.windows.main_window();
+        let _ = app.update(Message::SessionProperties(
+            main,
+            session_editor::Message::CloseRequested,
+        ));
+    }
+
+    #[test]
+    fn closing_the_main_window_without_sessions_exits_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.active_session_count(), 0, "a plain terminal tab");
+
+        close_main(&mut app);
+
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_main_window_with_an_active_session_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let first = quick_telnet(&mut app, 23);
+        let second = quick_telnet(&mut app, 24);
+        connected(&mut app, first).await;
+        connected(&mut app, second).await;
+        assert_eq!(app.active_session_count(), 2);
+
+        // The OS close button and the title bar's Close ask alike; Cancel keeps everything.
+        close_main(&mut app);
+        assert!(!main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), Some(2));
+        assert!(app.modal_open(), "the question blocks the window");
+        drop(app.view(main));
+        let _ = app.update(Message::Windows(window_modes::Message::CancelExit));
+        assert_eq!(app.windows.pending_exit(), None);
+        assert!(!app.modal_open());
+        assert!(!main_closing(&app));
+
+        app.sessions.disconnect(first);
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            main,
+            title_bar::Message::Close,
+        )));
+        assert!(!main_closing(&app), "one session is still active");
+        assert_eq!(app.windows.pending_exit(), Some(1));
+
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmExit));
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_disconnected_session_does_not_hold_the_app_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        app.sessions.disconnect(tab);
+        assert_eq!(app.active_session_count(), 0);
+
+        close_main(&mut app);
+
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_main_window_closed_without_a_request_exits_without_asking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let main = app.windows.main_window();
+
+        // What the update flows end in: a plain window close, which no request precedes.
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(main, window::Event::Closed),
+        )));
+
+        assert_eq!(app.windows.pending_exit(), None);
+        assert!(app.windows.is_shutting_down());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

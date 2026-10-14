@@ -12,7 +12,8 @@
 - `crates/transitus-app/build.rs` needs `rc.exe` (Windows SDK) to embed the exe icon.
 - `transitus.exe` is a GUI-subsystem exe: in a real cmd/PowerShell console the prompt returns before CLI output (`--version`, `--check-for-updates`); use `transitus-cli` for scripts.
 - iced 0.14 has no `Column::push_maybe`; use `extend(Option<Element>)`.
-- Flaky under load: automation `a_thousand_store_changes_are_published_without_blocking`, transitus-update `a_manual_check_reports_up_to_date_and_persists_the_check`, and 0xc0000142 DLL-init aborts in session_editor tests; rerun before suspecting a change.
+- Flaky under load: 0xc0000142 DLL-init aborts in session_editor tests; rerun before suspecting a change.
+- Tests compare against an injected clock (`TestClock::freeze`), never elapsed wall time.
 - Crate features that must only be enabled from `[dev-dependencies]` are listed in root `Cargo.toml` `[workspace.metadata.transitus].dev-only-features`; `cargo xtask lint` fails if a member enables one elsewhere.
 - CI Linux jobs run as root (no USER in `ci/linux/Dockerfile`); uid-dependent tests must handle root, and plain `cargo test` (threads, one process) must pass too - nextest's per-process isolation hides global-state clashes such as a second `tracing` global subscriber.
 - Local Linux test check from Git Bash: `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v <vol>:/target -e CARGO_TARGET_DIR=/target -e TRANSITUS_REQUIRE_SOFTHSM=1 -w /src public.ecr.aws/docker/library/rust:1.98.1-bookworm bash -c "apt-get update && apt-get install -y --no-install-recommends libpcsclite-dev softhsm2 && cargo test --locked --workspace --exclude xtask --no-fail-fast"`; run it before closing a phase.
@@ -51,3 +52,4 @@
 - Pushing several commits in a row runs overlapping MR pipelines; the loaded runners then time out interop and timing-sensitive tests (pipeline 911) - push in batches or cancel the older pipeline
 - Docker Hub unauthenticated pull limit failed the scheduled pipeline 941 (semgrep image); every other image comes from public.ecr.aws/docker/library/*, MCR, quay.io, ghcr.io or the project registry. Only `semgrep/semgrep` (ci/semgrep.yml) stays on Docker Hub (no release tags elsewhere; GitLab Dependency Proxy would be the fix). Use `public.ecr.aws/docker/library/<name>` for new script defaults
 - Run `bash scripts/pre-merge-check.sh` (host `xtask ci` + Linux nextest like CI test:linux; `TRANSITUS_LINUX_REPEAT=N` repeats the Linux run) before pushing a merge request; never reuse a dropped ephemeral port in tests (a parallel test server gets it - pipeline 949): keep a bound, non-listening `TcpSocket` (`ClosedPort` in transitus-ssh `tests/common` and app `session/test_support.rs`)
+- Parallel worktree agents on this host (32 GB RAM) need `CARGO_BUILD_JOBS=2 NEXTEST_TEST_THREADS=3` for `xtask ci`; more than ~4 concurrent builds or a concurrent Docker Linux build causes rustc OOM / os error 1455; each worktree target is ~35 GB.

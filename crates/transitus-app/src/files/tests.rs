@@ -364,11 +364,13 @@ fn pattern(seed: u8) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_connection_fails_the_transfer_and_resume_after_reconnect_continues_from_its_part() {
-    const STALL: u64 = 256 * 1024;
     let remote = SftpFiles::new();
     let first = pattern(1);
     remote.add_file("/data.bin", &first);
-    remote.slow_after(STALL, Duration::from_secs(60));
+    // Only the read at offset 0 is answered, so exactly the first chunk reaches the part before
+    // the connection is cut. The client reads in chunks of almost 256 KiB, so a later threshold
+    // (the old 256 KiB) also answers the second chunk, which then races the cut.
+    remote.slow_after(1, Duration::from_secs(60));
     let server = SshServer::start_with_sftp(remote.clone()).await;
     let mut rig = Rig::new(&server);
     let tab = rig.open(sftp_spec(&server), None);
@@ -397,8 +399,18 @@ async fn a_lost_connection_fails_the_transfer_and_resume_after_reconnect_continu
     })
     .await;
     let kept = jobs(&rig)[0].bytes_done;
-    assert!(kept > 0 && kept <= STALL, "kept {kept} bytes");
+    assert!(
+        kept > 0 && kept < first.len() as u64,
+        "kept {kept} bytes of {}",
+        first.len()
+    );
     assert!(!rig.local.path().join("data.bin").exists());
+    let part = transitus_ssh::transfer::paths::part_path(&rig.local.path().join("data.bin"));
+    assert_eq!(
+        std::fs::metadata(&part).expect("the part is kept").len(),
+        kept,
+        "the part holds every byte reported as done"
+    );
 
     // The server's copy changes where the part already is: a resume keeps those bytes, a
     // restart from zero would take the new ones.

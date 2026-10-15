@@ -30,6 +30,8 @@ The check itself only finds out that a newer version exists. Nothing is download
 
 A check that fails in the background stays quiet until the third one in a row. A check you start yourself always reports its result
 
+Transitus checks once about 10 seconds after each start (when **Automatically check for updates** is on and updates are not turned off), then at the configured interval. An update found earlier is shown in the status bar straight away and replaced by the result of that check. Installing it waits for that check to finish
+
 ## What each button does
 
 | Button | Effect |

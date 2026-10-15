@@ -61,7 +61,7 @@ use crate::state::{CheckSummary, Reminder, UpdateState, UpdateStateStore};
 
 /// The first background check waits at least this long after start, and so does the next try of
 /// a scheduled check that could not run.
-pub const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(60);
+pub const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(10);
 /// The longest "remind me later".
 pub const MAX_REMIND_DELAY: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Background check failures in a row before the status reports one (earlier ones stay quiet).
@@ -212,6 +212,20 @@ pub struct UpdateInfo {
     pub release_notes: Option<String>,
     /// The release's web page (https, on the release server). Unsigned display data.
     pub release_page: Option<Url>,
+}
+
+impl UpdateInfo {
+    /// An update an earlier check found, announced before this run's check answers: only the
+    /// versions are known, and installing waits for that check ([`Refusal::NoUpdate`] until then).
+    fn remembered(version: Version, running: Version) -> Self {
+        Self {
+            version,
+            running,
+            download_size: None,
+            release_notes: None,
+            release_page: None,
+        }
+    }
 }
 
 /// What a deferred install waits for.
@@ -742,15 +756,25 @@ impl UpdateService {
             .as_ref()
             .map(UpdateStateStore::load)
             .unwrap_or_default();
-        state.normalize(&config.running, config.clock.now(), MAX_REMIND_DELAY);
+        let launched_at = config.clock.now();
+        state.normalize(&config.running, launched_at, MAX_REMIND_DELAY);
 
         let last_check = state.last_check_at.map(|at| LastCheck {
             at,
             result: state.last_result.clone(),
         });
         let status = if config.settings.enabled {
-            UpdateStatus::Idle {
-                last_check: last_check.as_ref().map(|last| last.at),
+            match state.announceable_offer(launched_at) {
+                Some(version) => UpdateStatus::Available {
+                    info: Box::new(UpdateInfo::remembered(
+                        version.clone(),
+                        config.running.clone(),
+                    )),
+                    decision: InstallDecision::NotifyOnly,
+                },
+                None => UpdateStatus::Idle {
+                    last_check: last_check.as_ref().map(|last| last.at),
+                },
             }
         } else {
             UpdateStatus::Disabled
@@ -821,6 +845,7 @@ impl UpdateService {
             clock: config.clock,
             scheduler: None,
             startup_delay: config.startup_delay,
+            launched_at,
             quiet_failures: 0,
             at_start: true,
         };
@@ -1141,6 +1166,8 @@ struct Worker {
     clock: Arc<dyn ServiceClock>,
     scheduler: Option<UpdateScheduler>,
     startup_delay: Duration,
+    /// When this run started; a check before it does not postpone the first background check.
+    launched_at: SystemTime,
     /// Background check failures in a row.
     quiet_failures: u32,
     /// No check has found an offer or "up to date" in this run yet: the install the user planned
@@ -1244,12 +1271,20 @@ impl Worker {
             return;
         }
         let interval = self.settings.interval;
+        let launched = self.launched_at;
         let due = Arc::clone(&self.shared);
         let clock = Arc::clone(&self.clock);
         let tick = Arc::clone(&self.shared);
         self.scheduler = Some(UpdateScheduler::start_due(
             self.startup_delay,
-            move || UpdateScheduler::until_due(due.last_check_at(), clock.now(), interval),
+            move || {
+                UpdateScheduler::until_due_this_run(
+                    due.last_check_at(),
+                    launched,
+                    clock.now(),
+                    interval,
+                )
+            },
             move || tick.scheduled_tick(),
         ));
     }

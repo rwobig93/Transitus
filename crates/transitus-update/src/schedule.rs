@@ -136,6 +136,22 @@ impl UpdateScheduler {
         }
     }
 
+    /// Like [`Self::until_due`], but only a check from `launched` on counts, not one an earlier
+    /// run made (or the state dates in the future): the first check of each run is due at once, so
+    /// every launch looks for an update.
+    pub fn until_due_this_run(
+        last_check: Option<SystemTime>,
+        launched: SystemTime,
+        now: SystemTime,
+        interval: Duration,
+    ) -> Duration {
+        Self::until_due(
+            last_check.filter(|at| (launched..=now).contains(at)),
+            now,
+            interval,
+        )
+    }
+
     /// Stops the schedule and waits for the worker to finish.
     pub fn stop(mut self) {
         self.signal.stop();
@@ -743,6 +759,27 @@ mod tests {
             UpdateScheduler::until_due(Some(now + 30 * day), now, day),
             day,
             "a last check in the future delays by one interval at most"
+        );
+    }
+
+    #[test]
+    fn the_first_check_of_a_run_is_due_whatever_an_earlier_run_checked() {
+        let launched = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let hour = Duration::from_secs(3600);
+        let day = 24 * hour;
+        let due = |last, now| UpdateScheduler::until_due_this_run(last, launched, now, day);
+
+        assert_eq!(due(Some(launched - hour), launched), Duration::ZERO);
+        assert_eq!(
+            due(Some(launched + 30 * day), launched),
+            Duration::ZERO,
+            "dated in the future"
+        );
+        assert_eq!(due(None, launched), Duration::ZERO);
+        assert_eq!(
+            due(Some(launched), launched + hour),
+            23 * hour,
+            "a check in this run counts as usual"
         );
     }
 

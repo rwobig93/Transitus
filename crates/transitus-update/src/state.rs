@@ -186,11 +186,30 @@ impl UpdateState {
             .is_some_and(|remind| &remind.version == version && now < remind.until)
     }
 
-    /// Brings a loaded state up to the running version `running` at `now`: intents and choices
-    /// for versions not newer than the running one are done; a deferral written by another
-    /// version does not carry over; a reminder reaches `max_remind` ahead at most.
+    /// The version the last check found when no install is planned and the user has not hidden
+    /// it at `now`: what the app may announce before the next check answers.
+    pub(crate) fn announceable_offer(&self, now: SystemTime) -> Option<&Version> {
+        match &self.last_result {
+            Some(CheckSummary::Available { version })
+                if !self.deferred_install
+                    && self.install_on_next_start.is_none()
+                    && self.skipped_version.as_ref() != Some(version)
+                    && !self.reminds_later(version, now) =>
+            {
+                Some(version)
+            }
+            _ => None,
+        }
+    }
+
+    /// Brings a loaded state up to the running version `running` at `now`: intents, choices and
+    /// a found update for versions not newer than the running one are done; a deferral written
+    /// by another version does not carry over; a reminder reaches `max_remind` ahead at most.
     pub(crate) fn normalize(&mut self, running: &Version, now: SystemTime, max_remind: Duration) {
         let is_newer = |version: &Version| version > running;
+        self.last_result.take_if(
+            |result| matches!(result, CheckSummary::Available { version } if !is_newer(version)),
+        );
         if self.written_by.as_ref() != Some(running) {
             if self.deferred_install {
                 tracing::info!(%running, "dropping an install deferral written by another version");
@@ -655,5 +674,80 @@ mod tests {
         assert!(same.deferred_install);
         assert_eq!(same.install_on_next_start, Some(v("1.2.0")));
         assert_eq!(same.skipped_version, Some(v("1.1.0")));
+    }
+
+    #[test]
+    fn normalizing_clears_an_available_result_the_running_version_has_caught_up_with() {
+        let now = at(1_790_000_000);
+        let day = Duration::from_secs(86_400);
+        let available = |version: &str| UpdateState {
+            last_result: Some(CheckSummary::Available {
+                version: v(version),
+            }),
+            ..UpdateState::default()
+        };
+
+        for running in ["1.2.0", "1.3.0"] {
+            let mut state = available("1.2.0");
+            state.normalize(&v(running), now, day);
+            assert_eq!(state.last_result, None, "running {running}");
+        }
+        let mut newer = available("1.2.0");
+        newer.normalize(&v("1.1.0"), now, day);
+        assert_eq!(newer.last_result, available("1.2.0").last_result);
+
+        let mut other = UpdateState {
+            last_result: Some(CheckSummary::UpToDate),
+            ..UpdateState::default()
+        };
+        other.normalize(&v("1.2.0"), now, day);
+        assert_eq!(other.last_result, Some(CheckSummary::UpToDate));
+    }
+
+    #[test]
+    fn an_offer_is_announced_only_when_nothing_hides_or_plans_it() {
+        let now = at(1_790_000_000);
+        let offer = UpdateState {
+            last_result: Some(CheckSummary::Available {
+                version: v("1.2.0"),
+            }),
+            ..UpdateState::default()
+        };
+        assert_eq!(offer.announceable_offer(now), Some(&v("1.2.0")));
+        assert_eq!(UpdateState::default().announceable_offer(now), None);
+
+        let hidden = [
+            UpdateState {
+                skipped_version: Some(v("1.2.0")),
+                ..offer.clone()
+            },
+            UpdateState {
+                remind: Some(Reminder {
+                    version: v("1.2.0"),
+                    until: now + Duration::from_secs(60),
+                }),
+                ..offer.clone()
+            },
+            UpdateState {
+                deferred_install: true,
+                ..offer.clone()
+            },
+            UpdateState {
+                install_on_next_start: Some(v("1.2.0")),
+                ..offer.clone()
+            },
+        ];
+        for state in hidden {
+            assert_eq!(state.announceable_offer(now), None, "{state:?}");
+        }
+
+        let elapsed = UpdateState {
+            remind: Some(Reminder {
+                version: v("1.2.0"),
+                until: now,
+            }),
+            ..offer
+        };
+        assert_eq!(elapsed.announceable_offer(now), Some(&v("1.2.0")));
     }
 }

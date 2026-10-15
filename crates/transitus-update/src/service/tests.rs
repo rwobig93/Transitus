@@ -839,37 +839,129 @@ fn background_check_failures_stay_quiet_until_the_third() {
 }
 
 #[test]
-fn a_restart_within_the_interval_makes_no_request_and_after_it_checks_once() {
+fn every_launch_checks_once_even_inside_the_interval() {
     let fx = Fixture::new(Kind::Portable);
     let now = fx.clock.now();
-    fx.write_state(UpdateState {
-        last_check_at: Some(now - Duration::from_secs(3600)),
-        ..UpdateState::default()
-    });
-    let (service, events) = fx.start(background(DAY), UpdateMode::Notify);
-    events.next();
-    assert!(events.quiet(QUIET).is_empty());
-    assert_eq!(fx.release.requests(), 0, "the last check is an hour old");
-    service.shutdown();
+    for age in [Duration::from_secs(3600), DAY + Duration::from_secs(3600)] {
+        let before = fx.release.checks();
+        fx.write_state(UpdateState {
+            last_check_at: Some(now - age),
+            ..UpdateState::default()
+        });
+        let (service, events) = fx.start(background(DAY), UpdateMode::Notify);
+        events.next();
+        assert_eq!(
+            shape(&events.until(|status| *status == UpdateStatus::UpToDate)),
+            ["UpToDate"],
+            "a background check shows no Checking"
+        );
+        assert!(events.quiet(QUIET).is_empty());
+        assert_eq!(
+            fx.release.checks(),
+            before + 1,
+            "exactly one check for a last check {age:?} old"
+        );
+        service.shutdown();
+    }
+}
 
+#[test]
+fn a_launch_makes_no_check_when_background_checks_or_updates_are_off() {
+    let fx = Fixture::new(Kind::Portable);
     fx.write_state(UpdateState {
-        last_check_at: Some(now - DAY - Duration::from_secs(3600)),
+        last_check_at: Some(fx.clock.now() - DAY - DAY),
         ..UpdateState::default()
     });
-    let (service, events) = fx.start(background(DAY), UpdateMode::Notify);
-    events.next();
+    for off in [settings(), disabled()] {
+        let (service, events) = fx.start(off, UpdateMode::Notify);
+        events.next();
+        assert!(events.quiet(QUIET).is_empty());
+        service.shutdown();
+    }
+    assert_eq!(fx.release.requests(), 0);
+}
+
+#[test]
+fn a_remembered_update_is_announced_at_start_and_replaced_by_the_check() {
+    let fx = Fixture::new(Kind::Portable);
+    fx.release.publish(NEW);
+    fx.write_state(UpdateState {
+        last_check_at: Some(fx.clock.now() - Duration::from_secs(3600)),
+        last_result: Some(CheckSummary::Available { version: v(NEW) }),
+        ..UpdateState::default()
+    });
+
+    let (service, events) = fx.start(settings(), UpdateMode::Notify);
+    let UpdateStatus::Available { info, decision } = events.next() else {
+        panic!("the update found last time is announced before any check");
+    };
+    assert_eq!(decision, InstallDecision::NotifyOnly);
     assert_eq!(
-        shape(&events.until(|status| *status == UpdateStatus::UpToDate)),
-        ["UpToDate"],
-        "a background check shows no Checking"
+        (info.version, info.running, info.download_size),
+        (v(NEW), v(RUNNING), None)
     );
-    assert!(events.quiet(QUIET).is_empty());
+    assert_eq!(fx.release.requests(), 0);
     assert_eq!(
-        fx.release.checks(),
-        1,
-        "exactly one check after the interval"
+        service.install(),
+        CommandOutcome::Refused(Refusal::NoUpdate),
+        "installing waits for this run's check"
     );
+
+    assert_eq!(service.check_now(), CommandOutcome::Accepted);
+    let statuses = events.until(|status| !matches!(status, UpdateStatus::Checking));
+    assert_eq!(shape(&statuses), ["Checking", "Available"], "{statuses:?}");
+    assert!(matches!(
+        statuses.last(),
+        Some(UpdateStatus::Available { info, .. }) if info.download_size.is_some()
+    ));
+    assert_eq!(service.install(), CommandOutcome::Accepted);
     service.shutdown();
+}
+
+#[test]
+fn a_remembered_update_is_not_announced_when_the_user_hid_it_or_planned_it() {
+    let fx = Fixture::new(Kind::Portable);
+    let offer = UpdateState {
+        last_result: Some(CheckSummary::Available { version: v(NEW) }),
+        ..UpdateState::default()
+    };
+    for state in [
+        UpdateState {
+            skipped_version: Some(v(NEW)),
+            ..offer.clone()
+        },
+        UpdateState {
+            remind: Some(Reminder {
+                version: v(NEW),
+                until: fx.clock.now() + DAY,
+            }),
+            ..offer
+        },
+    ] {
+        fx.write_state(state);
+        let (service, events) = fx.start(settings(), UpdateMode::Notify);
+        assert!(matches!(events.next(), UpdateStatus::Idle { .. }));
+        service.shutdown();
+    }
+}
+
+#[test]
+fn a_remembered_update_the_running_version_has_caught_up_with_is_forgotten() {
+    let fx = Fixture::new(Kind::Portable);
+    fx.write_state(UpdateState {
+        last_check_at: Some(fx.clock.now() - Duration::from_secs(3600)),
+        last_result: Some(CheckSummary::Available { version: v(NEW) }),
+        ..UpdateState::default()
+    });
+
+    let (service, events) = fx.start_as(NEW, settings(), UpdateMode::Notify);
+    assert!(matches!(events.next(), UpdateStatus::Idle { .. }));
+    let last = service
+        .last_check()
+        .expect("the time of the last check stays");
+    assert_eq!(last.result, None);
+    service.shutdown();
+    assert_eq!(fx.state().last_result, None, "and the file is corrected");
 }
 
 #[test]

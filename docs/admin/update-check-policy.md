@@ -6,7 +6,7 @@ Audience: administrators who manage Transitus through the admin policy (Windows 
 
 Transitus looks for new releases by asking the release server (`gitlab.wobig.tech`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. The request carries nothing but a `User-Agent` of `Transitus/<version>`. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
 
-- Interval: a background check every 24 hours unless the policy sets another interval. The first one waits at least a minute after start
+- Interval: a background check every 24 hours unless the policy sets another interval. Each launch also checks once, about 10 seconds after start, whatever the time since the last check
 - Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both. See [Proxy and firewall](#proxy-and-firewall)
 - Rate limits: a server answer of 429, 502, 503 or 504 is retried a few times, honoring `Retry-After`, and is then given up until the next interval
 - Signatures: the manifest is verified against the minisign keys built into Transitus at check time, and again before an install. A release that fails is never announced. There is no setting to switch the verification off or to point Transitus at another server

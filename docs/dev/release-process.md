@@ -2,20 +2,45 @@
 
 Audience: maintainers who configure, run or troubleshoot Transitus releases
 
-Releases are fully automated: every push to `main` that contains a releasable Conventional Commit gets a `vX.Y.Z` tag, and every protected `vX.Y.Z` tag pipeline builds all packages, signs a release manifest with minisign and publishes a GitLab Release at <https://gitlab.wobig.tech/applications/transitus/-/releases>
+Releases are fully automated: every merge request pipeline validates the change, packaging included; every push to `main` that contains a releasable Conventional Commit gets a `vX.Y.Z` tag; and every protected `vX.Y.Z` tag pipeline builds all packages, signs a release manifest with minisign and publishes a GitLab Release at <https://gitlab.wobig.tech/applications/transitus/-/releases>
 
 ## How a release happens
 
-1. A merge lands on `main`. The normal lint, test, security, build and `package:*` jobs run
-2. `plan-release` runs `xtask version next` and stores the answer as an artifact
+1. The merge request pipeline runs every check automatically: lint, commit lint, tests, interop, script examples, Semgrep, secret detection, cargo-deny, and the `package:windows` and `package:linux` jobs that build all five packages. The MR can only merge when its pipeline passes
+2. The merge lands on `main`. The `main` pipeline has two jobs and nothing else, so a merge cannot fail it on code, flaky tests or newly published advisories. `plan-release` runs `xtask version next` and stores the answer as an artifact
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
-4. The tag push starts a tag pipeline: `package:*` (both runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
+4. The tag push starts a tag pipeline: `package:windows` and `package:linux` (the same jobs the MR ran), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
 
 Which commits are releasable, and the pre-1.0 bump rule, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
 A Maintainer can also cut a release by pushing a `vX.Y.Z` tag by hand; the tag pipeline is identical
+
+## Pipelines
+
+Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) and `ci/*.yml`. Merge request jobs start at once (`needs:`), not stage by stage
+
+| Job | Merge request | `main` push | `v*` tag | Schedule |
+|---|---|---|---|---|
+| `lint:linux` (fmt-check, clippy), `lint:windows` (clippy), `commit-lint:linux` | yes | - | - | - |
+| `test:linux`, `test:windows` | yes | - | - | - |
+| `vnc-interop:*` (4 jobs), `rdp-interop` | yes | - | - | - |
+| `script-examples:lua-js`, `script-examples:python` | yes | - | - | - |
+| `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
+| `deny:policy` | yes | - | - | - |
+| `deny:advisories` | yes | - | - | yes |
+| `package:windows` (MSI and zip), `package:linux` (deb, AppImage, tarball, one job each) | yes | - | yes | - |
+| `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
+| `plan-release`, `tag-release` | - | yes | - | - |
+| `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
+| `fuzz:scheduled` | - | - | - | unless `SCHEDULE_KIND` is `advisories` |
+
+- **Why `main` runs no checks** - a check that can fail on `main` blocks nothing it could still prevent, it only reports a broken release path after the fact. Advisories are the clearest case: `cargo deny check advisories` gives a different answer tomorrow for the same tree, so it runs on every MR and on the schedules, never on `main` or tags
+- **Fast-forward merges** - GitLab CE has no merged-results pipelines or merge trains, so only a fast-forward merge guarantees that `main` is exactly the tree the MR pipeline tested; with merge commits, two MRs that pass separately can still break together. See setup step 11
+- **Schedules** - the weekly `fuzz` schedule (no variable) runs `fuzz:scheduled` and `deny:advisories`; a daily schedule with the variable `SCHEDULE_KIND=advisories` runs `deny:advisories` alone. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`: fix it in a merge request
+- **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile` or `ci/rdp-xrdp.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
+- **Package artifacts** expire after 7 days on both MR and tag pipelines (one job definition for both); the Generic Package Registry upload by `publish-release` is the durable copy of a release
 
 ## Versions
 
@@ -37,13 +62,13 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:*` | tag | none | builds MSI, zip, deb, AppImage and tarball ([`ci/package.yml`](../../ci/package.yml)) |
+| `package:windows`, `package:linux` | MR and tag | none | builds MSI and zip from one release build, and deb, AppImage and tarball in one job each ([`ci/package.yml`](../../ci/package.yml)); the deb job also runs `xtask release-guard` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
 | `publish-release` | tag | `CI_JOB_TOKEN` only | [`publish-release.sh`](../../scripts/release/publish-release.sh): verify, upload, `glab release create` |
 
-Release jobs only run on protected refs: `main` push pipelines, and tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$` with `CI_COMMIT_REF_PROTECTED == "true"`
+The other release jobs only run on protected refs: `main` push pipelines, and tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$` with `CI_COMMIT_REF_PROTECTED == "true"`
 
 ### Release assets
 
@@ -67,15 +92,7 @@ The notes the update dialog shows come from the signed manifest, not from the un
 
 Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated at build time, see [Third-party notices](build.md#third-party-notices)
 
-Verify a download by hand:
-
-```bash
-minisign -V -p packaging/keys/transitus.pub -m release-manifest.json
-```
-
-```bash
-sha256sum --check --ignore-missing SHA256SUMS
-```
+To verify a download by hand, see [Verify a release](#verify-a-release)
 
 ### Signing keys
 
@@ -89,7 +106,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 ## Security model
 
 - **Tag creation** uses `RELEASE_TOKEN`, a project access token, because `CI_JOB_TOKEN` cannot push tags. The token is passed to git through a credential helper that reads it from the environment, so it never appears in a URL, argument or config file
-- **No secret during compilation** - protected variables reach every job on a protected ref, including `package:*`, which compiles third-party crates. Each secret is therefore also limited to a GitLab environment scope, and only the job that needs it declares that environment with `action: prepare` (grants the environment's variables without recording a deployment). Those jobs build nothing: the version and manifest are computed by secret-free jobs first
+- **No secret during compilation** - protected variables reach every job on a protected ref, including the package jobs of a tag pipeline, which compile third-party crates. Each secret is therefore also limited to a GitLab environment scope, and only the job that needs it declares that environment with `action: prepare` (grants the environment's variables without recording a deployment). Those jobs build nothing: the version and manifest are computed by secret-free jobs first
 - **Signing key handling** - `sign-manifest.sh` forces `set +x`, fails closed if either variable is missing or empty, decodes the key into a `0700` directory on `/dev/shm` (tmpfs, never inside the project directory), pipes the password to minisign on stdin, runs minisign with both variables removed from its environment, and deletes the key in an `EXIT` trap that also fires on `INT`/`TERM`/`HUP`. The job's `after_script` removes the same temp pattern again if the shell was killed outright
 - **Publish gates** - `publish-release.sh` refuses to upload anything unless every asset matches `SHA256SUMS`, the manifest signature verifies against the committed public key, the manifest version matches the tag, and the signed release notes match `release-notes.md`. `glab release create --no-update` makes a re-run fail instead of rewriting a published release
 - **No re-tag loop** - `tag-release` only matches branch push pipelines, `tag-release.sh` refuses to run when `CI_COMMIT_TAG` is set, and a tag push adds no commit to `main`
@@ -98,7 +115,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 
 ## One-time setup
 
-Completed by the maintainer on 2026-09-28, except the environment-scope step, which this pipeline design adds and which is still required. None of these settings is assumed to be correct: confirm each one with the verification below before the first release
+Steps 1 to 8 were completed by the maintainer on 2026-09-28. The environment-scope step and the merge settings of steps 11 and 12, which the pipeline design relies on, are still required. None of these settings is assumed to be correct: confirm each one with the verification below before the first release
 
 | # | Setting | Expected state | Status |
 |---|---|---|---|
@@ -111,7 +128,9 @@ Completed by the maintainer on 2026-09-28, except the environment-scope step, wh
 | 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
 | 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Required - not yet done** |
-| 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | **Required - not yet done** |
+| 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
+| 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Required - not yet done** (merge commit on 2026-10-14) |
+| 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **still allowed** on 2026-10-14 |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 
@@ -134,6 +153,7 @@ glab auth login --hostname gitlab.wobig.tech
 | 7 | `glab api projects/:id/runners` then `glab api runners/<id>` per runner | Each runner is online and `access_level` is `not_protected` or `ref_protected` |
 | 8 | `glab api projects/:id/job_token_scope` and `glab api projects/:id/job_token_scope/allowlist` | `inbound_enabled: true`, and the allowlist names no other project |
 | 10 | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | The digest is not the all-zero placeholder |
+| 11, 12 | `glab api projects/:id \| jq '{merge_method, only_allow_merge_if_pipeline_succeeds, allow_merge_on_skipped_pipeline}'` | `"ff"`, `true`, `false` |
 
 If API access is not available, ask the maintainer for screenshots of **Settings > CI/CD > Variables**, **Settings > Access tokens**, **Settings > Repository > Protected branches / Protected tags**, **Settings > CI/CD > Runners** and **Settings > CI/CD > Job token permissions** showing the same values
 
@@ -163,6 +183,88 @@ RELEASE_DRY_RUN=1 CI_COMMIT_TAG=v0.1.0 CI_API_V4_URL=https://gitlab.wobig.tech/a
 
 To exercise `sign-manifest.sh`, generate a throwaway password-protected key with `minisign -G -p throwaway.pub -s throwaway.key`, then run the script with `MINISIGN_SECRET_KEY_B64="$(base64 -w0 throwaway.key)"`, `MINISIGN_KEY_PASSWORD` and `MINISIGN_PUBLIC_KEY=throwaway.pub` set. Never use the real secret key outside CI
 
+## Verify a release
+
+Run these checks after each tag pipeline. Steps marked **unverified** have not yet been run against a published release
+
+1. **Pipeline and page** - the tag pipeline passed, and the release page lists the five packages, `SHA256SUMS`, `release-manifest.json` and `release-manifest.json.minisig`, with the notes of the `release-notes` job
+2. **Signature and hashes** - download every asset into one empty folder. The project is public and each asset has a direct link on the release:
+
+   ```bash
+   v=X.Y.Z; for f in transitus-$v-windows-x86_64.msi transitus-$v-windows-x86_64.zip transitus-$v-linux-x86_64.deb transitus-$v-linux-x86_64.AppImage transitus-$v-linux-x86_64.tar.gz SHA256SUMS release-manifest.json release-manifest.json.minisig; do curl -fsSLO "https://gitlab.wobig.tech/applications/transitus/-/releases/v$v/downloads/$f"; done
+   ```
+
+   Check the signature with the primary key from a checkout of this repository. It must verify, and its trusted comment must name `tag:vX.Y.Z`:
+
+   ```bash
+   minisign -V -p packaging/keys/transitus.pub -m release-manifest.json
+   ```
+
+   The same check against the rotation key is expected to fail while the primary key signs. Record the result anyway:
+
+   ```bash
+   minisign -V -p packaging/keys/transitus-next.pub -m release-manifest.json
+   ```
+
+   Check the packages against `SHA256SUMS`:
+
+   ```bash
+   sha256sum -c SHA256SUMS
+   ```
+
+   The signature covers `release-manifest.json`, not `SHA256SUMS`, so `sha256sum -c` alone cannot detect a swapped `SHA256SUMS` together with swapped packages. Compare the signed hashes with `SHA256SUMS`; no output means they match:
+
+   ```bash
+   jq -r '.assets[] | "\(.sha256)  \(.name)"' release-manifest.json | sort -k2 | diff - <(sort -k2 SHA256SUMS)
+   ```
+
+   `jq -r .version release-manifest.json` must print `X.Y.Z`. The download links and the manifest-to-`SHA256SUMS` match were checked for v0.3.0 on 2026-10-14. The hand `minisign` check is **unverified**; `publish-release` already verifies the signature in CI before it uploads anything
+3. **Clean-machine install** (**unverified**) - verify the downloads first, then on each clean machine:
+
+   | Target | Install | Pass when |
+   |---|---|---|
+   | Windows 10 22H2, Windows 11, Server 2022, MSI per user | `msiexec /i transitus-X.Y.Z-windows-x86_64.msi /qn /norestart /l*v "%TEMP%\transitus-install.log"` | Exit code 0, Transitus starts, reports X.Y.Z and opens a session |
+   | The same, MSI per machine (at least one machine) | Elevated, add `ALLUSERS=1 MSIINSTALLPERUSER=""` | Exit code 0 or 3010, installed under `Program Files\Transitus` |
+   | Windows portable zip | Extract into a writable folder and run `transitus.exe` | Settings and data are created inside the extracted folder |
+   | Ubuntu, X11 and GNOME Wayland sessions | `sudo apt install ./transitus-X.Y.Z-linux-x86_64.deb` | Starts in both session types |
+   | Fedora, X11, GNOME Wayland and KDE Wayland sessions | `chmod +x` and run the AppImage, or extract the tarball and run `transitus` | The window renders and a local session opens |
+
+   Record per machine: OS build, session type, install log, version string
+4. **In-app update** (**unverified** between two published releases) - install the previous release, run `transitus --check-for-updates`, which must report `update available X.Y.Z`, then update from the app and confirm the new version. Expected per install type: the MSI is installed and Transitus restarts; the portable zip and the tarball swap on restart and keep `.transitus-update/rollback-<old version>/`; the AppImage keeps `<file>.previous`; the deb is only downloaded. Installing the newer package by hand is not this check. `scripts/update-e2e/` runs the same flow locally between two builds ([update end-to-end test](build.md#update-end-to-end-test))
+
+## Roll back a release
+
+The updater only moves forward, so the preferred remedy for a bad release is a newer one. None of these steps has been exercised against a real release yet; the ones that rely on tool behaviour nobody has observed here are marked **unverified**
+
+What the plan rests on:
+
+- `RollbackGuard` ([`crates/transitus-update/src/rollback.rs`](../../crates/transitus-update/src/rollback.rs)) refuses equal, lower and pre-release versions, before the download and again on the signed manifest, so **Check for updates** never moves anyone down
+- There is no revocation list: a genuinely signed manifest stays valid
+- The updater finds the newest release through `releases/permalink/latest`, so deleting the bad release changes what clients are offered (which release GitLab returns after a deletion is **unverified**)
+- The MSI refuses an in-place downgrade (`MajorUpgrade` with `DowngradeErrorMessage` and no `AllowDowngrades` in [`packaging/wix/main.wxs`](../../packaging/wix/main.wxs)): uninstall the newer version first, in the same scope
+- Data format changes are allowed before 1.0 and reading newer data with an older version is **unverified**: back up the data directory before any rollback
+
+Steps, with B the bad version and G the last known-good one:
+
+1. **Classify** - a defect (data loss, crash, broken feature) or a suspected compromise of the pipeline or the signing key. A compromise also needs step 6
+2. **Pick G** - confirm the release vG and the Generic Package Registry package `transitus` version G both exist, and verify G again ([Verify a release](#verify-a-release), step 2) before pointing anyone at it
+3. **Contain** - delete the release vB (`glab release delete vB`), then check that `curl -i https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest` no longer returns vB. Deleting a release keeps the tag and the registry files; delete those only if the files themselves are harmful. Never publish a different build under the same version, and do not re-run `publish-release` for vB: `--no-update` makes it fail by design
+4. **Roll forward** (preferred) - fix `main` with a `fix:` or `revert:` commit. Both bump the patch version while the major version is 0, so `tag-release` creates the next patch release. Verify it like any release. Being strictly newer, it reaches updater and manual users alike
+5. **Reinstall G by hand** when users cannot wait for the fix. Back up first: `%LOCALAPPDATA%\Transitus` on Windows, the XDG data and config directories on Linux, the `data` folder of a portable copy
+
+   | Install type | Roll back |
+   |---|---|
+   | MSI per user | `msiexec /x transitus-B-windows-x86_64.msi /qn`, then `msiexec /i transitus-G-windows-x86_64.msi /qn /norestart /l*v "%TEMP%\transitus-rollback.log"` |
+   | MSI per machine | The same two steps, elevated, both with `ALLUSERS=1 MSIINSTALLPERUSER=""`; fleets push both through their distribution tool |
+   | Portable zip, tarball, AppImage after an in-app update | `transitus --rollback-update` while B has not yet started successfully (exit code 0); otherwise close Transitus and move `.transitus-update/rollback-G/` back over the program folder, keeping `data`, or rename the AppImage's `<file>.previous` to `<file>` ([Updates](../user/updates.md#go-back-to-an-older-version-by-hand)) |
+   | Portable zip, tarball, AppImage installed by hand | Close Transitus, then extract the verified G archive over the program folder (keep `data`) or replace the AppImage |
+   | deb | `sudo apt install --allow-downgrades ./transitus-G-linux-x86_64.deb` (apt refuses a downgrade without the flag; **unverified** on a clean machine) |
+
+   Then confirm the version and that sessions and settings load; if they do not, restore the backup
+6. **Suspected compromise** - treat every vB asset as untrusted: delete the release and its registry package files, and revoke and rotate `RELEASE_TOKEN` (`release-tagger`), `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD`. Installed clients trust both embedded keys and cannot revoke one, so if the primary key leaked, sign from now on with the rotation key `A5771C1D4CABF440` (clients already trust it) and ship a client release that drops the leaked key and embeds a fresh rotation key
+7. **Communicate** - within the first hour, post a notice on the G release page and a README banner: affected versions, symptom, data risk, and what to do (stay on or reinstall G, or wait for the fix). Say that **Check for updates** will not move anyone down. Point admins to [deployment.md](../admin/deployment.md#upgrade-and-downgrade) for the MSI uninstall-first rule; the `UpdatesEnabled` = 0 policy pauses updates ([update check policy](../admin/update-check-policy.md)). Update the notice when the fix ships
+8. **Afterwards** - write a short post-mortem (cause, window, affected versions) and add a regression test
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -172,7 +274,8 @@ To exercise `sign-manifest.sh`, generate a throwaway password-protected key with
 | `minisign could not sign ... (wrong password or corrupt key?)` | Password does not match the key, or the base64 value was truncated | Re-enter `MINISIGN_KEY_PASSWORD`, re-encode the key with `base64 -w0` |
 | `tag-release: error: required variable RELEASE_TOKEN is missing or empty` | Token variable missing, unprotected, or not scoped to `release-tagging` | Re-check setup steps 4 and 9 |
 | `tag-release` push fails with HTTP 401/403 | Token expired or revoked, or lacks Maintainer role on the `v*` protected tag | Rotate `release-tagger`, update `RELEASE_TOKEN` |
-| `merge-sha256sums`: `no ... asset for kind(s)` | A `package:*` job produced no file matching its artifact path | Fix that package job; the release is intentionally blocked |
+| `merge-sha256sums`: `no ... asset for kind(s)` | A package job produced no file matching its artifact path | Fix that package job; the release is intentionally blocked |
+| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the instance limit (100 MB by default) | Shrink the package (see [build.md](build.md)); `package:windows` uploads two packages, so watch their total |
 | `glab release create` returns 404 | `GITLAB_TOKEN` was set to `CI_JOB_TOKEN` | Leave `GITLAB_TOKEN` unset; the script uses `GLAB_ENABLE_CI_AUTOLOGIN=true` |
 | Re-running `publish-release` fails at `glab release create` | The release already exists (`--no-update`) | Nothing to do if the release page is complete; otherwise delete the release and re-run |
 
@@ -183,3 +286,5 @@ To exercise `sign-manifest.sh`, generate a throwaway password-protected key with
 - Job token permissions: <https://docs.gitlab.com/ci/jobs/ci_job_token/>
 - Environment-scoped variables and `action: prepare`: <https://docs.gitlab.com/ci/environments/>
 - minisign: <https://jedisct1.github.io/minisign/>
+- Merge methods (fast-forward merge): <https://docs.gitlab.com/user/project/merge_requests/methods/>
+- `needs`, `parallel:matrix` and `artifacts` keywords: <https://docs.gitlab.com/ci/yaml/>

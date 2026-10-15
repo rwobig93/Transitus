@@ -74,7 +74,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | Rust | 1.98.1 | `/rust-toolchain.toml` (1-1) |
 | cargo-nextest | 0.9.146 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.146) |
 | cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
-| cargo-audit | 0.22.2 | [rustsec/rustsec releases](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.22.2) |
+| cargo-audit | 0.22.2 (unused by CI since 2026-10-14, cargo-deny covers advisories; drop it from the Dockerfile on the next image rebuild) | [rustsec/rustsec releases](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.22.2) |
 | git-cliff | 2.14.2 | [orhun/git-cliff releases](https://github.com/orhun/git-cliff/releases/tag/v2.14.2) |
 | cargo-deb | 3.8.0 | [kornelski/cargo-deb releases](https://github.com/kornelski/cargo-deb/releases/tag/v3.8.0) |
 | cargo-cyclonedx | 0.5.9 | [CycloneDX/cyclonedx-rust-cargo releases](https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/tag/cargo-cyclonedx-0.5.9) |
@@ -106,5 +106,5 @@ To bump it:
 
 `libxkbcommon-dev` and `libgtk-3-dev` are the only apt packages iced's own CI installs to build and test iced (checked at git tag `0.14.0` in `iced-rs/iced`: `.github/workflows/build.yml`, `lint.yml`, `test.yml`)
 winit/wgpu load Wayland, X11, Vulkan and GL libraries at runtime via `dlopen`, not at link time, so no further `-dev` packages are required to compile or run iced's (tiny-skia-backed) test suite
-This deliberately differs from the plan's assumed wayland/vulkan/x11/fontconfig/GL `-dev` list in `temp/todo/1-3-ci-linux-image.md` - see the comment in `ci/linux/Dockerfile` for detail
+This deliberately differs from the originally assumed wayland/vulkan/x11/fontconfig/GL `-dev` list (plan 1-3) - see the comment in `ci/linux/Dockerfile` for detail
 If a later task needs to actually open a window (for example an `xvfb`-based smoke test), add the relevant runtime, non-`-dev` packages at that point

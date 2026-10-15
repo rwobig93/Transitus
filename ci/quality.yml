@@ -1,8 +1,13 @@
-# Quality pipeline: lint, test, security and a build-reachability smoke check, on both the
-# Linux Docker runner (tag `general`, image $CI_LINUX_IMAGE from the root file) and the
-# Windows shell runner (tag `windows`, see docs/dev/windows-runner.md). Every job drives
-# `cargo xtask` through scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the
-# exact same code path.
+# Quality pipeline: lint, test and the supply-chain gates, on both the Linux Docker runner (tag
+# `general`, image $CI_LINUX_IMAGE from the root file) and the Windows shell runner (tag
+# `windows`, see docs/dev/windows-runner.md). Every job drives `cargo xtask` through
+# scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the exact same code path.
+#
+# Every validation job runs on merge request pipelines only (`.mr_job` below), as a DAG
+# (`needs: []`, so nothing waits for an earlier stage). A merge therefore lands only what an MR
+# pipeline already proved, and the `main` push pipeline runs nothing but the release jobs of
+# ci/release.yml - nothing is left there that could fail after a merge. `deny:advisories` is the
+# one job that also runs on schedules, because the RustSec database changes without any push.
 #
 # GitLab Secret Detection is included below.
 
@@ -26,24 +31,41 @@ include:
 # would silently stop catching newly added secret patterns. `SECRETS_ANALYZER_VERSION` is set
 # explicitly below (matching the template's own default) so the major-version pin is a visible,
 # reviewed choice in this file rather than an implicit template default.
-# AST_ENABLE_MR_PIPELINES makes the template run in merge request pipelines; without it it runs only
-# in branch pipelines, which workflow:rules allows for the default branch only.
+# AST_ENABLE_MR_PIPELINES makes the template run in merge request pipelines. The `rules:` below
+# replace the template's own, which would also run the job on `main` pushes and on schedules
+# (both are branch pipelines); they are the `.mr_job` settings spelled out, because an `extends:`
+# here would replace the template job's own `extends: .secret-analyzer`. The template job is
+# `allow_failure: true` and only writes a report.
 variables:
   AST_ENABLE_MR_PIPELINES: "true"
 
 secret_detection:
   tags:
     - general
+  interruptible: true
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   variables:
     SECRETS_ANALYZER_VERSION: "7"
 
 # SAST (Rust, the CI Dockerfiles, the Python client, the JavaScript examples) is the Semgrep OSS
 # job in ci/semgrep.yml; GitLab's own SAST template is not included because its Semgrep analyzer
-# covered only Python and JavaScript, a subset of that job. cargo-deny (license/advisory/source
-# policy) and cargo-audit (RustSec advisories) below are this workspace's supply-chain security
-# gate for Rust code, run every pipeline plus nightly per D3/security.md section 9.
+# covered only Python and JavaScript, a subset of that job. cargo-deny below is this workspace's
+# supply-chain gate for Rust code (docs/dev/security-model.md "Supply chain and CI"), split into
+# a deterministic policy half and a time-dependent advisories half.
 
 # --- Shared job templates ---------------------------------------------------------------------
+
+# Merge request pipelines only, started at once (`needs: []`), and cancelled by a newer pipeline
+# of the same MR (`interruptible`: no MR job has a side effect that must finish). A job that
+# needs another job's artifacts sets its own `needs:`, and a job with more pipeline sources sets
+# its own `rules:`; both replace the ones here.
+.mr_job:
+  interruptible: true
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 .linux_job:
   image: $CI_LINUX_IMAGE
@@ -79,8 +101,8 @@ secret_detection:
 # removes it when the next job fetches sources, and the last job's target/ would otherwise sit
 # on disk once per concurrent slot, so after_script removes it. GitLab uploads artifacts AFTER
 # after_script runs, so the cleanup keeps target/package/dist, the one directory Windows jobs
-# publish from (package:msi and package:zip in ci/package.yml); build:windows publishes
-# nothing. A new Windows job publishing from another target/ path must extend this cleanup.
+# publish from (package:windows in ci/package.yml). A new Windows job publishing from another
+# target/ path must extend this cleanup.
 # Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&` pipeline
 # chaining) so they run unchanged whether the runner is registered with `--shell powershell`
 # (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
@@ -94,26 +116,14 @@ secret_detection:
     - if (Test-Path target) { Get-ChildItem target -Force | Where-Object { $_.Name -ne 'package' } | Remove-Item -Recurse -Force }
     - if (Test-Path target/package) { Get-ChildItem target/package -Force | Where-Object { $_.Name -ne 'dist' } | Remove-Item -Recurse -Force }
 
-.rules_mr_main:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-
-# deny:linux (cargo-deny + cargo-audit) runs on every MR/main pipeline like everything else,
-# plus again on the nightly schedule pipeline (independent of MR/main activity) so newly
-# published advisories are caught even when no one is actively pushing code.
-.rules_mr_main_schedule:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-
 # --- lint ----------------------------------------------------------------------------------
 
+# fmt-check is platform independent, so it runs once, here. Clippy (`xtask lint`) runs on both
+# operating systems: each one type-checks `cfg(target_os)` code the other never compiles.
 lint:linux:
   extends:
     - .linux_job
-    - .rules_mr_main
+    - .mr_job
   stage: lint
   script:
     - bash scripts/xtask.sh fmt-check
@@ -122,10 +132,9 @@ lint:linux:
 lint:windows:
   extends:
     - .windows_job
-    - .rules_mr_main
+    - .mr_job
   stage: lint
   script:
-    - .\scripts\xtask.ps1 fmt-check
     - .\scripts\xtask.ps1 lint
 
 # --- test ------------------------------------------------------------------------------------
@@ -133,7 +142,7 @@ lint:windows:
 test:linux:
   extends:
     - .linux_job
-    - .rules_mr_main
+    - .mr_job
   stage: test
   script:
     - bash scripts/xtask.sh test
@@ -141,41 +150,35 @@ test:linux:
 test:windows:
   extends:
     - .windows_job
-    - .rules_mr_main
+    - .mr_job
   stage: test
   script:
     - .\scripts\xtask.ps1 test
 
 # --- security --------------------------------------------------------------------------------
 
-deny:linux:
+# Bans, licenses and sources: a pure function of the lockfiles and deny.toml, so its result can
+# only change with a commit, and it needs no advisory database.
+deny:policy:
   extends:
     - .linux_job
-    - .rules_mr_main_schedule
+    - .mr_job
   stage: security
   script:
-    # Both gates always run, so one failure does not hide the other.
-    - |
-      status=0
-      bash scripts/xtask.sh deny || status=1
-      bash scripts/xtask.sh audit || status=1
-      exit "$status"
+    - bash scripts/xtask.sh deny --only policy
 
-# --- build (reachability smoke check; full packaging is owned by 1-7) ------------------------
-
-build:linux:
+# RustSec advisories of both lockfiles. Time dependent: an advisory published after an MR
+# pipeline passed must not fail anything after the merge (main pipeline 951), so this job never
+# runs on `main` or tag pipelines. It runs on every merge request and on every schedule (the
+# daily `SCHEDULE_KIND=advisories` schedule and the weekly fuzz schedule, see the root file), so
+# an advisory against `main` shows up as a failed scheduled pipeline within a day.
+deny:advisories:
   extends:
     - .linux_job
-    - .rules_mr_main
-  stage: build
+    - .mr_job
+  stage: security
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - cargo build --workspace --release
-    - bash scripts/xtask.sh release-guard
-
-build:windows:
-  extends:
-    - .windows_job
-    - .rules_mr_main
-  stage: build
-  script:
-    - cargo build --workspace --release
+    - bash scripts/xtask.sh deny --only advisories

@@ -1,43 +1,25 @@
 # Commit-lint pipeline (item 1-5): enforces this workspace's Conventional Commits header
 # format (`type(scope)!: subject`, D1: `!` is the only breaking-change signal honored - see
-# `xtask/src/commands/commit_lint.rs`) on every merge request, both per-commit and, when the
-# MR will be squashed on merge, on the MR title that becomes the squashed commit's message.
+# `xtask/src/commands/commit_lint.rs`) on every commit of a merge request.
 #
-# Runs only on merge request pipelines (`$CI_PIPELINE_SOURCE == "merge_request_event"`) - there
-# is nothing to range-lint on a push-to-default-branch or schedule pipeline, and D3 (Free-tier,
-# no server-side push rules) means this MR-pipeline job plus the local lefthook hook
-# (`lefthook.yml`) are the only enforcement this project has.
+# Runs only on merge request pipelines (`.mr_job`, ci/quality.yml) - there is nothing to
+# range-lint on a push-to-default-branch or schedule pipeline, and D3 (Free-tier, no server-side
+# push rules) means this MR-pipeline job plus the local lefthook hook (`lefthook.yml`) are the
+# only enforcement this project has. Squash on merge is off for this project, so the commits
+# linted here are the commits that land; the MR-title job for squash merges
+# (`commit-lint-title:linux`) never ran and was removed.
 
 commit-lint:linux:
   extends:
     - .linux_job
+    - .mr_job
   stage: lint
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   variables:
     # `$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA` needs both endpoints reachable from a
-    # single `git log` call. This project sets no project/group-level `GIT_DEPTH`, so runners
-    # fall back to GitLab's shallow-clone default - which can leave the diff base unreachable
-    # on an MR with a long-lived source branch or a rebased target, a documented GitLab
-    # shallow-clone failure mode. This job overrides GIT_DEPTH to a full clone (`"0"`); it only
-    # runs `git log` (no build), so the extra fetch time is small relative to the lint/test/
-    # build jobs that already run in parallel.
+    # single `git log` call. The project's default clone is shallow, which can leave the diff
+    # base unreachable on an MR with a long-lived source branch or a rebased target, a documented
+    # GitLab shallow-clone failure mode. This job overrides GIT_DEPTH to a full clone (`"0"`); it
+    # only runs `git log` (no build), so the extra fetch time is small.
     GIT_DEPTH: "0"
   script:
     - bash scripts/xtask.sh commit-lint "$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA"
-
-# When the MR is set to squash on merge, the squashed commit's message is the MR *title*, not
-# any individual per-commit message above - so that title must be linted too, or a
-# non-conventional title would slip straight past the per-commit job onto the default branch.
-# Confirmed against docs.gitlab.com/ci/variables/predefined_variables/ (checked 2026-09-28):
-# the correct predefined variable is `CI_MERGE_REQUEST_SQUASH_ON_MERGE` ("`true` when the
-# squash on merge option is set") - the plan note's `CI_MERGE_REQUEST_SQUASH` does not exist as
-# a predefined CI variable and has been corrected here.
-commit-lint-title:linux:
-  extends:
-    - .linux_job
-  stage: lint
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SQUASH_ON_MERGE == "true"
-  script:
-    - bash scripts/xtask.sh commit-lint --title "$CI_MERGE_REQUEST_TITLE"

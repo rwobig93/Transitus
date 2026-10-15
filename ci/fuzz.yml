@@ -43,11 +43,12 @@
 #   max input     128 KiB `--max-len`: above the parser's 64 KiB MAX_SEQUENCE_BYTES so its
 #                        oversize-sequence paths are reachable.
 #
-# Every schedule pipeline runs this job (there is one nightly schedule today, shared with
-# cargo-deny/cargo-audit). To keep fuzzing off that one, create the fuzz schedule separately and
-# add a variable check to `rules:` below.
+# Schedules (`SCHEDULE_KIND`, declared in the root .gitlab-ci.yml): this job runs on every
+# schedule pipeline except one whose schedule sets `SCHEDULE_KIND=advisories` (the daily
+# advisory-only schedule, which runs deny:advisories alone). Today that leaves the weekly
+# `fuzz` schedule on `main`, Sundays 03:00 America/Chicago, which also runs deny:advisories.
 #
-# Pipeline-only steps (cannot be done from a commit): the schedule itself is created in the
+# Pipeline-only steps (cannot be done from a commit): the schedules themselves are created in the
 # GitLab UI (CI/CD > Schedules) on the default branch; artifacts and the job's cache need the
 # runner to permit them.
 #
@@ -61,8 +62,8 @@
 # binaries (built from source, about 1 minute). Baking both into the CI image would add several
 # hundred MB (a second toolchain) to the image every other job pulls, force an image rebuild and
 # a new digest pin, and only a scheduled job uses them. Installing per run costs a few minutes
-# once a day at most and keeps this item self-contained; the nightly is pinned to a dated release
-# for reproducibility. If the schedule ever runs more often than daily, move both into the
+# once a week and keeps this item self-contained; the nightly is pinned to a dated release
+# for reproducibility. If fuzzing ever runs more often than daily, move both into the
 # Dockerfile as a clearly commented block.
 #
 # --- A crash -----------------------------------------------------------------------------------
@@ -71,7 +72,7 @@
 #   cargo +$FUZZ_TOOLCHAIN fuzz run <target> fuzz/artifacts/<target>/<file>
 # shrink it with `cargo fuzz tmin`, fix the parser in its crate with a unit test that fails
 # without the fix, and save the shrunk input under fuzz/regressions/<target>/ so it is replayed
-# on every later run. Triage: file the crash as a new item in temp/todo naming the target and
+# on every later run. Triage: file the crash as a new plan item naming the target and
 # artifact. Regenerate the seed corpora with `cargo test -p transitus-rfb -- --ignored
 # write_fuzz_seeds` (RFB) and `scripts/fuzz-docker.sh seeds` (protocols, fuzz/src/seeds_protocols.rs).
 
@@ -80,7 +81,7 @@ fuzz:scheduled:
   stage: security
   timeout: 60m
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_KIND != "advisories"
   variables:
     # Dated nightly, bumped by hand (`rustup toolchain install <name> --profile minimal` must
     # succeed); available dates: https://static.rust-lang.org/dist/

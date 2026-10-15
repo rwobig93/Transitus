@@ -19,27 +19,16 @@ variables:
   # Python 3.12 on Debian 12 from MCR (not Docker Hub), digest of the `3.12-bookworm` tag checked 2026-09-30.
   CI_PYTHON_IMAGE: "mcr.microsoft.com/devcontainers/python@sha256:edf22d42b215ab03876d5523aff0e31a0e0c69afb9bd05bc4e2724b2af697a65"
 
-.script_examples_rules:
-  rules:
-    # Merge requests only when the client, its tests, the server it talks to or this setup
-    # changed; the default branch and scheduled pipelines always run them.
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - examples/**/*
-        - crates/transitus-script/**/*
-        - crates/transitus-cli/**/*
-        - scripts/python-client-tests.sh
-        - scripts/script-examples-smoke.sh
-        - ci/script-examples.yml
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+# Both jobs run on every merge request (`.mr_job`, ci/quality.yml), with no `changes:` filter:
+# `main` and schedules no longer run them, so a change elsewhere (transitus-core, the API
+# schema, the toolchain) must not be able to skip them.
 
 # Builds the `rpc_fixture` server for the Python job (published as the artifact below), then
 # runs the Lua/JS smoke test, so one job and one checkout cover both.
 script-examples:lua-js:
   extends:
     - .linux_job
-    - .script_examples_rules
+    - .mr_job
   stage: test
   script:
     - cargo build --locked -p transitus-script --example rpc_fixture
@@ -50,7 +39,7 @@ script-examples:lua-js:
     expire_in: 1 hour
 
 script-examples:python:
-  extends: .script_examples_rules
+  extends: .mr_job
   image: $CI_PYTHON_IMAGE
   tags:
     - general

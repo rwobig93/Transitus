@@ -30,9 +30,10 @@
 # --- Images and digest pins ---------------------------------------------------------------------
 # Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
 # by a floating tag. The three own images are built and pushed by `vnc-image:*` below; those jobs
-# only run when the matching Dockerfile changes (default branch, or manually on a merge request)
-# and print the pushed digest. Updating the pins is a deliberate, reviewed commit: copy the printed
-# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE / CI_VNC_TIGERVNC_AUTH_IMAGE.
+# run automatically on a merge request that changes the matching Dockerfile and print the pushed
+# digest. Copy the printed `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE /
+# CI_VNC_TIGERVNC_AUTH_IMAGE in the same merge request, so its interop jobs test the new image
+# before the merge; nothing builds images after a merge.
 #
 # The x11vnc and wayvnc pins were built locally from these Dockerfiles and pushed on 2026-10-02.
 # The tigervnc-auth pin was built and pushed by `vnc-image:tigervnc` on 2026-10-08.
@@ -51,19 +52,15 @@ variables:
 # Shared by the servers. A job sets VNC_SERVER, VNC_ALIAS (service host name) and
 # VNC_CASES, and declares its own `services:` (a service name can be a variable, but the alias
 # has to sit beside it).
+# Every merge request runs them (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main`
+# no longer runs them after a merge, so a change elsewhere (a shared crate, the toolchain) must
+# not be able to skip them.
 .vnc_interop:
-  extends: .linux_job
+  extends:
+    - .linux_job
+    - .mr_job
   stage: test
   timeout: 30m
-  rules:
-    # Merge requests only when the RFB crate or this test setup changed; the default branch
-    # always runs them. Not on schedules (nothing changes between pushes).
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - crates/transitus-rfb/**/*
-        - ci/vnc-*
-        - Cargo.lock
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
     VNC_TEST_FILTER: vnc_e2e
     TRANSITUS_VNC_E2E: "1"
@@ -147,6 +144,8 @@ vnc-interop:wayvnc:
 # printed digest. The digest is also kept as an artifact (`vnc-digests/<server>.txt`).
 .vnc_image:
   stage: build
+  needs: []
+  interruptible: true
   image:
     name: $CI_VNC_BUILDAH_IMAGE
     entrypoint: [""]
@@ -169,46 +168,32 @@ vnc-interop:wayvnc:
       - vnc-digests/
     expire_in: 30 days
 
-# The build jobs run only when their own Dockerfile changes: automatically on the default
-# branch, manually on a merge request (to try a change without merging it).
+# Each build job runs only on a merge request that changes its own Dockerfile, automatically and
+# blocking, so a Dockerfile that no longer builds cannot merge. Every push of such an MR pushes a
+# new `<short sha>` tag; only the pinned digest matters.
 vnc-image:tigervnc:
   extends: .vnc_image
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes:
-        - ci/vnc-tigervnc.Dockerfile
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/vnc-tigervnc.Dockerfile
-      when: manual
-      allow_failure: true
   variables:
     VNC_IMAGE_NAME: tigervnc
 
 vnc-image:x11vnc:
   extends: .vnc_image
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes:
-        - ci/vnc-x11vnc.Dockerfile
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/vnc-x11vnc.Dockerfile
-      when: manual
-      allow_failure: true
   variables:
     VNC_IMAGE_NAME: x11vnc
 
 vnc-image:wayvnc:
   extends: .vnc_image
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes:
-        - ci/vnc-wayvnc.Dockerfile
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/vnc-wayvnc.Dockerfile
-      when: manual
-      allow_failure: true
   variables:
     VNC_IMAGE_NAME: wayvnc

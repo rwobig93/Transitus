@@ -18,8 +18,9 @@
 #
 # --- Image and digest pin ------------------------------------------------------------------------
 # The service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never by
-# a floating tag. `rdp-image:xrdp` builds and pushes it when the Dockerfile changes and prints
-# the digest; copying it into CI_RDP_XRDP_IMAGE is a deliberate, reviewed commit.
+# a floating tag. `rdp-image:xrdp` builds and pushes it on a merge request that changes the
+# Dockerfile and prints the digest; copy it into CI_RDP_XRDP_IMAGE in the same merge request, so
+# rdp-interop tests the new image before the merge (nothing builds images after a merge).
 #
 # The current pin was built locally from this Dockerfile and pushed on 2026-10-03.
 
@@ -29,20 +30,15 @@ variables:
   # ci/vnc-interop.yml's CI_VNC_BUILDAH_IMAGE (`v1.43.4-immutable`, checked 2026-09-29).
   CI_RDP_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
 
+# Every merge request runs it (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main` no
+# longer runs it after a merge, so a change elsewhere (a shared crate, the toolchain) must not be
+# able to skip it.
 rdp-interop:
-  extends: .linux_job
+  extends:
+    - .linux_job
+    - .mr_job
   stage: test
   timeout: 30m
-  rules:
-    # Merge requests only when the RDP crate, its patched connector or this setup changed; the
-    # default branch always runs it. Not on schedules (nothing changes between pushes).
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - crates/transitus-rdp/**/*
-        - vendor/ironrdp-connector/**/*
-        - ci/rdp-*
-        - Cargo.lock
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   services:
     - name: $CI_RDP_XRDP_IMAGE
       alias: rdp
@@ -81,22 +77,21 @@ rdp-interop:
 # Builds ci/rdp-xrdp.Dockerfile with buildah (unprivileged, vfs storage, chroot isolation, as
 # the VNC images in ci/vnc-interop.yml) and pushes it as `rdp-xrdp:<short sha>`; the tag is only
 # a label, consumers pin the printed digest (also kept as the `rdp-digests/` artifact).
+# Runs only on a merge request that changes the Dockerfile, automatically and blocking, so a
+# Dockerfile that no longer builds cannot merge.
 rdp-image:xrdp:
   stage: build
+  needs: []
+  interruptible: true
   image:
     name: $CI_RDP_BUILDAH_IMAGE
     entrypoint: [""]
   tags:
     - general
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes:
-        - ci/rdp-xrdp.Dockerfile
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/rdp-xrdp.Dockerfile
-      when: manual
-      allow_failure: true
   variables:
     STORAGE_DRIVER: vfs
     BUILDAH_ISOLATION: chroot

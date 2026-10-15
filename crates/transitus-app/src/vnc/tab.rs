@@ -28,6 +28,7 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
 };
+use transitus_rfb::RfbError;
 use transitus_rfb::multimonitor::{
     LayoutError, LayoutReason, LayoutStatus, ScreenLayout, SetDesktopSize,
 };
@@ -59,6 +60,9 @@ const MAX_NAME: usize = 80;
 
 /// The Reject (or Close) button of the identity question: focused when the question appears.
 const REJECT_ID: &str = "vnc-identity-reject";
+
+/// The password field of the password question: focused when the server turns out to need one.
+const PASSWORD_ID: &str = "vnc-password";
 
 /// A message for the VNC tab whose display has [`id`](TabMessage::id).
 #[derive(Clone, Debug)]
@@ -188,6 +192,11 @@ pub struct VncTab {
     /// Password typed into the tab (used instead of the stored one), and its draft.
     typed: Option<Zeroizing<Vec<u8>>>,
     draft: Zeroizing<String>,
+    /// The connection ended because the server needs a password nobody gave.
+    needs_password: bool,
+    /// The display takes the keyboard when the connection comes up (a first connect, or one the
+    /// password field started), unless the tab is view-only.
+    claim_on_connect: bool,
     /// 7-6: the monitor framebuffers the session also draws into, the server's last screen
     /// layout, how the desktop is split (source, windows) and the last layout problem.
     split: MonitorSplit,
@@ -236,6 +245,8 @@ impl VncTab {
             prompt: None,
             typed: None,
             draft: Zeroizing::new(String::new()),
+            needs_password: false,
+            claim_on_connect: false,
             split: MonitorSplit::default(),
             layout: None,
             split_shown: None,
@@ -352,7 +363,14 @@ impl VncTab {
     /// Starts the first connection once the tab has its id.
     pub fn start(&mut self, tab: TabId) {
         self.tab = Some(tab);
+        self.claim_on_connect = true;
         self.connect();
+    }
+
+    /// Whether the display should take the keyboard now that the connection is up; asked once
+    /// per request.
+    pub fn take_keyboard_claim(&mut self) -> bool {
+        std::mem::take(&mut self.claim_on_connect) && !self.view_only
     }
 
     fn connect(&mut self) {
@@ -361,6 +379,7 @@ impl VncTab {
         };
         self.live = None;
         self.prompt = None;
+        self.needs_password = false;
         self.generation += 1;
         if tokio::runtime::Handle::try_current().is_err() {
             self.state = TabState::Closed {
@@ -417,8 +436,15 @@ impl VncTab {
         if !self.draft.is_empty() {
             self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
             self.draft = Zeroizing::new(String::new());
+            self.claim_on_connect = true;
         }
         self.connect();
+    }
+
+    /// Types `password` into the password field (tests; the field does it in the app).
+    #[cfg(test)]
+    pub fn type_password(&mut self, password: &str) {
+        self.draft = Zeroizing::new(password.to_owned());
     }
 
     /// Whether the connection has ended or never started, so a new one can be made.
@@ -521,9 +547,14 @@ impl VncTab {
                 }
             }
             SessionEvent::Link(LinkState::Closed { error }) => {
+                self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
                 self.state = TabState::Closed { error };
                 self.prompt = None;
                 self.live = None;
+                self.claim_on_connect = false;
+                if self.needs_password {
+                    return iced::widget::operation::focus(PASSWORD_ID);
+                }
             }
             SessionEvent::Connected(info) => {
                 self.info = Some(info);
@@ -864,6 +895,9 @@ impl VncTab {
                 max_attempts,
                 reason,
             } => strings::vnc_state_reconnecting(*attempt, *max_attempts, reason),
+            TabState::Closed { .. } if self.needs_password => {
+                strings::VNC_NEEDS_PASSWORD.to_owned()
+            }
             TabState::Closed { error: None } => strings::VNC_STATE_DISCONNECTED.to_owned(),
             TabState::Closed { error: Some(error) } => strings::vnc_state_failed(error),
         };
@@ -926,7 +960,12 @@ impl VncTab {
             lines = lines.push(cue::view(captured));
         }
         for warning in self.warnings() {
-            lines = lines.push(text(warning).size(13).style(text::danger));
+            lines = lines.push(
+                text(warning)
+                    .size(13)
+                    .wrapping(text::Wrapping::None)
+                    .style(text::warning),
+            );
         }
         if let Some(note) = &self.layout_note {
             lines = lines.push(text(note).size(13).style(text::danger));
@@ -1054,6 +1093,7 @@ impl VncTab {
     fn password_view(&self) -> Element<'_, TabMessage> {
         let id = self.id();
         let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
+            .id(PASSWORD_ID)
             .secure(true)
             .on_input(move |value| TabMessage {
                 id,
@@ -1284,6 +1324,100 @@ mod tests {
         let stale = SessionEvent::Link(LinkState::Connecting);
         let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 7, stale);
         assert_eq!(tab.state, TabState::Connected);
+    }
+
+    #[test]
+    fn the_standing_warnings_are_single_lines() {
+        for warning in [
+            strings::VNC_WARNING_UNENCRYPTED,
+            strings::VNC_WARNING_TUNNEL_HINT,
+            strings::VNC_WARNING_LEGACY_CRYPTO,
+        ] {
+            assert!(!warning.contains('\n'), "{warning}");
+            assert!(warning.len() <= 90, "short enough for the bar: {warning}");
+        }
+    }
+
+    fn closed_with(error: &str) -> SessionEvent {
+        SessionEvent::Link(LinkState::Closed {
+            error: Some(error.to_owned()),
+        })
+    }
+
+    #[test]
+    fn a_server_that_needs_a_password_asks_for_it_and_the_typed_one_connects_and_claims_the_keyboard()
+     {
+        let (mut tab, _hub) = tab();
+        let mut display = RemoteDisplay::blank();
+        // No runtime: the first connection fails at once, as a number-1 connection.
+        tab.start(TabId::test(1));
+        assert_eq!(tab.generation, 1);
+
+        let focus = tab.on_session_event(
+            &mut display,
+            1,
+            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
+        );
+        assert_eq!(focus.units(), 1, "the password field gets focus");
+        assert!(tab.asks_for_password());
+        assert!(tab.summary().contains(strings::VNC_NEEDS_PASSWORD));
+        assert!(!tab.summary().contains("Failed"), "{}", tab.summary());
+        {
+            let mut ui = Ui::new(tab.password_view());
+            ui.focus(PASSWORD_ID);
+            assert_eq!(ui.focused(), Some(Ui::<TabMessage>::named(PASSWORD_ID)));
+        }
+
+        // Any other end of the connection is a failure that names its reason.
+        let other = tab.on_session_event(&mut display, 1, closed_with("reset"));
+        assert_eq!(other.units(), 0);
+        assert!(tab.summary().contains("Failed: reset"), "{}", tab.summary());
+
+        let _ = tab.update(tab.message(Action::PasswordInput("hunter2".into())));
+        let _ = tab.update(tab.message(Action::Reconnect));
+        assert_eq!(tab.generation, 2);
+        assert_eq!(
+            tab.typed.as_deref().map(Vec::as_slice),
+            Some(&b"hunter2"[..])
+        );
+        assert!(tab.draft.is_empty());
+        let stale = SessionEvent::Link(LinkState::Connecting);
+        let _ = tab.on_session_event(&mut display, 1, stale);
+        assert!(!tab.is_current(1));
+
+        let info = SessionInfo {
+            name: "desk".into(),
+            width: 8,
+            height: 8,
+            state: SessionState {
+                version: ProtocolVersion::Rfb38,
+                security_type: 16,
+                weak_auth: true,
+            },
+            security: NegotiatedSecurity::Tight(TightAuth::VncAuth),
+        };
+        let _ = tab.on_session_event(&mut display, 2, SessionEvent::Connected(info));
+        assert_eq!(tab.state, TabState::Connected);
+        assert!(!tab.summary().contains("Failed"), "{}", tab.summary());
+        assert_eq!(tab.refusal(), None);
+        assert!(tab.take_keyboard_claim(), "typed into the password field");
+        assert!(!tab.take_keyboard_claim(), "asked once");
+    }
+
+    #[test]
+    fn the_keyboard_is_claimed_for_a_first_connect_but_not_a_plain_reconnect_or_view_only() {
+        let (mut tab, _hub) = tab();
+        assert!(!tab.take_keyboard_claim(), "nothing was started");
+        tab.start(TabId::test(1));
+        assert!(tab.take_keyboard_claim(), "the first connect");
+
+        tab.reconnect();
+        assert!(!tab.take_keyboard_claim(), "the bar's Reconnect leaves it");
+
+        let _ = tab.update(tab.message(Action::PasswordInput("pw".into())));
+        let _ = tab.update(tab.message(Action::ViewOnly(true)));
+        tab.reconnect();
+        assert!(!tab.take_keyboard_claim(), "view-only never types");
     }
 
     fn presented(data: &[u8]) -> PresentedIdentity {

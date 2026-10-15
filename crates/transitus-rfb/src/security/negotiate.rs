@@ -102,6 +102,19 @@ impl SecurityNegotiator {
         registry
     }
 
+    /// `error` as the password question when the offer holds a type that only the missing
+    /// password kept out of the choice.
+    fn missing_password(&self, error: RfbError) -> RfbError {
+        match error {
+            RfbError::NoCommonSecurityType { offered }
+                if !self.credentials.has_password() && self.registry.choose(&offered).is_some() =>
+            {
+                RfbError::CredentialsRequired
+            }
+            other => other,
+        }
+    }
+
     /// Runs the handshake over `stream` up to and including `SecurityResult`.
     pub async fn negotiate<S>(&self, mut stream: S) -> Result<Negotiated<S>, RfbError>
     where
@@ -115,7 +128,9 @@ impl SecurityNegotiator {
         stream.flush().await?;
 
         let offer = read_security_offer(&mut stream, version).await?;
-        let chosen = handshake.choose_security_type(offer, &self.usable_registry())?;
+        let chosen = handshake
+            .choose_security_type(offer, &self.usable_registry())
+            .map_err(|error| self.missing_password(error))?;
         if version.client_chooses_security_type() {
             stream.write_all(&[chosen]).await?;
             stream.flush().await?;

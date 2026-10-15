@@ -39,6 +39,10 @@ pub enum RfbError {
     #[error("RFB security handshake failed: {0}")]
     SecurityHandshakeFailed(String),
 
+    /// The server only offers authentication that needs a password and none was given.
+    #[error("{}", RfbError::CREDENTIALS_REQUIRED_TEXT)]
+    CredentialsRequired,
+
     /// A security-type-specific authentication exchange (e.g. VNC auth's
     /// DES challenge-response) failed or received malformed data.
     #[error("VNC authentication error: {0}")]
@@ -60,4 +64,10 @@ pub enum RfbError {
     /// structures interpreted as invalid, etc).
     #[error("malformed RFB message: {0}")]
     Protocol(String),
+}
+
+impl RfbError {
+    /// The text of [`RfbError::CredentialsRequired`]: a closed link carries errors as text, so
+    /// an owner that wants to ask for the password compares against this.
+    pub const CREDENTIALS_REQUIRED_TEXT: &'static str = "the server needs a password";
 }

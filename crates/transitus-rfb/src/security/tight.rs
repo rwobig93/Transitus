@@ -137,7 +137,14 @@ where
             Capability::VNC_AUTH if credentials.has_password() => Some(TightAuth::VncAuth),
             _ => None,
         })
-        .ok_or_else(|| failed(format!("no usable auth type in {auths:?}")))?;
+        .ok_or_else(|| {
+            // VNC auth is the only entry skipped, and only for want of a password.
+            if auths.contains(&Capability::VNC_AUTH) {
+                RfbError::CredentialsRequired
+            } else {
+                failed(format!("no usable auth type in {auths:?}"))
+            }
+        })?;
     let code = match chosen {
         TightAuth::None => Capability::NO_AUTH.code,
         TightAuth::VncAuth => Capability::VNC_AUTH.code,
@@ -250,7 +257,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vnc_auth_is_not_chosen_without_a_password() {
+    async fn vnc_auth_without_a_password_asks_for_one() {
         let (mut server, mut client) = tokio::io::duplex(64);
         server.write_u32(0).await.unwrap();
         server.write_u32(1).await.unwrap();
@@ -261,7 +268,42 @@ mod tests {
         let err = negotiate(&mut client, &Credentials::new())
             .await
             .unwrap_err();
-        assert!(matches!(err, RfbError::SecurityHandshakeFailed(_)));
+        assert!(matches!(err, RfbError::CredentialsRequired), "{err:?}");
+        drop(client);
+        let mut rest = Vec::new();
+        server.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty(), "no auth type is chosen");
+    }
+
+    #[tokio::test]
+    async fn no_auth_is_chosen_over_a_missing_password() {
+        let (mut server, mut client) = tokio::io::duplex(64);
+        server.write_u32(0).await.unwrap();
+        server.write_u32(2).await.unwrap();
+        for capability in [Capability::VNC_AUTH, Capability::NO_AUTH] {
+            server.write_all(&cap_bytes(capability)).await.unwrap();
+        }
+        let auth = negotiate(&mut client, &Credentials::new()).await.unwrap();
+        assert_eq!(auth, TightAuth::None);
+        assert_eq!(server.read_i32().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_auth_type_is_a_failure_not_a_password_question() {
+        let (mut server, mut client) = tokio::io::duplex(64);
+        server.write_u32(0).await.unwrap();
+        server.write_u32(1).await.unwrap();
+        server
+            .write_all(&cap_bytes(Capability::new(2, b"XXXX", b"VNCAUTH_")))
+            .await
+            .unwrap();
+        let err = negotiate(&mut client, &Credentials::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RfbError::SecurityHandshakeFailed(_)),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

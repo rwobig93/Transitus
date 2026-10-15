@@ -664,6 +664,22 @@ impl VncSessions {
         task
     }
 
+    /// Gives tab `tab`'s display the keyboard through the workspace, as a click would, when the
+    /// tab is the shown one of the focused tile and the window's keys are the workspace's (no
+    /// panel or dialog has them). A tab connecting in the background keeps the keyboard where it is.
+    fn claim_keyboard(tab: TabId, claim: remote_display::Message, windows: &mut WindowModes) {
+        let Some(workspace) = windows
+            .find_tab(tab)
+            .and_then(|window| windows.workspace_mut(window))
+        else {
+            return;
+        };
+        if workspace.has_keyboard_focus() && workspace.active_tab().map(|t| t.id()) == Some(tab) {
+            // The chrome's reaction (offering the local clipboard) waits for the next focus.
+            let _ = workspace.update(workspace::Message::RemoteDisplay(claim));
+        }
+    }
+
     /// Hands a connection event to its tab, wherever the tab is now.
     pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
         let tab = match &message {
@@ -691,7 +707,13 @@ impl VncSessions {
                     SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
                     _ => None,
                 };
+                let connected = current && matches!(event, SessionEvent::Connected(_));
                 let task = vnc.on_session_event(display, generation, event);
+                let claim = (connected && vnc.take_keyboard_claim())
+                    .then(|| display.claim_message(transitus_display::Modifiers::default()));
+                if let Some(claim) = claim {
+                    Self::claim_keyboard(tab, claim, windows);
+                }
                 if changed
                     && let Some(workspace) = windows
                         .find_tab(tab)

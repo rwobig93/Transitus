@@ -53,6 +53,18 @@ const PAINT: [u8; 4] = [0x33, 0x66, 0x99, 0];
 /// An RFB 3.8 server with VNC authentication that paints its 32x16 desktop once and then
 /// reads until the client hangs up (reported on `closed`).
 async fn fake_vnc_server() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    fake_server(Offer::VncAuth).await
+}
+
+/// What the fake server offers: classic VNC authentication, or the Tight security type with
+/// VNC authentication as its only auth (what TightVNC on Windows offers).
+#[derive(Clone, Copy)]
+enum Offer {
+    VncAuth,
+    Tight,
+}
+
+async fn fake_server(offer: Offer) -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let (closed, closed_rx) = mpsc::unbounded_channel();
@@ -60,7 +72,7 @@ async fn fake_vnc_server() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
         while let Ok((io, _)) = listener.accept().await {
             let closed = closed.clone();
             tokio::spawn(async move {
-                let _ = serve(io).await;
+                let _ = serve(io, offer).await;
                 let _ = closed.send(());
             });
         }
@@ -68,12 +80,26 @@ async fn fake_vnc_server() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
     (addr, closed_rx)
 }
 
-async fn serve(mut io: TcpStream) -> std::io::Result<()> {
+async fn serve(mut io: TcpStream, offer: Offer) -> std::io::Result<()> {
     io.write_all(b"RFB 003.008\n").await?;
     let mut greeting = [0u8; 12];
     io.read_exact(&mut greeting).await?;
-    io.write_all(&[1, 2]).await?; // VNC authentication only
-    assert_eq!(io.read_u8().await?, 2);
+    match offer {
+        Offer::VncAuth => {
+            io.write_all(&[1, 2]).await?;
+            assert_eq!(io.read_u8().await?, 2);
+        }
+        Offer::Tight => {
+            io.write_all(&[1, 16]).await?;
+            assert_eq!(io.read_u8().await?, 16);
+            // No tunnels, then one auth capability: STDV VNCAUTH_ (code 2).
+            io.write_u32(0).await?;
+            io.write_u32(1).await?;
+            io.write_i32(2).await?;
+            io.write_all(b"STDVVNCAUTH_").await?;
+            assert_eq!(io.read_i32().await?, 2);
+        }
+    }
     io.write_all(&CHALLENGE).await?;
     let mut response = [0u8; 16];
     io.read_exact(&mut response).await?;
@@ -92,6 +118,10 @@ async fn serve(mut io: TcpStream) -> std::io::Result<()> {
     init.extend_from_slice(&4u32.to_be_bytes());
     init.extend_from_slice(b"fake");
     io.write_all(&init).await?;
+    if matches!(offer, Offer::Tight) {
+        // The Tight ServerInit extension: no capabilities.
+        io.write_all(&[0; 8]).await?;
+    }
     let mut set_pixel_format = [0u8; 20];
     io.read_exact(&mut set_pixel_format).await?;
     let mut header = [0u8; 4];
@@ -349,12 +379,70 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     let TabState::Closed { error: Some(error) } = state(&mut windows, tab) else {
         panic!("closed with an error");
     };
-    assert!(error.contains("no security type"), "{error}");
+    assert_eq!(error, transitus_rfb::RfbError::CREDENTIALS_REQUIRED_TEXT);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         hub.try_recv().is_err(),
         "no reconnect after a failed first connect"
     );
+}
+
+/// A TightVNC server on Windows offers Tight with VNC auth only: without a password the tab asks
+/// for one, the typed password connects, and the display then has the keyboard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_the_keyboard() {
+    let (addr, _closed) = fake_server(Offer::Tight).await;
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let _opened = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    assert_eq!(
+        state(&mut windows, tab),
+        TabState::Closed {
+            error: Some(transitus_rfb::RfbError::CREDENTIALS_REQUIRED_TEXT.to_owned())
+        }
+    );
+    let (display, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    assert!(vnc_tab.asks_for_password());
+    assert!(!display.has_keyboard(), "nothing connected to type into");
+
+    vnc_tab.type_password(VNC_PASSWORD);
+    vnc_tab.reconnect();
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    assert!(display.has_keyboard(), "the connection took the keyboard");
 }
 
 /// Opens a VNC tab in the main window against the fake server, and returns what keeps it alive.

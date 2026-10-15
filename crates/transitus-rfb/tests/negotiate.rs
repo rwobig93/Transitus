@@ -347,7 +347,29 @@ async fn types_whose_credentials_are_missing_are_never_selected() {
         .negotiate(client)
         .await
         .unwrap_err();
-    assert!(matches!(err, RfbError::NoCommonSecurityType { .. }));
+    assert!(matches!(err, RfbError::CredentialsRequired), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_tight_server_offering_only_vnc_auth_asks_for_the_password() {
+    // What a TightVNC server on Windows sends: Tight, no tunnel, VNC auth as the only auth.
+    let (client, mut server) = tokio::io::duplex(1024);
+    let served = tokio::spawn(async move {
+        assert_eq!(serve_version_and_types(&mut server, &[16]).await, 16);
+        server.write_u32(0).await.unwrap();
+        server.write_u32(1).await.unwrap();
+        server.write_all(&cap(Capability::VNC_AUTH)).await.unwrap();
+        let mut sent = Vec::new();
+        server.read_to_end(&mut sent).await.unwrap();
+        sent
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::CredentialsRequired), "{err:?}");
+    assert_eq!(err.to_string(), RfbError::CREDENTIALS_REQUIRED_TEXT);
+    assert!(served.await.unwrap().is_empty(), "no auth type was chosen");
 }
 
 #[tokio::test]

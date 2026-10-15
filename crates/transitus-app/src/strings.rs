@@ -3419,17 +3419,17 @@ pub fn remote_display_keyboard_not_captured(chord: &str) -> String {
 pub const VNC_VIEW_ONLY: &str = "View only";
 pub const VNC_INTERACTIVE: &str = "Interactive";
 pub const VNC_QEMU_KEYS: &str = "QEMU key events";
-pub const VNC_WARNING_UNENCRYPTED: &str = "Warning: this VNC connection is not encrypted. The \
-     screen, keystrokes and clipboard can be read on the network.";
-pub const VNC_WARNING_TUNNEL_HINT: &str =
-    "Use VeNCrypt with TLS or connect through an SSH jump host to protect it.";
-pub const VNC_WARNING_LEGACY_CRYPTO: &str = "Warning: the password exchange uses legacy \
-     cryptography (DES or MD5) that can be cracked offline from a capture.";
+pub const VNC_WARNING_UNENCRYPTED: &str =
+    "Warning: not encrypted, the screen, keystrokes and clipboard can be read on the network";
+pub const VNC_WARNING_TUNNEL_HINT: &str = "Use VeNCrypt with TLS or an SSH jump host to protect it";
+pub const VNC_WARNING_LEGACY_CRYPTO: &str =
+    "Warning: legacy password exchange (DES or MD5), can be cracked offline from a capture";
 pub const VNC_TRUST_STORE: &str = "Trust and remember";
 pub const VNC_TRUST_ONCE: &str = "Trust once";
 pub const VNC_TRUST_REJECT: &str = "Reject";
 pub const VNC_IDENTITY_CHECK: &str =
     "Compare the fingerprint with the one the server shows before trusting it.";
+pub const VNC_NEEDS_PASSWORD: &str = "This server needs a password";
 pub const VNC_PASSWORD_LABEL: &str = "Password";
 pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
 pub const VNC_CONNECT: &str = "Connect";

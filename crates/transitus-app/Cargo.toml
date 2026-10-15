@@ -157,8 +157,10 @@ x11rb = { version = "0.13.2", default-features = false, features = ["randr", "re
 # keyring, and only the open_uri portal is compiled in.
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "open_uri"] }
 
-# Embeds the exe icon on Windows targets (build.rs); MIT, maintained fork of winres.
+# Embeds the exe icon and version on Windows targets (build.rs); MIT, maintained fork of winres.
+# `semver` parses the stamped release version (the shared core build_info modules); same as transitus-core.
 [build-dependencies]
+semver = "1.0.28"
 winresource = "0.1.31"
 
 [dev-dependencies]

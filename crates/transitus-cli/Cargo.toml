@@ -40,6 +40,11 @@ tempfile = "3.27.0"
 [target.'cfg(windows)'.dependencies]
 uuid = { version = "1.26.1", features = ["v4"] }
 
+# Embeds the exe version on Windows targets (build.rs); same as transitus-app.
+[build-dependencies]
+semver = "1.0.28"
+winresource = "0.1.31"
+
 [dev-dependencies]
 tempfile = "3.27.0"
 uuid = { version = "1.26.1", features = ["v4"] }

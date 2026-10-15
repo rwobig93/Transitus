@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use semver::Version;
 
+#[cfg(test)]
+mod exe_version;
 mod stamp;
 
 use stamp::ReleaseStamp;

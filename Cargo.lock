@@ -6834,6 +6834,7 @@ name = "transitus-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "semver",
  "serde_json",
  "tempfile",
  "time",
@@ -6843,6 +6844,7 @@ dependencies = [
  "transitus-ssh",
  "transitus-term",
  "uuid",
+ "winresource",
 ]
 
 [[package]]

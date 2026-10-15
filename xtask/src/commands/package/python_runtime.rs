@@ -55,7 +55,7 @@ fn load_manifest(workspace_root: &Path) -> Result<Manifest> {
 ///
 /// Fails closed: a checksum mismatch removes the bad download and returns
 /// an error rather than staging anything, per the security contract in
-/// `temp/todo/1-7-packaging.md`.
+/// plan 1-7 (packaging).
 pub fn stage(workspace_root: &Path, os: &str, arch: &str, staging_dir: &Path) -> Result<()> {
     let manifest = load_manifest(workspace_root)?;
     let target = manifest

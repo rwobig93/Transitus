@@ -1,6 +1,6 @@
 //! Which proxy the update check goes through.
 //!
-//! Resolution order (`temp/research/security.md` section 10): the system default, unless the
+//! Resolution order (`docs/dev/security-model.md`, Admin policy and enterprise): the system default, unless the
 //! user configured a custom proxy, unless an admin policy manages the setting, which wins over
 //! both. The policy-over-user precedence itself is [`transitus_core::settings::resolve_settings`];
 //! this module takes its result plus the lock flag, records where the choice came from, and turns

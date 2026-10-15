@@ -2,7 +2,7 @@
 //! current contents are copied into a `.backups/<name>.<token>.toml` file so
 //! [`crate::storage::store`] can fall back to the newest valid one when the
 //! primary file turns out to be corrupt (mRemoteNG #2278's malformed-import
-//! crash - see `temp/research/known-issues.md`).
+//! crash - see `docs/dev/security-model.md`).
 
 use std::fs;
 use std::io;

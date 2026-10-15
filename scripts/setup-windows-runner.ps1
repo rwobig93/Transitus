@@ -35,7 +35,7 @@ asset); re-verify against the release page if you bump CargoAboutVersion.
 .PARAMETER WixVersion
 WiX .NET tool version to install into <ToolsRoot>\wix (a dotnet tool path on the machine PATH, so the
 runner service running as SYSTEM can resolve `wix`). Pinned to the v5 branch (not v6+, which carries an Open
-Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md). The same version of
+Source Maintenance Fee above US$10k revenue - see docs/dev/design-notes.md). The same version of
 WixToolset.UI.wixext (the installer wizard) and WixToolset.Util.wixext (its console-free registry write) go to the machine-wide WiX extension cache under
 %CommonProgramFiles%\WixToolset\extensions; xtask's msi.rs pins the same version.
 

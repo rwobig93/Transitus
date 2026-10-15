@@ -5,7 +5,7 @@
 //! sections of github.com/rfbproto/rfbproto `rfbproto.rst`, fetched 2026-09-29) and the
 //! interoperable TigerVNC client (`common/rfb/CSecurityRSAAES.cxx`,
 //! `common/rdr/AES{In,Out}Stream.cxx`, master as of 2026-09-29). Neither is RealVNC's own, and
-//! the security-analysis PDF cited in `temp/research/own-vnc.md` could not be text-extracted
+//! the security-analysis PDF cited in `docs/dev/design-notes.md` (VNC client) could not be text-extracted
 //! here, so every detail below needs re-verification against a live RealVNC server:
 //!
 //! 1. Server public key: `u32` key length in bits (TigerVNC accepts 1024..=8192), then modulus

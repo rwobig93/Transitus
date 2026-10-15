@@ -263,8 +263,8 @@ pub enum UpdateMode {
 
 /// OSC 52 clipboard-write gating policy (consumed by 3-3's escape-sequence
 /// gating). Default `Allow`: a deliberate human decision overriding the
-/// write-gated, fail-closed `Deny`/`Prompt` default `temp/research/security.md`
-/// section 7 recommends. OSC 52 *read* is out of scope entirely (always
+/// write-gated, fail-closed `Deny`/`Prompt` default `docs/dev/security-model.md`
+/// (Terminal escape sequences) recommends. OSC 52 *read* is out of scope entirely (always
 /// disabled, not a setting). Still fully configurable via the user
 /// `osc52_policy` setting and lockable by admin policy (`Osc52Policy`
 /// registry value / `osc52_policy` TOML key).

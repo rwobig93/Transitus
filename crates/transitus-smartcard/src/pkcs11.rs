@@ -22,7 +22,7 @@ use crate::pin::{PinOutcome, PinPrompt, PinRequest};
 
 /// Common install locations probed by [`discover_module_path`] when no
 /// override is configured: OpenSC's PKCS#11 module first (the common smart
-/// card middleware per `temp/research/own-ssh-auth.md`), then SoftHSM2's
+/// card middleware per `docs/dev/design-notes.md`), then SoftHSM2's
 /// (used by this crate's own CI tests and by anyone testing without
 /// hardware).
 #[cfg(target_os = "linux")]

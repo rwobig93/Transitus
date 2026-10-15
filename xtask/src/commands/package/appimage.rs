@@ -3,8 +3,8 @@
 //! Assembled with `linuxdeploy` (AppDir population + desktop/icon
 //! validation) and `appimagetool` (final `.AppImage` squashfs), both run
 //! with `APPIMAGE_EXTRACT_AND_RUN=1` since the Docker build environment has
-//! no FUSE (per `temp/research/stack-validation.md`'s "CI, packaging,
-//! release" table).
+//! no FUSE (per `docs/dev/design-notes.md`, Stack and packaging
+//! decisions).
 
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};

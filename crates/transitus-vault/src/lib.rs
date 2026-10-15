@@ -3,7 +3,7 @@
 //! keyring wraps the DEK. Switching KEK source is only a DEK re-wrap ([`rewrap`],
 //! [`Vault::switch_kek`]) - entries never change.
 //!
-//! Invariants (`temp/research/security.md` section 2):
+//! Invariants (`docs/dev/security-model.md`, Credential vault):
 //! - No default key: every [`KekProvider`] needs a real secret; an empty password or a
 //!   missing keyring entry is an error. The trait is sealed so all KEK sources live here.
 //! - Decrypt on demand: unlocking decrypts only the DEK; [`Vault::get_entry`] decrypts one

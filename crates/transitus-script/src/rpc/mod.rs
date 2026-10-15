@@ -2,7 +2,7 @@
 //! (the CLI, the Python runner and package) over a per-user named pipe on Windows or a Unix
 //! socket under `$XDG_RUNTIME_DIR` on Linux.
 //!
-//! Two independent controls guard it (`temp/research/security.md` sections 1 and 5):
+//! Two independent controls guard it (`docs/dev/security-model.md`, Local API and scripting):
 //! - The OS: the pipe's DACL grants only the current user's SID, rejects remote clients and is
 //!   created as the first instance (a squatter makes start fail); the socket directory is 0700
 //!   and the socket 0600, and nothing falls back to `/tmp`.

@@ -2,7 +2,7 @@
 //! rename over the target. Rename is atomic on both NTFS and same-volume
 //! Linux filesystems, so a reader never observes a partially written file -
 //! the design-around for mRemoteNG's truncated/overwritten connection files
-//! (#1395, #2278, see `temp/research/known-issues.md`).
+//! (#1395, #2278, see `docs/dev/security-model.md`).
 
 use std::fs::File;
 use std::io::{self, Write};

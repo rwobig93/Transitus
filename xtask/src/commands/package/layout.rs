@@ -45,7 +45,7 @@ impl TargetOs {
 
 /// The empty marker file convention every portable packager uses to signal
 /// "portable mode" to the settings/policy code in
-/// `temp/todo/2-3-settings-and-policy.md`: a zero-byte file literally named
+/// plan 2-3 (settings and policy): a zero-byte file literally named
 /// `portable` (no extension) at the archive root, next to the two binaries.
 /// Chosen over `portable.txt` so the marker cannot be mistaken for
 /// user-facing documentation. Written by both [`PackageLayout::write_portable_marker`]

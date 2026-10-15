@@ -87,6 +87,13 @@ Do each step in a single pane first, then split the tab (Ctrl+Shift+E) and repea
 
 When a composition is abandoned by a focus move it is discarded, never committed: the platform may still report its text as a commit when the IME is turned off (Windows does on `WM_IME_ENDCOMPOSITION`); the trace shows that as `commit len=N dropped`.
 
+## Upstream precedents
+
+Candidate-window bugs seen in other apps on GNOME Wayland with Fcitx5, useful when a result looks wrong. Neither is an iced bug unless reproduced here
+
+- [fcitx5 #1672](https://github.com/fcitx/fcitx5/issues/1672): candidate popup at a fixed screen position (IBus frontend and XCB input window)
+- [Ghostty #12679](https://github.com/ghostty-org/ghostty/issues/12679): Fcitx5 on GNOME Wayland puts the candidate at 0,0 and loses commits; the workaround is `GDK_BACKEND=x11`
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

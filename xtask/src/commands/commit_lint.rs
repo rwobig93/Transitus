@@ -3,7 +3,7 @@
 //! Enforces this workspace's Conventional Commits header format,
 //! `type(scope)!: subject`, where a leading `!` immediately before the colon
 //! is the *only* signal a commit (or MR title) is a breaking change (D1,
-//! `temp/todo/1-5-commit-lint-and-hooks.md`). A `BREAKING CHANGE:` (or
+//! decided in plan 1-5). A `BREAKING CHANGE:` (or
 //! `BREAKING-CHANGE:`) footer without a leading `!` on the header is an
 //! **error**, not a silent no-op - this keeps the header the single source
 //! of breaking-change truth that `xtask version next`

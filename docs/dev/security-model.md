@@ -1,0 +1,116 @@
+# Security model
+
+Audience: developers changing code that handles secrets, untrusted input, policy or the release pipeline
+
+This page records the threat model and the security rules the code relies on. Module docs in the crates point here instead of restating the reasoning. The rules are invariants: a change that breaks one needs a decision, not just a patch
+
+## Threat model
+
+Assets: vault (passwords, SSH private keys, FIDO references), known_hosts and CA trust store, session configs (they describe corporate topology), SFTP files, clipboard, scripting engine and local API, update channel, admin policy, session logs
+
+Actors: the operator, a malicious remote host, an on-path attacker, another local user or process, a compromised update server or CI, a malicious import file, a physical-access insider
+
+Trust boundaries:
+
+- the user session against other local users (pipe or socket, clipboard, memory)
+- the app against the remote host (protocol parsers)
+- the app against the update server
+- the app against imported files
+- the scripting engine against the host OS
+
+| Category | Top threats |
+| --- | --- |
+| Spoofing | Host key or certificate accepted blindly, spoofed update server, RDP or VNC without certificate or NLA validation |
+| Tampering | Key exchange downgrade (Terrapin, CVE-2023-48795), tampered update, tampered import, escape-sequence injection |
+| Information disclosure | Vault memory dump (mRemoteNG class), OSC 52 clipboard, secrets in swap, plaintext secrets for headless runs, plaintext export |
+| Denial of service | Malformed protocol or import data crashing the app, local API flooding |
+| Elevation of privilege | Local API hijack by another user, script sandbox escape, malicious update payload |
+| Repudiation | Low priority; tamper-evident logs later |
+
+## Credential vault
+
+Implemented in `crates/transitus-vault`
+
+- KDF is Argon2id. The OWASP minimum is m=19 MiB, t=2, p=1 (alternative m=46 MiB, t=1, p=1)
+- AEAD is XChaCha20-Poly1305 (192-bit nonce). Avoid AES-GCM with random 96-bit nonces for a long-lived vault
+- Key hierarchy: a random data-encryption key (DEK) encrypts the entries; a key-encryption key (KEK) wraps the DEK. The KEK comes from Argon2id(master password) or from the OS keyring (Windows Credential Manager or DPAPI, Secret Service). Switching between keyring and master password is only a DEK re-wrap, and that is a design invariant
+- No default key: every KEK source needs a real secret, and an empty password or a missing keyring entry is an error
+- Decrypt on demand: unlocking decrypts only the DEK, and one entry is decrypted when it is read. Eager bulk decryption with a static key was mRemoteNG CVE-2023-30367
+- Encryption state is an invariant: persisted types hold only header, nonce and ciphertext, and plaintext types do not implement `Serialize`. A downgrade must fail loudly (mRemoteNG #1346 silently saved an encrypted file decrypted after an upgrade)
+- The versioned header is the AEAD associated data, so any header change fails decryption
+- Memory: keys are zeroized on drop and on lock. `mlock` or `VirtualLock` is best effort (Linux `RLIMIT_MEMLOCK` is often 64 KiB), so it degrades with a warning
+- Clipboard: copied secrets are cleared after 15-30 s, and are kept out of the Windows cloud clipboard and history where the API allows
+- The vault locks on idle, suspend and screen lock, and the DEK is zeroized on lock
+- Export is encrypted only, with its own passphrase. There is no plaintext export of secrets
+
+## Local API and scripting
+
+Implemented in `crates/transitus-script`
+
+- Embedded scripts run in a sandbox with capability grants for filesystem and process access
+- Two independent controls guard the local API:
+  - the OS: a named pipe with an explicit DACL for the owner SID only (first instance, remote clients rejected), or a Unix socket with mode 0600 in a 0700 `XDG_RUNTIME_DIR` directory, never `/tmp`
+  - a per-install random bearer token (kept in the OS keyring) as defense in depth
+- Headless and scheduled runs hold no plaintext secrets in scripts or task definitions. An unattended keyring entry is scoped to the scheduler account (DPAPI or Secret Service) and is revocable separately from interactive unlock
+- Output-driven automation (wait-for triggers) is high risk, because terminal output is attacker-controlled (see the iTerm2 entries below)
+
+## Imported files
+
+- Imported files are untrusted: bounds-checked, fuzzed, fail closed, and no field is ever executed
+- A malformed import must not produce a store that crashes the next launch (mRemoteNG #2278), so imports are validated before they are written
+- Foreign secrets (for example Remmina 3DES passwords) are decrypted transiently and re-encrypted under the vault immediately
+
+## Terminal escape sequences
+
+Implemented in `crates/transitus-term` (`SecurityGate`)
+
+- OSC 52 write is gated; OSC 52 read is always disabled. The recommended default is deny or prompt. The app ships a deliberate human decision for `Allow` as the default, see `Osc52Policy` in `crates/transitus-core/src/settings/user_settings.rs`, and the setting is lockable by admin policy
+- Title report and echo-back are disabled or bounded (CVE-2024-38396, iTerm2 title report with tmux)
+- DECRQSS and query replies are bounded (CVE-2022-45872, iTerm2 RCE from output; CVE-2026-41253, iTerm2 SSH-integration RCE)
+- OSC 8 hyperlink spoofing is a design risk with no verified CVE: show the real URL on hover and confirm before opening
+- A 2023 survey found 10 CVEs from escape-sequence handling, so the parser is fuzzed in CI (survey: [dgl.cx](https://dgl.cx/2023/09/ansi-terminal-security))
+
+## SSH, RDP and VNC defaults
+
+- SSH host keys: trust on first use with a fingerprint prompt, a known_hosts compatible store, and `@cert-authority` host CAs
+- Legacy algorithms are an opt-in per profile with a persistent warning indicator; never downgrade silently
+- Strict KEX (Terrapin countermeasure): warn when the peer lacks it
+- Agent forwarding is off by default with a warning; prefer jump hosts. X11 is untrusted by default and trusted is an explicit opt-in
+- RDP enforces NLA by default with a warned opt-out, and validates the server certificate (OS store or pin) with no silent self-signed accept
+- VNC classic auth is DES with 8-character passwords and no transport encryption: prefer VeNCrypt with TLS, recommend an SSH tunnel, and warn on DES-only servers
+
+## Admin policy and enterprise
+
+- Policy comes from Windows `HKLM\Software\Policies\Transitus` and Linux `/etc/transitus/policy.d/*.toml` (a root-owned directory). Policy overrides user config and locks the UI; any field present in policy is authoritative. On Unix the directory and each file must be root-owned and not group- or world-writable, otherwise they are ignored and reported
+- Proxy resolution: the system proxy is the default, a user setting overrides it, and an admin policy overrides both. Proxy credentials live in the vault
+- Logging: typed secret fields never serialize and redaction is by construction
+- FIPS is future work: crypto sits behind a trait so a validated backend can be swapped in without a vault format change
+
+## Updates
+
+- The release manifest is signed with minisign (Ed25519). The public keys are embedded and the signature is verified before anything is applied, in addition to HTTPS
+- Rollback protection: the signed manifest carries the version and a lower or equal version is refused
+- Sigstore keyless signing does not trust a self-managed GitLab, so a protected CI key signs instead
+- Unsigned Windows binaries trigger SmartScreen warnings; reputation is per hash and resets per version (documented for enterprise deployers in `docs/admin/smartscreen-and-signing.md`)
+- AppImage: AppImageUpdate signature verification has historically been partial, so Transitus layers its own minisign verification
+
+## Supply chain and CI
+
+- `cargo-deny` runs on merge request pipelines as `deny:policy` (bans, licenses, sources) and `deny:advisories`, and `deny:advisories` also runs daily on a schedule
+- The toolchain is pinned (`rust-toolchain.toml`), `Cargo.lock` is committed, and images and components are pinned by digest
+- The `CI_JOB_TOKEN` allowlist is scoped, variables are protected and masked, and the minisign key exists only in the protected release job
+- Rust SAST is the `sast:semgrep-rust` job (pinned Semgrep image and rules, see [ci-security.md](ci-security.md)); confirm the ruleset coverage when it changes
+- Secret Detection runs on merge requests (free tier)
+- `cargo-fuzz` targets cover the VT parser, protocol framing and the import parsers
+- Audit of the current pipeline: [ci-security.md](ci-security.md)
+
+## Incidents in other apps that the design avoids
+
+| Incident | Rule in Transitus |
+| --- | --- |
+| mRemoteNG CVE-2023-30367: static default key, weak KDF, AES-CBC, decrypted config in memory | No default keys, Argon2id, per-entry decrypt, zeroize |
+| mRemoteNG #1346: encrypted file saved decrypted after an upgrade | Encryption state is an invariant that fails loudly on downgrade |
+| mRemoteNG #1395, #2278, #961: connection file truncated or overwritten on a crash or bad save | `storage/atomic_write.rs` writes a same-directory temp file, syncs it and renames it over the target; `storage/backup.rs` keeps rotating pre-write backups the store falls back to when the primary file is corrupt |
+| mRemoteNG #2278: import produced a malformed store that crashed the next launch | Imports are validated and fail closed |
+| Windows auto-update failing on file locks and leaving a broken install | Swap on restart, verify before apply, keep a rollback |
+| Tabby: closed tabs never freed their renderer | Teardown regression tests for every session type |

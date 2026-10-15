@@ -78,6 +78,7 @@ Restoring reconnects VNC tabs too, each in its own tile and position. The layout
 - The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste
 - Buttons in the tab bar and tile headers can be used with the mouse. Keyboard focus traversal for those buttons is not implemented. Use the shortcuts above for the keyboard
 - There is no high-contrast theme. Transitus makes no claim of conformance to an accessibility standard
+- Screen readers cannot read the window: the GUI toolkit (iced 0.14) has no AccessKit integration, so no control exposes a name, role or state to the system. This is tracked upstream in [iced issue #552](https://github.com/iced-rs/iced/issues/552) and [PR #3111](https://github.com/iced-rs/iced/pull/3111)
 
 ## Troubleshooting
 

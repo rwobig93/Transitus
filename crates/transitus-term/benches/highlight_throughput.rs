@@ -10,7 +10,7 @@
 //!
 //! The ratio is only meaningful against a slow baseline. Since the VT parser
 //! work (12-20) the real parse+print path costs about 0.2 s for the 12 MB
-//! corpus of the 11-2 performance review (temp/performance-review/report.md), so the same
+//! corpus of the 11-2 performance review, so the same
 //! highlight work reads as +150% to +230% there; 20% of that base (about
 //! 0.04 s, 300 MB/s of multi-rule regex matching) is not reachable by any
 //! regex engine that scans each line, so 12-21 tracks the absolute cost

@@ -52,6 +52,8 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Contributing](dev/contributing.md), [CONTRIBUTING.md](../CONTRIBUTING.md) | Workflow, checks, conventions, commit messages |
 | [Release process](dev/release-process.md) | Versioning, tagging, signing, publishing, the signed release notes |
 | [CI security](dev/ci-security.md) | Audit of the pipeline's security posture |
+| [Security model](dev/security-model.md) | Threat model and the security rules the code relies on: vault, local API, escape sequences, policy, updates, supply chain |
+| [Design notes](dev/design-notes.md) | Reasoning behind the VNC client, SSH authentication, stack and packaging choices, and the RDP smart card NLA decision |
 | [Windows runner](dev/windows-runner.md) | Setting up the Windows GitLab runner |
 | [Update end-to-end test](../scripts/update-e2e/README.md) | Local release check: two real builds, a loopback release server, every install type and the failure cases |
 | [Linux runner](dev/linux-runner.md) | Pruning this project's stale volumes on the shared Linux docker runner |
@@ -72,5 +74,5 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
 | File sessions | An FTP tab opens connections as it needs them, so a server that goes away shows as failing actions rather than a lost connection. FTP active mode works only without a jump host or proxy ([FTP and FTPS sessions](user/sftp.md#ftp-and-ftps-sessions)) |
 | RDP and VNC | VNC tabs are not restored with a saved layout, and RDP tabs are not reached by the send panel or button bars |
-| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
+| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. No screen-reader support, because iced 0.14 has no AccessKit integration ([iced #552](https://github.com/iced-rs/iced/issues/552), [PR #3111](https://github.com/iced-rs/iced/pull/3111)). Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

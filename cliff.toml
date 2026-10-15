@@ -4,7 +4,7 @@
 # Pinned tool version: git-cliff v2.14.2 (see `ci/linux/Dockerfile`'s `GIT_CLIFF_VERSION`
 # ARG; both must be bumped together).
 #
-# Pre-1.0 bump rule (decided D2, see `temp/todo/1-6-versioning-git-cliff.md`): while the
+# Pre-1.0 bump rule (decided D2): while the
 # workspace's major version is 0, a `!`-flagged breaking commit and a `feat` commit both
 # bump MINOR (unbounded, e.g. `0.57.0` is a fine outcome); `fix`/`perf`/`refactor`/`revert`
 # bump PATCH; every other Conventional Commit type (`docs`/`chore`/`ci`/`test`/`build`/

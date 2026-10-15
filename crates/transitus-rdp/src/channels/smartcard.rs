@@ -65,7 +65,7 @@
 //!
 //! Smart card NLA (PKINIT in CredSSP) is a no-go for now: IronRDP's `Credentials::SmartCard`
 //! needs the card's private key in software, and sspi's real-card path cannot share this
-//! application's PKCS#11 module (spike `temp/spikes/7-12-rdp-smartcard-nla.md`). The fallback
+//! application's PKCS#11 module (`docs/dev/design-notes.md`, RDP smart card NLA). The fallback
 //! lives here, on the share: [`SmartCardShare::sign_in_without_nla`] marks the one session
 //! that turns NLA off so the redirected card signs in at the server's own sign-in screen, where
 //! the server asks for the PIN and sends it to the card as a VERIFY APDU through this module.

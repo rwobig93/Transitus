@@ -1,7 +1,7 @@
 //! Admin policy overlay: a separate, non-user-writable settings source the
 //! app only ever reads - Windows `HKLM\Software\Policies\Transitus`
 //! (machine-wide registry) and Linux `/etc/transitus/policy.d/*.toml`
-//! (root-owned directory). Per `temp/research/security.md` section 10,
+//! (root-owned directory). Per `docs/dev/security-model.md` (Admin policy and enterprise),
 //! "Policy overrides user config and locks UI": any field present here is
 //! authoritative and marked locked by [`crate::settings::resolve_settings`].
 //!
@@ -709,7 +709,7 @@ fn untrusted_reason(meta: &std::fs::Metadata, type_ok: bool, expected: &str) -> 
 
 /// unix entry point: honors `dir` only when it exists, is a directory owned
 /// by root and is not group- or world-writable (best-effort - see module
-/// docs and `temp/research/security.md` section 10). Within a trusted
+/// docs and `docs/dev/security-model.md`). Within a trusted
 /// directory each `*.toml` file must also be a regular file owned by root
 /// and not group- or world-writable; a file that is not is skipped
 /// individually, so one bad file does not drop the rest of the policy.

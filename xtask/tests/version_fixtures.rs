@@ -123,7 +123,7 @@ fn feat_bang_bumps_minor_when_current_major_is_zero() {
 /// Proves the header-only breaking-change rule: a bare `BREAKING CHANGE:` footer
 /// without a `!` on the header must NOT trigger a major bump - only the `feat` type on
 /// the header drives the bump (minor), exactly as if the footer were not there. This
-/// closes `temp/research/stack-validation.md`'s "unverified" flag for `xtask version
+/// closes the "unverified" flag in `docs/dev/design-notes.md` for `xtask version
 /// next` (see the separate `git_cliff_*` tests below for the `git-cliff` engine itself).
 #[test]
 fn bare_breaking_change_footer_without_bang_does_not_bump_major() {

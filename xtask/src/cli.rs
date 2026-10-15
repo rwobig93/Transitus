@@ -29,11 +29,21 @@ pub enum Command {
     /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
     Test,
     /// Run `cargo deny check` (advisories, bans, licenses, sources) on the workspace, then
-    /// advisories, sources and bans on the `fuzz/` workspace.
-    Deny,
-    /// Run `cargo audit` on `Cargo.lock` and `fuzz/Cargo.lock` (needs `cargo-audit` and
-    /// network access; not part of `ci`).
-    Audit,
+    /// advisories, sources and bans on the `fuzz/` workspace. `--only` runs one half.
+    Deny {
+        /// Run only one section: `policy` (bans, licenses, sources; the fuzz workspace without
+        /// licenses) needs no advisory database, `advisories` (both lockfiles) fetches it.
+        #[arg(long, value_enum)]
+        only: Option<DenySection>,
+    },
+    /// Fast checks to run before every push: fmt-check, toolchain pins, dev-only features,
+    /// commit-lint of `<base>..HEAD`, deny and `cargo check`, stopping on first failure
+    /// (needs network for the advisory database; not part of `ci`).
+    PrePush {
+        /// Ref whose commits are not linted: commit-lint covers `<base>..HEAD`.
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
     /// Build `transitus-app` and `transitus-cli` in release mode, then scan the release
     /// binary for the e2e update hook marker (slow; not part of `ci`).
     ReleaseGuard,
@@ -154,6 +164,15 @@ pub enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+}
+
+/// Sections `xtask deny --only` can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DenySection {
+    /// Bans, licenses and sources.
+    Policy,
+    /// RustSec advisories of the workspace and the `fuzz/` lockfile.
+    Advisories,
 }
 
 /// Package formats `xtask package <kind>` can produce.

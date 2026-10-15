@@ -53,11 +53,11 @@ lefthook install
 
 from the repository root - after that, a malformed commit message is rejected at commit time instead of only being caught later in CI
 
-This local hook is a convenience, not the enforcement mechanism: this GitLab instance's tier is not confirmed, and server-side push rules that could otherwise reject a bad commit message on the server are only available on paid tiers, so they are not relied on here - the `commit-lint`/`commit-lint-title` CI jobs on the merge request pipeline are what actually gate a merge
+This local hook is a convenience, not the enforcement mechanism: this GitLab instance's tier is not confirmed, and server-side push rules that could otherwise reject a bad commit message on the server are only available on paid tiers, so they are not relied on here - the `commit-lint:linux` CI job on the merge request pipeline is what actually gates a merge
 
 ## Running the full quality pipeline locally
 
-`cargo xtask ci` runs the same fmt-check, lint, test and deny stages as the CI pipeline's `lint`/`test`/`security` jobs, in the same order, stopping at the first failure:
+`cargo xtask ci` runs the same fmt-check, lint, test and deny stages as the merge request pipeline's lint, test and deny jobs, in the same order, stopping at the first failure:
 
 ```bash
 cargo xtask ci

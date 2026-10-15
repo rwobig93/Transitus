@@ -9,6 +9,23 @@ use anyhow::Result;
 use dev_only_features::DevOnlyFeatureCheck;
 use toolchain_pins::ToolchainPinCheck;
 
+/// The checks of `xtask lint` that read repository files and need no compiler, so
+/// `xtask pre-push` can run them without clippy.
+pub(crate) struct StaticChecks;
+
+impl StaticChecks {
+    /// Fails when a member enables a dev-only feature outside `[dev-dependencies]`.
+    pub(crate) fn dev_only_features() -> Result<()> {
+        let workspace_root = workspace_root();
+        DevOnlyFeatureCheck::from_workspace(&workspace_root)?.check_workspace(&workspace_root)
+    }
+
+    /// Fails when the Rust version pins of the toolchain file, CI image and scripts differ.
+    pub(crate) fn toolchain_pins() -> Result<()> {
+        ToolchainPinCheck::from_workspace(&workspace_root())?.check()
+    }
+}
+
 /// Runs the dev-only-feature and toolchain pin checks, then
 /// `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
 /// [`FeaturePass`] with its feature on.
@@ -20,9 +37,8 @@ impl XtaskCommand for LintCommand {
     }
 
     fn run(&self) -> Result<()> {
-        let workspace_root = workspace_root();
-        DevOnlyFeatureCheck::from_workspace(&workspace_root)?.check_workspace(&workspace_root)?;
-        ToolchainPinCheck::from_workspace(&workspace_root)?.check()?;
+        StaticChecks::dev_only_features()?;
+        StaticChecks::toolchain_pins()?;
 
         const DENY_WARNINGS: [&str; 3] = ["--", "-D", "warnings"];
         run_streaming(

@@ -65,11 +65,10 @@ The full list, with every pinned tool version and checksum, is [`ci/linux/Docker
 | --- | --- | --- |
 | `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
 | `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
-| `cargo-audit` | `cargo xtask audit` | `cargo install --locked cargo-audit` |
 | `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
 | `git-cliff` | `changelog` and `release-notes` | `cargo install --locked git-cliff` |
 | `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
-| `lefthook` | The local commit message hook | See [Contributing](contributing.md) |
+| `lefthook` | The local commit message and pre-push hooks | See [Contributing](contributing.md) |
 
 Use the versions in `ci/linux/Dockerfile` when you want to match CI. Python 3.11 or newer is optional: the Python-backed tests skip with a `SKIPPED` line without it
 
@@ -83,9 +82,9 @@ Run them as `cargo xtask <command>`
 | `fmt-check` | `cargo fmt --all -- --check` |
 | `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]` and that `rust-toolchain.toml`, `ci/linux/Dockerfile`, `scripts/linux-check.sh` and `scripts/fuzz-docker.sh` pin the same Rust version, then `cargo clippy --workspace --all-targets -- -D warnings` |
 | `test` | `cargo nextest run --workspace` |
-| `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA) |
-| `audit` | `cargo audit` on `Cargo.lock` and on `fuzz/Cargo.lock`. Needs `cargo-audit` and network access. Not part of `ci` |
-| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; the `build:linux` job runs it |
+| `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA). `--only policy` runs bans, licenses and sources (no advisory database), `--only advisories` runs the advisories of both lockfiles (fetches the database). The merge request pipeline runs the two as separate jobs |
+| `pre-push` | The fast checks before a push, stopping at the first failure, with a time per step: `fmt-check`, the toolchain pin and dev-only feature checks of `lint`, `commit-lint` of `<base>..HEAD` (`--base`, default `origin/main`; fails if the base ref is missing), `deny` (needs network), then `cargo check --workspace --all-targets --locked`. Run it before every push; `lefthook install` runs it on `git push`. Not part of `ci`. Clippy, tests, Linux and packaging run in the merge request pipeline |
+| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; the `deb` job of `package:linux` runs it |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
 | `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |
@@ -160,7 +159,7 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 
 The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
 
-Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the instance limit (100 MiB by default), and the run warns from 90 MiB. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); in merge requests the `package:*` jobs are manual
+Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the instance limit (100 MiB by default), and the run warns from 90 MiB. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); the `package:*` jobs run automatically in merge request and tag pipelines
 
 Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
 

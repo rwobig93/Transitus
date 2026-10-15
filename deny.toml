@@ -15,20 +15,18 @@
 # 11-1 correction: `unsound` was NOT removed - like `unmaintained` it became a scope, but its
 # documented default is `workspace` (only direct dependencies of workspace crates fail), so a
 # transitive unsound advisory (lru via iced, since cleared by vendor/cryoglyph, 14-2) passed
-# silently while `cargo audit` reported it. `unsound = "all"` below makes every unsound advisory fail;
+# silently. `unsound = "all"` below makes every unsound advisory fail;
 # accepted ones carry an `ignore` with a reason, like vulnerabilities.
 #
 # 5-1 note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
 # with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
 # ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Keep the id in sync with
-# `.cargo/audit.toml` (read by `cargo xtask audit`) and `fuzz/deny.toml`, which ignore the same
-# advisory.
+# `fuzz/deny.toml`, which ignores the same advisory.
 #
 # Only the platforms the product ships on are checked (scope.md: Windows and Linux; macOS is out
 # of scope). Every check (advisories, bans, licenses, sources) sees only the dependency graph of
 # these targets, so Apple-only crates (metal -> paste via wgpu-hal) are not evaluated. This is a
-# cargo-deny feature; `cargo audit` has no equivalent (its `[target]` only filters advisories that
-# carry `affected` os/arch metadata and always scans every package in Cargo.lock).
+# cargo-deny feature.
 [graph]
 targets = [
     "x86_64-pc-windows-msvc",

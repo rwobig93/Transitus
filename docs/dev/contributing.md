@@ -7,20 +7,20 @@ The rules that CI enforces on every commit, and the one command that runs the sa
 ## Quickstart: your first merge request
 
 1. Build the project and run the checks once, so you know the tree is green: see [Build, test and package](build.md)
-2. Install the commit message hook, once per clone
+2. Install the git hooks (commit message and pre-push), once per clone
 
    ```bash
    lefthook install
    ```
 
 3. Create a branch from `main`, make a focused change, and add or update tests
-4. Run the same checks as CI
+4. Run the fast checks before every push
 
    ```bash
-   cargo xtask ci
+   cargo xtask pre-push
    ```
 
-   It must end with `all stages passed`: formatting, clippy with warnings denied, the test suite and the license and advisory checks
+   It runs, in order and stopping at the first failure: formatting, the toolchain pin and dev-only feature checks, commit-lint of `origin/main..HEAD` (`--base <ref>` changes the base), `cargo deny` (needs network for the advisory database) and `cargo check --workspace --all-targets --locked`. It prints each step with its time, and takes about two minutes with a warm `target/`. With `lefthook install` it runs on every `git push`. Full clippy, the tests, the Linux build and packaging run in the merge request pipeline, which is the full gate; `cargo xtask ci` runs the host part of them locally if you want it before pushing
 5. Commit with a Conventional Commits header, for example `fix(ssh): refuse a changed host key without the fingerprint`. See [Commit message format](../../CONTRIBUTING.md#commit-message-format)
 6. Open a merge request into `main`. If it is set to squash on merge, its title becomes the commit message and must follow the same format
 
@@ -32,10 +32,10 @@ The rules that CI enforces on every commit, and the one command that runs the sa
 | Formatting | `cargo xtask fmt-check` | `cargo fmt` would change a file |
 | Lint | `cargo xtask lint` | Clippy reports a warning, or a dev-only feature is enabled outside `[dev-dependencies]` |
 | Tests | `cargo xtask test` | Any test fails |
-| Dependencies | `cargo xtask deny`, and `cargo audit` in CI | A license outside the allowed list, a known vulnerability, a yanked or unmaintained crate, or an unknown registry or git source |
+| Dependencies | `cargo xtask deny` (`--only policy` and `--only advisories` run the two halves) | A license outside the allowed list, a known vulnerability, a yanked or unmaintained crate, or an unknown registry or git source |
 | Secrets | GitLab secret detection | A secret is committed |
 
-The commit hook is a convenience. The merge request pipeline is what gates a merge, and what a commit's type means for the version is in [Release process](release-process.md#how-a-release-happens)
+The git hooks are a convenience. The merge request pipeline is what gates a merge, and what a commit's type means for the version is in [Release process](release-process.md#how-a-release-happens)
 
 ## Code conventions
 

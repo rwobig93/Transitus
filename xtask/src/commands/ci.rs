@@ -14,8 +14,12 @@ impl XtaskCommand for CiCommand {
     }
 
     fn run(&self) -> Result<()> {
-        let stages: [&dyn XtaskCommand; 4] =
-            [&FmtCheckCommand, &LintCommand, &TestCommand, &DenyCommand];
+        let stages: [&dyn XtaskCommand; 4] = [
+            &FmtCheckCommand,
+            &LintCommand,
+            &TestCommand,
+            &DenyCommand { only: None },
+        ];
 
         for stage in stages {
             println!("==> xtask ci: running `{}`", stage.name());

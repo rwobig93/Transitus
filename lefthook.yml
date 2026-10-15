@@ -1,9 +1,10 @@
 # Local git hooks (item 1-5). Not installed automatically - run `lefthook install` once after
 # cloning (see CONTRIBUTING.md). This is a developer convenience, not the sole enforcement:
 # D3 (Free-tier, self-managed instance of unconfirmed paid-tier status) means server-side push
-# rules are not assumed available, so the `commit-lint`/`commit-lint-title` CI jobs
-# (`ci/commit-lint.yml`) are what actually gates a merge request; this hook only catches a bad
-# commit message before it is even created, so it never lands on the CI job in the first place.
+# rules are not assumed available, so the merge request pipeline's commit-lint job is what
+# actually gates a merge request; the commit-msg hook only catches a bad commit message before
+# it is even created, and the pre-push hook runs the cheap checks (`cargo xtask pre-push`) so a
+# push does not fail the merge request pipeline on something found in two minutes locally.
 
 commit-msg:
   commands:
@@ -13,3 +14,11 @@ commit-msg:
       # forwards straight through to `cargo run -p xtask --target-dir target/xtask --`, so this
       # runs the exact same Rust code path as the CI job and `scripts/xtask.sh`/`.ps1`.
       run: cargo xtask commit-lint {1}
+
+pre-push:
+  commands:
+    pre-push:
+      # fmt-check, toolchain pins, dev-only features, commit-lint of origin/main..HEAD, deny and
+      # `cargo check --workspace --all-targets --locked`, stopping at the first failure. Needs
+      # network for the advisory database. Clippy, tests, Linux and packaging run in the pipeline.
+      run: cargo xtask pre-push

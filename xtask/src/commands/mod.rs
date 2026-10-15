@@ -5,7 +5,6 @@
 //! unit rather than a free function, so `cargo xtask ci` and the standalone
 //! `cargo xtask <stage>` invocations share exactly one code path each.
 
-mod audit;
 mod changelog;
 mod ci;
 mod commit_lint;
@@ -15,6 +14,7 @@ mod fuzz;
 mod icons;
 mod lint;
 mod package;
+mod pre_push;
 mod release_guard;
 mod release_manifest;
 mod release_notes;
@@ -22,7 +22,6 @@ mod test;
 mod third_party_notices;
 mod version;
 
-pub use audit::AuditCommand;
 pub use changelog::ChangelogCommand;
 pub use ci::CiCommand;
 pub use commit_lint::CommitLintCommand;
@@ -31,7 +30,9 @@ pub use fmt_check::FmtCheckCommand;
 pub use fuzz::FuzzCommand;
 pub use icons::IconsCommand;
 pub use lint::LintCommand;
+pub(crate) use lint::StaticChecks;
 pub use package::PackageCommand;
+pub use pre_push::PrePushCommand;
 pub use release_guard::ReleaseGuardCommand;
 pub use release_manifest::ReleaseManifestCommand;
 pub use release_notes::ReleaseNotesCommand;
@@ -61,8 +62,8 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::FmtCheck => Box::new(FmtCheckCommand),
         Command::Lint => Box::new(LintCommand),
         Command::Test => Box::new(TestCommand),
-        Command::Deny => Box::new(DenyCommand),
-        Command::Audit => Box::new(AuditCommand),
+        Command::Deny { only } => Box::new(DenyCommand { only: *only }),
+        Command::PrePush { base } => Box::new(PrePushCommand { base: base.clone() }),
         Command::ReleaseGuard => Box::new(ReleaseGuardCommand),
         Command::Fuzz {
             targets,

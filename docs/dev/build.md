@@ -84,7 +84,7 @@ Run them as `cargo xtask <command>`
 | `test` | `cargo nextest run --workspace` |
 | `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA). `--only policy` runs bans, licenses and sources (no advisory database), `--only advisories` runs the advisories of both lockfiles (fetches the database). The merge request pipeline runs the two as separate jobs |
 | `pre-push` | The fast checks before a push, stopping at the first failure, with a time per step: `fmt-check`, the toolchain pin and dev-only feature checks of `lint`, `commit-lint` of `<base>..HEAD` (`--base`, default `origin/main`; fails if the base ref is missing), `deny` (needs network), then `cargo check --workspace --all-targets --locked`. Run it before every push; `lefthook install` runs it on `git push`. Not part of `ci`. Clippy, tests, Linux and packaging run in the merge request pipeline |
-| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; the `deb` job of `package:linux` runs it |
+| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; `package:linux` runs it after the Linux packages |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
 | `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |
@@ -159,7 +159,7 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 
 The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
 
-Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the instance limit (100 MiB by default), and the run warns from 90 MiB. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); the `package:*` jobs run automatically in merge request and tag pipelines
+Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the maximum artifacts size (100 MiB by default, raised for this project because `package:linux` uploads all three Linux packages), and the run warns from 90 MiB per package. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); the `package:*` jobs run automatically in merge request and tag pipelines
 
 Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
 

@@ -10,7 +10,9 @@
 #   merge request  everything that validates a change, automatically and as a DAG (`needs:`, no
 #                  job waits for a stage): lint, commit-lint, tests, interop, script examples,
 #                  semgrep, secret detection, cargo-deny policy and advisories, packaging, and
-#                  the test-server image builds when their Dockerfile changes
+#                  the test-server image builds when their Dockerfile changes; the three
+#                  full-workspace Linux compiles are bounded ("Heavy Linux compiles" in
+#                  ci/quality.yml)
 #   main push      plan-release and tag-release only - a merge lands a tree its MR pipeline
 #                  already proved (with fast-forward merges, the identical tree), so nothing
 #                  here can fail on code or on time-dependent data such as advisories

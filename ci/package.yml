@@ -9,39 +9,44 @@
 # release tag will run still package, so a merge cannot break the next release's packaging.
 # There is no MR-only variant to drift from what the tag runs.
 #
-# Artifact size: GitLab rejects a job's artifact archive above the instance limit (100 MB by
-# default) with `413 Request Entity Too Large` (pipeline 878). The five packages are about 39 to
-# 67 MB each (pipeline 946), so one job may upload at most two of them:
-#   package:windows   msi + zip from ONE release build (about 88 MB together, the msi and zip
-#                     share target/), the two `xtask package` calls run one after the other
-#   package:linux     one job definition, three jobs (`parallel: matrix`), one package each:
-#                     deb + AppImage + tarball together are about 170 MB, far above the limit,
-#                     so they cannot share one job and its build until the project's maximum
-#                     artifact size is raised (admin setting); then the matrix can become three
-#                     sequential `xtask package` calls in one job
-# `xtask package` prints `size <file>: <n> MiB` and warns from 90 MiB per package, not per job,
-# so keep an eye on the msi + zip total.
+# One job per operating system, each compiling the release binaries ONCE: every `xtask package
+# <kind>` runs the same `cargo build --release -p transitus-app -p transitus-cli` with the same
+# version stamp (xtask/src/commands/package/layout.rs), so the second and later kinds reuse the
+# first kind's build and only stage, compress and hash:
+#   package:windows   msi, then zip
+#   package:linux     deb, then AppImage, then tarball, then release-guard (below)
+# Until pipeline 953 package:linux was three `parallel: matrix` jobs, one package each, because
+# deb + AppImage + tarball (about 170 MB, pipeline 946) were above GitLab's 100 MB default
+# artifact limit (`413 Request Entity Too Large`, pipeline 878). The three jobs compiled the same
+# release build three times at once on the one shared Linux runner and, together with lint,
+# test and an overlapping pipeline, overloaded it until every compile hit the 1 h timeout
+# (pipelines 952/953). The owner raised the maximum artifact size so one job can upload all
+# three. `xtask package` prints `size <file>: <n> MiB` and warns from 90 MiB per package, not
+# per job.
 #
-# Artifact paths are static globs (no variables), each matrix job matching only its own kind:
-# the per-kind globs that match nothing log a "no matching files" warning, which is expected.
+# Concurrency and timeouts: see "Heavy Linux compiles" in ci/quality.yml. package:linux starts
+# after lint:linux (no artifacts, ordering only), so one MR pipeline runs at most two
+# full-workspace compiles on the Linux runner at a time, and `resource_group: linux-package`
+# keeps two pipelines' package:linux jobs from overlapping. On a tag pipeline lint:linux does not
+# exist (`optional: true`), so package:linux starts at once.
 #
 # Release guard: `xtask package` scans the staged `transitus` and `transitus-cli` binaries of
 # every release package for the e2e update hook marker (xtask/src/commands/package/
 # hooks_guard.rs). `xtask release-guard` adds a release-mode run of the
 # `update_hooks_release_guard` test (marker scan plus `--check-for-updates` exists in a release
-# build), so the deb job also runs it, with the same version stamp as the package build so cargo
-# reuses the release build instead of compiling it again.
+# build), so package:linux also runs it, with the same version stamp as the package build so
+# cargo reuses the release build instead of compiling it again.
 #
 # Expiry: one value for both pipeline kinds, because `artifacts:expire_in` takes no variables
 # and the definitions must stay identical. On a tag the packages are only needed until
 # publish-release (same pipeline) has uploaded them to the Generic Package Registry, the durable
 # copy, and the project keeps the artifacts of the latest successful pipeline of each ref anyway.
 #
-# `.linux_job`/`.windows_job` are defined once in ci/quality.yml and reused here - GitLab
-# flattens every `include:`d file into one configuration before processing, so hidden jobs
-# from one included file are available to `extends:` in another.
+# `.linux_job`/`.windows_job`/`.runner_capacity` are defined once in ci/quality.yml and reused
+# here - GitLab flattens every `include:`d file into one configuration before processing, so
+# hidden jobs from one included file are available to `extends:` and `!reference` in another.
 #
-# Each job uploads `SHA256SUMS.<kind>`, not the shared `SHA256SUMS`: ci/release.yml's
+# Each kind writes `SHA256SUMS.<kind>`, not only the shared `SHA256SUMS`: ci/release.yml's
 # merge-sha256sums (via `needs: ... artifacts: true`) pulls every package job's artifacts into
 # one workspace, where same-named files would overwrite each other. `xtask package <kind>`
 # (xtask/src/commands/package/mod.rs) writes both this per-kind fragment and the unified
@@ -66,6 +71,9 @@ package:windows:
   extends:
     - .windows_job
     - .package_job
+  # Healthy 829 s (pipeline 953; msi 654 s + zip 592 s as separate jobs in 946). The Windows
+  # runner runs one job at a time, so its jobs never slow each other down.
+  timeout: 35m
   script:
     - .\scripts\xtask.ps1 package msi
     - .\scripts\xtask.ps1 package zip
@@ -84,18 +92,25 @@ package:linux:
   extends:
     - .linux_job
     - .package_job
-  parallel:
-    matrix:
-      - PACKAGE_KIND: [deb, appimage, tarball]
+  needs:
+    # Ordering only: caps one MR pipeline at two heavy Linux compiles (ci/quality.yml).
+    - job: "lint:linux"
+      artifacts: false
+      optional: true
+  resource_group: linux-package
+  # No healthy run of the single job yet: one release build was 607 s (build:linux, pipeline
+  # 950), and each further kind plus release-guard's release test build add a few minutes.
+  timeout: 45m
   script:
-    - bash scripts/xtask.sh package "$PACKAGE_KIND"
+    - !reference [.runner_capacity, script]
+    - bash scripts/xtask.sh package deb
+    - bash scripts/xtask.sh package appimage
+    - bash scripts/xtask.sh package tarball
     - |
-      if [ "$PACKAGE_KIND" = deb ]; then
-        # The package build stamped CI_COMMIT_TAG without the `v`, or 0.0.0-dev without a tag
-        # (xtask/src/commands/package/naming.rs); a different stamp only costs a rebuild.
-        version="${CI_COMMIT_TAG#v}"
-        TRANSITUS_RELEASE_VERSION="${version:-0.0.0-dev}" bash scripts/xtask.sh release-guard
-      fi
+      # The package build stamped CI_COMMIT_TAG without the `v`, or 0.0.0-dev without a tag
+      # (xtask/src/commands/package/naming.rs); a different stamp only costs a rebuild.
+      version="${CI_COMMIT_TAG#v}"
+      TRANSITUS_RELEASE_VERSION="${version:-0.0.0-dev}" bash scripts/xtask.sh release-guard
   artifacts:
     paths:
       - target/package/dist/*.deb

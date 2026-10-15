@@ -116,6 +116,32 @@ secret_detection:
     - if (Test-Path target) { Get-ChildItem target -Force | Where-Object { $_.Name -ne 'package' } | Remove-Item -Recurse -Force }
     - if (Test-Path target/package) { Get-ChildItem target/package -Force | Where-Object { $_.Name -ne 'dist' } | Remove-Item -Recurse -Force }
 
+# --- Heavy Linux compiles ---------------------------------------------------------------------
+#
+# lint:linux (clippy), test:linux (nextest) and package:linux (ci/package.yml, release build) each
+# compile the whole workspace, and all three share one Linux docker runner with other projects.
+# Pipeline 953 started them all at once (package:linux as three matrix jobs) while pipeline 952
+# ran its own test:linux: six full-workspace compiles slowed down about 8x and every one of them
+# was killed at the 1 h project timeout. Pipeline 946 survived four at once at about twice the
+# healthy time. Three rules bound them now:
+#   - package:linux `needs: lint:linux` (ordering only), so one pipeline runs at most two at a
+#     time: lint + test, then package + test, then package alone
+#   - `resource_group: linux-lint|linux-test|linux-package`: an instance of each job waits for
+#     the same job of another pipeline to finish, so overlapping pipelines run at most one of
+#     each kind, three in total (a newer pipeline of the same MR cancels the older one anyway,
+#     every MR job is `interruptible`)
+#   - an explicit `timeout:` of about 2-2.5x the healthy duration under this shape, so an
+#     overload fails in minutes instead of after an hour. Time spent waiting for a resource
+#     group does not count towards it
+# The interop jobs, script-examples:lua-js and the light jobs (deny, semgrep, secret detection,
+# commit-lint) still start at once: they compile one crate's tests at most and ran next to
+# test:linux in every healthy pipeline. `.runner_capacity` prints one line with the runner's
+# CPUs, memory and load average at the start of each heavy Linux job, to size the runner.
+.runner_capacity:
+  script:
+    - |
+      awk -v cpus="$(nproc)" -v loadavg="$(cut -d' ' -f1-3 /proc/loadavg)" -v cgmax="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo none)" '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {printf "runner capacity: nproc=%s mem_total_mib=%d mem_available_mib=%d cgroup_mem_max=%s loadavg=%s\n", cpus, t/1024, a/1024, cgmax, loadavg}' /proc/meminfo
+
 # --- lint ----------------------------------------------------------------------------------
 
 # fmt-check is platform independent, so it runs once, here. Clippy (`xtask lint`) runs on both
@@ -125,15 +151,23 @@ lint:linux:
     - .linux_job
     - .mr_job
   stage: lint
+  resource_group: linux-lint
+  # Healthy 218-261 s alone (pipelines 946/950); now it shares the runner with test:linux.
+  timeout: 20m
   script:
+    - !reference [.runner_capacity, script]
     - bash scripts/xtask.sh fmt-check
     - bash scripts/xtask.sh lint
 
+# The Windows runner runs one job at a time (lint, test, package in turn), so the Windows
+# timeouts follow the healthy durations alone.
 lint:windows:
   extends:
     - .windows_job
     - .mr_job
   stage: lint
+  # Healthy 271-322 s (pipelines 946-953).
+  timeout: 15m
   script:
     - .\scripts\xtask.ps1 lint
 
@@ -144,7 +178,12 @@ test:linux:
     - .linux_job
     - .mr_job
   stage: test
+  resource_group: linux-test
+  # Healthy 414-462 s next to the five interop jobs (pipelines 946/950); now also next to
+  # lint:linux or package:linux.
+  timeout: 25m
   script:
+    - !reference [.runner_capacity, script]
     - bash scripts/xtask.sh test
 
 test:windows:
@@ -152,6 +191,8 @@ test:windows:
     - .windows_job
     - .mr_job
   stage: test
+  # Healthy 511-593 s (pipelines 946-953).
+  timeout: 25m
   script:
     - .\scripts\xtask.ps1 test
 

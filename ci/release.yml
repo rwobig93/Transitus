@@ -10,7 +10,7 @@
 #
 # Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
 #   package:windows,  ci/package.yml, the same jobs every merge request ran (build stage);
-#   package:linux     package:linux is three parallel:matrix jobs, one per Linux kind
+#   package:linux     each builds its OS's packages from one release build
 #   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
 #   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
 #                     with release-notes.md embedded as `release_notes` (so it is signed too)
@@ -103,7 +103,6 @@ merge-sha256sums:
   # No cache restore: the dist dir must hold only this pipeline's package:* artifacts.
   cache: []
   needs:
-    # package:linux is a parallel:matrix job: naming it pulls all three of its jobs.
     - job: "package:windows"
       artifacts: true
     - job: "package:linux"
@@ -165,7 +164,6 @@ publish-release:
     - .release_secret_job
     - .rules_release_tag
   needs:
-    # package:linux is a parallel:matrix job: naming it pulls all three of its jobs.
     - job: "package:windows"
       artifacts: true
     - job: "package:linux"

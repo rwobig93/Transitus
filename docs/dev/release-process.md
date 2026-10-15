@@ -30,7 +30,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
-| `package:windows` (MSI and zip), `package:linux` (deb, AppImage, tarball, one job each) | yes | - | yes | - |
+| `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | yes | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
@@ -41,6 +41,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 - **Schedules** - the weekly `fuzz` schedule (no variable) runs `fuzz:scheduled` and `deny:advisories`; a daily schedule with the variable `SCHEDULE_KIND=advisories` runs `deny:advisories` alone. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`: fix it in a merge request
 - **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile` or `ci/rdp-xrdp.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
 - **Package artifacts** expire after 7 days on both MR and tag pipelines (one job definition for both); the Generic Package Registry upload by `publish-release` is the durable copy of a release
+- **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the one shared Linux runner, and six at once (pipelines 952 and 953) hit the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
 
 ## Versions
 
@@ -62,7 +63,7 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:windows`, `package:linux` | MR and tag | none | builds MSI and zip from one release build, and deb, AppImage and tarball in one job each ([`ci/package.yml`](../../ci/package.yml)); the deb job also runs `xtask release-guard` |
+| `package:windows`, `package:linux` | MR and tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build ([`ci/package.yml`](../../ci/package.yml)); `package:linux` also runs `xtask release-guard` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
@@ -131,6 +132,7 @@ Steps 1 to 8 were completed by the maintainer on 2026-09-28. The environment-sco
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
 | 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Required - not yet done** (merge commit on 2026-10-14) |
 | 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **still allowed** on 2026-10-14 |
+| 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 
@@ -154,6 +156,7 @@ glab auth login --hostname gitlab.wobig.tech
 | 8 | `glab api projects/:id/job_token_scope` and `glab api projects/:id/job_token_scope/allowlist` | `inbound_enabled: true`, and the allowlist names no other project |
 | 10 | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | The digest is not the all-zero placeholder |
 | 11, 12 | `glab api projects/:id \| jq '{merge_method, only_allow_merge_if_pipeline_succeeds, allow_merge_on_skipped_pipeline}'` | `"ff"`, `true`, `false` |
+| 13 | `glab api projects/:id \| jq .max_artifacts_size`; with `null`, ask an administrator for **Admin > Settings > CI/CD > Maximum artifacts size** | At least `250`, or the latest MR pipeline's `package:linux` uploaded its artifacts |
 
 If API access is not available, ask the maintainer for screenshots of **Settings > CI/CD > Variables**, **Settings > Access tokens**, **Settings > Repository > Protected branches / Protected tags**, **Settings > CI/CD > Runners** and **Settings > CI/CD > Job token permissions** showing the same values
 
@@ -275,7 +278,7 @@ Steps, with B the bad version and G the last known-good one:
 | `tag-release: error: required variable RELEASE_TOKEN is missing or empty` | Token variable missing, unprotected, or not scoped to `release-tagging` | Re-check setup steps 4 and 9 |
 | `tag-release` push fails with HTTP 401/403 | Token expired or revoked, or lacks Maintainer role on the `v*` protected tag | Rotate `release-tagger`, update `RELEASE_TOKEN` |
 | `merge-sha256sums`: `no ... asset for kind(s)` | A package job produced no file matching its artifact path | Fix that package job; the release is intentionally blocked |
-| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the instance limit (100 MB by default) | Shrink the package (see [build.md](build.md)); `package:windows` uploads two packages, so watch their total |
+| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 170 MB) | Check setup step 13, then shrink the packages (see [build.md](build.md)) |
 | `glab release create` returns 404 | `GITLAB_TOKEN` was set to `CI_JOB_TOKEN` | Leave `GITLAB_TOKEN` unset; the script uses `GLAB_ENABLE_CI_AUTOLOGIN=true` |
 | Re-running `publish-release` fails at `glab release create` | The release already exists (`--no-update`) | Nothing to do if the release page is complete; otherwise delete the release and re-run |
 
@@ -287,4 +290,4 @@ Steps, with B the bad version and G the last known-good one:
 - Environment-scoped variables and `action: prepare`: <https://docs.gitlab.com/ci/environments/>
 - minisign: <https://jedisct1.github.io/minisign/>
 - Merge methods (fast-forward merge): <https://docs.gitlab.com/user/project/merge_requests/methods/>
-- `needs`, `parallel:matrix` and `artifacts` keywords: <https://docs.gitlab.com/ci/yaml/>
+- `needs`, `resource_group`, `timeout` and `artifacts` keywords: <https://docs.gitlab.com/ci/yaml/>

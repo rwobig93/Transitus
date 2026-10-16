@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::client::{RfbClient, ServerMessage};
 use crate::decoder::{COPY_RECT_ENCODING, CopyRectSource, DecodedRectangle, DecoderRegistry};
@@ -175,6 +175,10 @@ pub trait FramebufferSink: Send {
     fn apply(&mut self, ops: &[DrawOp]) -> Result<(), String>;
 }
 
+/// Default bound on one connect: dial, security handshake and init. Time a server identity
+/// question waits on the user does not count.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Per-connection choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
@@ -186,6 +190,8 @@ pub struct SessionOptions {
     pub jpeg_quality: Option<u8>,
     /// Tight zlib level 0-9; `None` leaves it to the server.
     pub compression_level: Option<u8>,
+    /// Bound on each connect attempt, identity questions excluded.
+    pub connect_timeout: Duration,
 }
 
 impl Default for SessionOptions {
@@ -195,6 +201,7 @@ impl Default for SessionOptions {
             view_only: false,
             jpeg_quality: None,
             compression_level: Some(2),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
         }
     }
 }
@@ -924,7 +931,38 @@ impl ReconnectPolicy {
 /// identity, negotiation and protocol errors are not - retrying cannot fix them and could hide
 /// an attack.
 pub fn is_transient(error: &RfbError) -> bool {
-    matches!(error, RfbError::Io(_))
+    matches!(error, RfbError::Io(_) | RfbError::TimedOut(_))
+}
+
+/// Runs `future` with a `budget` that only elapses while `paused` is `false`; `None` when the
+/// budget runs out. The connect timeout bounds network and protocol time this way, not an
+/// identity question waiting on the user.
+pub(crate) async fn pausable_timeout<F: Future>(
+    budget: Duration,
+    mut paused: watch::Receiver<bool>,
+    future: F,
+) -> Option<F::Output> {
+    tokio::pin!(future);
+    let mut remaining = budget;
+    let mut pause_open = true;
+    loop {
+        if pause_open && *paused.borrow_and_update() {
+            tokio::select! {
+                output = &mut future => return Some(output),
+                changed = paused.changed() => pause_open = changed.is_ok(),
+            }
+            continue;
+        }
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            output = &mut future => return Some(output),
+            () = tokio::time::sleep(remaining) => return None,
+            changed = paused.changed(), if pause_open => {
+                pause_open = changed.is_ok();
+                remaining = remaining.saturating_sub(started.elapsed());
+            }
+        }
+    }
 }
 
 /// Aborts the connection task when dropped.
@@ -1044,7 +1082,12 @@ impl Supervisor {
             return;
         }
         loop {
-            let error = match connect_once(&connect, &self.negotiator, &self.options).await {
+            let timeout = self.options.connect_timeout;
+            let connecting = connect_once(&connect, &self.negotiator, &self.options);
+            let outcome = pausable_timeout(timeout, self.negotiator.prompting(), connecting)
+                .await
+                .unwrap_or(Err(RfbError::TimedOut(timeout)));
+            let error = match outcome {
                 Ok(session) => {
                     attempt = 0;
                     was_up = true;
@@ -1720,6 +1763,32 @@ mod tests {
             closed,
             SessionEvent::Link(LinkState::Closed { error: Some(_) })
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_answers_closes_the_link_after_the_connect_timeout() {
+        let (mut connection, mut accepted, count, _) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let _silent = accepted.recv().await.unwrap();
+        let started = tokio::time::Instant::now();
+        let closed = loop {
+            if let SessionEvent::Link(LinkState::Closed { error }) =
+                connection.events.recv().await.expect("alive")
+            {
+                break error;
+            }
+        };
+        assert_eq!(started.elapsed(), DEFAULT_CONNECT_TIMEOUT);
+        assert_eq!(
+            closed,
+            Some(RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT).to_string())
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "a first connect is not retried"
+        );
+        assert!(is_transient(&RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT)));
     }
 
     #[test]

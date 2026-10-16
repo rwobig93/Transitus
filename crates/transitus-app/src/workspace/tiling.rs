@@ -14,6 +14,8 @@
 //! - Tab drops: the middle of a tile moves the tab into it, an edge splits a new tile off that
 //!   side, a tab slot inserts at that position.
 
+use std::time::Instant;
+
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
 use iced::widget::{column, container, mouse_area, responsive, space, stack, text};
@@ -401,25 +403,31 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     .into()
 }
 
-/// The tile body: the active tab's content under the drop layer, inset from the tile border.
-/// Always two layers, so the content keeps its widget state when a drag starts or ends.
+/// The tile body: the active tab's content under its session overlay (connecting view or
+/// failure panel) and the drop layer, inset from the tile border. Always three layers, so the
+/// content keeps its widget state when a drag starts or ends or the overlay comes and goes.
 fn body<'a>(
     pane: Pane,
     tile: &'a Tile,
     ctx: &GridContext<'a>,
     hover: Option<DropZone>,
 ) -> Element<'a, Message> {
-    let content = match (ctx.prompt, tile.active_tab()) {
-        (Some((prompting, bar)), _) if prompting == pane => prompt_tile(bar),
-        (_, Some(tab)) => tab.view(ctx.theme),
-        (_, None) => empty_tile(pane),
+    let (content, overlay) = match (ctx.prompt, tile.active_tab()) {
+        (Some((prompting, bar)), _) if prompting == pane => (prompt_tile(bar), None),
+        (_, Some(tab)) => (
+            tab.view(ctx.theme),
+            tab.overlay()
+                .map(|overlay| overlay.view(tab.id(), Instant::now())),
+        ),
+        (_, None) => (empty_tile(pane), None),
     };
+    let overlay = overlay.unwrap_or_else(|| space().into());
     let layer = if ctx.drag.is_some() {
         drop_layer(pane, hover)
     } else {
         space().into()
     };
-    inset(stack![content, layer].into())
+    inset(stack![content, overlay, layer].into())
 }
 
 fn inset(content: Element<'_, Message>) -> Element<'_, Message> {

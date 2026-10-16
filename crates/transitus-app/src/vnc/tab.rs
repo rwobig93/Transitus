@@ -40,7 +40,7 @@ use transitus_rfb::security::{
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
 use zeroize::Zeroizing;
 
-use super::connect::Recipe;
+use super::connect::{Recipe, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::{Hub, Message, Reply};
@@ -49,6 +49,8 @@ use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
 use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
+use crate::widgets::connecting::{ConnectClock, ConnectingView};
+use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
@@ -198,6 +200,10 @@ pub struct VncTab {
     draft: Zeroizing<String>,
     /// The connection ended because the server needs a password nobody gave.
     needs_password: bool,
+    /// The connect clock while connecting or reconnecting, paused while a question is open.
+    clock: Option<ConnectClock>,
+    /// What went wrong when the connection ended with an error.
+    failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
     /// password field started), unless the tab is view-only.
     claim_on_connect: bool,
@@ -251,6 +257,8 @@ impl VncTab {
             typed: None,
             draft: Zeroizing::new(String::new()),
             needs_password: false,
+            clock: None,
+            failure: None,
             claim_on_connect: false,
             split: MonitorSplit::default(),
             layout: None,
@@ -388,9 +396,7 @@ impl VncTab {
         self.needs_password = false;
         self.generation += 1;
         if tokio::runtime::Handle::try_current().is_err() {
-            self.state = TabState::Closed {
-                error: Some(strings::VNC_NO_RUNTIME.to_owned()),
-            };
+            self.close(Some(strings::VNC_NO_RUNTIME.to_owned()));
             return;
         }
         let generation = self.generation;
@@ -424,8 +430,32 @@ impl VncTab {
                     _task: task,
                 });
                 self.state = TabState::Connecting;
+                self.failure = None;
+                let timeout = transitus_rfb::session::DEFAULT_CONNECT_TIMEOUT;
+                self.clock = Some(ConnectClock::start(Instant::now(), Some(timeout)));
             }
-            Err(error) => self.state = TabState::Closed { error: Some(error) },
+            Err(error) => self.close(Some(error)),
+        }
+    }
+
+    /// The connection ended, for good (`error` is why, `None` when the user closed it).
+    fn close(&mut self, error: Option<String>) {
+        let was_connected = matches!(
+            self.state,
+            TabState::Connected | TabState::Reconnecting { .. }
+        );
+        self.failure = error
+            .as_deref()
+            .map(|error| failure_report(error, was_connected));
+        self.clock = None;
+        self.state = TabState::Closed { error };
+    }
+
+    /// Pauses the connect clock while the identity question is open.
+    fn sync_clock(&mut self) {
+        let paused = self.prompt.is_some();
+        if let Some(clock) = &mut self.clock {
+            clock.set_paused(paused, Instant::now());
         }
     }
 
@@ -569,11 +599,13 @@ impl VncTab {
                     attempt,
                     max_attempts,
                     reason,
-                }
+                };
+                // Each attempt has a timeout of its own, after a back-off wait.
+                self.clock = Some(ConnectClock::start(Instant::now(), None));
             }
             SessionEvent::Link(LinkState::Closed { error }) => {
                 self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
-                self.state = TabState::Closed { error };
+                self.close(error);
                 self.prompt = None;
                 self.live = None;
                 self.claim_on_connect = false;
@@ -584,6 +616,7 @@ impl VncTab {
             SessionEvent::Connected(info) => {
                 self.info = Some(info);
                 self.state = TabState::Connected;
+                self.clock = None;
                 // A connection starts with no confirmed extensions.
                 self.features = ServerFeatures::default();
                 self.input = VncInput::default();
@@ -695,6 +728,7 @@ impl VncTab {
             previous_display,
             reply,
         });
+        self.sync_clock();
         iced::widget::operation::focus(REJECT_ID)
     }
 
@@ -739,6 +773,7 @@ impl VncTab {
                     };
                     prompt.reply.send(decision);
                 }
+                self.sync_clock();
             }
             Action::PasswordInput(value) => self.draft = Zeroizing::new(value),
             Action::LocalClipboard(Some(text)) => return self.offer_clipboard(text),
@@ -871,8 +906,27 @@ impl VncTab {
                     action: Action::Bar(message),
                 })
             })
+        } else if let Some(report) = self.failure_shown() {
+            FailurePanel::new(
+                report.clone(),
+                workspace::Message::FailureDetail(report.clone()),
+            )
+            .action(
+                strings::FAILURE_RETRY,
+                failure_panel::RETRY_ID,
+                wrap(self.message(Action::Reconnect)),
+            )
+            .view()
         } else if self.asks_for_password() {
             self.password_view().map(wrap)
+        } else if let Some(clock) = &self.clock {
+            let heading = match self.state {
+                TabState::Reconnecting { .. } => strings::CONNECT_RECONNECTING,
+                _ => strings::CONNECT_CONNECTING,
+            };
+            ConnectingView::new(heading, Some(clock), Instant::now())
+                .line(self.recipe.target.route())
+                .view()
         } else {
             container(text(self.summary()).style(crate::theme::secondary_text))
                 .center(Length::Fill)
@@ -926,7 +980,17 @@ impl VncTab {
 
     /// Whether the tab asks the user something: the server identity or the password.
     pub fn waiting_for_answer(&self) -> bool {
-        self.prompt.is_some() || self.asks_for_password()
+        self.prompt.is_some() || (self.asks_for_password() && self.failure_shown().is_none())
+    }
+
+    /// What the failure panel reports: the connection ended with an error that is not a
+    /// question for the password (the server needs one, or refused the one typed in while no
+    /// password is stored).
+    fn failure_shown(&self) -> Option<&FailureReport> {
+        let report = self.failure.as_ref()?;
+        let password_question = self.asks_for_password()
+            && (self.needs_password || report.reason == FailureReason::SignInFailed);
+        (!password_question).then_some(report)
     }
 
     fn summary(&self) -> String {
@@ -1870,6 +1934,64 @@ mod tests {
         let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
         assert_eq!(stale.units(), 0);
         assert!(tab_two.prompt.is_none(), "a stale question is dropped");
+    }
+
+    #[test]
+    fn the_connect_clock_pauses_for_the_identity_question_and_a_failure_shows_the_panel() {
+        use crate::widgets::connecting::probe as connecting;
+        use crate::widgets::failure_panel::probe as failures;
+        use transitus_rfb::session::DEFAULT_CONNECT_TIMEOUT;
+
+        let (mut tab, _hub) = tab();
+        let mut display = RemoteDisplay::blank();
+        tab.state = TabState::Connecting;
+        tab.clock = Some(ConnectClock::start(
+            Instant::now(),
+            Some(DEFAULT_CONNECT_TIMEOUT),
+        ));
+        let shown = connecting::connecting(tab.view(&display));
+        assert_eq!(shown.len(), 1);
+        assert!(
+            shown[0]
+                .elapsed
+                .as_deref()
+                .is_some_and(|label| label.ends_with(" / 30s"))
+        );
+
+        let paused = |tab: &VncTab| tab.clock.is_some_and(|clock| clock.is_paused());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let _ = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        assert!(paused(&tab), "the question waits on the user");
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptOnce)));
+        assert!(!paused(&tab), "answered");
+
+        let timed_out = RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT).to_string();
+        let _ = tab.on_session_event(&mut display, 0, closed_with(&timed_out));
+        assert!(tab.clock.is_none());
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].reason, FailureReason::TimedOut);
+        assert_eq!(reports[0].detail, timed_out);
+        assert!(
+            !tab.signal().expect("tracked").prompting,
+            "a failure is not a question, even with no stored password"
+        );
+
+        // A refused password typed into the tab asks for it again rather than failing.
+        let refused = RfbError::Authentication("bad password".into()).to_string();
+        let _ = tab.on_session_event(&mut display, 0, closed_with(&refused));
+        assert!(failures::reports(tab.view(&display)).is_empty());
+        assert!(tab.signal().expect("tracked").prompting);
+
+        let _ = tab.on_session_event(
+            &mut display,
+            0,
+            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
+        );
+        assert!(
+            failures::reports(tab.view(&display)).is_empty(),
+            "a password the server needs is a question"
+        );
     }
 
     #[test]

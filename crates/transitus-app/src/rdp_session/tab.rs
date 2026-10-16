@@ -1,7 +1,7 @@
 //! The body of an RDP tab ([`RdpTab`], the [`Chrome`] of its remote display): the desktop once
-//! the session drew it, the connection state before that, and, when the session is not
-//! connected, why, with Retry and Edit credentials (Cancel while it reconnects), instead of a
-//! black display.
+//! the session drew it, the connecting view (with the connect clock) before that, and, when the
+//! session is not connected, the failure panel with Retry, Edit credentials and `Show detail`
+//! (the connecting view with Cancel while it reconnects), instead of a black display.
 //!
 //! The display stays in the widget tree until the session started, because its first size
 //! report starts it (`RdpSessions::on_display`). `RdpSessions` writes what the tab shows into
@@ -11,16 +11,17 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Length, Task};
+use iced::widget::{row, text};
+use iced::{Element, Task};
 use tokio::sync::mpsc;
 
 use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
-use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
 use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
+use crate::widgets::connecting::{ConnectClock, ConnectingView};
+use crate::widgets::failure_panel::{FailurePanel, FailureReport};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
@@ -28,9 +29,6 @@ use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 /// The saved layout keeps the content's kind, so layouts saved before the tab had a chrome
 /// restore the same way.
 const KIND: &str = "remote-display";
-
-/// Longest reason shown, in characters.
-const MAX_REASON: usize = 300;
 
 /// The Retry button (focused first with Tab).
 pub const RETRY_ID: &str = "rdp-tab-retry";
@@ -97,6 +95,8 @@ pub struct Snapshot {
     pub first_frame: bool,
     /// The session waits for the display's first size report to start.
     pub awaiting_start: bool,
+    /// The connect clock while connecting or reconnecting.
+    pub clock: Option<ConnectClock>,
 }
 
 impl Default for Snapshot {
@@ -107,6 +107,7 @@ impl Default for Snapshot {
             reconnect: None,
             first_frame: false,
             awaiting_start: true,
+            clock: None,
         }
     }
 }
@@ -139,32 +140,45 @@ impl Snapshot {
         }
     }
 
-    /// The text of the body, heading first; empty for the display.
+    /// What the failure body reports: the reason, the server's last reason as its line (the
+    /// connection's own text when there is none or the user disconnected), the whole error as
+    /// the detail. `None` for the other bodies.
+    pub fn failure(&self) -> Option<FailureReport> {
+        let (Body::Failure, ConnectionState::Disconnected(reason)) = (self.body(), &self.state)
+        else {
+            return None;
+        };
+        let report = FailureReport::from(reason);
+        Some(match self.reason.as_deref() {
+            Some(line) if *reason != DisconnectReason::ClosedByUser => {
+                report.with_short(strings::rdp_server_reason(line))
+            }
+            _ => report,
+        })
+    }
+
+    /// The advice under the failure: check the credentials after a refused sign-in or a loss
+    /// before the desktop showed.
+    pub fn hint(&self) -> Option<&'static str> {
+        match &self.state {
+            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. }) => {
+                Some(strings::RDP_TAB_HINT_CREDENTIALS)
+            }
+            ConnectionState::Disconnected(DisconnectReason::ConnectionLost { .. })
+                if !self.first_frame =>
+            {
+                Some(strings::RDP_TAB_HINT_NO_DESKTOP)
+            }
+            _ => None,
+        }
+    }
+
+    /// The text of the connecting and reconnecting bodies, heading first; empty for the
+    /// display and the failure panel.
     pub fn lines(&self) -> Vec<String> {
         let last_reason = self.reason.as_deref().map(strings::rdp_server_reason);
         match (self.body(), &self.state) {
-            (Body::Display, _) => Vec::new(),
-            (Body::Failure, ConnectionState::Disconnected(reason)) => {
-                let auth_failed = matches!(reason, DisconnectReason::AuthFailed { .. });
-                let heading = if auth_failed {
-                    strings::RDP_TAB_SIGN_IN_FAILED
-                } else {
-                    strings::RDP_TAB_DISCONNECTED
-                };
-                let detail = match last_reason {
-                    Some(line) if *reason != DisconnectReason::ClosedByUser => line,
-                    _ => clean_remote_text(&reason.text(), MAX_REASON),
-                };
-                let mut lines = vec![heading.to_owned(), detail];
-                if auth_failed {
-                    lines.push(strings::RDP_TAB_HINT_CREDENTIALS.to_owned());
-                } else if matches!(reason, DisconnectReason::ConnectionLost { .. })
-                    && !self.first_frame
-                {
-                    lines.push(strings::RDP_TAB_HINT_NO_DESKTOP.to_owned());
-                }
-                lines
-            }
+            (Body::Display | Body::Failure, _) => Vec::new(),
             (Body::Reconnecting, _) => {
                 let mut lines = vec![strings::RDP_TAB_RECONNECTING.to_owned()];
                 lines.extend(
@@ -174,9 +188,7 @@ impl Snapshot {
                 lines.extend(last_reason);
                 lines
             }
-            (Body::Connecting | Body::Failure, state) => {
-                vec![strings::connection_state_label(state)]
-            }
+            (Body::Connecting, state) => vec![strings::connection_state_label(state)],
         }
     }
 }
@@ -221,34 +233,37 @@ impl RdpTab {
             .clone()
     }
 
-    fn panel(snapshot: &Snapshot) -> Element<'static, TabAction> {
-        let mut lines = snapshot.lines().into_iter();
-        let mut panel = column![text(lines.next().unwrap_or_default()).size(16)]
-            .spacing(8)
-            .max_width(640)
-            .align_x(Alignment::Center);
-        for line in lines {
-            panel = panel.push(text(line).style(crate::theme::secondary_text));
-        }
-        let actions = snapshot.actions();
-        if !actions.is_empty() {
-            let buttons = actions.iter().enumerate().map(|(index, action)| {
-                let control = key_button(text(action.label()))
-                    .id(action.id())
-                    .on_press(*action);
-                let control = if index == 0 {
-                    control.style(style::button_primary)
-                } else {
-                    control.style(style::button_secondary)
-                };
-                Element::from(control)
+    /// The body when it is not the display: the failure panel, else the connecting view.
+    fn panel(&self, snapshot: &Snapshot) -> Element<'static, workspace::Message> {
+        let id = self.display;
+        let press =
+            move |action: TabAction| workspace::Message::Chrome(ChromeMessage::new(id, action));
+        let body = if let Some(report) = snapshot.failure() {
+            let mut panel =
+                FailurePanel::new(report.clone(), workspace::Message::FailureDetail(report))
+                    .hint(snapshot.hint());
+            for action in snapshot.actions() {
+                panel = panel.action(action.label(), action.id(), press(*action));
+            }
+            panel.view()
+        } else {
+            let mut lines = snapshot.lines().into_iter();
+            let heading = lines.next().unwrap_or_default();
+            let mut view = ConnectingView::new(heading, snapshot.clock.as_ref(), Instant::now());
+            for line in lines {
+                view = view.line(line);
+            }
+            let buttons = snapshot.actions().iter().map(|action| {
+                Element::from(
+                    key_button(text(action.label()))
+                        .id(action.id())
+                        .style(style::button_primary)
+                        .on_press(press(*action)),
+                )
             });
-            panel = panel.push(row(buttons).spacing(8));
-        }
-        let panel = container(panel).center(Length::Fill);
-        ModalKeys::new("rdp-tab")
-            .with_tab_traversal()
-            .wrap(panel.into())
+            view.controls(row(buttons).spacing(style::SPACE_SM)).view()
+        };
+        ModalKeys::new("rdp-tab").with_tab_traversal().wrap(body)
     }
 }
 
@@ -267,8 +282,7 @@ impl Chrome for RdpTab {
                 workspace::Message::Chrome(ChromeMessage::new(id, message))
             });
         }
-        Self::panel(&snapshot)
-            .map(move |action| workspace::Message::Chrome(ChromeMessage::new(id, action)))
+        self.panel(&snapshot)
     }
 
     fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
@@ -343,39 +357,97 @@ mod tests {
             snapshot.actions(),
             [TabAction::Retry, TabAction::EditCredentials]
         );
+        let report = snapshot.failure().expect("a failure");
+        assert_eq!(report.reason.heading(), strings::RDP_TAB_SIGN_IN_FAILED);
         assert_eq!(
-            snapshot.lines(),
-            [
-                strings::RDP_TAB_SIGN_IN_FAILED.to_owned(),
-                strings::rdp_server_reason("authentication failed: denied"),
-                strings::RDP_TAB_HINT_CREDENTIALS.to_owned(),
-            ]
+            report.short,
+            strings::rdp_server_reason("authentication failed: denied")
         );
+        assert_eq!(report.detail, "authentication failed: denied");
+        assert_eq!(snapshot.hint(), Some(strings::RDP_TAB_HINT_CREDENTIALS));
+        assert!(snapshot.lines().is_empty(), "the panel is the failure's");
+    }
+
+    #[test]
+    fn a_connect_that_timed_out_says_so_and_the_failure_panel_offers_its_actions() {
+        use iced::keyboard::key::Named;
+
+        use crate::dialogs::keys::harness::Ui;
+        use crate::widgets::failure_panel::{FailureReason, SHOW_DETAIL_ID, probe};
+
+        let timed_out = "connecting timed out after 30 s";
+        let snapshot = Snapshot {
+            reason: Some(timed_out.into()),
+            ..disconnected(DisconnectReason::ConnectFailed {
+                detail: Some(timed_out.into()),
+            })
+        };
+        let report = snapshot.failure().expect("a failure");
+        assert_eq!(report.reason, FailureReason::TimedOut);
+
+        let (actions, _rx) = mpsc::unbounded_channel();
+        let tab = RdpTab::new(TabId::test(1), 7, actions);
+        *tab.shared().lock().unwrap() = snapshot;
+        let display = RemoteDisplay::blank();
+        assert_eq!(
+            probe::reports(tab.view(&display)),
+            std::slice::from_ref(&report)
+        );
+
+        let mut ui = Ui::new(tab.view(&display));
+        ui.focus(RETRY_ID);
+        let pressed = ui.tap(Named::Enter);
+        assert!(
+            matches!(&pressed[..], [workspace::Message::Chrome(message)]
+                if message.payload::<TabAction>() == Some(&TabAction::Retry)),
+            "{pressed:?}"
+        );
+        ui.focus(SHOW_DETAIL_ID);
+        let pressed = ui.tap(Named::Enter);
+        assert!(
+            matches!(&pressed[..], [workspace::Message::FailureDetail(shown)] if *shown == report),
+            "{pressed:?}"
+        );
+    }
+
+    #[test]
+    fn connecting_shows_the_connect_clock() {
+        use crate::widgets::connecting::probe;
+
+        let start = Instant::now();
+        let snapshot = Snapshot {
+            awaiting_start: false,
+            clock: Some(ConnectClock::start(
+                start,
+                Some(transitus_rdp::RDP_CONNECT_TIMEOUT),
+            )),
+            ..Snapshot::default()
+        };
+        let (actions, _rx) = mpsc::unbounded_channel();
+        let tab = RdpTab::new(TabId::test(1), 7, actions);
+        *tab.shared().lock().unwrap() = snapshot;
+        let shown = probe::connecting(tab.view(&RemoteDisplay::blank()));
+        assert_eq!(shown.len(), 1);
+        let elapsed = shown[0].elapsed.as_deref().expect("a clock");
+        assert!(elapsed.ends_with(" / 30s"), "{elapsed}");
     }
 
     #[test]
     fn a_loss_before_the_desktop_points_at_the_credentials_and_a_user_disconnect_says_so() {
         let lost = disconnected(DisconnectReason::ConnectionLost { detail: None });
-        assert!(
-            lost.lines()
-                .contains(&strings::RDP_TAB_HINT_NO_DESKTOP.to_owned())
-        );
+        assert_eq!(lost.hint(), Some(strings::RDP_TAB_HINT_NO_DESKTOP));
         let drawn = Snapshot {
             first_frame: true,
             ..lost
         };
-        assert!(
-            !drawn
-                .lines()
-                .contains(&strings::RDP_TAB_HINT_NO_DESKTOP.to_owned())
-        );
+        assert_eq!(drawn.hint(), None);
 
         let by_user = Snapshot {
             reason: Some("connection lost: link down".into()),
             ..disconnected(DisconnectReason::ClosedByUser)
         };
         assert_eq!(
-            by_user.lines()[1],
+            by_user.failure().expect("a failure").short,
             DisconnectReason::ClosedByUser.text(),
             "not the reason of an earlier drop"
         );

@@ -18,6 +18,9 @@ pub enum RdpError {
     /// The TCP connection (or tunnel) could not be opened.
     #[error("could not connect to {endpoint}: {source}")]
     Connect { endpoint: String, source: io::Error },
+    /// The connect did not reach the active stage within the connect timeout.
+    #[error("connecting timed out after {} s", .0.as_secs())]
+    ConnectTimedOut(std::time::Duration),
     /// Neither the OS trust store nor a pin vouches for the server certificate. The session
     /// asks its prompter; only an explicit acceptance lets a retry through.
     #[error("the server certificate of {} is not trusted", .0.info.endpoint)]
@@ -52,13 +55,16 @@ impl RdpError {
     /// Whether an established session that ended with this error may be reconnected
     /// automatically: network trouble only, never a trust, security or authentication failure.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Connect { .. } | Self::Io(_))
+        matches!(
+            self,
+            Self::Connect { .. } | Self::ConnectTimedOut(_) | Self::Io(_)
+        )
     }
 
     /// The lifecycle classification (`transitus_proto`), for the shared session state machine.
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Connect { .. } => ErrorKind::Connect,
+            Self::Connect { .. } | Self::ConnectTimedOut(_) => ErrorKind::Connect,
             Self::Io(_) => ErrorKind::Io,
             Self::Protocol(_) => ErrorKind::Protocol,
             Self::Authentication(_) => ErrorKind::Auth,

@@ -308,6 +308,17 @@ impl ConnectSpec {
         }
     }
 
+    /// The connect timeout the protocol enforces: SSH's and Telnet's, none for serial or FTP.
+    pub fn connect_timeout(&self) -> Option<std::time::Duration> {
+        match self.target {
+            Target::Ssh(_) => Some(transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT),
+            Target::Telnet { .. } => {
+                Some(transitus_telnet::TelnetConfig::default().connect_timeout)
+            }
+            Target::Ftp(_) | Target::Serial(_) => None,
+        }
+    }
+
     pub fn protocol(&self) -> Protocol {
         match self.target {
             Target::Ssh(_) => Protocol::Ssh,

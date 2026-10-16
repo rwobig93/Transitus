@@ -70,6 +70,9 @@ const COMMAND_CAPACITY: usize = 512;
 const EVENT_CAPACITY: usize = 256;
 /// How long a user disconnect waits for the server to acknowledge the shutdown request.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// Bound on one connect: dial, TLS, CredSSP and capabilities up to the active stage. Time the
+/// certificate question waits on the user does not count.
+pub const RDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the session reports to its owner.
 #[derive(Clone, Debug)]
@@ -172,6 +175,7 @@ impl RdpSession {
             trust: env.trust,
             prompter: env.prompter,
             prompt_timeout: RDP_PROMPT_TIMEOUT,
+            connect_timeout: RDP_CONNECT_TIMEOUT,
             reconnector: Reconnector::new(env.reconnect),
         };
         let stop = cancel.clone();
@@ -310,6 +314,8 @@ struct Supervisor {
     prompter: Arc<dyn TrustPrompter>,
     /// How long a certificate question may stay unanswered before it counts as rejected.
     prompt_timeout: Duration,
+    /// Bound on one connect, certificate questions excluded.
+    connect_timeout: Duration,
     reconnector: Reconnector,
 }
 
@@ -317,12 +323,23 @@ impl Supervisor {
     async fn run<D: Driver>(mut self, mut driver: D, cx: &mut Context) {
         cx.emit(RdpEvent::State(TransportState::Connecting)).await;
         let close = cx.close.clone();
+        // Connect time of the current connect so far; an accepted certificate carries it over.
+        let mut spent = Duration::ZERO;
         loop {
             cx.shown = false;
+            let budget = self.connect_timeout.saturating_sub(spent);
+            let started = Instant::now();
             let attempt = tokio::select! {
                 () = close.cancelled() => Err(None),
-                result = driver.connect(cx) => result.map_err(Some),
+                result = tokio::time::timeout(budget, driver.connect(cx)) => match result {
+                    Ok(result) => result.map_err(Some),
+                    Err(_) => Err(Some(RdpError::ConnectTimedOut(self.connect_timeout))),
+                },
             };
+            spent += started.elapsed();
+            if !matches!(attempt, Err(Some(RdpError::Untrusted(_)))) {
+                spent = Duration::ZERO;
+            }
             let failure = match attempt {
                 Err(None) => return cx.emit(RdpEvent::State(TransportState::Closed)).await,
                 Ok(()) => {
@@ -1020,6 +1037,8 @@ mod tests {
     /// followed by the next `run` outcome.
     struct FakeDriver {
         connects: VecDeque<Result<(), RdpError>>,
+        /// How long each connect takes before its outcome; none left is instant.
+        delays: VecDeque<Duration>,
         runs: VecDeque<Run>,
         attempts: Arc<Mutex<Vec<Instant>>>,
     }
@@ -1027,6 +1046,9 @@ mod tests {
     impl Driver for FakeDriver {
         async fn connect(&mut self, _cx: &mut Context) -> Result<(), RdpError> {
             self.attempts.lock().expect("attempts").push(Instant::now());
+            if let Some(delay) = self.delays.pop_front() {
+                tokio::time::sleep(delay).await;
+            }
             self.connects
                 .pop_front()
                 .unwrap_or_else(|| Err(RdpError::Io("script ended".into())))
@@ -1106,6 +1128,21 @@ mod tests {
         supervise_within(connects, runs, max_attempts, prompter, RDP_PROMPT_TIMEOUT).await
     }
 
+    /// [`supervise`] with each connect taking the next of `delays`.
+    async fn supervise_slow(
+        connects: Vec<Result<(), RdpError>>,
+        delays: Vec<Duration>,
+        prompter: Arc<dyn TrustPrompter>,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        let driver = FakeDriver {
+            connects: connects.into(),
+            delays: delays.into(),
+            runs: vec![drawn(Ended::Closed)].into(),
+            attempts: Arc::default(),
+        };
+        run_supervisor(driver, 0, prompter, RDP_PROMPT_TIMEOUT).await
+    }
+
     /// [`supervise`] with the certificate question timing out after `prompt_timeout`.
     async fn supervise_within(
         connects: Vec<Result<(), RdpError>>,
@@ -1114,12 +1151,22 @@ mod tests {
         prompter: Arc<dyn TrustPrompter>,
         prompt_timeout: Duration,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
-        let attempts = Arc::new(Mutex::new(Vec::new()));
         let driver = FakeDriver {
             connects: connects.into(),
+            delays: VecDeque::new(),
             runs: runs.into(),
-            attempts: attempts.clone(),
+            attempts: Arc::default(),
         };
+        run_supervisor(driver, max_attempts, prompter, prompt_timeout).await
+    }
+
+    async fn run_supervisor(
+        driver: FakeDriver,
+        max_attempts: u32,
+        prompter: Arc<dyn TrustPrompter>,
+        prompt_timeout: Duration,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        let attempts = driver.attempts.clone();
         let (_commands, command_rx) = mpsc::channel(8);
         let (events, mut event_rx) = mpsc::channel(256);
         let mut cx = Context {
@@ -1135,6 +1182,7 @@ mod tests {
             ))),
             prompter,
             prompt_timeout,
+            connect_timeout: RDP_CONNECT_TIMEOUT,
             reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
         };
         supervisor.run(driver, &mut cx).await;
@@ -1391,6 +1439,77 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, RdpEvent::Error(reason) if reason == "the certificate question timed out")
         ));
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+    }
+
+    /// Answers after `.0` of (paused) time.
+    struct SlowPrompter(Duration, TrustDecision);
+
+    impl TrustPrompter for SlowPrompter {
+        fn ask(&self, _: UntrustedCertificate) -> crate::BoxFuture<'static, TrustDecision> {
+            let (wait, decision) = (self.0, self.1);
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                decision
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_never_finishes_fails_after_the_connect_timeout() {
+        let started = Instant::now();
+        let (events, attempts) = supervise_slow(
+            vec![Ok(())],
+            vec![RDP_CONNECT_TIMEOUT * 10],
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+        assert_eq!(started.elapsed(), RDP_CONNECT_TIMEOUT);
+        assert_eq!(attempts.len(), 1, "a first connect is not retried");
+        let timed_out = RdpError::ConnectTimedOut(RDP_CONNECT_TIMEOUT).to_string();
+        assert!(timed_out.contains("timed out"));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == timed_out))
+        );
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_certificate_question_pauses_the_connect_timeout_but_connect_time_adds_up() {
+        let third = RDP_CONNECT_TIMEOUT / 3;
+        let accept = |wait| Arc::new(SlowPrompter(wait, TrustDecision::AcceptOnce));
+
+        // Two thirds of the budget around a question far longer than the budget: connected.
+        let (events, _) = supervise_slow(
+            vec![Err(untrusted()), Ok(())],
+            vec![third, third],
+            accept(RDP_CONNECT_TIMEOUT * 3),
+        )
+        .await;
+        assert_eq!(
+            states(&events),
+            [
+                TransportState::Connecting,
+                TransportState::Connected,
+                TransportState::Closed
+            ]
+        );
+
+        // Two thirds before the question and two thirds after it: over the budget.
+        let (events, _) = supervise_slow(
+            vec![Err(untrusted()), Ok(())],
+            vec![third * 2, third * 2],
+            accept(Duration::from_secs(1)),
+        )
+        .await;
         assert_eq!(
             states(&events).last(),
             Some(&TransportState::Failed(ErrorKind::Connect))

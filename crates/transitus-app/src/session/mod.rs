@@ -63,6 +63,7 @@ pub mod transports;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
@@ -106,7 +107,9 @@ use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, ConnState, Content, LiveGuard, LiveTracker, TabId, TitleRule};
+use crate::workspace::{
+    self, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, TabId, TitleRule,
+};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -471,6 +474,33 @@ impl Sessions {
                 ) && reaches(&entry.spec.target, host, port)
             })
             .map(|(tab, _)| *tab)
+    }
+
+    /// Starts, pauses and stops the connect clocks of the tabs at `now`; a tab's is paused
+    /// while `paused` says a prompt waits on it.
+    pub fn sync_connect_clocks(&mut self, now: Instant, paused: impl Fn(TabId) -> bool) {
+        for (tab, entry) in &mut self.entries {
+            entry.connection.sync_clock(now, paused(*tab));
+        }
+    }
+
+    /// What a terminal tab shows over its terminal: the connecting view while connecting, the
+    /// failure panel once its session failed, nothing while connected or after a disconnect
+    /// the user asked for or a clean end.
+    pub fn tab_overlay(&self, tab: TabId) -> Option<SessionOverlay> {
+        let connection = &self.entries.get(&tab)?.connection;
+        match connection.state() {
+            ConnectionState::Connecting | ConnectionState::Reconnecting => {
+                Some(SessionOverlay::Connecting {
+                    clock: connection.clock().copied(),
+                    reconnecting: *connection.state() == ConnectionState::Reconnecting,
+                })
+            }
+            ConnectionState::Disconnected(reason) if reason.is_failure() => {
+                Some(SessionOverlay::Failed(reason.into()))
+            }
+            ConnectionState::Connected | ConnectionState::Disconnected(_) => None,
+        }
     }
 
     /// Who the prompt dialog on screen is for; a host prompt goes to the oldest tab still
@@ -846,8 +876,8 @@ impl Sessions {
             terminal.parser_mut().set_text_sink(logger.text_sink());
         }
         let entry = Entry {
+            connection: SessionConnection::new().with_timeout(spec.connect_timeout()),
             spec,
-            connection: SessionConnection::new(),
             status,
             input,
             live: None,
@@ -1484,7 +1514,8 @@ impl Sessions {
             | workspace::Event::OpenSession(_)
             | workspace::Event::TabAction { .. }
             | workspace::Event::ReconnectRequested { .. }
-            | workspace::Event::ViewFile(_) => Effects::none(),
+            | workspace::Event::ViewFile(_)
+            | workspace::Event::FailureDetail(_) => Effects::none(),
         }
     }
 

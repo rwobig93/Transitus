@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::error::RfbError;
 
@@ -301,6 +302,8 @@ pub struct ServerTrust {
     prompt_timeout: Duration,
     /// Admin policy (7-16): a changed identity is never accepted, whatever the prompter answers.
     forbid_changed_update: bool,
+    /// Whether a prompt waits on the user now, so a connect timeout can leave that time out.
+    prompting: Arc<watch::Sender<bool>>,
 }
 
 impl Default for ServerTrust {
@@ -328,7 +331,13 @@ impl ServerTrust {
             prompter,
             prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
             forbid_changed_update: false,
+            prompting: Arc::new(watch::channel(false).0),
         }
+    }
+
+    /// `true` while the prompter is asked.
+    pub(crate) fn prompting(&self) -> watch::Receiver<bool> {
+        self.prompting.subscribe()
     }
 
     /// Applies the admin policy that forbids accepting a changed identity (7-16): the prompter
@@ -364,11 +373,14 @@ impl ServerTrust {
         if pinned == Some(identity.fingerprint) {
             return Ok(());
         }
-        let decision = tokio::time::timeout(
-            self.prompt_timeout,
-            self.prompter.confirm_identity(&identity, pinned),
-        )
-        .await;
+        let decision = {
+            let _prompting = Prompting::start(&self.prompting);
+            tokio::time::timeout(
+                self.prompt_timeout,
+                self.prompter.confirm_identity(&identity, pinned),
+            )
+            .await
+        };
         let reason = match (decision, pinned) {
             // 7-16: the policy overrides an accept for a changed identity; the old pin stays.
             (Ok(TrustDecision::AcceptAndStore), Some(pinned)) if self.forbid_changed_update => {
@@ -409,6 +421,22 @@ impl ServerTrust {
             identity,
             reason,
         })))
+    }
+}
+
+/// Marks a prompt as open until dropped.
+struct Prompting<'a>(&'a watch::Sender<bool>);
+
+impl<'a> Prompting<'a> {
+    fn start(open: &'a watch::Sender<bool>) -> Self {
+        open.send_replace(true);
+        Self(open)
+    }
+}
+
+impl Drop for Prompting<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
     }
 }
 
@@ -479,6 +507,40 @@ mod tests {
             Err(RfbError::UntrustedServer(untrusted)) => untrusted.reason,
             other => panic!("expected UntrustedServer, got {other:?}"),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_timeout_leaves_out_the_time_a_prompt_waits_on_the_user() {
+        let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), Arc::new(Never));
+        let budget = Duration::from_secs(30);
+        let started = tokio::time::Instant::now();
+        let connect = async {
+            tokio::time::sleep(budget / 2).await;
+            let verdict = trust.verify(identity(b"cert"), false).await;
+            tokio::time::sleep(budget / 3).await;
+            verdict
+        };
+        let verdict = crate::session::pausable_timeout(budget, trust.prompting(), connect).await;
+        assert!(
+            matches!(verdict, Some(Err(RfbError::UntrustedServer(_)))),
+            "the prompt's own timeout ends it, not the connect timeout"
+        );
+        assert_eq!(
+            started.elapsed(),
+            budget / 2 + DEFAULT_PROMPT_TIMEOUT + budget / 3
+        );
+        assert!(!*trust.prompting().borrow(), "closed again");
+
+        let slow = async {
+            tokio::time::sleep(budget / 2).await;
+            let _ = trust.verify(identity(b"cert"), false).await;
+            tokio::time::sleep(budget / 2 + Duration::from_secs(1)).await;
+        };
+        assert!(
+            crate::session::pausable_timeout(budget, trust.prompting(), slow)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

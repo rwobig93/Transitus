@@ -58,6 +58,10 @@ pub enum RfbError {
     #[error("no decoder registered for encoding {0}")]
     UnregisteredEncoding(i32),
 
+    /// The connect did not finish within the connect timeout.
+    #[error("connecting timed out after {} s", .0.as_secs())]
+    TimedOut(std::time::Duration),
+
     /// A generic malformed-message error carrying a human-readable reason,
     /// used for wire-format violations not covered by a more specific
     /// variant (oversized length-prefixed fields, truncated fixed-size

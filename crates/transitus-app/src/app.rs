@@ -203,6 +203,8 @@ pub enum Message {
     PasteReview(paste_review::Message),
     /// Opens a file viewer window for a local file (`viewer`).
     ViewerRequest(ViewerRequest),
+    /// Redraws the connecting views while a tab is connecting.
+    ConnectTick,
     /// The screenshot run (dev-only `screenshots` feature, `dev_screenshots`).
     #[cfg(feature = "screenshots")]
     Screenshot(dev_screenshots::Message),
@@ -931,6 +933,8 @@ impl App {
             Message::ProfileEditors(message) => return self.route_profile_editors(message),
             Message::ThemeEditor(message) => return self.route_theme_editor(message),
             Message::ViewerRequest(request) => return self.open_viewer(request),
+            // `update` moves the connect clocks on after every message.
+            Message::ConnectTick => return Task::none(),
             Message::Viewer(window, message) => {
                 let updated = self.viewers.update(window, message);
                 let task = updated
@@ -1444,6 +1448,12 @@ impl App {
     fn refresh_tab_status(&mut self) {
         let mut waiting = self.sessions.tabs_waiting();
         waiting.extend(self.rdp.tabs_waiting());
+        // A prompt for the tab, or a vault dialog any connect may wait on, pauses its clock.
+        let now = std::time::Instant::now();
+        let vault_dialog = self.session_lock.is_dialog_open();
+        let paused = |tab| vault_dialog || waiting.contains(&tab);
+        self.sessions.sync_connect_clocks(now, paused);
+        self.rdp.sync_connect_clocks(now, paused);
         waiting.extend(
             self.files
                 .connecting(&self.windows)
@@ -1465,10 +1475,12 @@ impl App {
                 .unwrap_or_default(),
             prompting: waiting.contains(&tab),
         };
+        let overlay = |tab| self.sessions.tab_overlay(tab);
         let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
         for id in windows {
             if let Some(workspace) = self.windows.workspace_mut(id) {
                 workspace.set_tab_signals(signal);
+                workspace.set_tab_overlays(overlay);
             }
         }
         let menus: Vec<_> = self
@@ -1567,6 +1579,10 @@ impl App {
             // A file-manager tab shows a file on this computer in a viewer window.
             if let workspace::Event::ViewFile(request) = event {
                 tasks.push(self.open_viewer(request));
+                continue;
+            }
+            // Nothing shows a failure's whole report yet; the report carries all of it.
+            if let workspace::Event::FailureDetail(_) = event {
                 continue;
             }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
@@ -2072,7 +2088,22 @@ impl App {
             self.viewers
                 .subscription()
                 .map(|(window, message)| Message::Viewer(window, message)),
+            self.connect_tick_subscription(),
         ])
+    }
+
+    /// Ticks while any tab is connecting, so its spinner turns and its clock counts.
+    fn connect_tick_subscription(&self) -> Subscription<Message> {
+        let connecting = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .any(|tab| tab.connection() == workspace::ConnState::Connecting);
+        if connecting {
+            iced::time::every(crate::widgets::connecting::TICK).map(|_| Message::ConnectTick)
+        } else {
+            Subscription::none()
+        }
     }
 
     /// The panel framework's shortcuts (F6, Ctrl+Alt+arrows, Escape) and resize drag. The panels

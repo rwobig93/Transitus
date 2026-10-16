@@ -12,15 +12,19 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use iced::widget::{container, text};
 use iced::{Element, Length, Task};
 use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
 
 use super::Message;
+use super::tab_menu::TabAction;
 use crate::files::FilesTab;
 use crate::strings;
 use crate::theme::TabStatus;
+use crate::widgets::connecting::{ConnectClock, ConnectingView};
+use crate::widgets::failure_panel::{self, FailurePanel, FailureReport};
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 
@@ -204,6 +208,47 @@ impl TabSignal {
     }
 }
 
+/// What a terminal tab shows over its content while its session is not connected; the app
+/// pushes it with [`Tab::set_overlay`] like the [`TabSignal`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionOverlay {
+    /// Connecting or reconnecting, with the connect clock when there is one.
+    Connecting {
+        clock: Option<ConnectClock>,
+        reconnecting: bool,
+    },
+    /// The session failed: why, with Retry and `Show detail`.
+    Failed(FailureReport),
+}
+
+impl SessionOverlay {
+    /// The overlay of tab `tab` at `now`.
+    pub fn view(&self, tab: TabId, now: Instant) -> Element<'_, Message> {
+        match self {
+            Self::Connecting {
+                clock,
+                reconnecting,
+            } => {
+                let heading = if *reconnecting {
+                    strings::CONNECT_RECONNECTING
+                } else {
+                    strings::CONNECT_CONNECTING
+                };
+                ConnectingView::new(heading, clock.as_ref(), now).view()
+            }
+            Self::Failed(report) => {
+                FailurePanel::new(report.clone(), Message::FailureDetail(report.clone()))
+                    .action(
+                        strings::FAILURE_RETRY,
+                        failure_panel::RETRY_ID,
+                        Message::TabAction(tab, TabAction::Reconnect),
+                    )
+                    .view()
+            }
+        }
+    }
+}
+
 /// A message from a tab's [`Chrome`]: the id of its display and a payload only the chrome
 /// understands.
 #[derive(Clone)]
@@ -331,6 +376,8 @@ pub struct Tab {
     changed: bool,
     /// What the app last reported about the tab's session.
     signal: TabSignal,
+    /// What the app last asked to draw over the content.
+    overlay: Option<SessionOverlay>,
     _live: LiveGuard,
 }
 
@@ -355,6 +402,7 @@ impl Tab {
             broadcast_member: false,
             changed: false,
             signal: TabSignal::default(),
+            overlay: None,
             _live: tracker.guard(),
         }
     }
@@ -455,6 +503,15 @@ impl Tab {
     /// Records what the app reports about the tab's session (a chrome's own signal wins).
     pub fn set_signal(&mut self, signal: TabSignal) {
         self.signal = signal;
+    }
+
+    /// Draws `overlay` over the content (the app's connecting view or failure panel).
+    pub fn set_overlay(&mut self, overlay: Option<SessionOverlay>) {
+        self.overlay = overlay;
+    }
+
+    pub fn overlay(&self) -> Option<&SessionOverlay> {
+        self.overlay.as_ref()
     }
 
     /// The tab's session signal: its chrome's own, else what the app reported.

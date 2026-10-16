@@ -66,6 +66,11 @@ impl SecurityNegotiator {
         self
     }
 
+    /// `true` while the server identity question waits on the user.
+    pub(crate) fn prompting(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.trust.prompting()
+    }
+
     /// Restricts or extends the negotiable types (e.g. a user pinning one type).
     pub fn with_registry(mut self, registry: SecurityRegistry) -> Self {
         self.registry = registry;

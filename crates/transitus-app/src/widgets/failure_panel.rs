@@ -1,0 +1,213 @@
+//! The failure panel of a session tab ([`FailurePanel`]) and what it reports
+//! ([`FailureReport`]): why the session is down in a few words, the error cleaned to fit the
+//! panel, Retry and the tab's own actions, and `Show detail`, which hands the whole report (the
+//! untruncated error) to whoever shows it.
+
+use iced::Element;
+use iced::widget::{column, row, text};
+
+use super::annotated::annotate;
+use super::connecting::centred_card;
+use super::key_button::key_button;
+use crate::session::status_bar::clean_remote_text;
+use crate::strings;
+use crate::style;
+
+/// The `Show detail` button.
+pub const SHOW_DETAIL_ID: &str = "failure-show-detail";
+/// The Retry button of a terminal tab's panel.
+pub const RETRY_ID: &str = "failure-retry";
+/// Longest error shown on the panel, in characters; the detail keeps all of it.
+const MAX_SHORT: usize = 300;
+
+/// Why a session is down, as the panel heads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReason {
+    /// The connect did not finish within the protocol's connect timeout.
+    TimedOut,
+    ConnectFailed,
+    /// The server refused the credentials or the account.
+    SignInFailed,
+    /// The server's identity (certificate, key) was not trusted.
+    Untrusted,
+    ConnectionLost,
+    Protocol,
+    KeepaliveFailed,
+    /// The session could not be started at all.
+    NotStarted,
+    /// Closed without an error.
+    Closed,
+}
+
+impl FailureReason {
+    pub fn heading(self) -> &'static str {
+        strings::failure_heading(self)
+    }
+}
+
+/// What went wrong with a session: the reason, the error as the panel shows it, and the whole
+/// error for a detail view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureReport {
+    pub reason: FailureReason,
+    /// One cleaned line, cut to fit the panel.
+    pub short: String,
+    /// The whole error as it came, untruncated.
+    pub detail: String,
+}
+
+impl FailureReport {
+    /// A report whose panel line is `detail` cleaned to one line.
+    pub fn new(reason: FailureReason, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Self {
+            reason,
+            short: clean_remote_text(&detail, MAX_SHORT),
+            detail,
+        }
+    }
+
+    /// The panel shows `short` instead of the cleaned detail.
+    pub fn with_short(mut self, short: impl Into<String>) -> Self {
+        self.short = short.into();
+        self
+    }
+}
+
+/// Whether an error says a connect ran out of time: the SSH, Telnet, RDP and VNC connect
+/// timeouts all word it "timed out after"; an unanswered prompt does not.
+pub fn says_timed_out(error: &str) -> bool {
+    error.contains("timed out after")
+}
+
+/// The centred panel of a session that is down: reason, error line, hint, then the actions
+/// (the first is the primary one) and `Show detail`.
+pub struct FailurePanel<'a, M> {
+    report: FailureReport,
+    hint: Option<&'a str>,
+    actions: Vec<(&'static str, &'static str, M)>,
+    show_detail: M,
+}
+
+impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
+    /// `show_detail` is what the `Show detail` button sends.
+    pub fn new(report: FailureReport, show_detail: M) -> Self {
+        Self {
+            report,
+            hint: None,
+            actions: Vec::new(),
+            show_detail,
+        }
+    }
+
+    /// A line of advice under the error.
+    pub fn hint(mut self, hint: Option<&'a str>) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    /// A button before `Show detail`, with widget id `id`.
+    pub fn action(mut self, label: &'static str, id: &'static str, message: M) -> Self {
+        self.actions.push((label, id, message));
+        self
+    }
+
+    pub fn view(self) -> Element<'a, M> {
+        let mut lines =
+            column![text(self.report.reason.heading()).size(16)].spacing(style::SPACE_SM);
+        if !self.report.short.is_empty() {
+            lines = lines.push(text(self.report.short.clone()).style(crate::theme::secondary_text));
+        }
+        if let Some(hint) = self.hint {
+            lines = lines.push(text(hint).style(crate::theme::secondary_text));
+        }
+        let mut buttons = row![].spacing(style::SPACE_SM);
+        for (index, (label, id, message)) in self.actions.into_iter().enumerate() {
+            let style = if index == 0 {
+                style::button_primary
+            } else {
+                style::button_secondary
+            };
+            buttons = buttons.push(
+                key_button(text(label))
+                    .id(id)
+                    .style(style)
+                    .on_press(message),
+            );
+        }
+        buttons = buttons.push(
+            key_button(text(strings::FAILURE_SHOW_DETAIL))
+                .id(SHOW_DETAIL_ID)
+                .style(style::button_secondary)
+                .on_press(self.show_detail),
+        );
+        annotate(centred_card(lines.push(buttons)), self.report)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod probe {
+    use iced::Element;
+
+    use super::FailureReport;
+    use crate::widgets::annotated::probe::collect;
+
+    /// The failure panels `view` shows.
+    pub fn reports<M: 'static>(view: Element<'_, M>) -> Vec<FailureReport> {
+        collect::<FailureReport, M>(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::Named;
+
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+
+    #[test]
+    fn the_panel_line_is_cleaned_and_cut_but_the_detail_keeps_everything() {
+        let long = format!("could not connect:\n  {}", "x".repeat(MAX_SHORT * 2));
+        let report = FailureReport::new(FailureReason::ConnectFailed, long.clone());
+        assert_eq!(report.detail, long);
+        assert!(!report.short.contains('\n'));
+        assert!(report.short.chars().count() <= MAX_SHORT + 1);
+        assert!(report.short.ends_with('\u{2026}'));
+
+        let shorter = report.with_short("Last reason: refused");
+        assert_eq!(shorter.short, "Last reason: refused");
+        assert_eq!(shorter.detail, long);
+    }
+
+    #[test]
+    fn only_a_connect_timeout_counts_as_timed_out() {
+        assert!(says_timed_out("connecting to h:22 timed out after 20s"));
+        assert!(says_timed_out("h:23: timed out after 15s"));
+        assert!(!says_timed_out("the certificate question timed out"));
+        assert!(!says_timed_out("connection refused"));
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Pressed {
+        Retry,
+        Detail(FailureReport),
+    }
+
+    #[test]
+    fn retry_and_show_detail_answer_enter_and_the_view_reports_the_failure() {
+        let report = FailureReport::new(FailureReason::TimedOut, "timed out after 20s");
+        let panel = || {
+            FailurePanel::new(report.clone(), Pressed::Detail(report.clone()))
+                .hint(Some("hint"))
+                .action("Retry", RETRY_ID, Pressed::Retry)
+                .view()
+        };
+        assert_eq!(probe::reports(panel()), std::slice::from_ref(&report));
+
+        let mut ui = Ui::new(panel());
+        ui.focus(RETRY_ID);
+        assert_eq!(ui.tap(Named::Enter), [Pressed::Retry]);
+        ui.focus(SHOW_DETAIL_ID);
+        assert_eq!(ui.tap(Named::Enter), [Pressed::Detail(report)]);
+    }
+}

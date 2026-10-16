@@ -1627,18 +1627,13 @@ fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_di
     ));
     let shown = body_of(&mut windows, tab).expect("an RDP tab body");
     assert_eq!(shown.body(), Body::Failure, "not the black display");
-    assert!(
-        shown
-            .lines()
-            .contains(&strings::rdp_server_reason(&clean_remote_text(raw, 300))),
-        "{:?}",
-        shown.lines()
+    let report = shown.failure().expect("the failure panel");
+    assert_eq!(
+        report.short,
+        strings::rdp_server_reason(&clean_remote_text(raw, 300))
     );
-    assert!(
-        shown
-            .lines()
-            .contains(&strings::RDP_TAB_HINT_CREDENTIALS.to_owned())
-    );
+    assert_eq!(report.detail, raw, "the detail keeps the whole reason");
+    assert_eq!(shown.hint(), Some(strings::RDP_TAB_HINT_CREDENTIALS));
     assert_eq!(
         shown.actions(),
         [TabAction::Retry, TabAction::EditCredentials]

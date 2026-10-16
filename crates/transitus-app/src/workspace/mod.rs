@@ -154,8 +154,8 @@ use transitus_core::model::SessionId;
 use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{
-    Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, Tab, TabId, TabSignal,
-    TitleRule,
+    Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, Tab, TabId,
+    TabSignal, TitleRule,
 };
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
 pub use tab_menu::{TabAction, TabMenu, TabMenuState};
@@ -172,6 +172,7 @@ use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
 use crate::widgets::connect_bar::{self, ConnectBar};
+use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
@@ -217,6 +218,8 @@ pub enum Event {
     ReconnectRequested { tab: TabId },
     /// A file-manager tab asks to show a file on this computer in a viewer window.
     ViewFile(ViewerRequest),
+    /// A tab's failure panel asks to show the whole report.
+    FailureDetail(FailureReport),
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -301,6 +304,8 @@ pub enum Message {
     TabAction(TabId, TabAction),
     /// A message of a file-manager tab, routed to the tab with that id.
     Files(TabMessage),
+    /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
+    FailureDetail(FailureReport),
 }
 
 impl Message {
@@ -702,6 +707,13 @@ impl Workspace {
         self.tiling.tab_mut(id)?.display_tab_mut()
     }
 
+    /// Gives every tab what `overlay` says to draw over its content.
+    pub fn set_tab_overlays(&mut self, overlay: impl Fn(TabId) -> Option<SessionOverlay>) {
+        for tab in self.tiling.tabs_mut() {
+            tab.set_overlay(overlay(tab.id()));
+        }
+    }
+
     /// Every open tab.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tiling.tabs()
@@ -872,6 +884,7 @@ impl Workspace {
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
             Message::Files(message) => task = self.route_files(message),
+            Message::FailureDetail(report) => self.events.push(Event::FailureDetail(report)),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -1914,6 +1927,71 @@ mod tests {
         enabled[enabled.len() - 3..]
             .try_into()
             .expect("three items")
+    }
+
+    #[test]
+    fn a_tab_shows_its_session_overlay_and_the_failure_panel_reaches_the_host() {
+        use crate::widgets::connecting::{ConnectClock, probe as connecting};
+        use crate::widgets::failure_panel::{
+            FailureReason, FailureReport, RETRY_ID, SHOW_DETAIL_ID, probe as failures,
+        };
+
+        fn view(workspace: &Workspace) -> Element<'_, Message> {
+            workspace.view(TerminalTheme::default())
+        }
+        let mut workspace = empty();
+        let tab = open(&mut workspace, "a");
+        assert!(connecting::connecting(view(&workspace)).is_empty());
+
+        let clock = ConnectClock::start(std::time::Instant::now(), Some(Duration::from_secs(20)));
+        workspace.set_tab_overlays(|_| {
+            Some(SessionOverlay::Connecting {
+                clock: Some(clock),
+                reconnecting: false,
+            })
+        });
+        let shown = connecting::connecting(view(&workspace));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].heading, strings::CONNECT_CONNECTING);
+        assert!(
+            shown[0]
+                .elapsed
+                .as_deref()
+                .is_some_and(|label| label.ends_with(" / 20s"))
+        );
+
+        let report = FailureReport::new(FailureReason::ConnectFailed, "refused");
+        workspace.set_tab_overlays(|_| Some(SessionOverlay::Failed(report.clone())));
+        assert!(connecting::connecting(view(&workspace)).is_empty());
+        assert_eq!(
+            failures::reports(view(&workspace)),
+            std::slice::from_ref(&report)
+        );
+
+        let mut pressed = Vec::new();
+        {
+            let mut ui = Ui::new(view(&workspace));
+            for id in [RETRY_ID, SHOW_DETAIL_ID] {
+                ui.focus(id);
+                pressed.extend(ui.tap(Named::Enter));
+            }
+        }
+        for message in pressed {
+            send(&mut workspace, message);
+        }
+        assert_eq!(
+            workspace.take_events(),
+            [
+                Event::TabAction {
+                    tab,
+                    action: TabAction::Reconnect
+                },
+                Event::FailureDetail(report)
+            ]
+        );
+
+        workspace.set_tab_overlays(|_| None);
+        assert!(failures::reports(view(&workspace)).is_empty());
     }
 
     #[test]

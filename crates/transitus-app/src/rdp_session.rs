@@ -566,6 +566,16 @@ impl RdpSessions {
         self.prompts.tabs_waiting()
     }
 
+    /// Starts, pauses and stops the connect clocks of the tabs at `now`; a tab's is paused
+    /// while `paused` says a prompt waits on it.
+    pub fn sync_connect_clocks(&mut self, now: std::time::Instant, paused: impl Fn(TabId) -> bool) {
+        for (tab, entry) in &mut self.entries {
+            if entry.connection.sync_clock(now, paused(*tab)) {
+                entry.sync_chrome();
+            }
+        }
+    }
+
     /// Whether `tab` is an RDP tab.
     #[cfg(test)]
     pub fn contains(&self, tab: TabId) -> bool {
@@ -832,7 +842,8 @@ impl RdpSessions {
             auth_failed: previous.as_ref().is_some_and(|entry| entry.auth_failed),
             request: previous.and_then(|entry| entry.request),
             target,
-            connection: SessionConnection::new(),
+            connection: SessionConnection::new()
+                .with_timeout(Some(transitus_rdp::RDP_CONNECT_TIMEOUT)),
             session: None,
             waiting: Some(credentials),
             desktop: None,
@@ -1382,7 +1393,8 @@ impl RdpSessions {
             | workspace::Event::OpenSession(_)
             | workspace::Event::TabAction { .. }
             | workspace::Event::ReconnectRequested { .. }
-            | workspace::Event::ViewFile(_) => Effects::none(),
+            | workspace::Event::ViewFile(_)
+            | workspace::Event::FailureDetail(_) => Effects::none(),
         }
     }
 
@@ -1609,6 +1621,7 @@ impl Entry {
             reconnect: self.reconnect,
             first_frame: self.first_frame,
             awaiting_start: self.waiting.is_some(),
+            clock: self.connection.clock().copied(),
         }
     }
 

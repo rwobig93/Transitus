@@ -14,6 +14,7 @@ use transitus_core::model::{
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
+use transitus_rfb::RfbError;
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
     SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VencryptSecurity,
@@ -33,6 +34,7 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::spec::{
     CredentialUsername, endpoint, local_username, quick_chain, session_chain,
 };
+use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 use crate::workspace::TitleRule;
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
@@ -335,6 +337,41 @@ impl Recipe {
     }
 }
 
+/// What the error a VNC connection closed with says, as a failure report. A closed link carries
+/// the `RfbError` as text, so the reason is read from the words each kind of error starts with;
+/// the whole text stays the detail. `was_connected`: the link had been up, so a transport error
+/// is a lost connection rather than a failed connect.
+pub fn failure_report(error: &str, was_connected: bool) -> FailureReport {
+    const STARTS: [(&str, FailureReason); 9] = [
+        ("untrusted server identity", FailureReason::Untrusted),
+        ("VNC authentication error", FailureReason::SignInFailed),
+        ("RFB security handshake failed", FailureReason::SignInFailed),
+        (
+            RfbError::CREDENTIALS_REQUIRED_TEXT,
+            FailureReason::SignInFailed,
+        ),
+        ("server offered no security type", FailureReason::Protocol),
+        ("malformed RFB", FailureReason::Protocol),
+        ("unsupported RFB", FailureReason::Protocol),
+        ("invalid RFB handshake", FailureReason::Protocol),
+        ("no decoder registered", FailureReason::Protocol),
+    ];
+    let transport = if was_connected {
+        FailureReason::ConnectionLost
+    } else {
+        FailureReason::ConnectFailed
+    };
+    let reason = if says_timed_out(error) {
+        FailureReason::TimedOut
+    } else {
+        STARTS
+            .iter()
+            .find(|(start, _)| error.starts_with(start))
+            .map_or(transport, |(_, reason)| *reason)
+    };
+    FailureReport::new(reason, error)
+}
+
 /// Writes decoded updates into the display's framebuffer, one lock per update.
 pub struct DisplaySink(pub SharedFramebuffer);
 
@@ -397,6 +434,10 @@ fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
 mod tests {
     use std::collections::HashMap;
 
+    use transitus_rfb::security::{
+        Fingerprint, IdentityKind, PresentedIdentity, UntrustedReason, UntrustedServer,
+    };
+
     use transitus_core::model::{
         FolderId, ProxyRef, SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings,
         VncSessionConfig,
@@ -427,6 +468,69 @@ mod tests {
             terminal: TerminalSettings::default(),
             order: None,
         }
+    }
+
+    /// The reason every kind of `RfbError` maps to; a new kind fails to compile here until it
+    /// is classified.
+    fn expected(error: &RfbError) -> FailureReason {
+        match error {
+            RfbError::Io(_) => FailureReason::ConnectFailed,
+            RfbError::TimedOut(_) => FailureReason::TimedOut,
+            RfbError::UntrustedServer(_) => FailureReason::Untrusted,
+            RfbError::SecurityHandshakeFailed(_)
+            | RfbError::CredentialsRequired
+            | RfbError::Authentication(_) => FailureReason::SignInFailed,
+            RfbError::MalformedVersion(_)
+            | RfbError::UnsupportedVersion { .. }
+            | RfbError::InvalidTransition(_)
+            | RfbError::NoCommonSecurityType { .. }
+            | RfbError::UnregisteredEncoding(_)
+            | RfbError::Protocol(_) => FailureReason::Protocol,
+        }
+    }
+
+    #[test]
+    fn every_kind_of_vnc_error_maps_to_its_failure_reason_and_keeps_the_whole_text() {
+        let untrusted = UntrustedServer {
+            identity: PresentedIdentity {
+                host: "kvm".into(),
+                port: 5901,
+                kind: IdentityKind::TlsCertificate,
+                fingerprint: Fingerprint::of(b"cert"),
+                display_fingerprint: "ab:cd".into(),
+                chain_error: None,
+            },
+            reason: UntrustedReason::PromptTimedOut,
+        };
+        let errors = [
+            RfbError::Io(io::ErrorKind::ConnectionRefused.into()),
+            RfbError::TimedOut(Duration::from_secs(30)),
+            RfbError::UntrustedServer(Box::new(untrusted)),
+            RfbError::SecurityHandshakeFailed("too many attempts".into()),
+            RfbError::CredentialsRequired,
+            RfbError::Authentication("bad password".into()),
+            RfbError::MalformedVersion([0; 12]),
+            RfbError::UnsupportedVersion { major: 4, minor: 0 },
+            RfbError::InvalidTransition("init"),
+            RfbError::NoCommonSecurityType { offered: vec![99] },
+            RfbError::UnregisteredEncoding(42),
+            RfbError::Protocol("short rectangle".into()),
+        ];
+        for error in &errors {
+            let text = error.to_string();
+            let report = failure_report(&text, false);
+            assert_eq!(report.reason, expected(error), "{text}");
+            assert_eq!(report.detail, text);
+        }
+
+        let gave_up = format!(
+            "{} (gave up after 5 reconnect attempts)",
+            RfbError::Io(io::ErrorKind::ConnectionReset.into())
+        );
+        assert_eq!(
+            failure_report(&gave_up, true).reason,
+            FailureReason::ConnectionLost
+        );
     }
 
     #[test]

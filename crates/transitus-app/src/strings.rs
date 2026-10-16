@@ -4665,6 +4665,42 @@ pub const RDP_TAB_RETRY: &str = "Retry";
 pub const RDP_TAB_EDIT_CREDENTIALS: &str = "Edit credentials";
 pub const RDP_TAB_CANCEL: &str = "Cancel";
 
+// Connecting view and failure panel of session tabs
+pub const CONNECT_CONNECTING: &str = "Connecting";
+pub const CONNECT_RECONNECTING: &str = "Reconnecting";
+pub const CONNECT_WAITING_FOR_YOU: &str = "Waiting for your answer";
+pub const FAILURE_RETRY: &str = "Retry";
+pub const FAILURE_SHOW_DETAIL: &str = "Show detail";
+
+/// `0.8s / 30s`: the connect time in tenths (cut, never rounded up to the timeout) against the
+/// timeout, or the connect time alone.
+pub fn connect_elapsed(
+    elapsed: std::time::Duration,
+    timeout: Option<std::time::Duration>,
+) -> String {
+    let tenths = elapsed.as_millis() / 100;
+    let elapsed = format!("{}.{}s", tenths / 10, tenths % 10);
+    match timeout {
+        Some(timeout) => format!("{elapsed} / {}s", timeout.as_secs()),
+        None => elapsed,
+    }
+}
+
+pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> &'static str {
+    use crate::widgets::failure_panel::FailureReason;
+    match reason {
+        FailureReason::TimedOut => "Connection timed out",
+        FailureReason::ConnectFailed => "Could not connect",
+        FailureReason::SignInFailed => RDP_TAB_SIGN_IN_FAILED,
+        FailureReason::Untrusted => "The server's identity is not trusted",
+        FailureReason::ConnectionLost => "Connection lost",
+        FailureReason::Protocol => "Protocol error",
+        FailureReason::KeepaliveFailed => "The server stopped answering",
+        FailureReason::NotStarted => "The session could not start",
+        FailureReason::Closed => RDP_TAB_DISCONNECTED,
+    }
+}
+
 // Tab context menu (18-25)
 pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";

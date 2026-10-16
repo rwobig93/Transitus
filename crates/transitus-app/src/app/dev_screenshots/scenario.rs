@@ -61,7 +61,7 @@ impl Scenario {
     }
 }
 
-const MAIN_SIZE: (f32, f32) = (1280.0, 800.0);
+const MAIN_SIZE: (f32, f32) = (1440.0, 900.0);
 
 /// Every scenario, in capture order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -70,25 +70,25 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario::new(
         "settings",
         Target::Settings,
-        (1040.0, 780.0),
+        (1200.0, 860.0),
         ThemeChoice::Dark,
     ),
     Scenario::new(
         "theme-editor",
         Target::ThemeEditor,
-        (860.0, 720.0),
+        (1000.0, 800.0),
         ThemeChoice::Dark,
     ),
     Scenario::new(
         "session-properties",
         Target::SessionProperties,
-        (720.0, 640.0),
+        (900.0, 760.0),
         ThemeChoice::Dark,
     ),
     Scenario::new(
         "credentials",
         Target::Credentials,
-        (640.0, 560.0),
+        (760.0, 640.0),
         ThemeChoice::Dark,
     ),
     Scenario::new("update", Target::Update, (820.0, 680.0), ThemeChoice::Dark),

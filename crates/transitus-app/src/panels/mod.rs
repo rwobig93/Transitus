@@ -36,8 +36,7 @@
 //! would leave no widget focused. Losing focus needs no task: `sync` unfocuses every widget
 //! itself when a panel loses focus (so a text field does not keep the keys the workspace is
 //! meant to get) and runs that before the next panel's `focus_changed(true)` task. The framework
-//! marks the focused panel with a `>` before the title and a 2 px frame (`view::panel_header`,
-//! `focus_frame`).
+//! marks the focused panel with a `>` before the title (`view::panel_header`).
 //!
 //! # What the framework guarantees
 //!

@@ -62,7 +62,7 @@ pub const CREATE_ID: &str = "vault-setup-create";
 /// The shortest master password accepted, in characters.
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const DIALOG_WIDTH: f32 = 480.0;
+const DIALOG_WIDTH: f32 = 560.0;
 
 /// The folder the vault keeps its encrypted entries in (the vault crate's entry store).
 const ENTRIES_DIR: &str = "entries";

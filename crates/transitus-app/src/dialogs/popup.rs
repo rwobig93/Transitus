@@ -35,7 +35,7 @@ use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 
-const DEFAULT_WIDTH: f32 = 420.0;
+const DEFAULT_WIDTH: f32 = 500.0;
 const PADDING: f32 = 16.0;
 const SPACING: f32 = 12.0;
 const BUTTON_SPACING: f32 = 8.0;

@@ -89,13 +89,13 @@ impl ChildKind {
     /// The size the first window of this kind opens at.
     pub fn default_size(self) -> Size {
         match self {
-            Self::Settings => Size::new(1040.0, 780.0),
-            Self::ImportExport => Size::new(900.0, 700.0),
-            Self::SessionProperties | Self::BulkProperties => Size::new(720.0, 640.0),
-            Self::Credentials => Size::new(640.0, 560.0),
-            Self::Profiles => Size::new(980.0, 720.0),
-            Self::ThemeEditor => Size::new(860.0, 720.0),
-            Self::FileViewer => Size::new(900.0, 700.0),
+            Self::Settings => Size::new(1200.0, 860.0),
+            Self::ImportExport => Size::new(1040.0, 780.0),
+            Self::SessionProperties | Self::BulkProperties => Size::new(900.0, 760.0),
+            Self::Credentials => Size::new(760.0, 640.0),
+            Self::Profiles => Size::new(1120.0, 820.0),
+            Self::ThemeEditor => Size::new(1000.0, 800.0),
+            Self::FileViewer => Size::new(1040.0, 780.0),
             Self::Update => Size::new(820.0, 680.0),
             Self::FailureDetail => Size::new(760.0, 520.0),
         }
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(kind.role().child_kind(), Some(kind));
         assert!(kind.role().has_title_bar());
         assert!(KINDS.iter().all(|other| other.key() != kind.key()));
-        assert_eq!(kind.default_size(), Size::new(900.0, 700.0));
+        assert_eq!(kind.default_size(), Size::new(1040.0, 780.0));
         let request = ChildWindows::default().request(kind, None, Some(MONITOR));
         assert!(!request.settings().exit_on_close_request);
         assert_eq!(request.settings().min_size, Some(kind.min_size()));
@@ -381,11 +381,11 @@ mod tests {
 
     #[test]
     fn the_settings_window_is_wide_enough_for_its_section_list_and_fits_a_small_monitor() {
-        assert_eq!(ChildKind::Settings.default_size(), Size::new(1040.0, 780.0));
+        assert_eq!(ChildKind::Settings.default_size(), Size::new(1200.0, 860.0));
         assert_eq!(ChildKind::Settings.min_size(), Size::new(720.0, 500.0));
         assert_eq!(
             ChildKind::SessionProperties.default_size(),
-            Size::new(720.0, 640.0),
+            Size::new(900.0, 760.0),
             "the other windows keep their size"
         );
         let children = ChildWindows::default();
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(size(MONITOR), ChildKind::Settings.default_size());
         assert_eq!(
             size(Size::new(1366.0, 768.0)),
-            Size::new(1040.0, 768.0),
+            Size::new(1200.0, 768.0),
             "taller than the monitor: shortened to it"
         );
     }

@@ -119,9 +119,9 @@ pub fn focus_exit_question<M: Send + 'static>() -> Task<M> {
     popup::focus(EXIT_POPUP)
 }
 
-const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
+const MAIN_WINDOW_SIZE: Size = Size::new(1440.0, 900.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
-const WORKSPACE_WINDOW_SIZE: Size = Size::new(960.0, 640.0);
+const WORKSPACE_WINDOW_SIZE: Size = Size::new(1100.0, 740.0);
 const WORKSPACE_WINDOW_MIN_SIZE: Size = Size::new(480.0, 320.0);
 
 /// Window lifecycle, every window's workspace messages and the mode-switch confirmation.

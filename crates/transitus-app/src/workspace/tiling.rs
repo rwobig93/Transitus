@@ -348,13 +348,11 @@ pub struct GridContext<'a> {
 
 const SPACING: f32 = 4.0;
 const MIN_TILE_SIZE: f32 = 80.0;
-/// Border of a tile, and the thicker one of the focused tile (with the title bar marker it is
-/// the non-color cue of focus, 12-52).
+/// Border of every tile; focus shows as the raised title bar fill alone.
 const BORDER_WIDTH: f32 = 1.0;
-const FOCUSED_BORDER_WIDTH: f32 = 2.0;
 /// Space between a tile's border and its body, so a body that paints its whole area (a terminal)
 /// leaves the border visible. The same for every tile, so focus never resizes a body.
-const BODY_INSET: f32 = FOCUSED_BORDER_WIDTH;
+const BODY_INSET: f32 = BORDER_WIDTH;
 const RESIZE_LEEWAY: f32 = 6.0;
 
 /// Draws the tiles: a tab bar and controls per tile, the active tab's content as the body, and
@@ -364,8 +362,6 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     let closable = tiling.len() > 1;
     PaneGrid::new(&tiling.grid, |pane, tile, _| {
         let focused = pane == focus;
-        // An empty tile keeps the idle border: its only cue of focus is the button's own ring.
-        let ring = focused && tile.active_tab().is_some();
         let hover = ctx.drag.and_then(TabDrag::hover);
         let bar = BarContext {
             dragging: ctx.drag.is_some(),
@@ -382,7 +378,7 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
         };
         let mut title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
             .padding(2)
-            .style(move |theme: &Theme| title_bar_style(theme, focused, ring));
+            .style(move |theme: &Theme| title_bar_style(theme, focused));
         if closable {
             title_bar = title_bar.controls(controls(pane)).always_show_controls();
         }
@@ -393,7 +389,7 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
         };
         pane_grid::Content::new(body(pane, tile, ctx, zone))
             .title_bar(title_bar)
-            .style(move |theme: &Theme| content_style(theme, ring))
+            .style(content_style)
     })
     .spacing(SPACING)
     .min_size(MIN_TILE_SIZE)
@@ -535,7 +531,7 @@ fn icon_button<'a>(
         .into()
 }
 
-fn title_bar_style(theme: &Theme, focused: bool, ring: bool) -> container::Style {
+fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
     let fill = if focused {
         Derived::raised_fill(theme)
     } else {
@@ -545,30 +541,22 @@ fn title_bar_style(theme: &Theme, focused: bool, ring: bool) -> container::Style
     container::Style {
         text_color: Some(theme.palette().text),
         background: Some(fill.into()),
-        border: tile_border(theme, ring, border::top(style::RADIUS_SM)),
+        border: tile_border(theme, border::top(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
-fn content_style(theme: &Theme, ring: bool) -> container::Style {
+fn content_style(theme: &Theme) -> container::Style {
     container::Style {
-        border: tile_border(theme, ring, border::radius(style::RADIUS_SM)),
+        border: tile_border(theme, border::radius(style::RADIUS_SM)),
         ..container::Style::default()
     }
 }
 
-fn tile_border(theme: &Theme, ring: bool, radius: border::Radius) -> Border {
-    let (color, width) = if ring {
-        (
-            theme.extended_palette().primary.strong.color,
-            FOCUSED_BORDER_WIDTH,
-        )
-    } else {
-        (Derived::border(theme), BORDER_WIDTH)
-    };
+fn tile_border(theme: &Theme, radius: border::Radius) -> Border {
     Border {
-        color,
-        width,
+        color: Derived::border(theme),
+        width: BORDER_WIDTH,
         radius,
     }
 }
@@ -1296,40 +1284,11 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_tile_has_a_thicker_border_in_every_built_in_theme() {
-        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            let focused = content_style(&theme, true).border;
-            let idle = content_style(&theme, false).border;
-
-            assert_eq!(focused.width, FOCUSED_BORDER_WIDTH, "{}", app_theme.id);
-            assert!(focused.width >= 2.0, "{}: 2 px or more", app_theme.id);
-            assert!(focused.width > idle.width, "{}", app_theme.id);
-
-            // The focused border is the focus ring color, held to the selection floor against
-            // the page by the contrast tests; here it must also differ from the idle border.
-            let page = theme.extended_palette().background.base.color;
-            let floors = if app_theme.id.starts_with("high-contrast") {
-                crate::contrast::Floors::HIGH_CONTRAST
-            } else {
-                crate::contrast::Floors::BUILT_IN
-            };
-            assert!(
-                focused.color.relative_contrast(page) >= floors.selection,
-                "{}: focused border contrast",
-                app_theme.id
-            );
-            assert_ne!(focused.color, idle.color, "{}", app_theme.id);
-        }
-    }
-
-    #[test]
-    fn an_idle_tile_border_shows_against_the_page_and_the_focused_one_is_thicker() {
+    fn a_tile_border_shows_against_the_page_in_every_built_in_theme() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             let page = theme.palette().background;
-            let idle = content_style(&theme, false).border;
-            let focused = content_style(&theme, true).border;
+            let idle = content_style(&theme).border;
 
             assert_eq!(idle.width, BORDER_WIDTH, "{}", app_theme.id);
             assert_eq!(idle.radius, style::RADIUS_SM.into(), "{}", app_theme.id);
@@ -1338,7 +1297,6 @@ mod tests {
                 "{}: idle border contrast",
                 app_theme.id
             );
-            assert!(focused.width > idle.width, "{}", app_theme.id);
         }
     }
 
@@ -1370,10 +1328,10 @@ mod tests {
 
         // The first container is the inset, the second the placeholder content inside it.
         let (outer, inner) = (found.0[0], found.0[1]);
-        assert_eq!(inner.x - outer.x, FOCUSED_BORDER_WIDTH);
-        assert_eq!(inner.y - outer.y, FOCUSED_BORDER_WIDTH);
-        assert_eq!(outer.width - inner.width, 2.0 * FOCUSED_BORDER_WIDTH);
-        assert_eq!(outer.height - inner.height, 2.0 * FOCUSED_BORDER_WIDTH);
+        assert_eq!(inner.x - outer.x, BORDER_WIDTH);
+        assert_eq!(inner.y - outer.y, BORDER_WIDTH);
+        assert_eq!(outer.width - inner.width, 2.0 * BORDER_WIDTH);
+        assert_eq!(outer.height - inner.height, 2.0 * BORDER_WIDTH);
     }
 
     #[test]
@@ -1398,7 +1356,7 @@ mod tests {
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(|theme: &Theme| content_style(theme, false))
+                .style(content_style)
             };
             let page = theme.palette().background;
             let image = render(
@@ -1414,10 +1372,17 @@ mod tests {
             for edge in [49, 54] {
                 assert_eq!(image.rgb(edge, y), border, "{}: x {edge}", app_theme.id);
             }
-            for gap in [48, 55] {
+            for gap in [50, 53] {
                 assert_eq!(image.rgb(gap, y), rgb8(page), "{}: x {gap}", app_theme.id);
             }
-            assert_eq!(image.rgb(47, y), rgb8(opaque), "{}", app_theme.id);
+            for body in [48, 55] {
+                assert_eq!(
+                    image.rgb(body, y),
+                    rgb8(opaque),
+                    "{}: x {body}",
+                    app_theme.id
+                );
+            }
         }
     }
 
@@ -1453,7 +1418,7 @@ mod tests {
             );
             assert_eq!(
                 image.rgb(150, lower_top),
-                rgb8(theme.extended_palette().primary.strong.color),
+                rgb8(Derived::border(&theme)),
                 "{}: focused top edge",
                 app_theme.id
             );
@@ -1461,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_focused_tile_shows_only_the_idle_border() {
+    fn a_focused_tile_draws_the_idle_border_like_an_empty_one() {
         use crate::panels::row_cues::paint::{render, rgb8};
 
         let tracker = LiveTracker::default();
@@ -1479,12 +1444,11 @@ mod tests {
             // Left, right and bottom edges, then the top edge drawn by the title bar.
             for (x, y) in [(0, 100), (299, 100), (150, 199), (150, 0)] {
                 assert_eq!(empty.rgb(x, y), idle, "{}: empty ({x}, {y})", app_theme.id);
-                assert_eq!(filled.rgb(x, y), focus, "{}: tab ({x}, {y})", app_theme.id);
+                assert_eq!(filled.rgb(x, y), idle, "{}: tab ({x}, {y})", app_theme.id);
             }
-            // The second pixel in is the body inset of the empty tile, never the focus color.
+            // One pixel in is the body inset, never the focus color.
             for (x, y) in [(1, 100), (298, 100), (150, 198)] {
-                assert_ne!(empty.rgb(x, y), focus, "{}: empty ({x}, {y})", app_theme.id);
-                assert_eq!(filled.rgb(x, y), focus, "{}: tab ({x}, {y})", app_theme.id);
+                assert_ne!(filled.rgb(x, y), focus, "{}: tab ({x}, {y})", app_theme.id);
             }
         }
     }
@@ -1494,8 +1458,8 @@ mod tests {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             for focused in [false, true] {
-                let bar = title_bar_style(&theme, focused, focused).border;
-                let tile = content_style(&theme, focused).border;
+                let bar = title_bar_style(&theme, focused).border;
+                let tile = content_style(&theme).border;
 
                 assert_eq!(bar.color, tile.color, "{}", app_theme.id);
                 assert_eq!(bar.width, tile.width, "{}", app_theme.id);
@@ -1508,15 +1472,15 @@ mod tests {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             assert_ne!(
-                title_bar_style(&theme, true, true).background,
-                title_bar_style(&theme, false, false).background,
+                title_bar_style(&theme, true).background,
+                title_bar_style(&theme, false).background,
                 "{}",
                 app_theme.id
             );
         }
     }
 
-    /// Focus is shown by the tile border alone: no title bar carries a `>` marker, and each
+    /// Focus is shown by the raised title bar fill alone: no title bar carries a `>` marker, and each
     /// tile keeps only the underline of its active tab.
     #[test]
     fn no_title_bar_carries_a_marker_whichever_tile_has_focus() {

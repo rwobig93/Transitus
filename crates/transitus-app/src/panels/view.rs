@@ -3,7 +3,7 @@
 //! by [`super::dock::Dock`], where it is tested.
 
 use iced::widget::{column, container, mouse_area, row, space, stack, text, tooltip};
-use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
+use iced::{Alignment, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
 use super::press_observer::press_observer;
@@ -11,7 +11,8 @@ use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
-use crate::widgets::selection_cue::{marked, underlined};
+use crate::widgets::selection_cue::{marked, underlined, underlined_fit};
+use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
 use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
@@ -110,7 +111,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .padding(2.0)
                 .style(style::panel)
                 .into(),
-            Slot::Bottom => container(row(tabs).push(leave_area(wrap)).spacing(PADDING))
+            Slot::Bottom => container(row(tabs).push(leave_area(wrap)).spacing(TAB_GAP))
                 .width(Length::Fill)
                 .height(plan.strip_thickness())
                 .padding(2.0)
@@ -184,29 +185,27 @@ impl<M: Clone + Send + 'static> Panels<M> {
         };
         let header = panel_header(host.title(), focused, actions);
 
-        focus_frame(
-            container(
-                column![
-                    header,
-                    container(host.view())
-                        .padding(PADDING)
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill),
-            )
-            .style(style::panel),
-            focused,
+        container(
+            column![
+                header,
+                container(host.view())
+                    .padding(PADDING)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::panel)
+        .into()
     }
 }
 
 /// Leading marker on the focused panel's title. A shape, so the focused panel is identifiable
 /// without color (monochrome display, color blindness).
 pub(super) const FOCUS_MARKER: &str = "> ";
-/// Width of the frame drawn around the focused panel, in logical pixels.
-pub(super) const FOCUS_FRAME_WIDTH: f32 = 2.0;
 
 /// The header text of a panel: the title, led by [`FOCUS_MARKER`] while the panel has focus.
 pub(super) fn header_title(title: &str, focused: bool) -> String {
@@ -253,36 +252,6 @@ pub(super) fn panel_header<'a, M: 'a>(
         .padding(PADDING)
         .align_y(Alignment::Center)
         .into()
-}
-
-/// Wraps a panel in the frame that marks keyboard focus: [`FOCUS_FRAME_WIDTH`] thick while
-/// focused, transparent but the same size otherwise, so focus moving does not shift the layout.
-pub(super) fn focus_frame<'a, M: 'a>(
-    content: impl Into<Element<'a, M>>,
-    focused: bool,
-) -> Element<'a, M> {
-    container(content)
-        .padding(FOCUS_FRAME_WIDTH)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |theme: &Theme| focus_frame_style(theme, focused))
-        .into()
-}
-
-fn focus_frame_style(theme: &Theme, focused: bool) -> container::Style {
-    let color = if focused {
-        theme.extended_palette().primary.strong.color
-    } else {
-        Color::TRANSPARENT
-    };
-    container::Style {
-        border: Border {
-            color,
-            width: FOCUS_FRAME_WIDTH,
-            radius: style::RADIUS_MD.into(),
-        },
-        ..container::Style::default()
-    }
 }
 
 /// Makes `content` take all the space its parent offers.
@@ -347,7 +316,11 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     )
     .labelled(labelled)
     .size(TAB_TEXT_SIZE)
-    .padding([1.0, PADDING])
+    .padding(match slot {
+        Slot::Left => [1.0, PADDING],
+        // The strip is a fixed height: only the side padding is the tab strip's.
+        Slot::Bottom => [1.0, TAB_PADDING[1]],
+    })
     .width(if labelled && slot != Slot::Bottom {
         Length::Fill
     } else {
@@ -356,7 +329,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     .position(position);
     let button = if tab.kind == TabKind::Drawer {
         let control = control.style(move |theme, status| style::tab_button(theme, status, open));
-        marked(underlined(control, open), open, TAB_TEXT_SIZE)
+        marked(underlined_fit(control, open), open, TAB_TEXT_SIZE)
     } else {
         let control = control.style(if stands_out {
             style::button_primary
@@ -1091,35 +1064,5 @@ mod tests {
         assert_eq!(chip_text("Send to sessions", true), "> SEND TO SESSIONS");
         assert_eq!(chip_text("Send to sessions", false), "SEND TO SESSIONS");
         assert_eq!(header_title("Send to sessions", true), "> Send to sessions");
-    }
-
-    #[test]
-    fn the_focus_frame_is_drawn_only_around_the_focused_panel_and_never_moves_the_layout() {
-        for app_theme in ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            let focused = focus_frame_style(&theme, true).border;
-            let idle = focus_frame_style(&theme, false).border;
-
-            assert_eq!(focused.width, FOCUS_FRAME_WIDTH, "{}", app_theme.id);
-            assert_eq!(idle.width, focused.width, "{}: same size", app_theme.id);
-            assert!(focused.color.a > 0.99, "{}: visible", app_theme.id);
-            assert_eq!(idle.color.a, 0.0, "{}: invisible", app_theme.id);
-        }
-    }
-
-    #[test]
-    fn the_focus_frame_stands_out_from_the_page_in_every_built_in_theme() {
-        for app_theme in ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            let frame = focus_frame_style(&theme, true).border.color;
-            let page = theme.extended_palette().background.base.color;
-            let ratio = frame.relative_contrast(page);
-
-            assert!(
-                ratio >= floor::SELECTION,
-                "{}: focus frame contrast {ratio:.2}",
-                app_theme.id
-            );
-        }
     }
 }

@@ -44,7 +44,7 @@ pub const UNLOCK_ID: &str = "vault-unlock-unlock";
 /// The Skip (or Close) button.
 pub const SKIP_ID: &str = "vault-unlock-skip";
 
-const DIALOG_WIDTH: f32 = 440.0;
+const DIALOG_WIDTH: f32 = 520.0;
 /// Wrong passwords allowed before every attempt is slowed down to [`SLOW_ATTEMPT`].
 const FREE_ATTEMPTS: u32 = 3;
 const SLOW_ATTEMPT: Duration = Duration::from_secs(1);

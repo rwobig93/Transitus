@@ -42,7 +42,7 @@ use crate::widgets::key_button::key_button;
 use crate::workspace::TabId;
 
 /// The dialog's width.
-const DIALOG_WIDTH: f32 = 560.0;
+const DIALOG_WIDTH: f32 = 640.0;
 /// Id of the first input of the dialog, for focusing it.
 pub const INPUT_ID: &str = "rdp-prompt-input";
 /// Longest certificate name shown, in characters.

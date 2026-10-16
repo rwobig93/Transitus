@@ -71,7 +71,7 @@ use crate::workspace::TabId;
 /// Longest server-supplied prompt text shown, in characters.
 const MAX_PROMPT_TEXT: usize = 2000;
 /// The dialog's width.
-const DIALOG_WIDTH: f32 = 520.0;
+const DIALOG_WIDTH: f32 = 600.0;
 /// Id of the control a prompt starts with focus on: its first input, or for a prompt with none
 /// its safest button (Reject on a host key, Close on a changed one, Cancel or OK elsewhere),
 /// never an accepting one. `Outcome::Focus` asks the owner to focus it.

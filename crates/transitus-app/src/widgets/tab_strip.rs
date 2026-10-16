@@ -17,13 +17,13 @@ use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 
 use super::key_button::key_button;
-use super::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
+use super::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined_fit};
 use crate::style;
 
 /// Horizontal and vertical padding of one tab.
-const TAB_PADDING: [f32; 2] = [6.0, 14.0];
+pub const TAB_PADDING: [f32; 2] = [4.0, 10.0];
 /// Gap between two tabs.
-const TAB_GAP: f32 = 2.0;
+pub const TAB_GAP: f32 = 2.0;
 
 /// One tab of a [`TabStrip`].
 struct Tab<Message> {
@@ -82,7 +82,7 @@ impl<Message: Clone + 'static> TabStrip<Message> {
                 Some(id) if selected => button.id(id.clone()),
                 _ => button,
             };
-            underlined(button, selected)
+            underlined_fit(button, selected)
         }))
         .spacing(TAB_GAP)
         .into()
@@ -169,6 +169,17 @@ mod tests {
                 Msg::Pick(Kind::Rdp)
             ]
         );
+    }
+
+    #[test]
+    fn each_tab_is_as_wide_as_its_title_and_not_a_share_of_the_row() {
+        let mut ui = Ui::new(strip(Kind::General).view());
+        let last_hit = (0..900)
+            .rev()
+            .step_by(2)
+            .find(|&x| !click(&mut ui, Point::new(x as f32, 10.0)).is_empty());
+
+        assert!(last_hit.is_some_and(|x| x < 260), "{last_hit:?}");
     }
 
     #[test]

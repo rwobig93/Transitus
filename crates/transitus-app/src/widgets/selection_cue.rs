@@ -85,6 +85,23 @@ pub fn underlined<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     selected: bool,
 ) -> Element<'a, Message> {
+    underline(content, selected, Length::Fill)
+}
+
+/// [`underlined`] as wide as `content` only, so a row of them sizes each to its title instead of
+/// sharing the row.
+pub fn underlined_fit<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+) -> Element<'a, Message> {
+    underline(content, selected, Length::Shrink)
+}
+
+fn underline<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+    width: Length,
+) -> Element<'a, Message> {
     let bar = container(space::horizontal())
         .width(Length::Fill)
         .height(BAR_THICKNESS)
@@ -93,7 +110,7 @@ pub fn underlined<'a, Message: 'a>(
             ..container::Style::default()
         });
     annotate(
-        column![content.into(), bar],
+        column![content.into(), bar].width(width),
         Cue {
             shape: Shape::Bar,
             selected,

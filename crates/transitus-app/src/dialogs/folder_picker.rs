@@ -26,7 +26,7 @@ const FILTER_ID: widget::Id = widget::Id::new("folder-picker-filter");
 const CANCEL_ID: widget::Id = widget::Id::new("folder-picker-cancel");
 /// More folders than this get a filter field.
 const FILTER_FROM: usize = 15;
-const DIALOG_WIDTH: f32 = 420.0;
+const DIALOG_WIDTH: f32 = 500.0;
 const LIST_HEIGHT: f32 = 280.0;
 const PADDING: f32 = 16.0;
 const SPACING: f32 = 12.0;

@@ -149,7 +149,9 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::widget::{column, container, row, space, text};
-use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
+use iced::{
+    Alignment, Element, Length, Padding, Point, Subscription, Task, event, mouse, time, window,
+};
 use transitus_core::model::SessionId;
 use transitus_term::security_gate::SharedEscapePolicy;
 
@@ -180,6 +182,9 @@ use crate::windows::FromWindow;
 
 /// How long after the last divider movement the layout is saved.
 const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Space between the banner and the tiles under it.
+const BANNER_GAP: f32 = 4.0;
 
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
 #[derive(Clone, Debug, PartialEq)]
@@ -1405,10 +1410,16 @@ impl Workspace {
             menu: Some(&self.tab_menu),
         };
         // Always two children, so the grid keeps its widget state when the banner comes and
-        // goes.
-        let banner: Element<'_, Message> = self.banner().unwrap_or_else(|| space().into());
+        // goes; the gap below the banner belongs to it, so none shows without one.
+        let banner: Element<'_, Message> = self.banner().map_or_else(
+            || space().into(),
+            |banner| {
+                container(banner)
+                    .padding(Padding::ZERO.bottom(BANNER_GAP))
+                    .into()
+            },
+        );
         column![banner, tiling::view(&self.tiling, &context)]
-            .spacing(4)
             .height(Length::Fill)
             .into()
     }
@@ -3191,6 +3202,32 @@ mod tests {
         assert!(kinds.contains(&"rdp"), "unknown kinds become placeholders");
         assert!(relaunched.take_events().contains(&Event::LayoutRestored));
         assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
+    }
+
+    #[test]
+    fn the_tiles_start_at_the_top_edge_when_there_is_no_banner() {
+        use crate::panels::row_cues::paint::{render, rgb8};
+        use crate::theme::Derived;
+
+        let mut workspace = empty();
+        open(&mut workspace, "only");
+        assert!(workspace.banner().is_none());
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let image = render(
+                workspace.view(TerminalTheme::default()),
+                &theme,
+                iced::Size::new(300, 200),
+                theme.palette().background,
+            );
+
+            assert_eq!(
+                image.rgb(150, 0),
+                rgb8(Derived::border(&theme)),
+                "{}",
+                app_theme.id
+            );
+        }
     }
 
     /// The restore offer is reached by Tab and answered with Enter or Space, and it never takes

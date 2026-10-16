@@ -56,6 +56,7 @@ use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::{named_icon, with_reason};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
 
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
@@ -1994,15 +1995,12 @@ impl SettingsModel {
             key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
                 .id(section.id())
                 .width(Length::Fill)
+                .padding(TAB_PADDING)
                 .style(move |theme, status| style::nav_item(theme, status, selected))
                 .on_press(Message::SectionSelected(section))
                 .into()
         });
-        let list = style::scroll(
-            column(entries)
-                .spacing(style::SPACE_XS)
-                .padding(style::SPACE_SM),
-        );
+        let list = style::scroll(column(entries).spacing(TAB_GAP).padding(style::SPACE_SM));
         container(key_hook(list, Message::SectionStepped))
             .width(SECTION_LIST_WIDTH)
             .into()

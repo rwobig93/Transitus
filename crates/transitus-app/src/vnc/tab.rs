@@ -906,10 +906,10 @@ impl VncTab {
                     action: Action::Bar(message),
                 })
             })
-        } else if let Some(report) = self.failure_shown() {
+        } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
             FailurePanel::new(
                 report.clone(),
-                workspace::Message::FailureDetail(report.clone()),
+                workspace::Message::FailureDetail(tab, report.clone()),
             )
             .action(
                 strings::FAILURE_RETRY,
@@ -1943,6 +1943,7 @@ mod tests {
         use transitus_rfb::session::DEFAULT_CONNECT_TIMEOUT;
 
         let (mut tab, _hub) = tab();
+        tab.tab = Some(TabId::test(1));
         let mut display = RemoteDisplay::blank();
         tab.state = TabState::Connecting;
         tab.clock = Some(ConnectClock::start(

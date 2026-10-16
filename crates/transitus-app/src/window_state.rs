@@ -52,6 +52,7 @@ pub enum WindowKey {
     BulkProperties,
     FileViewer,
     Update,
+    FailureDetail,
 }
 
 impl WindowKey {
@@ -68,6 +69,7 @@ impl WindowKey {
             Self::BulkProperties => "bulk-properties",
             Self::FileViewer => "file-viewer",
             Self::Update => "update",
+            Self::FailureDetail => "failure-detail",
         }
     }
 }

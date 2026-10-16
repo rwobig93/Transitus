@@ -219,7 +219,7 @@ pub enum Event {
     /// A file-manager tab asks to show a file on this computer in a viewer window.
     ViewFile(ViewerRequest),
     /// A tab's failure panel asks to show the whole report.
-    FailureDetail(FailureReport),
+    FailureDetail { tab: TabId, report: FailureReport },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -305,7 +305,7 @@ pub enum Message {
     /// A message of a file-manager tab, routed to the tab with that id.
     Files(TabMessage),
     /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
-    FailureDetail(FailureReport),
+    FailureDetail(TabId, FailureReport),
 }
 
 impl Message {
@@ -884,7 +884,9 @@ impl Workspace {
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
             Message::Files(message) => task = self.route_files(message),
-            Message::FailureDetail(report) => self.events.push(Event::FailureDetail(report)),
+            Message::FailureDetail(tab, report) => {
+                self.events.push(Event::FailureDetail { tab, report });
+            }
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -1986,7 +1988,7 @@ mod tests {
                     tab,
                     action: TabAction::Reconnect
                 },
-                Event::FailureDetail(report)
+                Event::FailureDetail { tab, report }
             ]
         );
 

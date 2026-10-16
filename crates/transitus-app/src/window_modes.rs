@@ -858,7 +858,8 @@ impl WindowModes {
             | WindowRole::BulkProperties
             | WindowRole::ThemeEditor
             | WindowRole::FileViewer
-            | WindowRole::Update => {
+            | WindowRole::Update
+            | WindowRole::FailureDetail => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -966,6 +967,8 @@ impl WindowModes {
             Some(WindowRole::ThemeEditor) => strings::theme_editor_title("", true),
             // The app titles it from the viewed file (`Viewers::title`).
             Some(WindowRole::FileViewer) => strings::secondary_window_title(None),
+            // The app titles it from the failure it shows (`FailureDetails::title`).
+            Some(WindowRole::FailureDetail) => strings::secondary_window_title(None),
             Some(WindowRole::Update) => strings::update_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }

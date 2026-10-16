@@ -4739,6 +4739,25 @@ pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> 
     }
 }
 
+// Failure detail window
+pub const FAILURE_DETAIL_COPY: &str = "Copy";
+pub const FAILURE_DETAIL_COPIED: &str = "Copied";
+pub const FAILURE_DETAIL_CLOSE: &str = "Close";
+pub const FAILURE_DETAIL_SESSION: &str = "Session";
+pub const FAILURE_DETAIL_PROTOCOL: &str = "Protocol";
+pub const FAILURE_DETAIL_SERVER: &str = "Server";
+pub const FAILURE_DETAIL_TIME: &str = "Shown at";
+pub const FAILURE_DETAIL_REASON: &str = "Reason";
+pub const FAILURE_DETAIL_ERROR: &str = "Error";
+
+/// The title of a failure detail window: the session and why it is down.
+pub fn failure_detail_title(
+    session: &str,
+    reason: crate::widgets::failure_panel::FailureReason,
+) -> String {
+    format!("{session}: {} - {APP_NAME}", failure_heading(reason))
+}
+
 // Tab context menu (18-25)
 pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";

@@ -239,9 +239,11 @@ impl RdpTab {
         let press =
             move |action: TabAction| workspace::Message::Chrome(ChromeMessage::new(id, action));
         let body = if let Some(report) = snapshot.failure() {
-            let mut panel =
-                FailurePanel::new(report.clone(), workspace::Message::FailureDetail(report))
-                    .hint(snapshot.hint());
+            let mut panel = FailurePanel::new(
+                report.clone(),
+                workspace::Message::FailureDetail(self.tab, report),
+            )
+            .hint(snapshot.hint());
             for action in snapshot.actions() {
                 panel = panel.action(action.label(), action.id(), press(*action));
             }
@@ -405,7 +407,8 @@ mod tests {
         ui.focus(SHOW_DETAIL_ID);
         let pressed = ui.tap(Named::Enter);
         assert!(
-            matches!(&pressed[..], [workspace::Message::FailureDetail(shown)] if *shown == report),
+            matches!(&pressed[..], [workspace::Message::FailureDetail(tab, shown)]
+                if *tab == TabId::test(1) && *shown == report),
             "{pressed:?}"
         );
     }

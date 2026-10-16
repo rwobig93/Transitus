@@ -135,6 +135,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
+| An RDP or VNC failure message is cut short | The tab shows one line of the error | Choose **Show detail** on the failure for the complete error, and **Copy** to keep it |
 | RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |

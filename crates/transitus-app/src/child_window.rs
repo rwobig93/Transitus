@@ -50,6 +50,9 @@ pub enum ChildKind {
     /// The update window: details, progress, questions and results of the whole update flow;
     /// at most one is open. The OS or the title bar closes it directly.
     Update,
+    /// The full output of one failed session; one window per tab. The OS or the title bar
+    /// closes it directly.
+    FailureDetail,
 }
 
 impl ChildKind {
@@ -64,6 +67,7 @@ impl ChildKind {
             Self::ThemeEditor => WindowRole::ThemeEditor,
             Self::FileViewer => WindowRole::FileViewer,
             Self::Update => WindowRole::Update,
+            Self::FailureDetail => WindowRole::FailureDetail,
         }
     }
 
@@ -78,6 +82,7 @@ impl ChildKind {
             Self::ThemeEditor => WindowKey::ThemeEditor,
             Self::FileViewer => WindowKey::FileViewer,
             Self::Update => WindowKey::Update,
+            Self::FailureDetail => WindowKey::FailureDetail,
         }
     }
 
@@ -92,6 +97,7 @@ impl ChildKind {
             Self::ThemeEditor => Size::new(860.0, 720.0),
             Self::FileViewer => Size::new(900.0, 700.0),
             Self::Update => Size::new(820.0, 680.0),
+            Self::FailureDetail => Size::new(760.0, 520.0),
         }
     }
 
@@ -106,6 +112,7 @@ impl ChildKind {
             Self::ThemeEditor => Size::new(680.0, 420.0),
             Self::FileViewer => Size::new(520.0, 360.0),
             Self::Update => Size::new(640.0, 520.0),
+            Self::FailureDetail => Size::new(520.0, 360.0),
         }
     }
 
@@ -238,7 +245,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 8] = [
+    const KINDS: [ChildKind; 9] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -247,6 +254,7 @@ mod tests {
         ChildKind::ThemeEditor,
         ChildKind::FileViewer,
         ChildKind::Update,
+        ChildKind::FailureDetail,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 

@@ -133,6 +133,9 @@ pub enum WindowRole {
     /// The update window (`updates`); at most one is open. The OS or the title bar closes it
     /// directly.
     Update,
+    /// The full output of one failed session, in a window of its own (`failure_detail`); one per
+    /// tab. The OS or the title bar closes it directly.
+    FailureDetail,
 }
 
 impl WindowRole {
@@ -154,6 +157,7 @@ impl WindowRole {
             Self::ThemeEditor => Some(ChildKind::ThemeEditor),
             Self::FileViewer => Some(ChildKind::FileViewer),
             Self::Update => Some(ChildKind::Update),
+            Self::FailureDetail => Some(ChildKind::FailureDetail),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1323,6 +1327,7 @@ mod tests {
             WindowRole::ThemeEditor,
             WindowRole::FileViewer,
             WindowRole::Update,
+            WindowRole::FailureDetail,
         ];
         for role in titled {
             assert!(

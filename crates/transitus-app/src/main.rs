@@ -14,6 +14,7 @@ mod chrome_keys;
 mod console;
 mod contrast;
 mod dialogs;
+mod failure_detail;
 mod file_browser;
 mod files;
 mod import_export;

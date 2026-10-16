@@ -1515,7 +1515,7 @@ impl Sessions {
             | workspace::Event::TabAction { .. }
             | workspace::Event::ReconnectRequested { .. }
             | workspace::Event::ViewFile(_)
-            | workspace::Event::FailureDetail(_) => Effects::none(),
+            | workspace::Event::FailureDetail { .. } => Effects::none(),
         }
     }
 

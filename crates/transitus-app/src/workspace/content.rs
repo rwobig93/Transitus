@@ -237,7 +237,7 @@ impl SessionOverlay {
                 ConnectingView::new(heading, clock.as_ref(), now).view()
             }
             Self::Failed(report) => {
-                FailurePanel::new(report.clone(), Message::FailureDetail(report.clone()))
+                FailurePanel::new(report.clone(), Message::FailureDetail(tab, report.clone()))
                     .action(
                         strings::FAILURE_RETRY,
                         failure_panel::RETRY_ID,
@@ -333,6 +333,11 @@ impl TitleRule {
             context,
             follows_host,
         }
+    }
+
+    /// The properties of the session the tab is filled from.
+    pub fn context(&self) -> &TitleContext {
+        &self.context
     }
 
     /// Whether the text changes when the host sets another title.
@@ -435,6 +440,11 @@ impl Tab {
         {
             self.relabel();
         }
+    }
+
+    /// The properties of the session the tab shows, once it has connected.
+    pub fn session_context(&self) -> Option<&TitleContext> {
+        self.rule.as_ref().map(TitleRule::context)
     }
 
     /// Applies the rule of a session that just connected. The host title of an earlier

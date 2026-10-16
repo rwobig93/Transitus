@@ -97,6 +97,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 - **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu). In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
+- When a connection fails, the tab shows the reason and **Retry**. **Show detail** opens a window with the session, protocol, server, time and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward
 
 When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal, RDP and VNC tabs, **Start fresh** discards it
 
@@ -273,6 +274,7 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
+| The error on the failed tab is cut short | The tab shows one line of at most 300 characters | Choose **Show detail** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
 | Password asked although a credential is chosen | No vault exists, its unlock was skipped, or the vault was created after Transitus started | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. After creating a vault, restart Transitus. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |

@@ -68,6 +68,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use iced::theme::Mode;
 use iced::widget::{column, space};
@@ -91,6 +92,7 @@ use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEdit
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
+use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
 use crate::file_browser::{FileCache, HostEvent};
 use crate::files::{self, FileSessions};
 use crate::import_export::{self, ImportExportWindow};
@@ -121,6 +123,7 @@ use crate::vnc::tab::VncTab;
 use crate::widgets::action_bar::{ActionBarSetting, KeyCombo};
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
+use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
@@ -211,6 +214,8 @@ pub enum Message {
     Screenshot(dev_screenshots::Message),
     /// The content of a file viewer window.
     Viewer(window::Id, viewer::Message),
+    /// The content of a failure detail window.
+    FailureDetail(window::Id, failure_detail::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -260,6 +265,8 @@ pub struct App {
     theme_editors: ThemeEditors,
     /// The file viewers, one per `WindowRole::FileViewer` window.
     viewers: Viewers,
+    /// The failure details, one per `WindowRole::FailureDetail` window.
+    failure_details: FailureDetails,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -487,6 +494,7 @@ impl App {
             profile_editors: ProfileEditors::default(),
             theme_editors: ThemeEditors::default(),
             viewers: Viewers::default(),
+            failure_details: FailureDetails::default(),
             folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
@@ -955,6 +963,17 @@ impl App {
                     .task
                     .map(move |message| Message::Viewer(window, message));
                 if updated.closed && self.windows.role(window) == Some(WindowRole::FileViewer) {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
+            }
+            Message::FailureDetail(window, message) => {
+                let updated = self.failure_details.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::FailureDetail(window, message));
+                if updated.closed && self.windows.role(window) == Some(WindowRole::FailureDetail) {
                     let close = self.windows.close_window(window).map(Message::Windows);
                     return Task::batch([task, close]);
                 }
@@ -1585,6 +1604,8 @@ impl App {
         let windows = &self.windows;
         self.viewers
             .retain_open(|window| windows.role(window) == Some(WindowRole::FileViewer));
+        self.failure_details
+            .retain_open(|window| windows.role(window) == Some(WindowRole::FailureDetail));
         // The toolbar's connect bar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some() || self.connect_bar.is_focused());
@@ -1614,8 +1635,9 @@ impl App {
                 tasks.push(self.open_viewer(request));
                 continue;
             }
-            // Nothing shows a failure's whole report yet; the report carries all of it.
-            if let workspace::Event::FailureDetail(_) = event {
+            // `Show detail` on a failed tab opens the whole report in a window of its own.
+            if let workspace::Event::FailureDetail { tab, report } = event {
+                tasks.push(self.open_failure_detail(tab, report));
                 continue;
             }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
@@ -1909,6 +1931,14 @@ impl App {
                     .map_or_else(|| space().into(), |view| view.map(Message::Updates));
                 ChildWindows::frame(slim, update)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::FailureDetail) => {
+                let detail = self
+                    .failure_details
+                    .view(window)
+                    .map(move |message| Message::FailureDetail(window, message));
+                ChildWindows::frame(slim, detail)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -2101,6 +2131,7 @@ impl App {
             Some(WindowRole::BulkProperties) => self.bulk_editors.title(window),
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             Some(WindowRole::FileViewer) => self.viewers.title(window),
+            Some(WindowRole::FailureDetail) => self.failure_details.title(window),
             _ => self.windows.title(window),
         }
     }
@@ -2531,6 +2562,33 @@ impl App {
             .open(window, request)
             .map(move |message| Message::Viewer(window, message));
         open.chain(load)
+    }
+
+    /// The window showing a failure of `tab`, unless it is closing.
+    fn failure_detail_window(&self, tab: TabId) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        self.failure_details.windows_for(tab).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the window with the whole failure of `tab`, or brings it forward when one is open.
+    fn open_failure_detail(&mut self, tab: TabId, report: FailureReport) -> Task<Message> {
+        let found = self.find_tab(tab);
+        let origin = Origin::new(
+            found.map_or("", workspace::Tab::title),
+            found.and_then(workspace::Tab::session_context),
+        );
+        let detail = FailureDetail::new(tab, origin, report, SystemTime::now());
+        if let Some(window) = self.failure_detail_window(tab) {
+            self.failure_details.show(window, detail);
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        let (window, open) = self.open_child(ChildKind::FailureDetail);
+        self.failure_details.open(window, detail);
+        open
     }
 
     /// Opens a dialog window of `kind`: centered over the main window at the size last used
@@ -4737,6 +4795,64 @@ mod tests {
             strings::secondary_window_title(None),
             "its viewer is dropped"
         );
+    }
+
+    // ---- Failure detail windows ----
+
+    fn failure_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::FailureDetail)
+            .collect()
+    }
+
+    #[test]
+    fn show_detail_opens_one_window_per_tab_and_asking_again_only_focuses_it() {
+        use crate::widgets::failure_panel::{FailureReason, FailureReport};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let (tab, _received) = main_terminal(&mut app);
+        let report = FailureReport::new(FailureReason::ConnectFailed, "connection refused");
+        let show = |app: &mut App, tab: TabId| {
+            let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+                main,
+                workspace::Message::FailureDetail(tab, report.clone()),
+            )));
+        };
+
+        show(&mut app, tab);
+        let windows = failure_windows(&app);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(
+            app.title(window),
+            strings::failure_detail_title(
+                app.find_tab(tab).expect("tab").title(),
+                FailureReason::ConnectFailed
+            )
+        );
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        show(&mut app, tab);
+        assert_eq!(failure_windows(&app), [window], "the open one is reused");
+
+        let _ = app.update(Message::FailureDetail(
+            window,
+            failure_detail::Message::Close,
+        ));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert!(failure_windows(&app).is_empty());
+        assert_eq!(
+            app.failure_details.title(window),
+            strings::secondary_window_title(None),
+            "its detail is dropped"
+        );
+        show(&mut app, tab);
+        assert_eq!(failure_windows(&app).len(), 1, "a closed one opens again");
     }
 
     // ---- Update window ----

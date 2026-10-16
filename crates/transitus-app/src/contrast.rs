@@ -10,6 +10,7 @@
 //! Ratios are WCAG 2.1 (`iced::Color::relative_contrast`) computed from iced's extended palette
 //! plus [`Derived`], not measured from pixels.
 
+use iced::theme::palette::Pair;
 use iced::{Color, Theme};
 
 use crate::theme::{AppTheme, Derived, TabStatus, floor};
@@ -106,6 +107,12 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         ratio: secondary.relative_contrast(fill),
         min: floors.text,
     };
+    // iced picks the pair text itself, so the AA minimum applies even in a high-contrast theme.
+    let pill_contrast = |name, pair: Pair| Check {
+        name,
+        ratio: pair.text.relative_contrast(pair.color),
+        min: floor::TEXT,
+    };
     let disabled_surface = Derived::disabled_surface(theme);
     let status = |name, kind| {
         let color = Derived::tab_status(theme, kind);
@@ -132,7 +139,12 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         ),
         on_page("success text", palette.success, floors.text),
         on_page("warning text", palette.warning, floors.text),
-        on_page("danger text", palette.danger, floors.text),
+        on_page("failure text", palette.danger, floors.text),
+        pill_contrast(
+            "text on success pill",
+            theme.extended_palette().success.base,
+        ),
+        pill_contrast("text on failure pill", theme.extended_palette().danger.base),
         on_page(
             "focus ring",
             theme.extended_palette().primary.strong.color,
@@ -326,11 +338,11 @@ mod tests {
             (dark, "primary text", 9.7),
             (dark, "success text", 11.7),
             (dark, "warning text", 14.6),
-            (dark, "danger text", 7.5),
+            (dark, "failure text", 7.5),
             (light, "primary text", 8.9),
             (light, "success text", 7.4),
             (light, "warning text", 7.4),
-            (light, "danger text", 7.3),
+            (light, "failure text", 7.3),
         ] {
             let measured = ratio(theme, name);
             assert!(
@@ -375,7 +387,7 @@ mod tests {
 
         let failures = failures(&dim.iced(), &Floors::HIGH_CONTRAST);
         assert!(
-            failures.iter().any(|f| f.starts_with("danger text")),
+            failures.iter().any(|f| f.starts_with("failure text")),
             "{failures:?}"
         );
         let terminal = terminal_failures(&dim, &Floors::HIGH_CONTRAST);
@@ -424,12 +436,12 @@ mod tests {
 
         let lines = advice(&normal);
         assert!(
-            !lines.iter().any(|line| line.starts_with("danger text")),
+            !lines.iter().any(|line| line.starts_with("failure text")),
             "{lines:?}"
         );
         let lines = advice(&high);
         assert!(
-            lines.iter().any(|line| line.starts_with("danger text")),
+            lines.iter().any(|line| line.starts_with("failure text")),
             "{lines:?}"
         );
     }

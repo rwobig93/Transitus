@@ -1494,7 +1494,7 @@ impl RdpSessions {
         Some(bar_view(tab, entry, cue))
     }
 
-    /// The status bar of RDP tab `tab` with its keyboard cue line, the tallest it gets, if it
+    /// The status bar of RDP tab `tab` with its keyboard cue pill, the tallest it gets, if it
     /// is an RDP tab.
     pub fn tallest_bar_of(&self, tab: TabId) -> Option<Element<'_, Message>> {
         Some(bar_view(tab, self.entries.get(&tab)?, Some(false)))
@@ -1677,13 +1677,17 @@ impl RdpSessions {
     }
 }
 
-/// The summary line, the action button, the keyboard cue (`keyboard`: whether the display holds
-/// the keyboard, when it is shown) and the standing warnings; the reason is in the tab body.
+/// The summary line led by the keyboard cue (`keyboard`: whether the display holds the keyboard,
+/// when it is shown), the action button and the standing warnings; the reason is in the tab body.
 fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
-    let mut summary = row![text(entry.summary()).size(13), space::horizontal()]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut summary = row![].spacing(8).align_y(Alignment::Center);
+    if let Some(captured) = keyboard {
+        summary = summary.push(remote_display::cue::view(captured));
+    }
+    summary = summary
+        .push(text(entry.summary()).size(13))
+        .push(space::horizontal());
     for action in offered_actions(state, SftpButton::Hidden) {
         summary = summary.push(action_button(
             action,
@@ -1692,9 +1696,6 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
         ));
     }
     let mut lines = column![summary].spacing(2);
-    if let Some(captured) = keyboard {
-        lines = lines.push(remote_display::cue::view(captured));
-    }
     for warning in entry.warnings() {
         lines = lines.push(text(warning).size(13).style(text::danger));
     }

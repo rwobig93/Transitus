@@ -74,6 +74,27 @@ pub fn chip(theme: &Theme) -> container::Style {
     }
 }
 
+/// A compact status pill filled with one of the palette's accent pairs.
+fn pill(theme: &Theme, pair: impl Fn(&Extended) -> Pair) -> container::Style {
+    let pair = pair(theme.extended_palette());
+    container::Style {
+        text_color: Some(pair.text),
+        background: fill(pair.color),
+        border: border::rounded(RADIUS_SM),
+        ..container::Style::default()
+    }
+}
+
+/// A status pill in the theme's success color.
+pub fn pill_success(theme: &Theme) -> container::Style {
+    pill(theme, |p| p.success.base)
+}
+
+/// A status pill in the theme's danger color.
+pub fn pill_danger(theme: &Theme) -> container::Style {
+    pill(theme, |p| p.danger.base)
+}
+
 /// A raised block on a panel.
 pub fn card(theme: &Theme) -> container::Style {
     container::Style {

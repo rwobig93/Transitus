@@ -246,7 +246,7 @@ fn a_high_contrast_draft_is_checked_against_the_high_contrast_floors() {
     type_in(&mut editors, &fx, TEXT, "#e0e0e0");
     let normal = editor(&editors).preview.advice.clone();
     assert!(
-        !normal.iter().any(|line| line.starts_with("danger text")),
+        !normal.iter().any(|line| line.starts_with("failure text")),
         "{normal:?}"
     );
 
@@ -255,7 +255,7 @@ fn a_high_contrast_draft_is_checked_against_the_high_contrast_floors() {
 
     let high = &editor(&editors).preview.advice;
     assert!(
-        high.iter().any(|line| line.starts_with("danger text")),
+        high.iter().any(|line| line.starts_with("failure text")),
         "{high:?}"
     );
 }

@@ -14,7 +14,7 @@ RDP and VNC sessions open as a tab that shows the remote desktop. They use the s
 
 ## Keyboard
 
-A remote desktop only receives keys while it holds the keyboard. The status bar says which it is in words: **Keyboard captured: Ctrl+Shift+K releases it** or **Keyboard not captured: click the display or press Ctrl+Shift+K**
+A remote desktop only receives keys while it holds the keyboard. The status bar says which it is with a pill at its left, in words and color: a **Success** colored **Input Captured** pill, or a **Failure** colored **Input Ignored** pill, followed by the shortcut Ctrl+Shift+K. Hover the pill for what it means
 
 - Take it: click into the desktop, or move to its tile with Alt+Shift+Arrow keys and press Ctrl+Shift+K
 - Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released

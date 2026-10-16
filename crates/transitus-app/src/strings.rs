@@ -662,7 +662,7 @@ pub const fn theme_key_label(key: ThemeKey) -> &'static str {
         ThemeKey::Primary => "Primary",
         ThemeKey::Success => "Success",
         ThemeKey::Warning => "Warning",
-        ThemeKey::Danger => "Danger",
+        ThemeKey::Danger => "Failure",
     }
 }
 
@@ -684,7 +684,7 @@ pub const THEME_SAMPLE_BODY: &str = "Body text";
 pub const THEME_SAMPLE_SECONDARY: &str = "Secondary text";
 pub const THEME_SAMPLE_SUCCESS: &str = "Success";
 pub const THEME_SAMPLE_WARNING: &str = "Warning";
-pub const THEME_SAMPLE_DANGER: &str = "Danger";
+pub const THEME_SAMPLE_DANGER: &str = "Failure";
 pub const THEME_SAMPLE_SELECTED: &str = "Selected row";
 pub const THEME_SAMPLE_PRIMARY: &str = "Primary";
 pub const THEME_SAMPLE_SECONDARY_BUTTON: &str = "Secondary";
@@ -3462,14 +3462,23 @@ pub fn button_bars_group_sent(
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
 
-/// The cue of a display that holds the keyboard; `chord` releases it.
-pub fn remote_display_keyboard_captured(chord: &str) -> String {
-    format!("Keyboard captured: {chord} releases it")
+/// The pill of a display that holds the keyboard.
+pub const REMOTE_DISPLAY_INPUT_CAPTURED: &str = "Input Captured";
+/// The pill of a display that does not hold the keyboard.
+pub const REMOTE_DISPLAY_INPUT_IGNORED: &str = "Input Ignored";
+
+/// The explanation of a display that holds the keyboard; `chord` releases it.
+pub fn remote_display_input_captured_tip(chord: &str) -> String {
+    format!(
+        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. {chord} releases the keyboard"
+    )
 }
 
-/// The cue of a display that does not hold the keyboard; `chord` takes it.
-pub fn remote_display_keyboard_not_captured(chord: &str) -> String {
-    format!("Keyboard not captured: click the display or press {chord}")
+/// The explanation of a display that does not hold the keyboard; `chord` takes it.
+pub fn remote_display_input_ignored_tip(chord: &str) -> String {
+    format!(
+        "Your keys stay on this computer until you click the display. {chord} takes or releases the keyboard"
+    )
 }
 
 // 7-9 VNC
@@ -4784,12 +4793,12 @@ mod tests {
             "Esc: OK"
         );
         assert_eq!(
-            remote_display_keyboard_captured("Ctrl+Shift+K"),
-            "Keyboard captured: Ctrl+Shift+K releases it"
+            remote_display_input_captured_tip("Ctrl+Shift+K"),
+            "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. Ctrl+Shift+K releases the keyboard"
         );
         assert_eq!(
-            remote_display_keyboard_not_captured("Ctrl+Shift+K"),
-            "Keyboard not captured: click the display or press Ctrl+Shift+K"
+            remote_display_input_ignored_tip("Ctrl+Shift+K"),
+            "Your keys stay on this computer until you click the display. Ctrl+Shift+K takes or releases the keyboard"
         );
     }
 

@@ -16,6 +16,7 @@ use crate::theme::{Derived, secondary_text};
 use crate::widgets::color_field::color_field;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
+use crate::widgets::remote_display::cue::Cue;
 use crate::widgets::section_card::SectionCard;
 
 const PADDING: f32 = 16.0;
@@ -204,6 +205,7 @@ fn sample<'a>(theme: &iced::Theme) -> Element<'a, Message> {
             ]
             .spacing(style::SPACE_MD),
         )
+        .push(row![Cue::new(true).pill(), Cue::new(false).pill()].spacing(style::SPACE_SM))
         .push(
             container(text(strings::THEME_SAMPLE_SELECTED))
                 .padding([style::SPACE_XS, style::SPACE_SM])

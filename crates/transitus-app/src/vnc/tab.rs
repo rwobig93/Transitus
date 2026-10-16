@@ -943,9 +943,13 @@ impl VncTab {
             .padding([1, 8])
             .style(style::button_secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
-        let mut summary = row![text(self.summary()).size(13), space::horizontal()]
-            .spacing(8)
-            .align_y(Alignment::Center);
+        let mut summary = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(captured) = keyboard {
+            summary = summary.push(cue::view(captured));
+        }
+        summary = summary
+            .push(text(self.summary()).size(13))
+            .push(space::horizontal());
         for (label, request) in self.monitor_buttons() {
             summary = summary.push(
                 key_button(text(label).size(12))
@@ -956,9 +960,6 @@ impl VncTab {
         }
         let summary = summary.push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
-        if let Some(captured) = keyboard {
-            lines = lines.push(cue::view(captured));
-        }
         for warning in self.warnings() {
             lines = lines.push(
                 text(warning)
@@ -1900,6 +1901,23 @@ mod tests {
         assert_eq!(pressed[1..], ["ViewOnly(true)", "Disconnect"]);
     }
 
+    /// The keyboard cue pill sits in the summary row, so the bar is one line shorter than two.
+    #[test]
+    fn the_keyboard_cue_pill_adds_no_height_to_the_bar() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let (mut tab, _hub) = tab();
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        let bare = natural_height(tab.bar(None));
+        for captured in [false, true] {
+            let cued = natural_height(tab.bar(Some(captured)));
+            assert!(
+                (cued - bare).abs() < 0.01,
+                "captured {captured}: {cued} with the pill, {bare} without"
+            );
+        }
+    }
+
     /// 12-49: the bar says whether the display holds the keyboard while the display is the tab
     /// body, and says nothing where the display is not on screen.
     #[test]
@@ -1915,8 +1933,6 @@ mod tests {
         let _ = display.release_keyboard();
         assert_eq!(tab.keyboard_cue(&display), Some(false), "released");
 
-        // The words are what the bar draws.
-        assert!(cue::text_for(true).contains("captured"));
         drop(tab.view(&display));
 
         tab.prompt = Some(question(None));

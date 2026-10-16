@@ -1774,9 +1774,9 @@ fn a_size_equal_to_the_last_one_is_not_sent_to_the_session_again() {
     }));
 }
 
-/// The bar of an RDP tab is taller once it shows the keyboard cue and with a standing warning,
-/// which resized the desktop when focus moved to a tab with another bar; the slot gives every
-/// state, and a tab without a bar, the height of the tallest.
+/// The bar of an RDP tab is taller with a standing warning, which resized the desktop when focus
+/// moved to a tab with another bar; the slot gives every state, and a tab without a bar, the
+/// height of the tallest. The keyboard cue pill sits in the summary row and adds no height.
 #[test]
 fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
     use crate::dialogs::keys::harness::natural_height;
@@ -1790,7 +1790,10 @@ fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
 
     let bare = natural_height(bar_view(tab, entry, None));
     let cued = natural_height(bar_view(tab, entry, Some(true)));
-    assert!(cued > bare + 10.0, "the cue line is part of the difference");
+    assert!(
+        (cued - bare).abs() < 0.01,
+        "the cue pill adds no line: {cued} with it, {bare} without"
+    );
 
     let slot = |shown: Option<Element<'_, Message>>| {
         let tallest = rdp.tallest_bar_of(tab).expect("an RDP tab");

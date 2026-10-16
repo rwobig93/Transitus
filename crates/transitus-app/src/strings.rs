@@ -2260,6 +2260,14 @@ pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
 pub const COLOR_NEW_NAME: &str = "New color profile";
 pub const COLOR_PLACEHOLDER_HEX: &str = "#rrggbb";
 pub const COLOR_HEX_INVALID: &str = "Not a color";
+pub const COLOR_PICKER_NAME: &str = "Color picker";
+pub const COLOR_PICKER_CLOSE_HINT: &str = "Esc closes the color picker";
+/// The keys of the open color picker, one line each under its controls.
+pub const COLOR_PICKER_HINTS: [&str; 3] = [
+    "Arrows: saturation and value",
+    "Page Up and Page Down: hue",
+    "Shift: larger steps, Enter or Esc: close",
+];
 pub const COLOR_IMPORT_TITLE: &str = "Import a color scheme";
 pub const COLOR_IMPORT_PLACEHOLDER: &str = "Path to a scheme file";
 pub const COLOR_IMPORT_BUTTON: &str = "Import";

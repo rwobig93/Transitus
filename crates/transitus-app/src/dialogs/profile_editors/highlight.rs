@@ -29,6 +29,8 @@ use super::shell::ProfileEditor;
 use crate::strings;
 use crate::style;
 use crate::theme::MONO_FONT;
+use crate::widgets::color_field::swatch;
+use crate::widgets::color_picker::color_picker;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
@@ -480,14 +482,21 @@ impl HighlightEditor {
         .align_y(iced::Alignment::Center);
 
         let color_field = |ground: Ground, label: &'static str, value: &'a str| {
-            row![
+            let shown = color_import::parse_hex(value).map(|c| Color::from_rgb8(c.r, c.g, c.b));
+            let field = row![
+                swatch(shown.unwrap_or(Color::TRANSPARENT)),
                 text(label),
                 style::text_field(strings::HIGHLIGHT_PLACEHOLDER_COLOR, value)
                     .on_input(move |typed| Edit::Color(index, ground, typed))
                     .width(96),
             ]
             .spacing(6)
-            .align_y(iced::Alignment::Center)
+            .align_y(iced::Alignment::Center);
+            color_picker(
+                field,
+                shown.unwrap_or(Color::from_rgb(0.5, 0.5, 0.5)),
+                move |rgb| Edit::Color(index, ground, color_import::format_hex(rgb)),
+            )
         };
         let mut second = row![
             color_field(

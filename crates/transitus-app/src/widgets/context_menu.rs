@@ -311,7 +311,7 @@ impl ContextMenuState {
 /// Where the top left corner of a menu of `size` goes: at the bottom left corner of `anchor`
 /// (the cursor is an anchor of no size), flipped to end at the anchor's right edge or its top
 /// edge where it would leave `window`, then kept inside `window`.
-fn menu_origin(anchor: Rectangle, size: Size, window: Rectangle) -> Point {
+pub(super) fn menu_origin(anchor: Rectangle, size: Size, window: Rectangle) -> Point {
     let right = window.x + window.width;
     let bottom = window.y + window.height;
     let x = if anchor.x + size.width > right {

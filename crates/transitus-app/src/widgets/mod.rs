@@ -3,6 +3,7 @@
 pub mod annotated;
 pub mod chord_guard;
 pub mod color_field;
+pub mod color_picker;
 pub mod connect_bar;
 pub mod context_menu;
 pub mod focus_ops;

@@ -55,7 +55,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -90,7 +90,7 @@ use crate::session::spec::{
     CredentialUsername, folder_for_title, local_username, quick_chain, session_chain,
 };
 use crate::session::status_bar::{
-    BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
+    BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
 };
 use crate::strings;
 use crate::style;
@@ -1685,9 +1685,7 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
     if let Some(captured) = keyboard {
         summary = summary.push(remote_display::cue::view(captured));
     }
-    summary = summary
-        .push(text(entry.summary()).size(13))
-        .push(space::horizontal());
+    summary = summary.push(ClippedLine::new(entry.summary(), 13).view());
     for action in offered_actions(state, SftpButton::Hidden) {
         summary = summary.push(action_button(
             action,
@@ -1697,7 +1695,7 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
     }
     let mut lines = column![summary].spacing(2);
     for warning in entry.warnings() {
-        lines = lines.push(text(warning).size(13).style(text::danger));
+        lines = lines.push(ClippedLine::new(warning, 13).style(text::danger).view());
     }
     container(lines)
         .padding([2, 8])

@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
@@ -44,7 +44,7 @@ use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::{Hub, Message, Reply};
 use crate::dialogs::ModalKeys;
-use crate::session::status_bar::clean_remote_text;
+use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
@@ -947,9 +947,7 @@ impl VncTab {
         if let Some(captured) = keyboard {
             summary = summary.push(cue::view(captured));
         }
-        summary = summary
-            .push(text(self.summary()).size(13))
-            .push(space::horizontal());
+        summary = summary.push(ClippedLine::new(self.summary(), 13).view());
         for (label, request) in self.monitor_buttons() {
             summary = summary.push(
                 key_button(text(label).size(12))
@@ -961,15 +959,14 @@ impl VncTab {
         let summary = summary.push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
         for warning in self.warnings() {
-            lines = lines.push(
-                text(warning)
-                    .size(13)
-                    .wrapping(text::Wrapping::None)
-                    .style(text::warning),
-            );
+            lines = lines.push(ClippedLine::new(warning, 13).style(text::warning).view());
         }
         if let Some(note) = &self.layout_note {
-            lines = lines.push(text(note).size(13).style(text::danger));
+            lines = lines.push(
+                ClippedLine::new(note.as_str(), 13)
+                    .style(text::danger)
+                    .view(),
+            );
         }
         container(lines)
             .padding([2, 8])

@@ -15,8 +15,8 @@
 //! Remote text (banner, reasons) is shown as plain text with control characters removed; it
 //! never goes through the terminal emulator.
 
-use iced::widget::{column, container, row, space, text, tooltip};
-use iced::{Alignment, Element, Length};
+use iced::widget::{column, container, row, text, tooltip};
+use iced::{Alignment, Element, Length, Pixels, Theme};
 use transitus_core::model::ForwardingFeature;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use transitus_ssh::forward::ForwardKind;
@@ -24,7 +24,7 @@ use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
 use crate::widgets::key_button::key_button;
-use crate::widgets::named_button::tip;
+use crate::widgets::named_button::{tip, tip_element};
 use crate::{strings, style};
 
 /// Longest banner excerpt shown in the bar, in characters.
@@ -313,6 +313,41 @@ pub fn action_button<'a, M: Clone + 'a>(
     }
 }
 
+/// One line of bar text that is cut off at the end of the space it is given instead of
+/// wrapping, with the whole text in a tip. Siblings of fixed width (buttons, the keyboard cue)
+/// keep their room because only this takes the rest of the row.
+pub struct ClippedLine {
+    full: String,
+    size: Pixels,
+    style: Option<fn(&Theme) -> text::Style>,
+}
+
+impl ClippedLine {
+    pub fn new(full: impl Into<String>, size: impl Into<Pixels>) -> Self {
+        Self {
+            full: full.into(),
+            size: size.into(),
+            style: None,
+        }
+    }
+
+    pub fn style(mut self, style: fn(&Theme) -> text::Style) -> Self {
+        self.style = Some(style);
+        self
+    }
+
+    pub fn view<'a, M: 'a>(self) -> Element<'a, M> {
+        let mut line = text(self.full.clone())
+            .size(self.size)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::None);
+        if let Some(style) = self.style {
+            line = line.style(style);
+        }
+        tip(line, tip_element(&self.full), tooltip::Position::Top)
+    }
+}
+
 /// The bar for one session: the summary line with its action buttons, then one line per
 /// warning, then the banner excerpt.
 pub fn view<'a, M: Clone + 'a>(
@@ -321,12 +356,9 @@ pub fn view<'a, M: Clone + 'a>(
     sftp: SftpButton,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
-    let mut summary = row![
-        text(status.summary(state)).size(style::TEXT_BASE),
-        space::horizontal()
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let mut summary = row![ClippedLine::new(status.summary(state), style::TEXT_BASE).view()]
+        .spacing(8)
+        .align_y(Alignment::Center);
     for action in offered_actions(state, sftp) {
         summary = summary.push(action_button(action, sftp, on_action(action)));
     }
@@ -336,9 +368,9 @@ pub fn view<'a, M: Clone + 'a>(
     }
     for warning in status.warnings() {
         lines = lines.push(
-            text(warning.text())
-                .size(style::TEXT_BASE)
-                .style(text::danger),
+            ClippedLine::new(warning.text(), style::TEXT_BASE)
+                .style(text::danger)
+                .view(),
         );
     }
     if let Some(banner) = status.banner() {
@@ -654,6 +686,22 @@ mod tests {
         };
         assert_eq!(*warning, Warning::Ssh(SshWarning::X11TrustedNotAllowed));
         assert!(warning.text().contains("X11 forwarding was not enabled"));
+    }
+
+    #[test]
+    fn a_long_summary_and_warning_stay_on_one_line_each_in_a_narrow_bar() {
+        let status = SessionStatus::new(Protocol::Telnet, "switch-".repeat(60) + ":23");
+        let state = ConnectionState::Connected;
+        let height = |width: f32| {
+            crate::panels::row_cues::paint::laid_out_height(
+                view(&status, &state, SftpButton::Open, |action| action),
+                width,
+            )
+        };
+        let wide = height(6000.0);
+        assert!(wide > 0.0);
+        assert_eq!(height(300.0), wide);
+        assert_eq!(height(120.0), wide);
     }
 
     #[test]

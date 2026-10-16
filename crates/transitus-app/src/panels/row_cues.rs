@@ -228,6 +228,20 @@ pub(crate) mod paint {
         messages
     }
 
+    /// The height `view` takes when laid out in `width` logical pixels.
+    pub fn laid_out_height<'a, M: 'a>(
+        mut view: Element<'a, M, Theme, iced::Renderer>,
+        width: f32,
+    ) -> f32 {
+        let renderer = software_renderer();
+        let mut tree = iced::advanced::widget::Tree::new(&view);
+        let limits = iced::advanced::layout::Limits::new(Size::ZERO, Size::new(width, 10_000.0));
+        view.as_widget_mut()
+            .layout(&mut tree, &renderer, &limits)
+            .size()
+            .height
+    }
+
     /// [`render_scaled`] at one pixel per logical pixel.
     pub fn render<'a, M: 'a>(
         view: Element<'a, M, Theme, iced::Renderer>,

@@ -559,9 +559,24 @@ impl WindowModes {
 
     /// The content of monitor window `id`.
     pub fn monitor_window_view(&self, id: window::Id) -> Element<'_, Message> {
+        let sends_keys = self
+            .monitors
+            .describe(id)
+            .is_some_and(|(owner, _)| self.tab_sends_keys(owner));
         self.monitors
-            .view(id)
+            .view(id, sends_keys)
             .map_or_else(|| space().into(), |view| view.map(Message::Monitor))
+    }
+
+    /// Whether tab `tab`, in whichever window it is, takes key chords now.
+    fn tab_sends_keys(&self, tab: TabId) -> bool {
+        self.find_tab(tab)
+            .and_then(|window| self.workspace(window))
+            .is_some_and(|workspace| {
+                workspace
+                    .tabs()
+                    .any(|candidate| candidate.id() == tab && candidate.sends_keys())
+            })
     }
 
     // ---- Windows whose state the app keeps (session properties) ----
@@ -2122,6 +2137,59 @@ mod tests {
             h.modes.registry.info(window).map(|info| info.lifecycle),
             Some(windows::Lifecycle::Closing)
         );
+    }
+
+    /// A chrome that takes key chords only while its flag is set (a view-only session is not).
+    struct Keys(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl Chrome for Keys {
+        fn kind(&self) -> &str {
+            "keys"
+        }
+
+        fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
+            display.view().map(workspace::Message::RemoteDisplay)
+        }
+
+        fn update(&mut self, _message: &ChromeMessage) -> Task<workspace::Message> {
+            Task::none()
+        }
+
+        fn sends_keys(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn a_monitor_window_shows_the_chords_only_while_its_owner_tab_sends_keys() {
+        use crate::widgets::action_bar::KeyCombo;
+        use crate::widgets::named_button::ControlName;
+
+        let mut h = Harness::new(WindowMode::Central);
+        let (placement, _) = h.modes.open_session(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(
+            h.modes
+                .attach_chrome(placement.tab, Box::new(Keys(std::sync::Arc::clone(&flag))))
+        );
+        let window = monitor_window(&mut h, placement.tab);
+        let buttons = |h: &Harness| -> Vec<String> {
+            crate::widgets::annotated::probe::collect::<ControlName, Message>(
+                h.modes.monitor_window_view(window),
+            )
+            .into_iter()
+            .map(|name| name.name)
+            .collect()
+        };
+
+        assert_eq!(buttons(&h), [strings::ACTION_BAR_EXIT_FULLSCREEN]);
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        let chord = strings::key_combo_label(KeyCombo::CtrlAltDel);
+        assert!(buttons(&h).iter().any(|name| name == chord));
     }
 
     /// A chrome that keeps the full-screen changes it hears.

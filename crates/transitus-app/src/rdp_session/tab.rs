@@ -301,6 +301,10 @@ impl Chrome for RdpTab {
         }
         task
     }
+
+    fn sends_keys(&self) -> bool {
+        self.snapshot().sends_keys()
+    }
 }
 
 #[cfg(test)]

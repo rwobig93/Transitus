@@ -29,7 +29,8 @@
 //!    after it opens, then folded to its handle on the left edge). Exit full screen closes the
 //!    group like Ctrl+Alt+Enter; a chord goes to the owner as its key presses and releases, in
 //!    the same `workspace::Event::RemoteDisplay` input event as the display's (nothing while a
-//!    modal dialog is open). With the "Remote action bar" setting off the bar holds Exit full
+//!    modal dialog is open). With the "Remote action bar" setting off, or while the owner tab
+//!    takes no chords (view-only, not connected: `Chrome::sends_keys`), the bar holds Exit full
 //!    screen alone.
 //!
 //! Remote screens that are not one-to-one with local monitors (VNC splits) open through
@@ -346,7 +347,9 @@ impl MonitorWindows {
             .map(|window| (window.owner, window.index))
     }
 
-    pub fn view(&self, id: window::Id) -> Option<Element<'_, Message>> {
+    /// The content of window `id`; `sends_keys` is whether its owner takes key chords now (the
+    /// bar holds Exit full screen alone when not).
+    pub fn view(&self, id: window::Id, sends_keys: bool) -> Option<Element<'_, Message>> {
         let window = self.windows.get(&id)?;
         // Always two layers, so the display widget keeps its state as the banner toggles.
         let banner: Element<'_, remote_display::Message> = if self.modal {
@@ -368,9 +371,8 @@ impl MonitorWindows {
             .width(Length::Fill)
             .height(Length::Fill);
         let content = Element::from(layers).map(Kind::Display);
-        let view = window
-            .bar
-            .over(content, ActionBarSetting::shown(), Kind::Bar);
+        let chords = ActionBarSetting::shown() && sends_keys;
+        let view = window.bar.over(content, chords, Kind::Bar);
         Some(view.map(move |kind| Message { window: id, kind }))
     }
 
@@ -498,6 +500,13 @@ mod tests {
         Message::bar_for_test(id, action_bar::Message::Pressed(action))
     }
 
+    fn bar_buttons(monitors: &MonitorWindows, id: window::Id, sends_keys: bool) -> Vec<String> {
+        collect::<ControlName, Message>(monitors.view(id, sends_keys).expect("a view"))
+            .into_iter()
+            .map(|name| name.name)
+            .collect()
+    }
+
     #[test]
     fn every_monitor_window_opens_with_the_full_screen_bar_exit_first() {
         let mut registry = WindowRegistry::default();
@@ -506,15 +515,27 @@ mod tests {
         for id in ids {
             let bar = &monitors.windows[&id].bar;
             assert!(bar.is_fullscreen() && bar.is_expanded(), "{id:?}");
-            let names: Vec<String> =
-                collect::<ControlName, Message>(monitors.view(id).expect("a view"))
-                    .into_iter()
-                    .map(|name| name.name)
-                    .collect();
+            let names = bar_buttons(&monitors, id, true);
             assert_eq!(
                 names.first().map(String::as_str),
                 Some(strings::ACTION_BAR_EXIT_FULLSCREEN),
                 "{names:?}"
+            );
+            let chord = strings::key_combo_label(KeyCombo::CtrlAltDel);
+            assert!(names.iter().any(|name| name == chord), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn a_monitor_window_of_a_tab_that_sends_no_keys_holds_exit_full_screen_alone() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let (_group, ids) = open(&mut registry, &mut monitors, TabId::test(1));
+        for id in ids {
+            assert_eq!(
+                bar_buttons(&monitors, id, false),
+                [strings::ACTION_BAR_EXIT_FULLSCREEN],
+                "{id:?}"
             );
         }
     }
@@ -608,7 +629,7 @@ mod tests {
             }
             assert!(!monitors.windows[&id].display.has_keyboard());
         }
-        drop(monitors.view(first));
+        drop(monitors.view(first, true));
 
         assert!(monitors.set_modal(false).is_empty());
         let press = message_of(&monitors, first, Some(key_press()));

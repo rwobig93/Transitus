@@ -170,6 +170,12 @@ pub trait Chrome: Any {
     fn signal(&self) -> Option<TabSignal> {
         None
     }
+
+    /// Whether the tab takes key chords now (the action bars' chord buttons): a view-only or
+    /// not yet connected session does not.
+    fn sends_keys(&self) -> bool {
+        true
+    }
 }
 
 /// How far a tab's session got, as its status mark sees it; the workspace knows no session
@@ -601,6 +607,12 @@ impl Tab {
         };
         let chrome = (chrome.as_mut() as &mut dyn Any).downcast_mut::<T>()?;
         Some((display, chrome))
+    }
+
+    /// Whether the tab takes key chords now (see [`Chrome::sends_keys`]); a tab without a chrome
+    /// does not.
+    pub fn sends_keys(&self) -> bool {
+        self.chrome.as_deref().is_some_and(Chrome::sends_keys)
     }
 
     /// The chrome of a remote display tab when it is a `T`.

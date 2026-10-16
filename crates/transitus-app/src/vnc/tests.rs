@@ -1598,6 +1598,10 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     })
     .await;
     assert!(tab_of(&mut windows));
+    {
+        let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        assert!(Chrome::sends_keys(chrome), "the monitor windows' bars");
+    }
 
     let (control, alt, delete) = (0xFFE3, 0xFFE9, 0xFFFF);
     let expected = [

@@ -1252,6 +1252,10 @@ impl Chrome for VncTab {
             prompting: self.waiting_for_answer(),
         })
     }
+
+    fn sends_keys(&self) -> bool {
+        self.can_send_keys()
+    }
 }
 
 impl VncTab {
@@ -1711,6 +1715,7 @@ mod tests {
         );
         let _ = tab.update(tab.message(Action::ViewOnly(true)));
         assert!(tab.view_only);
+        assert!(!Chrome::sends_keys(&tab));
         tab.send_input(vec![transitus_display::RemoteInputEvent::PointerMove {
             x: 1,
             y: 1,

@@ -148,7 +148,7 @@ cargo xtask screenshots --output docs/images    # somewhere else
 ```
 
 - The PNG size is the scenario size times `--scale`, whatever the display scaling is. A window larger than the desktop allows (a 2x shot on a small monitor) is captured at the size it got, and the report says so
-- A scenario whose window does not exist in this build (the update window and the extensibility drawer until they land) is skipped with a warning; the other scenarios still run
+- A scenario whose window does not exist in this build (the update window until it lands) is skipped with a warning; the other scenarios still run
 - Scenarios are the rows of `SCENARIOS` in `crates/transitus-app/src/app/dev_screenshots/scenario.rs`. Add a row, and an arm in `App::screenshot_open` for a new window. The fake profile is `dev_screenshots/fixture.rs`
 - Without `--scenario` the run takes the scenario list from the app, so a new row needs no change in xtask
 - The feature is listed in `dev-only-features` of the root `Cargo.toml`: `cargo xtask lint` fails when a manifest enables it outside `[dev-dependencies]`, `xtask package` and the release builds never pass it, and `release-guard` fails when a default binary carries its marker `TRANSITUS-DEV-SCREENSHOTS-ENABLED`

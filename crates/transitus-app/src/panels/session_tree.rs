@@ -83,6 +83,7 @@
 //! Names, hosts and tags are shown but never logged; credentials are not part of a session (they
 //! are `CredentialRef`s into the vault) and are never read here.
 
+mod folder_state;
 mod keys;
 mod model;
 mod quick_connect;
@@ -104,6 +105,7 @@ use iced::{
 use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_script::api::Event;
 
+use self::folder_state::FolderMemory;
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{
     Change, Direction, DropTarget, DuplicatePlan, MovePlan, NodeId, Row, Selection, Step, TreeModel,
@@ -435,6 +437,8 @@ pub struct SessionTree {
     reported: Vec<Event>,
     load: LoadState,
     model: TreeModel,
+    /// Which folders are closed across runs.
+    folders: FolderMemory,
     /// The visible lines, recomputed only when the model, filter or collapse state changes.
     rows: Vec<Row>,
     selection: Selection,
@@ -481,6 +485,7 @@ impl SessionTree {
             reported: Vec::new(),
             load: LoadState::NotOpened,
             model: TreeModel::default(),
+            folders: FolderMemory::default(),
             rows: Vec::new(),
             selection: Selection::default(),
             focus: None,
@@ -519,6 +524,25 @@ impl SessionTree {
             self.model.ranked_sessions(text, limit)
         } else {
             Vec::new()
+        }
+    }
+
+    /// Reads which folders the last run left closed from `config_dir`, for the first load of the
+    /// tree to apply when `enabled`; call before [`open`](Self::open).
+    pub fn remember_folders(&mut self, config_dir: &Path, enabled: bool) {
+        self.folders.open(config_dir, enabled);
+    }
+
+    /// Turns remembering the closed folders on or off; on, the current state is saved now.
+    pub fn set_remember_folders(&mut self, enabled: bool) {
+        self.folders.set_enabled(enabled);
+        self.save_folders();
+    }
+
+    /// Saves the closed folders once the tree is loaded and they differ from the saved ones.
+    fn save_folders(&mut self) {
+        if matches!(self.load, LoadState::Ready { .. }) {
+            self.folders.sync(self.model.collapsed_folders());
         }
     }
 
@@ -753,6 +777,9 @@ impl SessionTree {
             Ok(snapshot) => {
                 let skipped = snapshot.skipped;
                 self.model.replace_all(snapshot.folders, snapshot.sessions);
+                if let Some(closed) = self.folders.take_pending() {
+                    self.model.restore_collapsed(closed);
+                }
                 self.load = LoadState::Ready { skipped };
                 Outcome::task(self.refresh_rows())
             }
@@ -828,6 +855,7 @@ impl SessionTree {
                 self.delete = None;
             }
         }
+        self.save_folders();
         self.clamp_scroll()
     }
 
@@ -1859,7 +1887,18 @@ impl SessionTree {
         let row_box = stack![line_box, row_cues::insertion_line(edge)]
             .width(Length::Fill)
             .height(ROW_HEIGHT);
-        let mut area = mouse_area(row_box)
+        // The tip goes inside the mouse area: a press ends it for the drag, and a wrapper that
+        // came and went around the area would reset the area's click memory and so a
+        // double-click.
+        let tipped = match node {
+            NodeId::Session(id) if self.drag.pressed.is_none() => self.model.session(id),
+            _ => None,
+        };
+        let content: Element<'_, Message> = match tipped {
+            Some(session) => RowTip::of(session).wrap(row_box.into()),
+            None => row_box.into(),
+        };
+        let mut area = mouse_area(content)
             .on_press(Message::Pressed(node))
             .on_double_click(Message::Activated(node))
             .interaction(mouse::Interaction::Pointer);
@@ -1872,14 +1911,7 @@ impl SessionTree {
                 })
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
-        let mut line: Element<'_, Message> = area.into();
-        if self.drag.pressed.is_none()
-            && let NodeId::Session(id) = node
-            && let Some(session) = self.model.session(id)
-        {
-            line = RowTip::of(session).wrap(line);
-        }
-        self.with_row_menu(node, line)
+        self.with_row_menu(node, area.into())
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
@@ -2332,6 +2364,15 @@ mod tests {
 
     impl Harness {
         fn new(folders: &[Folder], sessions: &[Session]) -> Self {
+            Self::with_setup(folders, sessions, |_| {})
+        }
+
+        /// Like [`new`](Self::new), with `setup` run on the panel before the stores load.
+        fn with_setup(
+            folders: &[Folder],
+            sessions: &[Session],
+            setup: impl FnOnce(&mut SessionTree),
+        ) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let repo = SessionRepo::open(dir.path()).expect("open store");
             for f in folders {
@@ -2343,6 +2384,7 @@ mod tests {
             let mut tree = SessionTree::new();
             tree.attach(dir.path(), Duration::from_millis(20))
                 .expect("attach");
+            setup(&mut tree);
             let snapshot = tree.repo.as_ref().expect("repo").load_all().expect("load");
             let _ = tree.update(Message::Loaded(Arc::new(Ok(snapshot))));
             let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut tree, true);
@@ -3561,6 +3603,188 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(h.names(), ["Lab"], "the folder collapsed");
+    }
+
+    /// Feeds the pointer press the widget tree would get, with the pointer at `at`, to a view
+    /// built on `cache`; returns the messages it made and the widget state to continue from.
+    fn press_row(
+        h: &Harness,
+        cache: Option<iced_runtime::user_interface::Cache>,
+        at: iced::Point,
+    ) -> (Vec<Message>, iced_runtime::user_interface::Cache) {
+        let mut probe = match cache {
+            Some(cache) => Probe::with_cache(h.tree.content(), cache),
+            None => Probe::new(h.tree.content()),
+        };
+        let pressed = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let released = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let messages = probe.send_at(&[pressed], at);
+        let _ = probe.send_at(&[released], at);
+        (messages, probe.into_cache())
+    }
+
+    #[test]
+    fn two_presses_on_a_session_row_through_the_view_connect_it() {
+        let a = test_support::root_session("alpha", "10.0.0.1", &[]);
+        let mut h = Harness::new(&[], std::slice::from_ref(&a));
+
+        // Find the row by pressing down the list until it answers.
+        let mut cache = None;
+        let mut at = None;
+        for y in (0..400).step_by(2) {
+            let point = iced::Point::new(300.0, y as f32);
+            let (messages, next) = press_row(&h, cache.take(), point);
+            cache = Some(next);
+            if messages
+                .iter()
+                .any(|m| matches!(m, Message::Pressed(node) if *node == node_of(&a)))
+            {
+                at = Some((point, messages));
+                break;
+            }
+        }
+        let (point, first) = at.expect("a row answers a press");
+
+        // What the app does between the clicks: applies the press, draws the view of a pressed
+        // row (the pointer is down), then applies the release the window-wide subscription
+        // reports and draws the next view.
+        for message in first {
+            let _ = h.send(message);
+        }
+        let cache =
+            Probe::with_cache(h.tree.content(), cache.expect("a view was drawn")).into_cache();
+        let _ = h.send(Message::Released);
+        let (second, _) = press_row(&h, Some(cache), point);
+
+        assert!(
+            second
+                .iter()
+                .any(|m| matches!(m, Message::Activated(node) if *node == node_of(&a))),
+            "the second press is a double click: {second:?}"
+        );
+    }
+
+    fn remembering_tree(
+        config: &Path,
+        enabled: bool,
+        folders: &[Folder],
+        sessions: &[Session],
+    ) -> Harness {
+        Harness::with_setup(folders, sessions, |tree| {
+            tree.remember_folders(config, enabled);
+        })
+    }
+
+    #[test]
+    fn the_closed_folders_come_back_closed_in_the_next_run() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core.clone()];
+        let sessions = [a.clone()];
+        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(
+            first.names(),
+            ["Lab", "  Core", "    alpha"],
+            "all open at first"
+        );
+
+        let _ = first.send(Message::ToggleFolder(core.id));
+        let mut second = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(second.names(), ["Lab", "  Core"], "Core stays closed");
+
+        let _ = second.send(Message::CollapseAll);
+        let mut third = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(third.names(), ["Lab"]);
+
+        let _ = third.send(Message::ExpandAll);
+        let fourth = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(
+            fourth.names(),
+            ["Lab", "  Core", "    alpha"],
+            "opening is saved too"
+        );
+    }
+
+    #[test]
+    fn a_menu_expand_or_collapse_of_a_subtree_is_saved() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+
+        let _ = first.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+        let _ = first.send(Message::Menu(MenuCommand::CollapseSubtree));
+
+        let next = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(next.names(), ["Lab"]);
+    }
+
+    #[test]
+    fn nothing_is_restored_or_saved_while_folder_state_is_not_remembered() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let _ = first.send(Message::ToggleFolder(lab.id));
+
+        let mut off = remembering_tree(config.path(), false, &folders, &sessions);
+        assert_eq!(
+            off.names(),
+            ["Lab", "  Core", "    alpha"],
+            "every folder opens"
+        );
+        let _ = off.send(Message::ExpandAll);
+        let _ = off.send(Message::CollapseAll);
+
+        let back = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(
+            back.names(),
+            ["Lab"],
+            "the file kept what the first run saved"
+        );
+    }
+
+    #[test]
+    fn turning_remembering_on_saves_the_folders_as_they_are_now() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), false, &folders, &sessions);
+        let _ = first.send(Message::ToggleFolder(lab.id));
+
+        first.tree.set_remember_folders(true);
+
+        let next = remembering_tree(config.path(), true, &folders, &sessions);
+        assert_eq!(next.names(), ["Lab"]);
+    }
+
+    #[test]
+    fn a_deleted_folder_is_dropped_from_the_saved_state() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core.clone()];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let _ = first.send(Message::ToggleFolder(core.id));
+        let _ = first.send(Message::ToggleFolder(lab.id));
+        assert_eq!(
+            folder_state::FolderStore::open(config.path())
+                .expect("open")
+                .load()
+                .len(),
+            2
+        );
+
+        first.tree.apply_changes([Change::FolderRemoved(core.id)]);
+        let _ = first.tree.refresh_rows();
+
+        let saved = folder_state::FolderStore::open(config.path())
+            .expect("open")
+            .load();
+        assert_eq!(saved, HashSet::from([lab.id]));
     }
 
     #[test]

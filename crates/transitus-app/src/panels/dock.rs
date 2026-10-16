@@ -27,7 +27,7 @@
 
 use std::collections::BTreeSet;
 
-use super::state::PanelLayout;
+use super::state::{OpenOn, PanelLayout};
 use super::{PanelId, Slot};
 
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
@@ -338,6 +338,16 @@ impl Dock {
         self.layout.edge_labels = on;
     }
 
+    /// Chooses whether the pointer or a click opens the auto-hiding panels of `slot`.
+    pub fn set_open_on(&mut self, slot: Slot, open_on: OpenOn) {
+        self.layout.set_open_on(slot, open_on);
+    }
+
+    /// Chooses whether the session list remembers which folders are open.
+    pub fn set_remember_folders(&mut self, on: bool) {
+        self.layout.remember_folders = on;
+    }
+
     /// Pins (docks) or unpins (auto-hides) the left panel `id`. Pinning also expands the panel
     /// and shows its slot. Unpinning the focused panel keeps it open as the overlay until focus
     /// moves away. Bottom panels have no pin.
@@ -423,10 +433,14 @@ impl Dock {
     }
 
     /// The pointer reached the edge tab of `id`: an auto-hidden panel opens as the overlay
-    /// without taking focus. Does nothing for any other panel or while another panel's overlay
-    /// is open, except that a drawer the pointer opened gives way to the bottom tab it moves to.
+    /// without taking focus. Does nothing for any other panel, for a slot that opens on a click
+    /// ([`OpenOn::Click`]), or while another panel's overlay is open, except that a drawer the
+    /// pointer opened gives way to the bottom tab it moves to.
     pub fn hover_open(&mut self, id: &PanelId) {
-        if !self.auto_hides(id) {
+        let opens_on_hover = self
+            .slot_of(id)
+            .is_some_and(|slot| self.layout.open_on(slot) == OpenOn::Hover);
+        if !opens_on_hover || !self.auto_hides(id) {
             return;
         }
         let replaces_drawer =
@@ -902,13 +916,67 @@ mod tests {
             .collect()
     }
 
+    /// A dock whose drawer opens on hover, as most of these tests exercise; the default is a
+    /// click.
     fn drawer_dock() -> Dock {
+        let mut dock = click_drawer_dock();
+        dock.set_open_on(Slot::Bottom, OpenOn::Hover);
+        dock
+    }
+
+    fn click_drawer_dock() -> Dock {
         dock_with(&[
             ("tree", Slot::Left),
             ("cmd", Slot::Bottom),
             ("bars", Slot::Bottom),
             ("scripts", Slot::Bottom),
         ])
+    }
+
+    #[test]
+    fn the_drawer_opens_on_a_click_by_default_and_the_session_list_on_hover() {
+        let mut dock = click_drawer_dock();
+
+        dock.hover_open(&id("cmd"));
+        assert_eq!(
+            dock.drawer(),
+            None,
+            "pointing at a drawer tab opens nothing"
+        );
+
+        dock.tab_clicked(&id("cmd"));
+        assert_eq!(dock.drawer(), Some(&id("cmd")));
+        assert_eq!(dock.focus(), Some(&id("cmd")), "a click opens and focuses");
+        dock.hover_close();
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "leaving does not close it");
+        dock.dismiss_overlay();
+
+        dock.set_pinned(&id("tree"), false);
+        dock.hover_open(&id("tree"));
+        assert_eq!(
+            dock.overlay(),
+            Some(&id("tree")),
+            "the session list opens on hover"
+        );
+    }
+
+    #[test]
+    fn a_slot_set_to_click_ignores_the_pointer_and_one_set_to_hover_follows_it() {
+        let mut dock = click_drawer_dock();
+        dock.set_pinned(&id("tree"), false);
+        dock.set_open_on(Slot::Left, OpenOn::Click);
+
+        dock.hover_open(&id("tree"));
+        assert_eq!(dock.overlay(), None, "the left slot waits for a click");
+        dock.tab_clicked(&id("tree"));
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("tree")));
+        dock.tab_clicked(&id("tree"));
+        assert_eq!(dock.overlay(), None, "a second click closes it");
+
+        dock.set_open_on(Slot::Bottom, OpenOn::Hover);
+        dock.hover_open(&id("bars"));
+        assert_eq!(dock.drawer(), Some(&id("bars")));
     }
 
     #[test]

@@ -848,8 +848,8 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
     format!("Panel layout could not be saved: {reason}")
 }
 
-// Bottom drawer (18-16)
-/// The header button that closes the open bottom drawer.
+// Extensibility drawer (18-16)
+/// The header button that closes the open Extensibility drawer.
 pub const DRAWER_CLOSE: &str = "Close";
 
 // Session list hover (18-20)
@@ -4005,6 +4005,24 @@ pub const DESC_SEND_CONFIRM_THRESHOLD: &str =
 pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
 pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
     "Enter a whole number of sessions from 1 to 1000";
+
+// Settings screen: panel opening
+pub const SECTION_PANEL_OPENING: &str = "Panel opening";
+pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
+pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
+pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
+pub const DESC_DRAWER_OPEN_ON: &str = "The Extensibility drawer holds Send to sessions, the button bars, scripts and SFTP. Hover opens it when the pointer reaches its tab along the bottom edge; Click waits for a click on the tab. Ctrl+Alt+Down opens it either way";
+pub const LABEL_REMEMBER_FOLDERS: &str = "Remember folder state";
+pub const REMEMBER_FOLDERS_ENABLE: &str =
+    "Reopen the folders of the session list as they were left";
+pub const DESC_REMEMBER_FOLDERS: &str = "When off, every folder is open each time Transitus starts";
+
+pub const fn open_on_label(open_on: crate::panels::state::OpenOn) -> &'static str {
+    match open_on {
+        crate::panels::state::OpenOn::Hover => "Hover",
+        crate::panels::state::OpenOn::Click => "Click",
+    }
+}
 pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
 pub const NOTE_HOST_KEYS_RESTART: &str =
     "Host key settings apply to sessions opened after Transitus restarts";

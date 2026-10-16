@@ -68,6 +68,19 @@ impl<'a, M: 'a> Probe<'a, M> {
         Self { ui, renderer }
     }
 
+    /// The widget state to give [`Probe::with_cache`] after the model that built the view was
+    /// updated, which a live `Probe` borrowing it would not allow.
+    pub fn into_cache(self) -> Cache {
+        self.ui.into_cache()
+    }
+
+    /// A probe of `view` that continues from the widget state of an earlier one.
+    pub fn with_cache(view: Element<'a, M, Theme, iced::Renderer>, cache: Cache) -> Self {
+        let mut renderer = renderer();
+        let ui = UserInterface::build(view, WINDOW, cache, &mut renderer);
+        Self { ui, renderer }
+    }
+
     /// Runs every widget operation `task` starts that is ready at once; other effects are
     /// ignored. Returns how many operations ran.
     pub fn apply<T: Send + 'static>(&mut self, task: Task<T>) -> usize {

@@ -41,7 +41,9 @@ use crate::dialogs::popup::{self, Popup};
 use crate::import_export::Direction;
 use crate::local_time::LocalTime;
 use crate::opener::{Opener, SystemOpener};
+use crate::panels::Slot;
 use crate::panels::command_panel::SendDefaults;
+use crate::panels::state::{OpenOn, PanelLayout};
 use crate::strings;
 use crate::style;
 use crate::theme::{AppTheme, ThemeCatalog, secondary_text};
@@ -109,12 +111,24 @@ pub enum RowId {
     PanelTabTitles,
     SendLineEnding,
     SendConfirmThreshold,
+    /// What opens the session list when it is unpinned.
+    SessionListOpenOn,
+    /// What opens the Extensibility drawer.
+    DrawerOpenOn,
+    RememberFolders,
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
 }
 
 impl RowId {
+    /// The rows of the Panel opening section, in display order.
+    const PANEL_OPENING: [Self; 3] = [
+        Self::SessionListOpenOn,
+        Self::DrawerOpenOn,
+        Self::RememberFolders,
+    ];
+
     /// The rows of the Panels and sending section, in display order.
     const PANELS: [Self; 3] = [
         Self::PanelTabTitles,
@@ -179,6 +193,9 @@ impl RowId {
             Self::PanelTabTitles => strings::DESC_PANEL_TAB_TITLES,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
             Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
+            Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
+            Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
+            Self::RememberFolders => strings::DESC_REMEMBER_FOLDERS,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
@@ -490,6 +507,10 @@ impl std::fmt::Display for HostKeyChoice {
 pub enum SettingsRequest {
     /// Show or hide the titles on the left and right panel edge tabs.
     PanelTabTitles(bool),
+    /// What opens the auto-hiding panels of a slot: the pointer or a click.
+    PanelOpenOn(Slot, OpenOn),
+    /// Whether the session list remembers which folders are open.
+    RememberFolders(bool),
     /// New starting line ending and confirmation threshold of the send panel.
     SendDefaults(SendDefaults),
     /// Open the theme editor on a custom theme by id, or on a new theme.
@@ -661,6 +682,7 @@ settings_sections! {
     Updates => strings::SECTION_UPDATES,
     Vault => strings::SECTION_VAULT,
     PanelsSending => strings::SECTION_PANELS_SENDING,
+    PanelOpening => strings::SECTION_PANEL_OPENING,
     SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
     CustomThemes => strings::SECTION_CUSTOM_THEMES,
     FileSystem => strings::SECTION_FILE_SYSTEM,
@@ -746,6 +768,9 @@ pub enum Message {
     VaultIdleLockSelected(IdleLockChoice),
     /// The panel edge tab titles switch; the app applies it to the panels.
     PanelTabTitlesToggled(bool),
+    SessionListOpenOnSelected(OpenOn),
+    DrawerOpenOnSelected(OpenOn),
+    RememberFoldersToggled(bool),
     SendLineEndingSelected(LineEnding),
     SendThresholdEdited(String),
     SendThresholdSubmitted,
@@ -884,6 +909,9 @@ pub struct SettingsModel {
     check_request: bool,
     /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
     panel_tab_titles: bool,
+    session_list_open_on: OpenOn,
+    drawer_open_on: OpenOn,
+    remember_folders: bool,
     send: SendDefaults,
     threshold_draft: String,
     /// The last submitted threshold was not a number from 1 to 1000.
@@ -932,6 +960,7 @@ impl SettingsModel {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let tab_title_draft = effective.tab_title.template.clone();
         let selected = SettingsSection::first(!policy_issues.is_empty());
+        let layout = PanelLayout::default();
         Self {
             config_dir,
             effective,
@@ -947,6 +976,9 @@ impl SettingsModel {
             updates: UpdateInfo::default(),
             check_request: false,
             panel_tab_titles: false,
+            session_list_open_on: layout.left_open_on,
+            drawer_open_on: layout.bottom_open_on,
+            remember_folders: layout.remember_folders,
             send: SendDefaults::default(),
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
@@ -1084,6 +1116,18 @@ impl SettingsModel {
         self.send = send;
     }
 
+    /// Shows how the panels open and whether the session list remembers its folders.
+    pub fn sync_panel_opening(
+        &mut self,
+        session_list: OpenOn,
+        drawer: OpenOn,
+        remember_folders: bool,
+    ) {
+        self.session_list_open_on = session_list;
+        self.drawer_open_on = drawer;
+        self.remember_folders = remember_folders;
+    }
+
     /// Takes the Check now request, if the button was pressed while it was usable; the app then
     /// asks the update service for exactly one check.
     pub fn take_check_request(&mut self) -> bool {
@@ -1163,7 +1207,12 @@ impl SettingsModel {
                 return RowState::Fixed;
             }
             // Panel preferences live in their own files, not in the settings file.
-            RowId::PanelTabTitles | RowId::SendLineEnding | RowId::SendConfirmThreshold => {
+            RowId::PanelTabTitles
+            | RowId::SendLineEnding
+            | RowId::SendConfirmThreshold
+            | RowId::SessionListOpenOn
+            | RowId::DrawerOpenOn
+            | RowId::RememberFolders => {
                 return RowState::Editable;
             }
             RowId::HostKeyTofu => self.locked.ssh_host_key_tofu,
@@ -1357,6 +1406,7 @@ impl SettingsModel {
             None,
         )))
         .chain(self.panel_rows())
+        .chain(self.panel_opening_rows())
         .chain(self.host_key_rows())
         .collect()
     }
@@ -1420,6 +1470,28 @@ impl SettingsModel {
                 self.send.threshold.to_string(),
                 self.threshold_invalid
                     .then_some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
+            ),
+        ]
+    }
+
+    /// The Panel opening section.
+    fn panel_opening_rows(&self) -> Vec<Row> {
+        let row = |id, label, value: String| Row::new(id, label, value, self.row_state(id), None);
+        vec![
+            row(
+                RowId::SessionListOpenOn,
+                strings::LABEL_SESSION_LIST_OPEN_ON,
+                strings::open_on_label(self.session_list_open_on).to_owned(),
+            ),
+            row(
+                RowId::DrawerOpenOn,
+                strings::LABEL_DRAWER_OPEN_ON,
+                strings::open_on_label(self.drawer_open_on).to_owned(),
+            ),
+            row(
+                RowId::RememberFolders,
+                strings::LABEL_REMEMBER_FOLDERS,
+                strings::on_off_label(self.remember_folders).to_owned(),
             ),
         ]
     }
@@ -1759,6 +1831,23 @@ impl SettingsModel {
                 self.requests.push(SettingsRequest::PanelTabTitles(on));
                 return;
             }
+            Message::SessionListOpenOnSelected(open_on) => {
+                self.session_list_open_on = open_on;
+                self.requests
+                    .push(SettingsRequest::PanelOpenOn(Slot::Left, open_on));
+                return;
+            }
+            Message::DrawerOpenOnSelected(open_on) => {
+                self.drawer_open_on = open_on;
+                self.requests
+                    .push(SettingsRequest::PanelOpenOn(Slot::Bottom, open_on));
+                return;
+            }
+            Message::RememberFoldersToggled(on) => {
+                self.remember_folders = on;
+                self.requests.push(SettingsRequest::RememberFolders(on));
+                return;
+            }
             Message::SendLineEndingSelected(ending) => {
                 self.request_send_defaults(SendDefaults {
                     ending,
@@ -2027,6 +2116,7 @@ impl SettingsModel {
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
             SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
+            SettingsSection::PanelOpening => rows_card(&RowId::PANEL_OPENING),
             SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
                 text(strings::NOTE_HOST_KEYS_RESTART)
                     .size(12)
@@ -2281,6 +2371,17 @@ impl SettingsModel {
                 .label(strings::PANEL_TAB_TITLES_ENABLE)
                 .on_toggle(Message::PanelTabTitlesToggled)
                 .into(),
+            (RowId::SessionListOpenOn, true) => open_on_select(
+                self.session_list_open_on,
+                Message::SessionListOpenOnSelected,
+            ),
+            (RowId::DrawerOpenOn, true) => {
+                open_on_select(self.drawer_open_on, Message::DrawerOpenOnSelected)
+            }
+            (RowId::RememberFolders, true) => key_check(self.remember_folders)
+                .label(strings::REMEMBER_FOLDERS_ENABLE)
+                .on_toggle(Message::RememberFoldersToggled)
+                .into(),
             (RowId::SendLineEnding, true) => {
                 let choice = |value| Choice {
                     value,
@@ -2450,6 +2551,20 @@ fn host_key_select<'a>(
     on_select: fn(HostKeyChoice) -> Message,
 ) -> Element<'a, Message> {
     key_select(HostKeyChoice::ALL, Some(HostKeyChoice(current)), on_select).into()
+}
+
+/// The Hover / Click list of a panel opening row.
+fn open_on_select<'a>(current: OpenOn, on_select: fn(OpenOn) -> Message) -> Element<'a, Message> {
+    let choice = |value| Choice {
+        value,
+        label: strings::open_on_label(value),
+    };
+    key_select(
+        [OpenOn::Hover, OpenOn::Click].map(choice),
+        Some(choice(current)),
+        move |c| on_select(c.value),
+    )
+    .into()
 }
 
 fn path_text(path: Option<&Path>) -> String {
@@ -3990,6 +4105,70 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_opening_rows_start_at_the_defaults_and_show_what_the_panels_use() {
+        let (mut model, _dir) = saving_model();
+        for (id, value, description) in [
+            (
+                RowId::SessionListOpenOn,
+                "Hover",
+                strings::DESC_SESSION_LIST_OPEN_ON,
+            ),
+            (RowId::DrawerOpenOn, "Click", strings::DESC_DRAWER_OPEN_ON),
+            (RowId::RememberFolders, "On", strings::DESC_REMEMBER_FOLDERS),
+        ] {
+            let row = find(&model, id);
+            assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
+            assert_eq!(row.description, Some(description));
+        }
+
+        model.sync_panel_opening(OpenOn::Click, OpenOn::Hover, false);
+
+        assert_eq!(find(&model, RowId::SessionListOpenOn).value, "Click");
+        assert_eq!(find(&model, RowId::DrawerOpenOn).value, "Hover");
+        assert_eq!(find(&model, RowId::RememberFolders).value, "Off");
+    }
+
+    #[test]
+    fn each_panel_opening_edit_makes_one_request_and_writes_no_settings_file() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::SessionListOpenOnSelected(OpenOn::Click));
+        model.update(Message::DrawerOpenOnSelected(OpenOn::Hover));
+        model.update(Message::RememberFoldersToggled(false));
+
+        assert_eq!(
+            model.take_requests(),
+            [
+                SettingsRequest::PanelOpenOn(Slot::Left, OpenOn::Click),
+                SettingsRequest::PanelOpenOn(Slot::Bottom, OpenOn::Hover),
+                SettingsRequest::RememberFolders(false),
+            ]
+        );
+        assert_eq!(find(&model, RowId::SessionListOpenOn).value, "Click");
+        assert_eq!(find(&model, RowId::DrawerOpenOn).value, "Hover");
+        assert_eq!(find(&model, RowId::RememberFolders).value, "Off");
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn the_panel_opening_section_lists_exactly_its_rows() {
+        let (model, _dir) = saving_model();
+        let themes = ThemeCatalog::builtin();
+
+        assert!(model.sections().contains(&SettingsSection::PanelOpening));
+        assert!(model.card(SettingsSection::PanelOpening, &themes).is_some());
+        let listed: Vec<RowId> = model.rows().iter().map(|row| row.id).collect();
+        for row in RowId::PANEL_OPENING {
+            assert!(listed.contains(&row), "{row:?}");
+        }
+        assert!(
+            !RowId::PANELS
+                .iter()
+                .any(|row| RowId::PANEL_OPENING.contains(row))
+        );
+    }
+
+    #[test]
     fn a_threshold_outside_1_to_1000_is_refused_with_a_message_until_it_is_fixed() {
         let (mut model, _dir) = saving_model();
         model.sync_panels(false, sent_by(LineEnding::Cr, 5));
@@ -4740,7 +4919,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 14] = [
+    const LISTED_TITLES: [&str; 15] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
@@ -4751,6 +4930,7 @@ mod tests {
         strings::SECTION_UPDATES,
         strings::SECTION_VAULT,
         strings::SECTION_PANELS_SENDING,
+        strings::SECTION_PANEL_OPENING,
         strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_CUSTOM_THEMES,
         strings::SECTION_FILE_SYSTEM,
@@ -5044,7 +5224,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 14] = [
+        const CONTROLS: [(SettingsSection, usize); 15] = [
             // Theme, window mode, title bar and tooltip delay lists.
             (SettingsSection::Appearance, 4),
             // The OSC 52 list.
@@ -5066,6 +5246,8 @@ mod tests {
             // The panel tab titles switch, the send line ending list, the confirmation
             // threshold field with its Apply button.
             (SettingsSection::PanelsSending, 4),
+            // The session list and drawer trigger lists and the folder memory switch.
+            (SettingsSection::PanelOpening, 3),
             // The three host key lists.
             (SettingsSection::SshHostKeys, 3),
             // The New custom theme button.
@@ -5359,6 +5541,23 @@ mod tests {
                 );
             }
 
+            let opening = down(&mut model, SettingsSection::PanelOpening);
+            assert!(
+                matches!(
+                    opening[0][..],
+                    [Message::SessionListOpenOnSelected(OpenOn::Click)]
+                ),
+                "Down moves the session list from Hover to Click: {:?}",
+                opening[0]
+            );
+            for at in [1, 2] {
+                assert!(
+                    opening[at].is_empty(),
+                    "Down does nothing on opening control {at}: {:?}",
+                    opening[at]
+                );
+            }
+
             let keys = down(&mut model, SettingsSection::SshHostKeys);
             for (at, expected) in ["Tofu", "StrictKex", "Legacy"].into_iter().enumerate() {
                 let ok = match (&keys[at][..], at) {
@@ -5433,6 +5632,12 @@ mod tests {
                 matches!(panels[3][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
                 panels[3]
+            );
+            let opening = space(&mut model, SettingsSection::PanelOpening);
+            assert!(
+                matches!(opening[2][..], [Message::RememberFoldersToggled(false)]),
+                "{:?}",
+                opening[2]
             );
             let themes = space(&mut model, SettingsSection::CustomThemes);
             assert!(

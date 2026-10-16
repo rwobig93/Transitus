@@ -7,7 +7,7 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 ## Quickstart: upload a file
 
 1. Connect an SSH session
-2. In the tab's status bar choose **Open SFTP**. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel floats above them over the session as the bottom drawer. Esc or a click outside it closes the drawer; point at or click the tab to bring it back
+2. In the tab's status bar choose **Open SFTP**. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel is a tab of the Extensibility drawer and floats above them over the session. Esc or a click outside it closes the drawer; click the tab to bring it back (with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab does too)
 3. In the **This computer** pane, find the file. Double-click a folder to enter it, or type a path into **Folder** and press Enter
 4. In the **Server** pane, open the destination folder
 5. Select the file and press F5, or right-click it and choose **Upload**, or drag it onto the **Server** pane
@@ -27,7 +27,7 @@ A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab in
 | --- | --- |
 | Disconnect, reconnect | The tab's right-click menu, Ctrl+Shift+D and Ctrl+Shift+R, or **Reconnect** in the tab's top line once it is disconnected. A saved session is read again on reconnect, so edits apply |
 | Continue a transfer the connection broke off | Reconnect, then choose **Resume** on its row. It continues from the bytes already transferred |
-| Drop files from your file manager | Drop them on the window: they upload into the server folder of the file-manager tab shown in the focused tile. An SFTP drawer open over the window takes them instead |
+| Drop files from your file manager | Drop them on the window: they upload into the server folder of the file-manager tab shown in the focused tile. An SFTP panel open in the Extensibility drawer over the window takes them instead |
 | Move between controls | Tab and Shift+Tab, as in a panel |
 
 - An **SCP** session never uses SFTP: the server side is the typed path box of [Servers without SFTP](#servers-without-sftp-typed-paths), and the bytes move over SCP. Choose **SFTP** for a server that has it
@@ -141,7 +141,7 @@ A file in either list offers three actions, in the right-click menu and on the k
 | **Open with...** | Shows the system's own application chooser (the **Open with** dialog on Windows, the desktop portal's chooser on Linux) and opens the file with the application you pick. Where the desktop has no chooser, a file dialog asks for the program to run instead |
 | **View** | Shows the file in the built-in viewer below |
 
-A file on the server is downloaded first, through the transfer queue (so its progress shows in the queue, and **Cancel** stops it), into a private cache folder in Transitus's data folder. The action runs on that copy when the download is done. The copy is read-only and edits to it are never sent back to the server. The copy is deleted when its tab or drawer closes, and a folder a crashed run left behind is cleared the next time Transitus starts. Each action starts a new download, so opening the same file twice downloads it twice
+A file on the server is downloaded first, through the transfer queue (so its progress shows in the queue, and **Cancel** stops it), into a private cache folder in Transitus's data folder. The action runs on that copy when the download is done. The copy is read-only and edits to it are never sent back to the server. The copy is deleted when its tab or its SFTP panel in the Extensibility drawer closes, and a folder a crashed run left behind is cleared the next time Transitus starts. Each action starts a new download, so opening the same file twice downloads it twice
 
 ### The file viewer
 
@@ -165,7 +165,7 @@ To keep the window quick, the viewer reads only so much
 
 ### The transfer queue
 
-Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP or FTP transfer that failed part way from the bytes already received (in the drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP or FTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
+Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. **Cancel** stops a running transfer, **Resume** continues an SFTP or FTP transfer that failed part way from the bytes already received (in the Extensibility drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP or FTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
 ## Safety
 

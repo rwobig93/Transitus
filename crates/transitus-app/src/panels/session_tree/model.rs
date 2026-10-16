@@ -593,6 +593,23 @@ impl TreeModel {
         }
     }
 
+    /// The closed folders that still exist.
+    pub fn collapsed_folders(&self) -> HashSet<FolderId> {
+        self.collapsed
+            .iter()
+            .copied()
+            .filter(|id| self.folders.contains_key(id))
+            .collect()
+    }
+
+    /// Closes exactly the given folders that exist, as saved by an earlier run.
+    pub fn restore_collapsed(&mut self, folders: impl IntoIterator<Item = FolderId>) {
+        self.collapsed = folders
+            .into_iter()
+            .filter(|id| self.folders.contains_key(id))
+            .collect();
+    }
+
     pub fn expand_all(&mut self) {
         self.collapsed.clear();
     }
@@ -2466,6 +2483,29 @@ mod tests {
             !f.model.is_collapsed(f.lab.id),
             "an unknown folder changes nothing"
         );
+    }
+
+    #[test]
+    fn restoring_the_closed_folders_keeps_only_those_that_exist() {
+        let mut f = fixture();
+        let gone = FolderId::random();
+
+        f.model.restore_collapsed([f.lab.id, gone]);
+
+        assert!(f.model.is_collapsed(f.lab.id));
+        assert!(!f.model.is_collapsed(f.cloud.id));
+        assert_eq!(f.model.collapsed_folders(), HashSet::from([f.lab.id]));
+    }
+
+    #[test]
+    fn the_closed_folders_leave_out_a_folder_that_was_deleted() {
+        let mut f = fixture();
+        f.model.toggle_collapsed(f.cloud.id);
+        f.model.toggle_collapsed(f.lab.id);
+
+        f.model.apply([Change::FolderRemoved(f.cloud.id)]);
+
+        assert_eq!(f.model.collapsed_folders(), HashSet::from([f.lab.id]));
     }
 
     #[test]

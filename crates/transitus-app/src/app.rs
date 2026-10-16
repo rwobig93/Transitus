@@ -324,6 +324,7 @@ impl App {
             app.sessions.notify(notice);
         }
         let panels_ready = app.panels.sync();
+        app.restore_tree_folders(paths.config_dir());
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         if let Some(bars) = app
             .panels
@@ -1361,6 +1362,18 @@ impl App {
         for request in self.settings.take_requests() {
             match request {
                 SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
+                SettingsRequest::PanelOpenOn(slot, open_on) => {
+                    self.panels.set_open_on(slot, open_on);
+                }
+                SettingsRequest::RememberFolders(on) => {
+                    self.panels.set_remember_folders(on);
+                    if let Some(tree) = self
+                        .panels
+                        .host_mut::<SessionTree>(&SessionTree::panel_id())
+                    {
+                        tree.set_remember_folders(on);
+                    }
+                }
                 SettingsRequest::SendDefaults(defaults) => {
                     if let Some(panel) = self
                         .panels
@@ -1391,6 +1404,11 @@ impl App {
             .map(CommandPanel::defaults)
             .unwrap_or_default();
         self.settings.sync_panels(self.panels.edge_labels(), send);
+        self.settings.sync_panel_opening(
+            self.panels.open_on(Slot::Left),
+            self.panels.open_on(Slot::Bottom),
+            self.panels.remember_folders(),
+        );
     }
 
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
@@ -2234,6 +2252,18 @@ impl App {
                 .active_tab()
                 .is_some_and(|tab| tab.content().files().is_some()))
         .then_some(window)
+    }
+
+    /// Has the session tree read which folders the last run left closed, when the saved layout
+    /// asks for them to be remembered; call before it loads.
+    fn restore_tree_folders(&mut self, config_dir: &Path) {
+        let remember = self.panels.remember_folders();
+        if let Some(tree) = self
+            .panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+        {
+            tree.remember_folders(config_dir, remember);
+        }
     }
 
     /// Gives the session tree its store; returns the task that loads it.
@@ -6812,6 +6842,35 @@ mod tests {
         ));
         assert!(!app.panels.edge_labels());
         assert!(saved().contains("edge_labels = false"), "{}", saved());
+    }
+
+    #[test]
+    fn the_panel_opening_rows_set_the_triggers_and_folder_memory_and_save_the_layout() {
+        use crate::panels::state::OpenOn;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).unwrap();
+        assert_eq!(app.panels.open_on(Slot::Left), OpenOn::Hover);
+        assert_eq!(app.panels.open_on(Slot::Bottom), OpenOn::Click);
+        assert!(app.panels.remember_folders());
+
+        for message in [
+            settings_screen::Message::SessionListOpenOnSelected(OpenOn::Click),
+            settings_screen::Message::DrawerOpenOnSelected(OpenOn::Hover),
+            settings_screen::Message::RememberFoldersToggled(false),
+        ] {
+            let _ = app.update(Message::Settings(message));
+        }
+
+        assert_eq!(app.panels.open_on(Slot::Left), OpenOn::Click);
+        assert_eq!(app.panels.open_on(Slot::Bottom), OpenOn::Hover);
+        assert!(!app.panels.remember_folders());
+        let text = saved();
+        assert!(text.contains("left_open_on = \"click\""), "{text}");
+        assert!(text.contains("bottom_open_on = \"hover\""), "{text}");
+        assert!(text.contains("remember_folders = false"), "{text}");
     }
 
     #[test]

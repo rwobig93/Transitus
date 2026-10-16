@@ -26,6 +26,7 @@ use self::run::{RESULTS_FILE, Step, TICK, WindowProbe, write_png};
 use self::scenario::{Request, Scenario, Target};
 pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
+use crate::panels::command_panel::CommandPanel;
 use crate::session_lock::VaultAtStart;
 use crate::settings_screen;
 use crate::updates;
@@ -219,7 +220,9 @@ impl App {
                 (self.update_window(), Task::batch([offered, open]))
             }
             Target::ExtensibilityDrawer => {
-                return Err("the extensibility drawer is not part of this build");
+                self.screenshot_open_tabs();
+                let open = self.panels.open_drawer(&CommandPanel::panel_id());
+                (Some(self.windows.main_window()), open)
             }
         };
         let window = window.ok_or("the window did not open")?;

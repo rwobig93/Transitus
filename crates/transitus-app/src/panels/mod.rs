@@ -44,18 +44,21 @@
 //! - Left panels: pinned panels take layout space; unpinned ones auto-hide to an edge tab and
 //!   slide in over the workspace without moving it (see [`dock`]). A left slot with no docked
 //!   panel shrinks to a thin edge strip of tabs.
-//! - An unpinned left panel opens as an overlay when the pointer reaches its edge tab, without
+//! - An unpinned left panel opens as an overlay when the pointer reaches its edge tab (the
+//!   default; the slot can be set to open on a click instead, see [`state::OpenOn`]), without
 //!   taking focus (so it never steals the terminal's keys), and closes when the pointer leaves
 //!   it. Pressing inside the overlay, F6 or clicking its tab focuses it, and then it stays
 //!   until Escape, a click outside or focus moving on. [`PanelHost::keeps_open`] holds it open
 //!   while a drag or a menu needs it, and a divider drag never closes it. The overlay is
 //!   resized by the same divider as the docked area. Hover is mouse-only: F6 and Escape do
 //!   everything it does.
-//! - Bottom panels are tabs in a strip along the bottom that is always shown, titles included.
+//! - Bottom panels (the Extensibility drawer: Send to sessions, button bars, scripts and the
+//!   SFTP panels) are tabs in a strip along the bottom that is always shown, titles included.
 //!   They have no pin and are never docked: the open one, the *drawer*, floats over the
 //!   workspace above the strip like an unpinned left overlay and never resizes it. It opens
-//!   when the pointer reaches its tab (without focus, and the drawer follows the pointer to
-//!   another tab), or when its tab is clicked (with focus), and closes by the same rules as
+//!   when its tab is clicked (with focus; the default), or, if the slot is set to hover, when
+//!   the pointer reaches its tab (without focus, and the drawer follows the pointer to
+//!   another tab), and closes by the same rules as
 //!   the left overlay: the pointer leaving a drawer it opened, Escape, a click outside, focus
 //!   moving on, a second click on its tab or its close button. A press inside it, F6 or a
 //!   click on its tab makes it stay. A drawer opened from code ([`Panels::open_drawer`]) has no
@@ -110,7 +113,7 @@ use iced::keyboard::{self, Key};
 use iced::{Element, Point, Subscription, Task, event, mouse, window};
 
 use dock::{Dock, DockError};
-use state::{LayoutStore, PanelLayout};
+use state::{LayoutStore, OpenOn, PanelLayout};
 
 use crate::strings;
 use crate::widgets::focus_ops::unfocus_all;
@@ -459,6 +462,30 @@ impl<M: Send + 'static> Panels<M> {
     /// Whether the left edge tabs show their titles.
     pub fn edge_labels(&self) -> bool {
         self.dock.layout().edge_labels
+    }
+
+    /// Chooses whether the pointer or a click opens the auto-hiding panels of `slot` and saves
+    /// the choice. Clicks, F6 and the shortcuts open them either way.
+    pub fn set_open_on(&mut self, slot: Slot, open_on: OpenOn) {
+        self.dock.set_open_on(slot, open_on);
+        self.persist();
+    }
+
+    /// What opens the auto-hiding panels of `slot`.
+    pub fn open_on(&self, slot: Slot) -> OpenOn {
+        self.dock.layout().open_on(slot)
+    }
+
+    /// Chooses whether the session list reopens with its folders as they were left, and saves
+    /// the choice.
+    pub fn set_remember_folders(&mut self, on: bool) {
+        self.dock.set_remember_folders(on);
+        self.persist();
+    }
+
+    /// Whether the session list remembers which folders are open.
+    pub fn remember_folders(&self) -> bool {
+        self.dock.layout().remember_folders
     }
 
     /// The dock state, for reading which panels are docked, collapsed, focused or overlaid.
@@ -1152,8 +1179,41 @@ mod tests {
     }
 
     #[test]
+    fn hovering_a_drawer_tab_opens_nothing_until_the_drawer_is_set_to_hover() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+        assert_eq!(panels.dock().drawer(), None, "a click opens it by default");
+
+        panels.set_open_on(Slot::Bottom, OpenOn::Hover);
+        let _ = panels.update(Message::TabHovered(id("cmd")));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+    }
+
+    #[test]
+    fn the_open_triggers_and_folder_memory_are_saved_and_restored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        panels.load_persisted(dir.path());
+        assert_eq!(panels.open_on(Slot::Left), OpenOn::Hover);
+        assert_eq!(panels.open_on(Slot::Bottom), OpenOn::Click);
+        assert!(panels.remember_folders());
+
+        panels.set_open_on(Slot::Left, OpenOn::Click);
+        panels.set_open_on(Slot::Bottom, OpenOn::Hover);
+        panels.set_remember_folders(false);
+
+        let mut restored = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        restored.load_persisted(dir.path());
+        assert_eq!(restored.open_on(Slot::Left), OpenOn::Click);
+        assert_eq!(restored.open_on(Slot::Bottom), OpenOn::Hover);
+        assert!(!restored.remember_folders());
+    }
+
+    #[test]
     fn hovering_a_drawer_tab_opens_it_without_focus_and_leaving_it_closes_it() {
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        panels.set_open_on(Slot::Bottom, OpenOn::Hover);
 
         let _ = panels.update(Message::TabHovered(id("cmd")));
 
@@ -1170,6 +1230,7 @@ mod tests {
     #[test]
     fn a_press_inside_the_drawer_keeps_it_when_the_pointer_leaves_and_escape_closes_it() {
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        panels.set_open_on(Slot::Bottom, OpenOn::Hover);
         let _ = panels.update(Message::TabHovered(id("cmd")));
 
         let _ = panels.update(Message::PanelPressed(id("cmd")));

@@ -78,6 +78,16 @@ impl Default for PanelPref {
     }
 }
 
+/// What opens an auto-hiding panel: the pointer reaching its edge tab, or a click on it. F6 and
+/// the keyboard shortcuts open it either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenOn {
+    #[default]
+    Hover,
+    Click,
+}
+
 /// Everything the panel framework persists.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +98,15 @@ pub struct PanelLayout {
     /// keyboard focus. The bottom strip always shows both. Declared before the tables because
     /// TOML wants plain values first.
     pub edge_labels: bool,
+    /// What opens the unpinned left panel, the session list. A plain value, so also declared
+    /// before the tables.
+    pub left_open_on: OpenOn,
+    /// What opens the bottom drawer, the Extensibility drawer. A plain value, so also declared
+    /// before the tables.
+    pub bottom_open_on: OpenOn,
+    /// Whether the session list reopens with its folders open or closed as they were left. A
+    /// plain value, so also declared before the tables.
+    pub remember_folders: bool,
     /// The bottom panel an older version saved as the open drawer. Read so old files load, then
     /// dropped by [`PanelLayout::sanitized`]: the drawer is an overlay and is not restored.
     /// A plain value, so also declared before the tables.
@@ -119,6 +138,21 @@ impl PanelLayout {
         match slot {
             Slot::Left => &mut self.left,
             Slot::Bottom => &mut self.bottom,
+        }
+    }
+
+    /// What opens the auto-hiding panels of `slot`.
+    pub fn open_on(&self, slot: Slot) -> OpenOn {
+        match slot {
+            Slot::Left => self.left_open_on,
+            Slot::Bottom => self.bottom_open_on,
+        }
+    }
+
+    pub fn set_open_on(&mut self, slot: Slot, open_on: OpenOn) {
+        match slot {
+            Slot::Left => self.left_open_on = open_on,
+            Slot::Bottom => self.bottom_open_on = open_on,
         }
     }
 
@@ -195,6 +229,9 @@ impl Default for PanelLayout {
                 size: Slot::Bottom.default_size(),
             },
             edge_labels: false,
+            left_open_on: OpenOn::Hover,
+            bottom_open_on: OpenOn::Click,
+            remember_folders: true,
             drawer: None,
             connect_width: None,
             panels: BTreeMap::new(),
@@ -339,6 +376,37 @@ mod tests {
         assert!(outcome.layout.edge_labels);
         assert_eq!(outcome.layout.connect_width, None);
         assert_eq!(outcome.layout.connect_width(), CONNECT_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn the_open_triggers_and_folder_memory_default_save_and_load_from_an_old_file() {
+        let defaults = PanelLayout::default();
+        assert_eq!(defaults.open_on(Slot::Left), OpenOn::Hover);
+        assert_eq!(defaults.open_on(Slot::Bottom), OpenOn::Click);
+        assert!(defaults.remember_folders);
+
+        let old = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            old.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\nedge_labels = true\n",
+        )
+        .expect("write");
+        let loaded = store(&old).load().layout;
+        assert_eq!(loaded.open_on(Slot::Left), OpenOn::Hover);
+        assert_eq!(loaded.open_on(Slot::Bottom), OpenOn::Click);
+        assert!(loaded.remember_folders);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = sample();
+        layout.set_open_on(Slot::Left, OpenOn::Click);
+        layout.set_open_on(Slot::Bottom, OpenOn::Hover);
+        layout.remember_folders = false;
+        store(&dir).save(&layout).expect("save");
+        let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(text.contains("left_open_on = \"click\""), "{text}");
+        assert!(text.contains("bottom_open_on = \"hover\""), "{text}");
+        assert!(text.contains("remember_folders = false"), "{text}");
+        assert_eq!(store(&dir).load().layout, layout);
     }
 
     #[test]

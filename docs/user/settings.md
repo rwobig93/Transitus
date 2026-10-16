@@ -33,6 +33,9 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Panel tab titles | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Send line ending | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
 | Confirm send above | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
+| Session list opens on | Hover, Click | Hover | Under **Panel opening**. What opens the [session list](folders.md#pin-or-auto-hide-the-session-list) while it is unpinned: the pointer reaching its tab at the left edge, or a click on it. F6 opens it either way. Stored as `left_open_on` in `panel-layout.toml` |
+| Extensibility opens on | Hover, Click | Click | Under **Panel opening**. What opens the Extensibility drawer, the panel along the bottom edge that holds **Send to sessions**, the [button bars](button-bars.md), [scripts](scripting.md) and [SFTP](sftp.md): the pointer reaching a tab, or a click on it. Ctrl+Alt+Down opens it either way. Stored as `bottom_open_on` in `panel-layout.toml` |
+| Remember folder state | On, Off | On | Under **Panel opening**. Reopens the folders of the session list as they were left, closed ones included; Off opens every folder at each start. Turning it on saves the folders as they are now. Stored as `remember_folders` in `panel-layout.toml`, and the closed folders in `folder-state.toml` |
 | Confirm new hosts | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
 | Strict KEX | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
 | Legacy host keys | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
@@ -41,7 +44,7 @@ The three **Terminal input** settings apply at once to every open and new sessio
 
 The **Session tab text** settings are read when a tab connects or reconnects, so tabs that are already open keep their text. No administrator policy governs them
 
-The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
+The **Panels and sending** and **Panel opening** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
 If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Load and save errors are shown above the selected section
 
@@ -160,7 +163,8 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | File or folder | What it holds |
 | --- | --- |
 | Config: `settings.toml` | Your settings |
-| Config: `panel-layout.toml`, `workspace-layout.toml` | Panel sizes and pins, and the saved tab layout |
+| Config: `panel-layout.toml`, `workspace-layout.toml` | Panel sizes, pins and open triggers, and the saved tab layout |
+| Config: `folder-state.toml` | The folders of the session list that were left closed |
 | Config: `command-panel.toml` | Send panel line ending, confirmation threshold and history |
 | Config: `themes/` | Custom themes |
 | Data: `sessions/`, `folders/` | One file per session and folder |

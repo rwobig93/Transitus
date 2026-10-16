@@ -229,7 +229,7 @@ struct Dialog {
     generation: u64,
     target: Target,
     credentials: Vec<CredentialName>,
-    /// The app-wide tab text choice, which "Use the app setting" names.
+    /// The app-wide tab text choice, which "App default" names.
     app_tab_title: TabTitle,
     policy: FieldPolicy,
     state: DialogState,
@@ -580,7 +580,7 @@ impl SessionEditors {
         self.pkcs11_module = module;
     }
 
-    /// The app-wide tab text choice that "Use the app setting" names in editors opened from now
+    /// The app-wide tab text choice that "App default" names in editors opened from now
     /// on.
     pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
         self.app_tab_title = tab_title;

@@ -437,7 +437,7 @@ impl BulkEditors {
         self.pkcs11_module = module;
     }
 
-    /// The app-wide tab text choice that "Use the app setting" names in editors opened from now
+    /// The app-wide tab text choice that "App default" names in editors opened from now
     /// on.
     pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
         self.app_tab_title = tab_title;

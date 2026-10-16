@@ -101,7 +101,7 @@ Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` gran
 
 ## The local automation API
 
-Transitus serves the same API to programs on your machine over a per-user named pipe on Windows, or a Unix socket in `$XDG_RUNTIME_DIR` on Linux. It is on by default and is switched under **Settings - Automation - Local automation API**. Access is limited to your user by the operating system and by a token kept in your OS keyring; Python scripts get a short-lived token limited to their manifest's scopes. An administrator can turn it off: see [Local API policy](../admin/local-api-policy.md)
+Transitus serves the same API to programs on your machine over a per-user named pipe on Windows, or a Unix socket in `$XDG_RUNTIME_DIR` on Linux. It is on by default and is switched under **Settings - Automation - Automation API**. Access is limited to your user by the operating system and by a token kept in your OS keyring; Python scripts get a short-lived token limited to their manifest's scopes. An administrator can turn it off: see [Local API policy](../admin/local-api-policy.md)
 
 Script output goes to the Scripts panel only, never to the application log, and a run's log is capped in lines and line length
 

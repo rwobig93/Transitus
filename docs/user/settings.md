@@ -4,35 +4,37 @@ Audience: end users who change Transitus settings or need to find, back up or mo
 
 Choose **Settings** in the toolbar, or press Ctrl+Shift+P, to open the settings in a window of their own. If the window is already open, the same action brings it forward. Change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited. The window lists the sections on the left and shows only the selected one on the right, under a colored title bar with the section name centered in it. It opens on **Appearance**. Choose a section with the mouse, or Tab to the list and press Enter or Space; with the list focused, Up and Down select the section above or below. The selected section is marked with `>` as well as a filled background. The window opens at 1040 by 780 pixels, can be made as small as 720 by 500, and remembers the size you give it
 
+Each setting with more to say has an **i** icon after its name. Point at it, or Tab to it, to read what the setting does; the text under a row is kept for its state, such as **Locked**, a fixed value, or a mistake in what you typed
+
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
 ## Settings window
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |
-| Theme | Dark, Light, High contrast dark, High contrast light, Follow system, Follow system including high contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
+| Theme | Dark, Light, High contrast dark, High contrast light, Follow system, System + contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
 | Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
-| Title bar | Transitus, System | Transitus | Under **Appearance**. Transitus draws the title bar of the main, session, session properties and settings windows in the theme's colors; System gives them back the desktop's bar. Applies at once to open windows. Stored as `title_bar` (`Custom` or `Native`) in `settings.toml`; no administrator policy governs it. See [Title bar](window-modes.md#title-bar) |
+| Title bar | Themed, System | Themed | Under **Appearance**. Themed draws the title bar of the main, session, session properties and settings windows in the theme's colors; System gives them back the desktop's bar. Applies at once to open windows. Stored as `title_bar` (`Custom` or `Native`) in `settings.toml`; no administrator policy governs it. See [Title bar](window-modes.md#title-bar) |
 | Tooltip delay | Instant, 500, 1000, 1300, 2000, 3000, 5000, 10000 ms | 1300 ms | Under **Appearance**. How long the pointer rests on a control before its tooltip shows; Instant shows it at once. Applies at once to every window. Stored as `tooltip_delay_ms` (0 to 10000) in `settings.toml`; no administrator policy governs it |
-| Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
-| Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
-| Title report | Denied | Fixed | Shown for information |
-| Terminal replies (DECRQSS, color queries) | Validated replies only | Fixed | Shown for information |
-| Hyperlink activation (OSC 8) | Confirmation required | Fixed | Shown for information |
+| Clipboard write | Allow, Ask, Deny | Allow | Lets a program on the remote side set your clipboard (OSC 52). See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
+| Clipboard read | Deny | Fixed | Whether a program may read your clipboard (OSC 52). Shown for information, not configurable |
+| Title report | Deny | Fixed | Shown for information |
+| Terminal replies | Validated replies only | Fixed | How Transitus answers terminal queries such as DECRQSS and color queries. Shown for information |
+| Hyperlinks | Confirm | Fixed | What happens when a link a program drew is activated (OSC 8). Shown for information |
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
-| Local automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
-| Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
-| Ask before pasting several lines | On, Off | On | Under **Terminal input**. Pasting text with a line break opens a popup where you can edit the text and choose Paste or Cancel. The popup has the same switch as a checkbox, which takes effect at once. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
-| Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
-| Show in tab | Session name, Session name and host title, Host title, Template | Session name and host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Titles on panel tabs** |
-| Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Show in tab** is **Template**. Type the template and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
-| Lock after inactivity | Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 10080 minutes (7 days) and shown as it is |
-| Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
-| Line ending of sent lines | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
-| Ask before sending to more than | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
-| Ask before trusting a new host | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
-| Require strict key exchange | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
-| Accept legacy host key algorithms | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
+| Automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
+| Copy on select | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
+| Confirm multiline paste | On, Off | On | Under **Terminal input**. Pasting text with a line break opens a popup where you can edit the text and choose Paste or Cancel. The popup has the same switch as a checkbox, which takes effect at once. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
+| Wheel as arrows | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+| Tab text | Session name, Name + host title, Host title, Template | Name + host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Panel tab titles** |
+| Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Tab text** is **Template**. Type the template, or click a placeholder in the list under the row to add it at the end, and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
+| Vault idle lock | Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 10080 minutes (7 days) and shown as it is |
+| Panel tab titles | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
+| Send line ending | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
+| Confirm send above | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
+| Confirm new hosts | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
+| Strict KEX | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
+| Legacy host keys | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
 
 The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
 

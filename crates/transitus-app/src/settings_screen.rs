@@ -31,7 +31,7 @@ use transitus_core::settings::{
     Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
-use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
+use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, Placeholder, TabTitleTemplate, TemplateError};
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
@@ -46,11 +46,12 @@ use crate::strings;
 use crate::style;
 use crate::theme::{AppTheme, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
+use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
-use crate::widgets::named_button::with_reason;
+use crate::widgets::named_button::{named_icon, with_reason};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
@@ -148,6 +149,48 @@ impl RowId {
         Self::UpdateLastCheck,
         Self::UpdateCheckNow,
     ];
+
+    /// What the setting does, shown by the info icon after the label. A row without one has no
+    /// icon; add the row here and its text to `strings.rs`.
+    fn description(self) -> Option<&'static str> {
+        Some(match self {
+            Self::WindowMode => strings::DESC_WINDOW_MODE,
+            Self::TitleBar => strings::DESC_TITLE_BAR,
+            Self::TooltipDelay => strings::DESC_TOOLTIP_DELAY,
+            Self::Osc52Write => strings::DESC_OSC52_WRITE,
+            Self::Osc52Read => strings::DESC_OSC52_READ,
+            Self::TitleReport => strings::DESC_TITLE_REPORT,
+            Self::TerminalReplies => strings::DESC_TERMINAL_REPLIES,
+            Self::EscapeStrict => strings::DESC_ESCAPE_STRICT,
+            Self::Hyperlinks => strings::DESC_HYPERLINKS,
+            Self::LocalApi => strings::DESC_LOCAL_API,
+            Self::CopyOnSelect => strings::DESC_COPY_ON_SELECT,
+            Self::ConfirmMultilinePaste => strings::DESC_CONFIRM_MULTILINE_PASTE,
+            Self::AlternateScroll => strings::DESC_ALTERNATE_SCROLL,
+            Self::TabTitleMode => strings::DESC_TAB_TITLE,
+            Self::TabTitleTemplate => strings::DESC_TAB_TITLE_TEMPLATE,
+            Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
+            Self::PanelTabTitles => strings::DESC_PANEL_TAB_TITLES,
+            Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
+            Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
+            Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
+            Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
+            Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
+            Self::Theme
+            | Self::Pkcs11Module
+            | Self::UpdatesOff
+            | Self::UpdateVersion
+            | Self::UpdateChecks
+            | Self::UpdateInstallType
+            | Self::UpdateMode
+            | Self::UpdateWindowStart
+            | Self::UpdateWindowEnd
+            | Self::UpdateWindowDays
+            | Self::UpdateInterval
+            | Self::UpdateLastCheck
+            | Self::UpdateCheckNow => return None,
+        })
+    }
 }
 
 /// Whether and why a row cannot be edited.
@@ -158,7 +201,7 @@ pub enum RowState {
     AdminLocked,
     /// Not configurable at all, shown for information.
     Fixed,
-    /// Cannot be used right now; the row's note says why (another setting is off, or a check is
+    /// Cannot be used right now; the row's status says why (another setting is off, or a check is
     /// already running).
     Disabled,
 }
@@ -260,7 +303,7 @@ impl UpdateInfo {
         strings::update_install_kind_label(self.install.as_ref().unwrap_or(&InstallKind::Unknown))
     }
 
-    fn check_now_note(&self) -> Option<&'static str> {
+    fn check_now_status(&self) -> Option<&'static str> {
         match self.check_now {
             CheckNow::Ready => None,
             CheckNow::Busy => Some(strings::UPDATE_CHECK_BUSY),
@@ -450,8 +493,30 @@ pub struct Row {
     pub label: &'static str,
     pub value: String,
     pub state: RowState,
-    /// Explains the state, for example that an administrator enforces the value.
-    pub note: Option<&'static str>,
+    /// What the setting does, for the info icon's tip; never drawn inline.
+    pub description: Option<&'static str>,
+    /// Drawn inline under the row: why it cannot be changed (an administrator enforces the
+    /// value, it is fixed, another setting is off) or what is wrong with the input.
+    pub status: Option<&'static str>,
+}
+
+impl Row {
+    fn new(
+        id: RowId,
+        label: &'static str,
+        value: String,
+        state: RowState,
+        status: Option<&'static str>,
+    ) -> Self {
+        Self {
+            id,
+            label,
+            value,
+            state,
+            description: id.description(),
+            status,
+        }
+    }
 }
 
 /// A user change to one setting.
@@ -641,6 +706,8 @@ pub enum Message {
     AlternateScrollToggled(bool),
     TabTitleModeSelected(TabTitleMode),
     TabTitleTemplateEdited(String),
+    /// A placeholder chip: adds `{name}` to the end of the template being typed.
+    TabTitleTokenInserted(Placeholder),
     /// The template is saved when it parses; otherwise the row says why not.
     TabTitleTemplateSubmitted,
     /// The background update checks switch.
@@ -662,6 +729,8 @@ pub enum Message {
     HostKeyTofuSelected(HostKeyChoice),
     HostKeyStrictKexSelected(HostKeyChoice),
     HostKeyLegacySelected(HostKeyChoice),
+    /// The info icon of a row was pressed; its description is the tip, so nothing changes.
+    DescriptionPressed,
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1113,16 +1182,12 @@ impl SettingsModel {
     /// Everything the screen lists, in display order.
     pub fn rows(&self) -> Vec<Row> {
         let policy = self.escape_policy();
-        let note_for = |state: RowState, locked_note: &'static str| match state {
-            RowState::AdminLocked => Some(locked_note),
+        let status_for = |state: RowState, locked: &'static str| match state {
+            RowState::AdminLocked => Some(locked),
             RowState::Fixed | RowState::Editable | RowState::Disabled => None,
         };
-        let row = |id, label, value: String, note: Option<&'static str>| Row {
-            id,
-            label,
-            value,
-            state: self.row_state(id),
-            note,
+        let row = |id, label, value: String, status: Option<&'static str>| {
+            Row::new(id, label, value, self.row_state(id), status)
         };
 
         let osc52_state = self.row_state(RowId::Osc52Write);
@@ -1144,13 +1209,13 @@ impl SettingsModel {
                     Some((_, name)) => strings::custom_theme_option(name),
                     None => strings::theme_choice_label(self.effective.theme).to_owned(),
                 },
-                note_for(self.row_state(RowId::Theme), strings::LOCKED_BY_POLICY),
+                status_for(self.row_state(RowId::Theme), strings::LOCKED_BY_POLICY),
             ),
             row(
                 RowId::WindowMode,
                 strings::LABEL_WINDOW_MODE,
                 strings::window_mode_label(self.effective.window_mode).to_owned(),
-                note_for(self.row_state(RowId::WindowMode), strings::LOCKED_BY_POLICY),
+                status_for(self.row_state(RowId::WindowMode), strings::LOCKED_BY_POLICY),
             ),
             row(
                 RowId::TitleBar,
@@ -1168,7 +1233,7 @@ impl SettingsModel {
                 RowId::Osc52Write,
                 strings::LABEL_OSC52_WRITE,
                 strings::osc52_policy_label(policy.osc52_write_policy()).to_owned(),
-                note_for(osc52_state, strings::ENFORCED_BY_ADMINISTRATOR),
+                status_for(osc52_state, strings::ENFORCED_BY_ADMINISTRATOR),
             ),
             row(
                 RowId::Osc52Read,
@@ -1211,7 +1276,7 @@ impl SettingsModel {
                 } else {
                     strings::PKCS11_PLACEHOLDER.to_owned()
                 },
-                note_for(
+                status_for(
                     self.row_state(RowId::Pkcs11Module),
                     strings::LOCKED_BY_POLICY,
                 ),
@@ -1220,7 +1285,7 @@ impl SettingsModel {
                 RowId::LocalApi,
                 strings::LABEL_LOCAL_API,
                 strings::on_off_label(self.effective.local_api_enabled).to_owned(),
-                note_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
+                status_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
             ),
             row(
                 RowId::CopyOnSelect,
@@ -1275,40 +1340,34 @@ impl SettingsModel {
     /// The Session tab text section: the mode, and the template while the mode is Template.
     fn tab_title_rows(&self) -> Vec<Row> {
         let choice = &self.effective.tab_title;
-        let mut rows = vec![Row {
-            id: RowId::TabTitleMode,
-            label: strings::LABEL_TAB_TITLE,
-            value: strings::tab_title_mode_label(self.tab_title_mode()).to_owned(),
-            state: self.row_state(RowId::TabTitleMode),
-            note: Some(strings::NOTE_TAB_TITLE),
-        }];
+        let mut rows = vec![Row::new(
+            RowId::TabTitleMode,
+            strings::LABEL_TAB_TITLE,
+            strings::tab_title_mode_label(self.tab_title_mode()).to_owned(),
+            self.row_state(RowId::TabTitleMode),
+            None,
+        )];
         if choice.mode == TabTitleMode::Template {
             let problem = self
                 .tab_title_error
                 .clone()
                 .or_else(|| TabTitleTemplate::parse(&choice.template).err())
                 .map(|error| error.problem());
-            rows.push(Row {
-                id: RowId::TabTitleTemplate,
-                label: strings::LABEL_TAB_TITLE_TEMPLATE,
-                value: choice.template.clone(),
-                state: self.row_state(RowId::TabTitleTemplate),
-                note: Some(
-                    problem.map_or(strings::TAB_TITLE_TEMPLATE_HELP, strings::tab_title_problem),
-                ),
-            });
+            rows.push(Row::new(
+                RowId::TabTitleTemplate,
+                strings::LABEL_TAB_TITLE_TEMPLATE,
+                choice.template.clone(),
+                self.row_state(RowId::TabTitleTemplate),
+                problem.map(strings::tab_title_problem),
+            ));
         }
         rows
     }
 
     /// The Panels and sending section.
     fn panel_rows(&self) -> Vec<Row> {
-        let row = |id, label, value: String, note: Option<&'static str>| Row {
-            id,
-            label,
-            value,
-            state: self.row_state(id),
-            note,
+        let row = |id, label, value: String, status: Option<&'static str>| {
+            Row::new(id, label, value, self.row_state(id), status)
         };
         vec![
             row(
@@ -1321,17 +1380,14 @@ impl SettingsModel {
                 RowId::SendLineEnding,
                 strings::LABEL_SEND_LINE_ENDING,
                 strings::line_ending_label(self.send.ending).to_owned(),
-                Some(strings::NOTE_SEND_LINE_ENDING),
+                None,
             ),
             row(
                 RowId::SendConfirmThreshold,
                 strings::LABEL_SEND_CONFIRM_THRESHOLD,
                 self.send.threshold.to_string(),
-                Some(if self.threshold_invalid {
-                    strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID
-                } else {
-                    strings::NOTE_SEND_CONFIRM_THRESHOLD
-                }),
+                self.threshold_invalid
+                    .then_some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
             ),
         ]
     }
@@ -1341,19 +1397,15 @@ impl SettingsModel {
     fn host_key_rows(&self) -> Vec<Row> {
         let user = self.effective.ssh_host_key_user;
         let admin = self.effective.ssh_host_key_admin;
-        let row = |id, label, user: Option<bool>, admin: Option<bool>, hint| {
+        let row = |id, label, user: Option<bool>, admin: Option<bool>| {
             let state = self.row_state(id);
-            Row {
+            Row::new(
                 id,
                 label,
-                value: strings::host_key_choice_label(admin.or(user)).to_owned(),
+                strings::host_key_choice_label(admin.or(user)).to_owned(),
                 state,
-                note: Some(if state == RowState::AdminLocked {
-                    strings::LOCKED_BY_POLICY
-                } else {
-                    hint
-                }),
-            }
+                (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
+            )
         };
         vec![
             row(
@@ -1361,35 +1413,28 @@ impl SettingsModel {
                 strings::LABEL_HOST_KEY_TOFU,
                 user.tofu,
                 admin.tofu,
-                strings::NOTE_HOST_KEY_TOFU,
             ),
             row(
                 RowId::HostKeyStrictKex,
                 strings::LABEL_HOST_KEY_STRICT_KEX,
                 user.strict_kex_required,
                 admin.strict_kex_required,
-                strings::NOTE_HOST_KEY_STRICT_KEX,
             ),
             row(
                 RowId::HostKeyLegacy,
                 strings::LABEL_HOST_KEY_LEGACY,
                 user.allow_legacy_hostkey_algos,
                 admin.allow_legacy_hostkey_algos,
-                strings::NOTE_HOST_KEY_LEGACY,
             ),
         ]
     }
 
     /// The Updates section. While the administrator turned updates off it is a single line.
     fn update_rows(&self) -> Vec<Row> {
-        let row = |id, label, value: String, note: Option<&'static str>| Row {
-            id,
-            label,
-            value,
-            state: self.row_state(id),
-            note,
+        let row = |id, label, value: String, status: Option<&'static str>| {
+            Row::new(id, label, value, self.row_state(id), status)
         };
-        let locked_note =
+        let locked_status =
             |id| (self.row_state(id) == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY);
         if !self.effective.updates_enabled {
             return vec![row(
@@ -1401,7 +1446,7 @@ impl SettingsModel {
         }
 
         // The mode and its window: locked by policy, or disabled while checks are off.
-        let mode_note = |id| match self.row_state(id) {
+        let mode_status = |id| match self.row_state(id) {
             RowState::AdminLocked => Some(strings::LOCKED_BY_POLICY),
             RowState::Disabled => Some(strings::UPDATE_BACKGROUND_CHECKS_OFF),
             RowState::Fixed | RowState::Editable => None,
@@ -1417,7 +1462,7 @@ impl SettingsModel {
                 RowId::UpdateChecks,
                 strings::LABEL_UPDATE_CHECKS,
                 strings::on_off_label(self.effective.background_checks).to_owned(),
-                locked_note(RowId::UpdateChecks),
+                locked_status(RowId::UpdateChecks),
             ),
             row(
                 RowId::UpdateInstallType,
@@ -1431,7 +1476,7 @@ impl SettingsModel {
                 UpdateModeKind::of(&self.effective.update_mode)
                     .label()
                     .to_owned(),
-                mode_note(RowId::UpdateMode),
+                mode_status(RowId::UpdateMode),
             ),
         ];
         if let UpdateMode::Auto { install_window } = &self.effective.update_mode {
@@ -1439,20 +1484,20 @@ impl SettingsModel {
                 RowId::UpdateWindowStart,
                 strings::LABEL_UPDATE_WINDOW_START,
                 ClockChoice::start_of(install_window).to_string(),
-                mode_note(RowId::UpdateWindowStart),
+                mode_status(RowId::UpdateWindowStart),
             ));
             rows.push(row(
                 RowId::UpdateWindowEnd,
                 strings::LABEL_UPDATE_WINDOW_END,
                 ClockChoice::end_of(install_window).to_string(),
-                mode_note(RowId::UpdateWindowEnd),
+                mode_status(RowId::UpdateWindowEnd),
             ));
             let last_day = install_window.days.iter().count() == 1;
             rows.push(row(
                 RowId::UpdateWindowDays,
                 strings::LABEL_UPDATE_WINDOW_DAYS,
                 strings::weekdays_text(install_window.days),
-                mode_note(RowId::UpdateWindowDays)
+                mode_status(RowId::UpdateWindowDays)
                     .or(last_day.then_some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)),
             ));
         }
@@ -1460,7 +1505,7 @@ impl SettingsModel {
             RowId::UpdateInterval,
             strings::LABEL_UPDATE_INTERVAL,
             strings::update_interval_text(self.effective.update_check_interval_hours),
-            locked_note(RowId::UpdateInterval),
+            locked_status(RowId::UpdateInterval),
         ));
         rows.push(row(
             RowId::UpdateLastCheck,
@@ -1472,7 +1517,7 @@ impl SettingsModel {
             RowId::UpdateCheckNow,
             strings::LABEL_UPDATE_CHECK_NOW,
             String::new(),
-            self.updates.check_now_note(),
+            self.updates.check_now_status(),
         ));
         rows
     }
@@ -1595,6 +1640,17 @@ impl SettingsModel {
                 }
                 return;
             }
+            Message::TabTitleTokenInserted(token) => {
+                let token = format!("{{{}}}", token.name());
+                if self.is_editable(RowId::TabTitleTemplate)
+                    && self.tab_title_draft.chars().count() + token.chars().count()
+                        <= MAX_TEMPLATE_CHARS
+                {
+                    self.tab_title_draft.push_str(&token);
+                    self.tab_title_error = None;
+                }
+                return;
+            }
             Message::TabTitleTemplateSubmitted => {
                 match TabTitleTemplate::parse(&self.tab_title_draft) {
                     Ok(_) => {
@@ -1686,6 +1742,7 @@ impl SettingsModel {
                 Edit::HostKeyStrictKex(choice)
             }
             Message::HostKeyLegacySelected(HostKeyChoice(choice)) => Edit::HostKeyLegacy(choice),
+            Message::DescriptionPressed => return,
         };
         self.apply(edit);
     }
@@ -2200,13 +2257,13 @@ impl SettingsModel {
             _ => text(row.value.clone()).into(),
         };
 
-        let mut line = row![text(row.label).width(260), control].spacing(12);
+        let mut line = row![label_view(row), control].spacing(12);
         if row.state == RowState::AdminLocked {
             line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
         }
         let mut cell = column![line].spacing(2);
-        if let Some(note) = row.note {
-            cell = cell.push(text(note).size(12).style(secondary_text));
+        if let Some(status) = row.status {
+            cell = cell.push(text(status).size(12).style(secondary_text));
         }
         if row.id == RowId::TabTitleTemplate
             && let Some(error) = &self.tab_title_error
@@ -2217,9 +2274,63 @@ impl SettingsModel {
                     .style(text::danger),
             );
         }
+        if row.id == RowId::TabTitleTemplate {
+            cell = cell.push(tab_title_tokens(editable));
+        }
         cell.into()
     }
 }
+
+/// Width of the label column of a settings row.
+const LABEL_WIDTH: f32 = 260.0;
+
+/// The label of `row`, followed by the info icon whose tip is the row's description. The icon
+/// is a keyboard-focusable button, so the description is reachable without a pointer.
+fn label_view<'a>(row: &Row) -> Element<'a, Message> {
+    let mut label = row![text(row.label)]
+        .spacing(style::SPACE_XS)
+        .align_y(iced::Alignment::Center);
+    if let Some(description) = row.description {
+        label = label.push(
+            named_icon(Icon::Info, description, Some(Message::DescriptionPressed))
+                .size(style::TEXT_SM)
+                .padding(2),
+        );
+    }
+    label.width(LABEL_WIDTH).into()
+}
+
+/// The placeholders a tab text template can use, each a chip that adds it to the template.
+fn tab_title_tokens<'a>(editable: bool) -> Element<'a, Message> {
+    let mut list = column![
+        text(strings::TAB_TITLE_TOKENS_HEADING)
+            .size(style::TEXT_SM)
+            .style(secondary_text)
+    ]
+    .spacing(style::SPACE_XS);
+    for token in Placeholder::ALL {
+        list = list.push(
+            row![
+                key_button(text(format!("{{{}}}", token.name())).size(style::TEXT_SM))
+                    .padding(2)
+                    .width(TOKEN_CHIP_WIDTH)
+                    .style(style::button_secondary)
+                    .on_press_maybe(editable.then_some(Message::TabTitleTokenInserted(token))),
+                text(strings::tab_title_token_meaning(token))
+                    .size(style::TEXT_SM)
+                    .style(secondary_text),
+            ]
+            .spacing(style::SPACE_SM)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    container(list)
+        .padding(Padding::ZERO.left(LABEL_WIDTH + style::SPACE_MD))
+        .into()
+}
+
+/// Width of a placeholder chip, wide enough for the longest name.
+const TOKEN_CHIP_WIDTH: f32 = 96.0;
 
 /// The kind of the popup that asks before a custom theme is deleted.
 pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
@@ -2294,6 +2405,7 @@ fn resolve_defaults() -> EffectiveSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::icon::Icon;
     use transitus_core::settings::{SshHostKeySettings, TerminalInputSettings};
     use transitus_core::tab_title::TemplateProblem;
 
@@ -2319,7 +2431,7 @@ mod tests {
         for id in [RowId::Theme, RowId::Osc52Write, RowId::Pkcs11Module] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::Editable, "{id:?}");
-            assert_eq!(row.note, None, "{id:?}");
+            assert_eq!(row.status, None, "{id:?}");
         }
     }
 
@@ -2358,7 +2470,7 @@ mod tests {
                 let row = find(&model, id);
                 if id == locked_row {
                     assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
-                    assert_eq!(row.note, Some(note), "{id:?}");
+                    assert_eq!(row.status, Some(note), "{id:?}");
                 } else {
                     assert_eq!(row.state, RowState::Editable, "{id:?}");
                 }
@@ -2381,7 +2493,7 @@ mod tests {
         });
         let row = find(&locked, RowId::LocalApi);
         assert_eq!(row.state, RowState::AdminLocked);
-        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
 
         locked.update(Message::LocalApiToggled(false));
 
@@ -2418,7 +2530,7 @@ mod tests {
         let row = find(&model, RowId::Osc52Write);
 
         assert_eq!(row.state, RowState::AdminLocked);
-        assert_eq!(row.note, Some(strings::ENFORCED_BY_ADMINISTRATOR));
+        assert_eq!(row.status, Some(strings::ENFORCED_BY_ADMINISTRATOR));
         assert_eq!(row.value, strings::osc52_policy_label(Osc52Policy::Deny));
     }
 
@@ -2481,7 +2593,7 @@ mod tests {
             assert_eq!(row.state, RowState::AdminLocked);
             assert_eq!(row.label, strings::LABEL_ESCAPE_STRICT);
             assert_eq!(row.value, strings::on_off_label(strict));
-            assert_eq!(row.note, Some(strings::MANAGED_BY_ADMINISTRATOR));
+            assert_eq!(row.status, Some(strings::MANAGED_BY_ADMINISTRATOR));
             assert!(!model.is_editable(RowId::EscapeStrict));
             assert_eq!(model.escape_policy().is_strict(), strict);
         }
@@ -2980,7 +3092,7 @@ mod tests {
             let row = find(&model, id);
             assert_eq!(row.value, value, "{id:?}");
             assert_eq!(row.state, state, "{id:?}");
-            assert_eq!(row.note, None, "{id:?}");
+            assert_eq!(row.status, None, "{id:?}");
         }
     }
 
@@ -3068,7 +3180,7 @@ mod tests {
             let row = find(&model, id);
             assert_eq!(row.value, value, "{id:?}");
             assert_eq!(row.state, RowState::Editable, "{id:?}");
-            assert_eq!(row.note, None, "{id:?}");
+            assert_eq!(row.status, None, "{id:?}");
         }
         assert_eq!(
             model
@@ -3201,9 +3313,10 @@ mod tests {
 
         let row = find(&model, RowId::TabTitleMode);
 
-        assert_eq!(row.value, "Session name and host title");
+        assert_eq!(row.value, "Name + host title");
         assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.note, Some(strings::NOTE_TAB_TITLE));
+        assert_eq!(row.description, Some(strings::DESC_TAB_TITLE));
+        assert_eq!(row.status, None);
         assert!(
             model.rows().iter().all(|r| r.id != RowId::TabTitleTemplate),
             "the template row is listed only in Template mode"
@@ -3243,8 +3356,8 @@ mod tests {
 
         assert!(model.save_error.is_none());
         let row = find(&model, RowId::TabTitleTemplate);
-        assert_eq!(row.value, "{user}@{host}:{port}");
-        assert_eq!(row.note, Some(strings::TAB_TITLE_TEMPLATE_HELP));
+        assert_eq!(row.status, None);
+        assert_eq!(row.description, Some(strings::DESC_TAB_TITLE_TEMPLATE));
         let back = SettingsModel::load(dir.path());
         assert_eq!(back.effective().tab_title.mode, TabTitleMode::Template);
         assert_eq!(back.effective().tab_title.template, "{user}@{host}:{port}");
@@ -3283,7 +3396,7 @@ mod tests {
 
             assert!(model.tab_title_error.is_some(), "{source}");
             assert_eq!(
-                find(&model, RowId::TabTitleTemplate).note,
+                find(&model, RowId::TabTitleTemplate).status,
                 Some(strings::tab_title_problem(problem)),
                 "{source}"
             );
@@ -3309,7 +3422,7 @@ mod tests {
         model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
 
         assert_eq!(
-            find(&model, RowId::TabTitleTemplate).note,
+            find(&model, RowId::TabTitleTemplate).status,
             Some(strings::tab_title_problem(TemplateProblem::Empty))
         );
     }
@@ -3324,6 +3437,227 @@ mod tests {
         ));
 
         assert_eq!(model.tab_title_draft.chars().count(), MAX_TEMPLATE_CHARS);
+    }
+
+    #[test]
+    fn a_placeholder_chip_adds_its_token_to_the_template_and_clears_the_error() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        model.update(Message::TabTitleTemplateEdited("{host".to_owned()));
+        model.update(Message::TabTitleTemplateSubmitted);
+        assert!(model.tab_title_error.is_some());
+
+        model.update(Message::TabTitleTemplateEdited("{user}@".to_owned()));
+        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
+
+        assert_eq!(model.tab_title_draft, "{user}@{host}");
+        model.update(Message::TabTitleTemplateSubmitted);
+        assert_eq!(model.effective().tab_title.template, "{user}@{host}");
+    }
+
+    #[test]
+    fn a_placeholder_chip_that_would_pass_the_limit_adds_nothing() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        let almost_full = "a".repeat(MAX_TEMPLATE_CHARS - "{host}".len() + 1);
+        model.update(Message::TabTitleTemplateEdited(almost_full.clone()));
+
+        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
+
+        assert_eq!(model.tab_title_draft, almost_full);
+    }
+
+    #[test]
+    fn the_placeholder_list_names_every_token_and_stays_while_the_template_is_wrong() {
+        use crate::panels::focus_probe::Probe;
+
+        let (mut model, _dir) = saving_model();
+        model.selected = SettingsSection::TabTitles;
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        let themes = ThemeCatalog::builtin();
+        let chips = |model: &SettingsModel| {
+            Probe::new(model.view(&themes))
+                .activate_each(iced::keyboard::key::Named::Space)
+                .into_iter()
+                .flatten()
+                .filter_map(|message| match message {
+                    Message::TabTitleTokenInserted(token) => Some(token),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(chips(&model), Placeholder::ALL, "an empty template");
+        model.update(Message::TabTitleTemplateEdited("{nope}".to_owned()));
+        model.update(Message::TabTitleTemplateSubmitted);
+        assert!(model.tab_title_error.is_some());
+        assert_eq!(chips(&model), Placeholder::ALL, "a template with an error");
+        for token in Placeholder::ALL {
+            assert!(!strings::tab_title_token_meaning(token).is_empty());
+        }
+    }
+
+    #[test]
+    fn placeholder_chips_do_nothing_while_the_template_cannot_be_edited() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        model.load_error = Some("unreadable".into());
+
+        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
+
+        assert_eq!(model.tab_title_draft, "");
+    }
+
+    #[test]
+    fn labels_are_the_short_approved_ones() {
+        let (mut model, _dir) = model_with(LockedFields {
+            escape_strict_mode: true,
+            ..LockedFields::default()
+        });
+        model.effective.tab_title.mode = TabTitleMode::Template;
+        let labels: Vec<_> = model.rows().into_iter().map(|r| r.label).collect();
+
+        for label in [
+            "Clipboard write",
+            "Clipboard read",
+            "Terminal replies",
+            "Hyperlinks",
+            "Copy on select",
+            "Confirm multiline paste",
+            "Wheel as arrows",
+            "Strict escapes",
+            "Automation API",
+            "Tab text",
+            "Panel tab titles",
+            "Send line ending",
+            "Confirm send above",
+            "Confirm new hosts",
+            "Strict KEX",
+            "Legacy host keys",
+            "Vault idle lock",
+        ] {
+            assert!(labels.contains(&label), "{label}");
+        }
+        for label in &labels {
+            assert!(label.chars().count() <= 24, "{label} is too long");
+            assert!(!label.contains('('), "{label}");
+        }
+        assert_eq!(
+            strings::theme_choice_label(ThemeChoice::SystemHighContrast),
+            "System + contrast"
+        );
+        assert_eq!(strings::window_mode_label(WindowMode::Central), "Central");
+        assert_eq!(strings::title_bar_label(TitleBarStyle::Custom), "Themed");
+        assert_eq!(strings::osc52_policy_label(Osc52Policy::Prompt), "Ask");
+        assert_eq!(strings::verdict_label(Verdict::Confirm), "Confirm");
+    }
+
+    #[test]
+    fn a_lock_or_fixed_text_stays_inline_and_the_description_stays_with_it() {
+        let (model, _dir) = model_with(LockedFields {
+            ssh_host_key_tofu: true,
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+
+        for row in model.rows() {
+            assert!(
+                row.status.is_none() || row.status != row.description,
+                "{:?}",
+                row.id
+            );
+        }
+        let tofu = find(&model, RowId::HostKeyTofu);
+        assert_eq!(tofu.state, RowState::AdminLocked);
+        assert_eq!(tofu.status, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(tofu.description, Some(strings::DESC_HOST_KEY_TOFU));
+        let api = find(&model, RowId::LocalApi);
+        assert_eq!(api.status, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(api.description, Some(strings::DESC_LOCAL_API));
+        let read = find(&model, RowId::Osc52Read);
+        assert_eq!(read.status, Some(strings::NOTE_FIXED));
+        assert_eq!(read.description, Some(strings::DESC_OSC52_READ));
+        let free = find(&model, RowId::HostKeyStrictKex);
+        assert_eq!(free.status, None);
+        assert_eq!(free.description, Some(strings::DESC_HOST_KEY_STRICT_KEX));
+    }
+
+    /// The names of the info icons of the selected section, in tree order.
+    fn info_tips(model: &SettingsModel) -> Vec<String> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let glyph = Icon::Info.glyph().to_string();
+        collect::<ControlName, Message>(model.view(&ThemeCatalog::builtin()))
+            .into_iter()
+            .filter(|name| name.glyph == glyph)
+            .map(|name| name.name)
+            .collect()
+    }
+
+    #[test]
+    fn each_info_icon_is_named_by_its_rows_description() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+
+        model.selected = SettingsSection::TerminalInput;
+        assert_eq!(
+            info_tips(&model),
+            [
+                strings::DESC_COPY_ON_SELECT,
+                strings::DESC_CONFIRM_MULTILINE_PASTE,
+                strings::DESC_ALTERNATE_SCROLL,
+            ]
+        );
+        model.selected = SettingsSection::SshHostKeys;
+        assert_eq!(
+            info_tips(&model),
+            [
+                strings::DESC_HOST_KEY_TOFU,
+                strings::DESC_HOST_KEY_STRICT_KEX,
+                strings::DESC_HOST_KEY_LEGACY,
+            ]
+        );
+        model.selected = SettingsSection::Security;
+        assert_eq!(
+            info_tips(&model),
+            [
+                strings::DESC_OSC52_WRITE,
+                strings::DESC_OSC52_READ,
+                strings::DESC_TITLE_REPORT,
+                strings::DESC_TERMINAL_REPLIES,
+                strings::DESC_HYPERLINKS,
+            ]
+        );
+        model.selected = SettingsSection::Appearance;
+        assert_eq!(
+            info_tips(&model),
+            [
+                strings::DESC_WINDOW_MODE,
+                strings::DESC_TITLE_BAR,
+                strings::DESC_TOOLTIP_DELAY,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_description_has_no_info_icon() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.selected = SettingsSection::SmartCard;
+
+        assert_eq!(find(&model, RowId::Pkcs11Module).description, None);
+        assert!(info_tips(&model).is_empty());
+    }
+
+    #[test]
+    fn pressing_an_info_icon_changes_nothing() {
+        let (mut model, dir) = saving_model();
+        let before = model.rows();
+
+        model.update(Message::DescriptionPressed);
+
+        assert_eq!(model.rows(), before);
+        assert!(model.take_requests().is_empty());
+        assert!(!settings_file_exists(&dir));
     }
 
     #[test]
@@ -3356,10 +3690,7 @@ mod tests {
         let model = SettingsModel::load(dir.path());
 
         assert!(model.load_error.is_none());
-        assert_eq!(
-            find(&model, RowId::TabTitleMode).value,
-            "Session name and host title"
-        );
+        assert_eq!(find(&model, RowId::TabTitleMode).value, "Name + host title");
     }
 
     #[test]
@@ -3367,10 +3698,7 @@ mod tests {
         let (mut model, _dir) = model_with(LockedFields::default());
         model.effective.tab_title.mode = TabTitleMode::Inherit;
 
-        assert_eq!(
-            find(&model, RowId::TabTitleMode).value,
-            "Session name and host title"
-        );
+        assert_eq!(find(&model, RowId::TabTitleMode).value, "Name + host title");
         drop(model.view(&ThemeCatalog::builtin()));
     }
 
@@ -3593,7 +3921,7 @@ mod tests {
             let row = find(&model, RowId::SendConfirmThreshold);
             assert_eq!(row.value, "5", "{bad:?} changes nothing");
             assert_eq!(
-                row.note,
+                row.status,
                 Some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
                 "{bad:?}"
             );
@@ -3602,8 +3930,8 @@ mod tests {
 
         model.update(Message::SendThresholdEdited("1000".to_owned()));
         assert_eq!(
-            find(&model, RowId::SendConfirmThreshold).note,
-            Some(strings::NOTE_SEND_CONFIRM_THRESHOLD),
+            find(&model, RowId::SendConfirmThreshold).status,
+            None,
             "typing again clears the message"
         );
         model.update(Message::SendThresholdSubmitted);
@@ -3715,7 +4043,7 @@ mod tests {
                 let row = find(&model, id);
                 if id == locked_row {
                     assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
-                    assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+                    assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY), "{id:?}");
                     assert_eq!(row.value, policy_value, "{id:?} shows the policy value");
                 } else {
                     assert_eq!(row.state, RowState::Editable, "{id:?}");
@@ -3757,7 +4085,7 @@ mod tests {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::Disabled, "{id:?}");
             assert_eq!(
-                row.note,
+                row.status,
                 Some(strings::UPDATE_BACKGROUND_CHECKS_OFF),
                 "{id:?}"
             );
@@ -3825,7 +4153,7 @@ mod tests {
         let row = find(&model, RowId::UpdateChecks);
 
         assert_eq!(row.state, RowState::AdminLocked);
-        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
         assert_eq!(row.value, "On");
         assert_eq!(find(&model, RowId::UpdateMode).state, RowState::Editable);
     }
@@ -3872,7 +4200,7 @@ mod tests {
         ] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
-            assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+            assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY), "{id:?}");
         }
         assert_eq!(find(&model, RowId::UpdateChecks).state, RowState::Editable);
 
@@ -3942,7 +4270,7 @@ mod tests {
         let (mut model, dir) = saving_model();
         model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
         assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Every day");
-        assert_eq!(find(&model, RowId::UpdateWindowDays).note, None);
+        assert_eq!(find(&model, RowId::UpdateWindowDays).status, None);
 
         model.update(Message::UpdateWindowDayToggled(Weekday::Saturday));
         model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
@@ -3986,7 +4314,7 @@ mod tests {
         }
         assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Mon");
         assert_eq!(
-            find(&model, RowId::UpdateWindowDays).note,
+            find(&model, RowId::UpdateWindowDays).status,
             Some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)
         );
         let before =
@@ -4057,7 +4385,7 @@ mod tests {
 
         assert_eq!(row.value, "Every 6 hours");
         assert_eq!(row.state, RowState::AdminLocked);
-        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
     }
 
     #[test]
@@ -4085,7 +4413,7 @@ mod tests {
 
             let row = find(&model, RowId::UpdateCheckNow);
             assert_eq!(row.state, RowState::Disabled, "{status:?}");
-            assert_eq!(row.note, Some(strings::UPDATE_CHECK_BUSY), "{status:?}");
+            assert_eq!(row.status, Some(strings::UPDATE_CHECK_BUSY), "{status:?}");
             model.update(Message::CheckForUpdates);
             assert!(!model.take_check_request(), "{status:?}");
         }
@@ -4100,7 +4428,7 @@ mod tests {
         ));
         let row = find(&model, RowId::UpdateCheckNow);
         assert_eq!(row.state, RowState::Disabled);
-        assert_eq!(row.note, Some(strings::UPDATES_OFF_BY_ADMIN));
+        assert_eq!(row.status, Some(strings::UPDATES_OFF_BY_ADMIN));
         model.update(Message::CheckForUpdates);
         assert!(!model.take_check_request());
 
@@ -4108,7 +4436,7 @@ mod tests {
         let (mut model, _dir) = model_with(LockedFields::default());
         let row = find(&model, RowId::UpdateCheckNow);
         assert_eq!(row.state, RowState::Disabled);
-        assert_eq!(row.note, Some(strings::UPDATE_SERVICE_UNAVAILABLE));
+        assert_eq!(row.status, Some(strings::UPDATE_SERVICE_UNAVAILABLE));
         model.update(Message::CheckForUpdates);
         assert!(!model.take_check_request());
     }
@@ -4649,22 +4977,43 @@ mod tests {
         ) -> Vec<Vec<Message>> {
             model.selected = section;
             let list = list_stops(model);
-            let themes = ThemeCatalog::builtin();
-            let mut probe = Probe::new(model.view(&themes));
+            let sent = tap_controls(model, key);
             assert_eq!(
-                probe.focusable_count(),
+                sent.len(),
                 list + controls,
                 "{section:?}: the list and every control take focus"
             );
-            probe.activate_each(key).split_off(list)
+            sent.into_iter().skip(list).collect()
         }
 
-        /// The controls of `section` that take focus.
+        /// What tapping `key` on every Tab stop of the view sends, leaving out the info icons.
+        fn tap_controls(model: &SettingsModel, key: Named) -> Vec<Vec<Message>> {
+            let themes = ThemeCatalog::builtin();
+            let info = info_flags(model);
+            Probe::new(model.view(&themes))
+                .activate_each(key)
+                .into_iter()
+                .zip(info)
+                .filter_map(|(sent, is_info)| (!is_info).then_some(sent))
+                .collect()
+        }
+
+        /// Per Tab stop of the view, whether it is an info icon: Space on one sends
+        /// `DescriptionPressed`.
+        fn info_flags(model: &SettingsModel) -> Vec<bool> {
+            let themes = ThemeCatalog::builtin();
+            Probe::new(model.view(&themes))
+                .activate_each(Named::Space)
+                .iter()
+                .map(|sent| matches!(sent[..], [Message::DescriptionPressed]))
+                .collect()
+        }
+
+        /// The controls of `section` that take focus, not counting info icons.
         fn stops(model: &mut SettingsModel, section: SettingsSection) -> usize {
             model.selected = section;
             let list = list_stops(model);
-            let themes = ThemeCatalog::builtin();
-            Probe::new(model.view(&themes)).focusable_count() - list
+            tap_controls(model, Named::Space).len() - list
         }
 
         #[test]
@@ -4708,10 +5057,9 @@ mod tests {
         fn tab_reaches_the_section_list_first_and_each_entry_selects_or_steps() {
             let (model, _dir) = first_options();
             let sections = model.sections();
-            let themes = ThemeCatalog::builtin();
             let total = sections.len() + count(SettingsSection::Appearance);
 
-            let chosen = Probe::new(model.view(&themes)).activate_each(Named::Space);
+            let chosen = tap_controls(&model, Named::Space);
             assert_eq!(chosen.len(), total);
             for (section, sent) in sections.iter().zip(&chosen) {
                 assert!(
@@ -4719,8 +5067,8 @@ mod tests {
                     "{section:?}: {sent:?}"
                 );
             }
-            let stepped = Probe::new(model.view(&themes)).activate_each(Named::ArrowDown);
-            let up = Probe::new(model.view(&themes)).activate_each(Named::ArrowUp);
+            let stepped = tap_controls(&model, Named::ArrowDown);
+            let up = tap_controls(&model, Named::ArrowUp);
             for (at, (down, up)) in stepped.iter().zip(&up).take(sections.len()).enumerate() {
                 assert!(
                     matches!(&down[..], [Message::SectionStepped(ArrowKey::Down)]),
@@ -5086,7 +5434,8 @@ mod tests {
             model.effective.tab_title.mode = TabTitleMode::Template;
             let tabs = SettingsSection::TabTitles;
 
-            let sent = tap_section(&mut model, tabs, Named::Space, count(tabs) + 2);
+            let chips = Placeholder::ALL.len();
+            let sent = tap_section(&mut model, tabs, Named::Space, count(tabs) + 2 + chips);
 
             assert!(sent[1].is_empty(), "typing field: {:?}", sent[1]);
             assert!(

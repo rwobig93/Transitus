@@ -47,7 +47,7 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 | Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
 | Raw keys | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
-The line ending choice is remembered between runs. **Line ending of sent lines** under **Panels and sending** in [Settings](settings.md#settings-window) sets the same choice
+The line ending choice is remembered between runs. **Send line ending** under **Panels and sending** in [Settings](settings.md#settings-window) sets the same choice
 
 ### Keys in raw mode
 
@@ -83,7 +83,7 @@ A group whose sessions are all closed still appears in the list and can be chang
 
 ## Confirmation for large sends
 
-A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Ask before sending to more than** under **Panels and sending** in [Settings](settings.md#settings-window), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
+A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Confirm send above** under **Panels and sending** in [Settings](settings.md#settings-window), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
 
 ## History
 

@@ -66,7 +66,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
 | Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
-| Show in tab | all | What the session's tab shows: **Use the app setting** (the entry names the current app choice), **Session name**, **Session name and host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
+| Show in tab | all | What the session's tab shows: **App default** (the entry names the current app choice), **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
 | Notes | all | Free-form text of any length, kept with the session, at the bottom of the **General** tab. Enter starts a new line and Tab moves on to the next field. It is not shown in the tree or on tabs and is not searched |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
@@ -202,13 +202,13 @@ SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. 
 | Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-window). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is **Ask before pasting several lines** in Settings. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** in [Settings](settings.md#settings-window). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is **Confirm multiline paste** in Settings. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
 The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** opens the same review as the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
-On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless you turned off **Mouse wheel sends arrow keys on full-screen programs** in Settings. A sideways wheel or touchpad swipe reaches only programs that track the mouse
+On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless you turned off **Wheel as arrows** in Settings. A sideways wheel or touchpad swipe reaches only programs that track the mouse
 
 ### What the remote host may do to your terminal
 
@@ -216,13 +216,13 @@ Programs on the remote side can send escape sequences. Transitus gates the ones 
 
 | Action | Default | Configurable |
 | --- | --- | --- |
-| Write to your clipboard (OSC 52) | Allowed. Text that is not UTF-8 or holds control characters other than tab and line breaks asks first | Yes: Settings, Allow / Ask each time / Deny |
+| Write to your clipboard (OSC 52) | Allowed. Text that is not UTF-8 or holds control characters other than tab and line breaks asks first | Yes: Settings, Allow / Ask / Deny |
 | Read your clipboard (OSC 52) | Denied | No |
 | Report the window title (`CSI 20 t`, `CSI 21 t`) | Denied | No |
 | Replies to terminal queries (DECRQSS, color queries) | Only validated, length-limited replies | No |
 | Open a hyperlink (OSC 8) | Asks first, shows the real target, only `http`, `https` and `mailto` | No |
 
-Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set it to **Ask each time** or **Deny** under [Settings](settings.md). An administrator can lock this setting
+Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set it to **Ask** or **Deny** under [Settings](settings.md). An administrator can lock this setting
 
 ### Session logging
 
@@ -230,12 +230,12 @@ Transcript logging is off by default and has no switch in the window yet. To tur
 
 ### Tab text
 
-Each session chooses what its tab shows, under **Tab text** on the General tab. The app-wide choice that **Use the app setting** follows is under **Session tab text** in [Settings](settings.md); it starts as **Session name and host title**
+Each session chooses what its tab shows, under **Tab text** on the General tab. The app-wide choice that **App default** follows is under **Session tab text** in [Settings](settings.md); it starts as **Name + host title**
 
 | Choice | The tab shows |
 | --- | --- |
 | Session name | The session's saved name |
-| Session name and host title | The name, then the title the remote host set, in a quieter style (the name alone until the host sets one) |
+| Name + host title | The name, then the title the remote host set, in a quieter style (the name alone until the host sets one) |
 | Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
 | Template | Your own text, filled from the session's properties |
 

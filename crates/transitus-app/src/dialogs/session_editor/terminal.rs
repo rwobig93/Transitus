@@ -380,11 +380,7 @@ mod tests {
 
         assert_eq!(
             labels,
-            [
-                "Use the app setting",
-                "Off for this session",
-                "On for this session"
-            ]
+            ["App default", "Off for this session", "On for this session"]
         );
     }
 

@@ -174,7 +174,7 @@ Scripts reference vault entries by id instead of carrying secrets. A run against
 | Exit code 4, `another headless run is using the store` | Two scheduled runs overlap | Space the schedules apart, or add `--lock-wait 300` |
 | Exit code 5, `its API token is not in the OS keyring of this user` | Transitus runs for another user, or the keyring is locked or not reachable (cron, a task without your sign-in) | Run as the user who runs Transitus, or pass `--headless` |
 | Exit code 5, `rejected the API token` | The keyring entry `transitus-local-api` does not match the running Transitus | Restart Transitus, which keeps the token it finds in the keyring |
-| Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Local automation API, or ask your administrator ([policy](admin/local-api-policy.md)) |
+| Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Automation API, or ask your administrator ([policy](admin/local-api-policy.md)) |
 | Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
 | A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |
 | A headless run fails with `needs a running Transitus` | The script uses tabs, connects or reads the vault | Start Transitus first, or remove those calls from scheduled scripts |

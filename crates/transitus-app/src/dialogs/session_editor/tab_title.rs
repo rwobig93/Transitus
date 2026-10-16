@@ -1,7 +1,7 @@
 //! The Tab text group of the General tab: what the session's tab shows (its name, its name and
 //! the title the host sets, the host title, or a template), for every protocol.
 //!
-//! [`TabTitleForm`] is the draft of `Session::terminal.tab_title`. "Use the app setting" stores
+//! [`TabTitleForm`] is the draft of `Session::terminal.tab_title`. "App default" stores
 //! no override, and the template is kept while another mode is chosen. RDP and VNC have no host
 //! title, so they offer the app setting, the session name and a template only. A template that
 //! does not parse blocks Save; no administrator policy governs the choice.
@@ -95,7 +95,7 @@ impl TabTitleForm {
     }
 }
 
-/// The modes a session of `kind` can pick, with their labels; "Use the app setting" names the
+/// The modes a session of `kind` can pick, with their labels; "App default" names the
 /// app's choice.
 pub fn mode_options(kind: ProtocolKind, app: &TabTitle) -> Vec<Choice<TabTitleMode>> {
     let app_mode = app.resolve(app).mode;
@@ -312,7 +312,7 @@ mod tests {
             assert_eq!(
                 labels(kind),
                 [
-                    "Use the app setting (Session name and host title)",
+                    "App default (Name + host title)",
                     "Session name",
                     "Template"
                 ]
@@ -326,9 +326,9 @@ mod tests {
             assert_eq!(
                 labels(kind),
                 [
-                    "Use the app setting (Session name and host title)",
+                    "App default (Name + host title)",
                     "Session name",
-                    "Session name and host title",
+                    "Name + host title",
                     "Host title",
                     "Template"
                 ]
@@ -345,12 +345,9 @@ mod tests {
 
         let options = mode_options(ProtocolKind::Ssh, &app);
 
-        assert_eq!(options[0].label, "Use the app setting (Host title)");
+        assert_eq!(options[0].label, "App default (Host title)");
         let unset = mode_options(ProtocolKind::Ssh, &TabTitle::default());
-        assert_eq!(
-            unset[0].label,
-            "Use the app setting (Session name and host title)"
-        );
+        assert_eq!(unset[0].label, "App default (Name + host title)");
     }
 
     #[test]

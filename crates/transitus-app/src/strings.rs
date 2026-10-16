@@ -106,15 +106,15 @@ pub const SETTINGS_ISSUES_MARK: &str = "\u{26A0}";
 
 // Settings screen: field labels
 pub const LABEL_THEME: &str = "Theme";
-pub const LABEL_OSC52_WRITE: &str = "Clipboard write (OSC 52)";
-pub const LABEL_OSC52_READ: &str = "Clipboard read (OSC 52)";
+pub const LABEL_OSC52_WRITE: &str = "Clipboard write";
+pub const LABEL_OSC52_READ: &str = "Clipboard read";
 pub const LABEL_TITLE_REPORT: &str = "Title report";
-pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies (DECRQSS, color queries)";
-pub const LABEL_HYPERLINKS: &str = "Hyperlink activation (OSC 8)";
+pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies";
+pub const LABEL_HYPERLINKS: &str = "Hyperlinks";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
-pub const LABEL_COPY_ON_SELECT: &str = "Copy selection when it is made";
-pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Ask before pasting several lines";
-pub const LABEL_ALTERNATE_SCROLL: &str = "Mouse wheel sends arrow keys on full-screen programs";
+pub const LABEL_COPY_ON_SELECT: &str = "Copy on select";
+pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Confirm multiline paste";
+pub const LABEL_ALTERNATE_SCROLL: &str = "Wheel as arrows";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
@@ -123,6 +123,55 @@ pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soo
 pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
 pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
+
+// Settings screen: row descriptions, shown by the info icon after a label
+pub const DESC_WINDOW_MODE: &str =
+    "Central keeps tabs and tiles in one window. Session list opens one window per session";
+pub const DESC_TITLE_BAR: &str =
+    "Themed draws the title bar in the theme's colors. System uses the desktop's own title bar";
+pub const DESC_TOOLTIP_DELAY: &str =
+    "How long the pointer rests on an item before its tip shows. Instant shows it at once";
+pub const DESC_OSC52_WRITE: &str =
+    "Whether a program on the remote side may set your clipboard (OSC 52)";
+pub const DESC_OSC52_READ: &str =
+    "Whether a program on the remote side may read your clipboard (OSC 52)";
+pub const DESC_TITLE_REPORT: &str = "Whether a program may ask for the window title";
+pub const DESC_TERMINAL_REPLIES: &str =
+    "How Transitus answers terminal queries such as DECRQSS and color queries";
+pub const DESC_HYPERLINKS: &str = "What happens when a link a program drew is activated (OSC 8)";
+pub const DESC_LOCAL_API: &str =
+    "The local automation API that scripts and command-line tools use to drive this app";
+pub const DESC_COPY_ON_SELECT: &str =
+    "Puts a selection on the clipboard as soon as it is made, without a copy command";
+pub const DESC_CONFIRM_MULTILINE_PASTE: &str =
+    "Shows the text and asks before pasting something that holds several lines";
+pub const DESC_ALTERNATE_SCROLL: &str =
+    "On full-screen programs the mouse wheel sends the Up and Down arrow keys";
+pub const DESC_ESCAPE_STRICT: &str =
+    "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
+pub const DESC_VAULT_IDLE_LOCK: &str =
+    "Locks an unlocked vault after this long without input in any Transitus window";
+pub const DESC_PANEL_TAB_TITLES: &str =
+    "Shows each panel's name beside its icon on the left and right edge tabs";
+pub const DESC_TAB_TITLE_TEMPLATE: &str =
+    "Write {{ or }} for a literal brace. An empty value is shown empty";
+pub const TAB_TITLE_TOKENS_HEADING: &str = "Click a placeholder to add it to the template";
+
+/// What a template placeholder shows, in the list under the template row.
+pub const fn tab_title_token_meaning(
+    token: transitus_core::tab_title::Placeholder,
+) -> &'static str {
+    use transitus_core::tab_title::Placeholder;
+    match token {
+        Placeholder::Session => "The saved session name",
+        Placeholder::Host => "The address as configured",
+        Placeholder::Port => "The port",
+        Placeholder::User => "The user name",
+        Placeholder::Protocol => "ssh, telnet, serial, rdp or vnc",
+        Placeholder::Folder => "The name of the folder holding the session",
+        Placeholder::Title => "The title the host set",
+    }
+}
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
 // Settings screen: File system section
@@ -494,7 +543,7 @@ pub fn folder_open_failed(reason: &str) -> String {
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";
 pub const ENFORCED_BY_ADMINISTRATOR: &str = "Enforced by administrator";
-pub const LABEL_ESCAPE_STRICT: &str = "Escape sequence strict mode";
+pub const LABEL_ESCAPE_STRICT: &str = "Strict escapes";
 pub const MANAGED_BY_ADMINISTRATOR: &str = "Managed by your administrator";
 
 // Settings screen: errors
@@ -752,23 +801,23 @@ pub const fn theme_choice_label(choice: ThemeChoice) -> &'static str {
         ThemeChoice::System => "Follow system",
         ThemeChoice::HighContrastDark => "High contrast dark",
         ThemeChoice::HighContrastLight => "High contrast light",
-        ThemeChoice::SystemHighContrast => "Follow system, including high contrast",
+        ThemeChoice::SystemHighContrast => "System + contrast",
     }
 }
 
 pub const fn osc52_policy_label(policy: Osc52Policy) -> &'static str {
     match policy {
         Osc52Policy::Allow => "Allow",
-        Osc52Policy::Prompt => "Ask each time",
+        Osc52Policy::Prompt => "Ask",
         Osc52Policy::Deny => "Deny",
     }
 }
 
 pub const fn verdict_label(verdict: Verdict) -> &'static str {
     match verdict {
-        Verdict::Allow => "Allowed",
-        Verdict::Confirm => "Confirmation required",
-        Verdict::Deny => "Denied",
+        Verdict::Allow => "Allow",
+        Verdict::Confirm => "Confirm",
+        Verdict::Deny => "Deny",
     }
 }
 
@@ -2125,7 +2174,7 @@ pub fn editor_use_default_named(name: &str) -> String {
 pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
     use transitus_core::model::SessionLogging;
     match logging {
-        SessionLogging::Inherit => "Use the app setting",
+        SessionLogging::Inherit => "App default",
         SessionLogging::Off => "Off for this session",
         SessionLogging::On => "On for this session",
     }
@@ -2136,9 +2185,9 @@ pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
 pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";
 pub const EDITOR_LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
 pub const SECTION_TAB_TITLES: &str = "Session tab text";
-pub const LABEL_TAB_TITLE: &str = "Show in tab";
+pub const LABEL_TAB_TITLE: &str = "Tab text";
 pub const LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
-pub const NOTE_TAB_TITLE: &str =
+pub const DESC_TAB_TITLE: &str =
     "Chosen when a tab connects or reconnects; a session can choose its own";
 pub const TAB_TITLE_TEMPLATE_PLACEHOLDER: &str = "{user}@{host}:{port}";
 pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port} {user} {protocol} {folder} {title}. Write {{ or }} for a literal brace. An empty value is shown empty.";
@@ -2146,17 +2195,17 @@ pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port}
 pub const fn tab_title_mode_label(mode: transitus_core::model::TabTitleMode) -> &'static str {
     use transitus_core::model::TabTitleMode;
     match mode {
-        TabTitleMode::Inherit => "Use the app setting",
+        TabTitleMode::Inherit => "App default",
         TabTitleMode::Name => "Session name",
-        TabTitleMode::NameAndHost => "Session name and host title",
+        TabTitleMode::NameAndHost => "Name + host title",
         TabTitleMode::Host => "Host title",
         TabTitleMode::Template => "Template",
     }
 }
 
-/// The "Use the app setting" entry of the session picker, naming the app's choice.
+/// The "App default" entry of the session picker, naming the app's choice.
 pub fn tab_title_inherit_label(app: transitus_core::model::TabTitleMode) -> String {
-    format!("Use the app setting ({})", tab_title_mode_label(app))
+    format!("App default ({})", tab_title_mode_label(app))
 }
 
 pub const fn tab_title_problem(
@@ -2195,8 +2244,8 @@ pub const LABEL_WINDOW_MODE: &str = "Window mode";
 
 pub const fn window_mode_label(mode: WindowMode) -> &'static str {
     match mode {
-        WindowMode::Central => "Central: tabs and tiles in one window",
-        WindowMode::SessionList => "Session list: one window per session",
+        WindowMode::Central => "Central",
+        WindowMode::SessionList => "Session list",
     }
 }
 
@@ -3909,7 +3958,7 @@ pub fn scripts_manifest_error(message: &str) -> String {
 
 // Local automation API (8-3)
 pub const SECTION_AUTOMATION: &str = "Automation";
-pub const LABEL_LOCAL_API: &str = "Local automation API";
+pub const LABEL_LOCAL_API: &str = "Automation API";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
 pub const LOCAL_API_NO_API: &str =
@@ -3925,28 +3974,29 @@ pub fn local_api_failed(reason: &str) -> String {
 
 // Settings screen: panels and sending, SSH host keys
 pub const SECTION_PANELS_SENDING: &str = "Panels and sending";
-pub const LABEL_PANEL_TAB_TITLES: &str = "Titles on panel tabs";
+pub const LABEL_PANEL_TAB_TITLES: &str = "Panel tab titles";
 pub const PANEL_TAB_TITLES_ENABLE: &str =
     "Show each panel's name beside its icon on the left and right edges";
-pub const LABEL_SEND_LINE_ENDING: &str = "Line ending of sent lines";
-pub const NOTE_SEND_LINE_ENDING: &str =
+pub const LABEL_SEND_LINE_ENDING: &str = "Send line ending";
+pub const DESC_SEND_LINE_ENDING: &str =
     "The send panel starts from this choice; raw sends add no line ending";
-pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Ask before sending to more than";
-pub const NOTE_SEND_CONFIRM_THRESHOLD: &str = "A number of sessions from 1 to 1000";
+pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Confirm send above";
+pub const DESC_SEND_CONFIRM_THRESHOLD: &str =
+    "A send to more than this many sessions asks first. A number from 1 to 1000";
 pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
 pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
     "Enter a whole number of sessions from 1 to 1000";
 pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
 pub const NOTE_HOST_KEYS_RESTART: &str =
     "Host key settings apply to sessions opened after Transitus restarts";
-pub const LABEL_HOST_KEY_TOFU: &str = "Ask before trusting a new host";
-pub const NOTE_HOST_KEY_TOFU: &str =
+pub const LABEL_HOST_KEY_TOFU: &str = "Confirm new hosts";
+pub const DESC_HOST_KEY_TOFU: &str =
     "Default: Yes. No refuses hosts that are not in the known hosts list";
-pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Require strict key exchange";
-pub const NOTE_HOST_KEY_STRICT_KEX: &str =
+pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Strict KEX";
+pub const DESC_HOST_KEY_STRICT_KEX: &str =
     "Default: No, which only warns. Yes refuses servers that do not support it";
-pub const LABEL_HOST_KEY_LEGACY: &str = "Accept legacy host key algorithms";
-pub const NOTE_HOST_KEY_LEGACY: &str =
+pub const LABEL_HOST_KEY_LEGACY: &str = "Legacy host keys";
+pub const DESC_HOST_KEY_LEGACY: &str =
     "Default: No. Yes accepts DSA, short RSA and SHA-1 ssh-rsa host keys";
 
 pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
@@ -3973,7 +4023,7 @@ pub const VAULT_UNLOCK_BUSY: &str = "Unlocking...";
 pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
 pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
 pub const SECTION_VAULT: &str = "Credential vault";
-pub const LABEL_VAULT_IDLE_LOCK: &str = "Lock after inactivity";
+pub const LABEL_VAULT_IDLE_LOCK: &str = "Vault idle lock";
 
 pub fn vault_wrong_password(failures: u32) -> String {
     if failures == 1 {
@@ -4306,8 +4356,8 @@ pub const LABEL_TITLE_BAR: &str = "Title bar";
 pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> &'static str {
     use transitus_core::settings::TitleBarStyle;
     match style {
-        TitleBarStyle::Custom => "Transitus: in the theme's colors",
-        TitleBarStyle::Native => "System: drawn by the desktop",
+        TitleBarStyle::Custom => "Themed",
+        TitleBarStyle::Native => "System",
     }
 }
 

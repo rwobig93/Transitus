@@ -35,11 +35,12 @@ pub enum Icon {
     Close,
     Minus,
     Square,
+    Info,
 }
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -53,6 +54,7 @@ impl Icon {
         Self::Close,
         Self::Minus,
         Self::Square,
+        Self::Info,
     ];
 
     /// The icon's codepoint in the bundled font.
@@ -72,6 +74,7 @@ impl Icon {
             Self::Close => '\u{e1b2}',
             Self::Minus => '\u{e11c}',
             Self::Square => '\u{e167}',
+            Self::Info => '\u{e0f9}',
         }
     }
 

@@ -14,11 +14,26 @@ enum Msg {
 }
 
 const FIELD: &str = "field";
+/// The field shows no placeholder and starts empty.
+const BLANK: &str = "";
 const WINDOW: Size = Size::new(600.0, 600.0);
 /// Where the content sits; the picker opens right below it, at (50, 70).
 const CONTENT: Rectangle = Rectangle::new(Point::new(50.0, 50.0), Size::new(80.0, 20.0));
+/// The color the host starts with, as the picker sees it: converted from 8-bit RGB, so its
+/// parts are the nearest ones to what a user would pick, not exactly 200, 0.5 and 0.5.
 fn start_hsv() -> Hsv {
-    Hsv::new(200.0, 0.5, 0.5)
+    Hsv::of(start())
+}
+
+/// The start color with its saturation and value moved by the given amounts and its hue by
+/// degrees.
+fn moved_start(saturation: f32, value: f32, hue: f32) -> Hsv {
+    let start = start_hsv();
+    Hsv::new(
+        start.hue() + hue,
+        start.saturation() + saturation,
+        start.value() + value,
+    )
 }
 
 fn popover() -> Rectangle {
@@ -50,7 +65,7 @@ impl Host {
 
     fn ui(&mut self) -> Ui<Msg> {
         let field: Element<'static, Msg, Theme, Recorder> = container(
-            text_input("", "")
+            text_input(BLANK, BLANK)
                 .id(FIELD)
                 .on_input(Msg::Typed)
                 .width(CONTENT.width),
@@ -147,7 +162,7 @@ fn typed(text: &str) -> Event {
 }
 
 fn start() -> Rgb {
-    start_hsv().rgb()
+    Hsv::new(200.0, 0.5, 0.5).rgb()
 }
 
 #[test]
@@ -160,19 +175,19 @@ fn the_picker_is_closed_until_the_content_is_pressed() {
     host.send(&[press()], Some(CONTENT.center()));
     assert_eq!(
         host.key(Named::ArrowRight),
-        [Msg::Color(start_hsv().with_saturation(0.51).rgb())]
+        [Msg::Color(moved_start(0.01, 0.0, 0.0).rgb())]
     );
 }
 
 #[test]
 fn the_arrow_and_page_keys_step_saturation_value_and_hue() {
     for (named, expected) in [
-        (Named::ArrowRight, start_hsv().with_saturation(0.51)),
-        (Named::ArrowLeft, start_hsv().with_saturation(0.49)),
-        (Named::ArrowUp, start_hsv().with_value(0.51)),
-        (Named::ArrowDown, start_hsv().with_value(0.49)),
-        (Named::PageUp, start_hsv().with_hue(201.0)),
-        (Named::PageDown, start_hsv().with_hue(199.0)),
+        (Named::ArrowRight, moved_start(0.01, 0.0, 0.0)),
+        (Named::ArrowLeft, moved_start(-0.01, 0.0, 0.0)),
+        (Named::ArrowUp, moved_start(0.0, 0.01, 0.0)),
+        (Named::ArrowDown, moved_start(0.0, -0.01, 0.0)),
+        (Named::PageUp, moved_start(0.0, 0.0, 1.0)),
+        (Named::PageDown, moved_start(0.0, 0.0, -1.0)),
     ] {
         let mut host = Host::open(start());
         assert_eq!(host.key(named), [Msg::Color(expected.rgb())], "{named:?}");
@@ -182,9 +197,9 @@ fn the_arrow_and_page_keys_step_saturation_value_and_hue() {
 #[test]
 fn shift_makes_the_steps_ten_times_larger() {
     for (named, expected) in [
-        (Named::ArrowRight, start_hsv().with_saturation(0.6)),
-        (Named::ArrowDown, start_hsv().with_value(0.4)),
-        (Named::PageUp, start_hsv().with_hue(210.0)),
+        (Named::ArrowRight, moved_start(0.1, 0.0, 0.0)),
+        (Named::ArrowDown, moved_start(0.0, -0.1, 0.0)),
+        (Named::PageUp, moved_start(0.0, 0.0, 10.0)),
     ] {
         let mut host = Host::open(start());
         assert_eq!(
@@ -318,11 +333,9 @@ fn pressing_and_dragging_the_strip_sets_the_hue() {
         panic!("the drag to the end changes the color");
     };
     assert_eq!(rgb, start_hsv().with_hue(STRIP_END_HUE).rgb());
-    assert_ne!(
-        rgb,
-        Hsv::new(0.0, 0.5, 0.5).rgb(),
-        "the end is not the start"
-    );
+    // Red again to the eye, so only the hue tells the end of the strip from its start.
+    let hue = parts().on_strip(start_hsv(), end).hue();
+    assert!(hue > 359.0, "the end of the strip is not the start: {hue}");
 }
 
 #[test]
@@ -351,7 +364,11 @@ fn a_press_inside_the_picker_or_on_the_content_keeps_it_open() {
 #[test]
 fn the_picker_opens_below_the_content() {
     let mut host = Host::open(start());
-    let panel = host.quads().first().copied().expect("the picker is drawn");
+    let quads = host.quads();
+    let panel = quads
+        .iter()
+        .find(|quad| quad.bounds.size() == Parts::SIZE)
+        .expect("the picker is drawn");
     assert_eq!(panel.bounds, popover());
 }
 
@@ -370,7 +387,7 @@ fn the_markers_follow_the_color() {
     );
     assert_eq!(
         parts().on_plane(start_hsv(), at),
-        Hsv::new(200.0, 0.25, 0.75)
+        start_hsv().with_saturation(0.25).with_value(0.75)
     );
 }
 

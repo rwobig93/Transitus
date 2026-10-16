@@ -26,6 +26,8 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 A tab is named after its session. Press Escape to cancel a drag
 
+![A tile with its tab bar: three session tabs, the active one underlined, above the terminal](../assets/screenshots/main-dark.png)
+
 ## Tab menu
 
 Right-click any tab, not only the active one, to open its menu: **Disconnect**, **Reconnect**, **Properties**, **Close**, **Close tabs to the right**, **Close tabs to the left** and **Close other tabs**. Items that do not apply are greyed out and say so: **Disconnect** is available while the tab is connecting or connected and **Reconnect** once it has ended, **Properties** only for a tab opened from a saved session (a quick connection is not a saved session), and **Close** always

@@ -14,6 +14,8 @@ Central is the default. An administrator can lock the setting, in which case it 
 
 ## What each mode does
 
+![The main window in Central mode and the light theme: the Sessions panel, a tab bar and the panel tabs in one window](../assets/screenshots/main-light.png)
+
 | | Central | Session list |
 | --- | --- | --- |
 | Main window | The Sessions panel, the other panels and the [tabs and tiles](tiling.md) | The session tree as its content, and no workspace |

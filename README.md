@@ -7,6 +7,8 @@ A Rust + iced SecureCRT competitor for Windows and Linux with first-class SSH, R
 
 Transitus keeps your saved connections in a folder tree and opens them as tabs and tiles. It is a pre-1.0 project: breaking changes are possible, and some features are only partly wired into the window. The [known limits](docs/README.md#known-limits) list exactly which
 
+![The Transitus main window: the session tree on the left, a terminal tab in the middle and the panel tabs along the bottom, in the dark theme](docs/assets/screenshots/main-dark.png)
+
 ## Features
 
 - **Protocols.** SSH with public key, agent, security key, smart card, Kerberos, password and keyboard-interactive authentication, host key verification, algorithm profiles for old network gear and jump hosts. Telnet, serial, RDP (NLA, pinned certificates, clipboard, shared folder, smart card, multiple monitors) and VNC (VeNCrypt, RA2, Apple Remote Desktop, multiple screens). See [Sessions](docs/user/sessions.md) and [Remote desktop](docs/user/remote-desktop.md)

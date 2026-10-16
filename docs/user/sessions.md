@@ -16,6 +16,8 @@ The tab shows the session's status bar with the connection state. The session is
 
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
+![The Sessions panel with folders and saved SSH, Telnet, RDP and VNC sessions, next to an open SSH terminal tab](../assets/screenshots/main-dark.png)
+
 ## Connect bar
 
 The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP, VNC, SFTP or FTP), one input and **Connect**. Press Alt+R to jump to it from anywhere, also from a terminal. Alt+R is not sent to the host, so a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it
@@ -43,6 +45,8 @@ A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tab
 ## Create and edit a session
 
 Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Properties...** in a session's menu. The session's properties open in a window of their own, with a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+
+![The properties window of an SSH session with the General and SSH tabs, showing name, folder, host, port and credential](../assets/screenshots/session-properties.png)
 
 - The rest of Transitus keeps working while the window is open, and you can have several open at once
 - Each saved session has one properties window: choosing **Properties...** again brings it to the front. Every **New session** opens a new window

@@ -16,6 +16,8 @@ A VNC tab is listed with a `VNC` mark before its title. A send types into the re
 - A group can mix SSH and VNC sessions. Only VNC tabs of saved sessions can be saved in a group
 - A send of more than about 1000 characters is refused by a VNC tab as a whole and counted as not delivered
 
+![The Send to sessions panel open at the bottom of the window with the target selector, the text box and the send options](../assets/screenshots/extensibility-drawer.png)
+
 ## Quickstart: run a command on three switches
 
 1. Connect to the three sessions

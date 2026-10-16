@@ -8,6 +8,8 @@ Each setting with more to say has an **i** icon after its name. Point at it, or 
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
+![The settings window on Appearance: the section list on the left and the theme, window mode, title bar and tooltip delay settings on the right](../assets/screenshots/settings.png)
+
 ## Settings window
 
 | Setting | Choices | Default | Notes |
@@ -57,6 +59,8 @@ Transitus ships a dark theme (neutral near-black with grey text and one blue acc
 | Windows | The high-contrast flag, with the scheme's window color deciding dark or light | Switching high contrast while Transitus runs is noticed at the next change of the system light or dark mode or of this setting, not at once |
 | Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system) |
 | Other systems | Not detected | Always behaves like Follow system |
+
+![The custom theme editor with the name, the color fields and a live preview of a sample section and the 16 terminal colors](../assets/screenshots/theme-editor.png)
 
 #### Create, edit and delete a custom theme
 

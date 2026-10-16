@@ -153,7 +153,7 @@ cargo xtask screenshots --output docs/images    # somewhere else
 - Without `--scenario` the run takes the scenario list from the app, so a new row needs no change in xtask
 - The feature is listed in `dev-only-features` of the root `Cargo.toml`: `cargo xtask lint` fails when a manifest enables it outside `[dev-dependencies]`, `xtask package` and the release builds never pass it, and `release-guard` fails when a default binary carries its marker `TRANSITUS-DEV-SCREENSHOTS-ENABLED`
 - The app refuses to run a request outside portable mode, so a run never touches a real profile. Run it by hand from a staged folder with `TRANSITUS_DEV_SCREENSHOT=<directory>,<scenario or all>` (and `TRANSITUS_DEV_SCREENSHOT_SCALE`) in a build with the feature
-- Do not commit generated PNGs without a decision on where documentation images live
+- The images in `docs/assets/screenshots/` are the output of `cargo xtask screenshots --scale 2 --output <directory>`, copied under the same names (the scenario names) and linked relatively from the README and `docs/user/`. Regenerate and recopy them after a visible GUI change, open every PNG to check that only fictional `*.example.test` content shows, and keep the set small (about 1.5 MB at present, no LFS): run `oxipng -o 4 --strip safe` over them when it is installed. Remote desktop shots (RDP, VNC, the full-screen action bar) have no scenario because they need a live peer
 
 ## API documentation
 

@@ -15,6 +15,8 @@ The update window is a window of its own, so you can keep working in Transitus w
 
 The check itself only finds out that a newer version exists. Nothing is downloaded until you choose to install
 
+![The update window with the current and available versions, the download size, what will happen, the changelog and the Install now, Remind me tomorrow, Skip this version, Release page and Close buttons](../assets/screenshots/update.png)
+
 ## What the status bar says
 
 | Status bar | Meaning | Choose it to |

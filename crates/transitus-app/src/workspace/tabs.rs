@@ -24,7 +24,7 @@ use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
 use crate::widgets::icon::Icon;
 use crate::widgets::menu_key::menu_key;
-use crate::widgets::named_button::{ControlName, named_icon, named_icon_button};
+use crate::widgets::named_button::{ControlName, named_icon, named_icon_button, tip};
 use crate::widgets::selection_cue::underlined;
 
 /// Text size of tab titles and of the markers beside them.
@@ -559,10 +559,10 @@ fn indicator<'a>(glyph: &'a str, hint: &'a str) -> Element<'a, Message> {
             labelled: false,
         },
     );
-    tooltip(named, tip(hint), tooltip::Position::Bottom).into()
+    tip(named, tip_label(hint), tooltip::Position::Bottom)
 }
 
-fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
+fn tip_label<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
     container(text(content).size(12))
         .padding(4)
         .style(style::chip)
@@ -583,7 +583,11 @@ fn title_label(tab: &Tab) -> Element<'_, Message> {
         label = label.push(line(strings::tab_host_title_suffix(host)).style(secondary_text));
     }
     let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
-    tooltip(clipped, tip(label_tip(tab)), tooltip::Position::Bottom).into()
+    tip(
+        clipped,
+        tip_label(label_tip(tab)),
+        tooltip::Position::Bottom,
+    )
 }
 
 /// The tooltip of a tab's text: the whole of it, with the session name when the tab shows

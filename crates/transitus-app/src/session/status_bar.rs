@@ -24,6 +24,7 @@ use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
 use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::tip;
 use crate::{strings, style};
 
 /// Longest banner excerpt shown in the bar, in characters.
@@ -356,12 +357,11 @@ fn forwards_line<'a, M: 'a>(forwards: &[ForwardKind]) -> Element<'a, M> {
     for forward in forwards {
         list = list.push(text(strings::session_forward_detail(forward)).size(style::TEXT_SM));
     }
-    tooltip(
+    tip(
         text(strings::session_forwards(forwards)).size(style::TEXT_SM),
         container(list).padding(4).style(style::card),
         tooltip::Position::Top,
     )
-    .into()
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,

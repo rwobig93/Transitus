@@ -16,6 +16,9 @@
 //! The name text itself lives in `strings.rs` (the `*_HINT` constants); a call site passes it
 //! in, never a literal.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer, text as advanced_text};
@@ -30,6 +33,7 @@ use iced::{
 use super::icon::{ICON_FONT, Icon};
 use super::key_button::{KeyState, is_pointer_press, key_button};
 use crate::style;
+use transitus_core::settings::UserSettings;
 
 /// Gap between a control and its tip, in logical pixels.
 const TIP_GAP: f32 = 4.0;
@@ -53,8 +57,41 @@ pub struct ControlName {
     pub labelled: bool,
 }
 
+/// How long the pointer rests on a control before its tooltip shows; zero shows it at once.
+pub struct TipDelay(AtomicU32);
+
+/// The delay every [`tip`] uses, set from the settings.
+static GLOBAL_DELAY: TipDelay = TipDelay::new(UserSettings::DEFAULT_TOOLTIP_DELAY_MS);
+
+impl TipDelay {
+    const fn new(millis: u32) -> Self {
+        Self(AtomicU32::new(millis))
+    }
+
+    /// Sets the delay of every [`tip`] from now on, in milliseconds (on settings load and change).
+    pub fn set_global(millis: u32) {
+        GLOBAL_DELAY.0.store(millis, Ordering::Relaxed);
+    }
+
+    fn duration(&self) -> Duration {
+        Duration::from_millis(u64::from(self.0.load(Ordering::Relaxed)))
+    }
+
+    /// Makes every [`tip`] built on this thread show at once, so a test neither waits out the
+    /// delay nor depends on the process-wide one.
+    #[cfg(test)]
+    pub(crate) fn instant_on_this_thread() {
+        INSTANT_TIPS.with(|instant| instant.set(true));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static INSTANT_TIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The tip element: the name in a bordered box.
-pub(super) fn tip_element<'a, Message: 'a, Renderer>(
+pub(crate) fn tip_element<'a, Message: 'a, Renderer>(
     name: &str,
 ) -> Element<'a, Message, Theme, Renderer>
 where
@@ -78,9 +115,42 @@ where
     Renderer: advanced_text::Renderer + 'a,
 {
     match reason {
-        Some(reason) => tooltip(control, tip_element(reason), position).into(),
+        Some(reason) => tip(control, tip_element(reason), position),
         None => control.into(),
     }
+}
+
+/// `content` with `tip` shown on hover on the `position` side, after the configured
+/// [`TipDelay`]. Every hover tooltip is built here, so none can skip the delay.
+pub fn tip<'a, Message, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    tip: impl Into<Element<'a, Message, Theme, Renderer>>,
+    position: Position,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: advanced_text::Renderer + 'a,
+{
+    #[cfg(test)]
+    if INSTANT_TIPS.with(std::cell::Cell::get) {
+        return tip_after(content, tip, position, &TipDelay::new(0));
+    }
+    tip_after(content, tip, position, &GLOBAL_DELAY)
+}
+
+fn tip_after<'a, Message, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    tip: impl Into<Element<'a, Message, Theme, Renderer>>,
+    position: Position,
+    delay: &TipDelay,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: advanced_text::Renderer + 'a,
+{
+    tooltip(content, tip, position)
+        .delay(delay.duration())
+        .into()
 }
 
 /// Wraps a [`key_button`] element so a tip with `name` shows while the button has keyboard
@@ -494,7 +564,7 @@ impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Mes
             },
             button.position,
         );
-        tooltip(control, tip_element(button.name), button.position).into()
+        tip(control, tip_element(button.name), button.position)
     }
 }
 
@@ -586,21 +656,104 @@ mod tests {
         renderer.quads.len()
     }
 
-    #[test]
-    fn a_disabled_control_with_a_reason_shows_it_on_hover() {
-        let disabled = || key_button(text("Send")).padding(10.0);
-        let at = Point::new(12.0, 12.0);
+    fn disabled_control() -> Probe {
+        key_button(text("Send")).padding(10.0).into()
+    }
 
-        let bare = hovered_quads(with_reason(disabled(), None, Position::Bottom), at);
-        let reasoned = hovered_quads(
-            with_reason(disabled(), Some("Pick a target"), Position::Bottom),
-            at,
-        );
+    #[test]
+    fn a_tip_with_no_delay_shows_on_hover_and_one_with_a_long_delay_does_not() {
+        let at = Point::new(12.0, 12.0);
+        let tipped = |millis| {
+            tip_after(
+                disabled_control(),
+                tip_element("Pick a target"),
+                Position::Bottom,
+                &TipDelay::new(millis),
+            )
+        };
+
+        let bare = hovered_quads(disabled_control(), at);
+        let instant = hovered_quads(tipped(0), at);
+        let delayed = hovered_quads(tipped(3_600_000), at);
 
         assert!(
-            reasoned > bare,
-            "the reason tooltip draws a box: {reasoned} vs {bare}"
+            instant > bare,
+            "no delay draws the tip: {instant} vs {bare}"
         );
+        assert_eq!(delayed, bare, "a delayed tip is not drawn yet");
+    }
+
+    #[test]
+    fn the_delay_is_in_milliseconds() {
+        assert_eq!(TipDelay::new(1300).duration(), Duration::from_millis(1300));
+        assert_eq!(TipDelay::new(0).duration(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_reason_wraps_the_control_in_a_tip_and_no_reason_leaves_it_alone() {
+        let tag = |reason| {
+            let view = with_reason(disabled_control(), reason, Position::Bottom);
+            Tree::new(&view).tag
+        };
+
+        assert_ne!(tag(Some("Pick a target")), tag(None));
+        assert_eq!(tag(None), Tree::new(disabled_control()).tag);
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// How many raw tooltip widgets `line` builds.
+    fn raw_tooltips(line: &str) -> usize {
+        let code = line.split("//").next().unwrap_or_default();
+        let calls = code
+            .match_indices("tooltip(")
+            .filter(|(at, _)| !code[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+            .count();
+        calls + code.matches("Tooltip::new(").count()
+    }
+
+    #[test]
+    fn only_the_tip_helper_builds_hover_tooltips() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() >= 6, "the source scan found too few files");
+
+        let mut offenders = Vec::new();
+        let mut helper_calls = 0;
+        for file in &files {
+            let source = std::fs::read_to_string(file).expect("read source");
+            let production = source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default();
+            let is_helper = file
+                .file_name()
+                .is_some_and(|name| name == "named_button.rs");
+            for (number, line) in production.lines().enumerate() {
+                let count = raw_tooltips(line);
+                if is_helper {
+                    helper_calls += count;
+                } else if count > 0 {
+                    offenders.push(format!("{}:{}", file.display(), number + 1));
+                }
+            }
+        }
+
+        assert!(
+            offenders.is_empty(),
+            "hover tooltips must be built with named_button::tip: {offenders:#?}"
+        );
+        assert_eq!(helper_calls, 1, "tip_after builds the one raw tooltip");
     }
 
     #[test]

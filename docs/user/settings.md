@@ -13,6 +13,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Theme | Dark, Light, High contrast dark, High contrast light, Follow system, Follow system including high contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
 | Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
 | Title bar | Transitus, System | Transitus | Under **Appearance**. Transitus draws the title bar of the main, session, session properties and settings windows in the theme's colors; System gives them back the desktop's bar. Applies at once to open windows. Stored as `title_bar` (`Custom` or `Native`) in `settings.toml`; no administrator policy governs it. See [Title bar](window-modes.md#title-bar) |
+| Tooltip delay | Instant, 500, 1000, 1300, 2000, 3000, 5000, 10000 ms | 1300 ms | Under **Appearance**. How long the pointer rests on a control before its tooltip shows; Instant shows it at once. Applies at once to every window. Stored as `tooltip_delay_ms` (0 to 10000) in `settings.toml`; no administrator policy governs it |
 | Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
 | Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
 | Title report | Denied | Fixed | Shown for information |

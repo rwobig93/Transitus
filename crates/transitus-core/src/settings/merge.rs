@@ -19,6 +19,9 @@ pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 /// The range the vault idle lock is clamped to, in minutes.
 const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 
+/// The longest tooltip delay, in milliseconds.
+pub const MAX_TOOLTIP_DELAY_MS: u32 = 10_000;
+
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
 /// the field locked when present; otherwise `user`'s value applies when
@@ -56,6 +59,9 @@ pub struct EffectiveSettings {
     pub window_mode: WindowMode,
     /// Who draws the window title bars; only the user sets it.
     pub title_bar: TitleBarStyle,
+    /// Milliseconds before a tooltip shows (`0` at once), clamped to 0-[`MAX_TOOLTIP_DELAY_MS`];
+    /// only the user sets it.
+    pub tooltip_delay_ms: u32,
     pub update_mode: UpdateMode,
     pub session_logging_default: bool,
     pub osc52_policy: Osc52Policy,
@@ -281,6 +287,10 @@ pub fn resolve_settings(
             custom_theme,
             window_mode,
             title_bar: user.unwrap_or(default).title_bar,
+            tooltip_delay_ms: user
+                .unwrap_or(default)
+                .tooltip_delay_ms
+                .min(MAX_TOOLTIP_DELAY_MS),
             update_mode,
             session_logging_default,
             osc52_policy,
@@ -348,6 +358,7 @@ mod tests {
             custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
@@ -508,6 +519,30 @@ mod tests {
         assert_eq!(effective.proxy, user.proxy);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert_eq!(locked, LockedFields::default());
+    }
+
+    #[test]
+    fn the_tooltip_delay_is_the_users_clamped_and_no_policy_locks_it() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let with_delay = |tooltip_delay_ms| UserSettings {
+            tooltip_delay_ms,
+            ..UserSettings::default()
+        };
+
+        let delay = |user: &UserSettings| {
+            resolve_settings(&policy, Some(user), &default)
+                .0
+                .tooltip_delay_ms
+        };
+
+        assert_eq!(delay(&with_delay(0)), 0);
+        assert_eq!(delay(&with_delay(2500)), 2500);
+        assert_eq!(delay(&with_delay(u32::MAX)), MAX_TOOLTIP_DELAY_MS);
+        assert_eq!(
+            resolve_settings(&policy, None, &default).0.tooltip_delay_ms,
+            1300
+        );
     }
 
     /// Acceptance criterion: no policy source and no user settings file at

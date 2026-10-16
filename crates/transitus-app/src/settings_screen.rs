@@ -26,9 +26,9 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
-    ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
-    WindowMode,
+    self, AdminPolicy, EffectiveSettings, LockedFields, MAX_TOOLTIP_DELAY_MS, Osc52Policy,
+    PolicyIssue, SettingsError, ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
+    Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
@@ -70,6 +70,8 @@ pub enum RowId {
     WindowMode,
     /// Who draws the window title bars.
     TitleBar,
+    /// How long the pointer rests on a control before its tooltip shows.
+    TooltipDelay,
     Osc52Write,
     Osc52Read,
     TitleReport,
@@ -337,6 +339,31 @@ impl std::fmt::Display for IdleLockChoice {
     }
 }
 
+/// A tooltip delay offered by the Tooltip delay select, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooltipDelayChoice(u32);
+
+impl TooltipDelayChoice {
+    const OFFERED: [u32; 8] = [0, 500, 1000, 1300, 2000, 3000, 5000, MAX_TOOLTIP_DELAY_MS];
+
+    /// The offered delays, plus `current` when it is not one of them (a value written by hand
+    /// into the settings file stays selectable).
+    fn options_with(current: Self) -> Vec<Self> {
+        let mut options: Vec<Self> = Self::OFFERED.into_iter().map(Self).collect();
+        if !options.contains(&current) {
+            options.push(current);
+            options.sort_by_key(|choice| choice.0);
+        }
+        options
+    }
+}
+
+impl std::fmt::Display for TooltipDelayChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strings::tooltip_delay_label(self.0))
+    }
+}
+
 /// A time of day offered by the install window selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChoice {
@@ -438,6 +465,7 @@ enum Edit {
     ForgetCustomTheme(String),
     WindowMode(WindowMode),
     TitleBar(TitleBarStyle),
+    TooltipDelay(u32),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
@@ -461,6 +489,7 @@ impl Edit {
             Edit::Theme(_) | Edit::CustomTheme(_) | Edit::ForgetCustomTheme(_) => RowId::Theme,
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::TitleBar(_) => RowId::TitleBar,
+            Edit::TooltipDelay(_) => RowId::TooltipDelay,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
@@ -492,6 +521,7 @@ impl Edit {
             }
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::TitleBar(style) => user.title_bar = *style,
+            Edit::TooltipDelay(millis) => user.tooltip_delay_ms = *millis,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
@@ -599,6 +629,8 @@ pub enum Message {
     WindowModeSelected(WindowMode),
     /// Saved at once; the app applies it to the open windows (`WindowModes::set_title_bar`).
     TitleBarSelected(TitleBarStyle),
+    /// Saved at once; the app applies it to every tooltip (`TipDelay::set_global`).
+    TooltipDelaySelected(TooltipDelayChoice),
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
@@ -1027,6 +1059,7 @@ impl SettingsModel {
             RowId::LocalApi => self.locked.local_api_enabled,
             // No administrator policy governs these.
             RowId::TitleBar
+            | RowId::TooltipDelay
             | RowId::CopyOnSelect
             | RowId::ConfirmMultilinePaste
             | RowId::AlternateScroll
@@ -1123,6 +1156,12 @@ impl SettingsModel {
                 RowId::TitleBar,
                 strings::LABEL_TITLE_BAR,
                 strings::title_bar_label(self.effective.title_bar).to_owned(),
+                None,
+            ),
+            row(
+                RowId::TooltipDelay,
+                strings::LABEL_TOOLTIP_DELAY,
+                strings::tooltip_delay_label(self.effective.tooltip_delay_ms),
                 None,
             ),
             row(
@@ -1532,6 +1571,7 @@ impl SettingsModel {
                 return;
             }
             Message::TitleBarSelected(style) => Edit::TitleBar(style),
+            Message::TooltipDelaySelected(TooltipDelayChoice(millis)) => Edit::TooltipDelay(millis),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -1861,9 +1901,12 @@ impl SettingsModel {
                 }
                 card
             }
-            SettingsSection::Appearance => {
-                rows_card(&[RowId::Theme, RowId::WindowMode, RowId::TitleBar])
-            }
+            SettingsSection::Appearance => rows_card(&[
+                RowId::Theme,
+                RowId::WindowMode,
+                RowId::TitleBar,
+                RowId::TooltipDelay,
+            ]),
             SettingsSection::Security => rows_card(&[
                 RowId::Osc52Write,
                 RowId::Osc52Read,
@@ -1967,6 +2010,15 @@ impl SettingsModel {
                 key_select(options, Some(selected), |c| {
                     Message::TitleBarSelected(c.value)
                 })
+                .into()
+            }
+            (RowId::TooltipDelay, true) => {
+                let current = TooltipDelayChoice(self.effective.tooltip_delay_ms);
+                key_select(
+                    TooltipDelayChoice::options_with(current),
+                    Some(current),
+                    Message::TooltipDelaySelected,
+                )
                 .into()
             }
             (RowId::Osc52Write, true) => {
@@ -3090,6 +3142,45 @@ mod tests {
             ..LockedFields::default()
         });
         assert_eq!(find(&all_locked, RowId::TitleBar).state, RowState::Editable);
+    }
+
+    #[test]
+    fn the_tooltip_delay_row_saves_the_choice_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::TooltipDelay);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "1300 ms", "the default");
+
+        model.update(Message::TooltipDelaySelected(TooltipDelayChoice(0)));
+
+        assert_eq!(model.effective().tooltip_delay_ms, 0);
+        assert_eq!(find(&model, RowId::TooltipDelay).value, "Instant");
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().tooltip_delay_ms,
+            0,
+            "reached the disk"
+        );
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::TooltipDelay).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
+    fn a_hand_written_tooltip_delay_stays_selectable_in_order() {
+        let options = TooltipDelayChoice::options_with(TooltipDelayChoice(1700));
+        let millis: Vec<u32> = options.iter().map(|choice| choice.0).collect();
+
+        assert_eq!(millis, [0, 500, 1000, 1300, 1700, 2000, 3000, 5000, 10_000]);
+        assert_eq!(
+            TooltipDelayChoice::options_with(TooltipDelayChoice(2000)).len(),
+            TooltipDelayChoice::OFFERED.len()
+        );
     }
 
     #[test]
@@ -4485,8 +4576,8 @@ mod tests {
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
         const CONTROLS: [(SettingsSection, usize); 13] = [
-            // Theme, window mode and title bar lists.
-            (SettingsSection::Appearance, 3),
+            // Theme, window mode, title bar and tooltip delay lists.
+            (SettingsSection::Appearance, 4),
             // The OSC 52 list.
             (SettingsSection::Security, 1),
             // The PKCS#11 field and its Apply button.
@@ -4687,6 +4778,14 @@ mod tests {
                 ),
                 "{:?}",
                 appearance[2]
+            );
+            assert!(
+                matches!(
+                    appearance[3][..],
+                    [Message::TooltipDelaySelected(TooltipDelayChoice(2000))]
+                ),
+                "{:?}",
+                appearance[3]
             );
 
             let security = down(&mut model, SettingsSection::Security);

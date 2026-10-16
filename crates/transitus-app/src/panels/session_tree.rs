@@ -117,7 +117,7 @@ use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
-use crate::widgets::named_button::named_icon;
+use crate::widgets::named_button::{named_icon, tip};
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -2018,8 +2018,8 @@ impl RowTip {
         let lines = self.lines().fold(column![].spacing(2), |lines, line| {
             lines.push(text(line.to_owned()).size(12))
         });
-        let tip = container(lines).padding(4).style(style::chip);
-        tooltip(row, tip, tooltip::Position::FollowCursor).into()
+        let body = container(lines).padding(4).style(style::chip);
+        tip(row, body, tooltip::Position::FollowCursor)
     }
 }
 

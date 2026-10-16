@@ -55,7 +55,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::widget::tooltip::Position;
-use iced::widget::{self, Column, column, container, mouse_area, row, space, text, tooltip};
+use iced::widget::{self, Column, column, container, mouse_area, row, space, text};
 use iced::{
     Alignment, Element, Event, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme,
     Vector, alignment, event, font, mouse, window,
@@ -66,7 +66,7 @@ use super::annotated::annotate;
 use super::key_button::{is_pointer_press, key_button};
 use super::key_hook::{ArrowKey, has_focus, key_hook};
 use super::key_select::key_select;
-use super::named_button::{ControlName, tip_element, with_reason};
+use super::named_button::{ControlName, tip, tip_element, with_reason};
 use super::selection_cue;
 use crate::dialogs::session_editor::SessionInfo;
 use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
@@ -342,12 +342,12 @@ impl ConnectBar {
         .on_escape(|| Message::Escape);
         // The tooltip wrapper stays when the matches cover its spot, so the input keeps its
         // widget state and focus; only the tip goes empty.
-        let tip: Element<'_, Message> = if details_cover_tip {
+        let field_tip: Element<'_, Message> = if details_cover_tip {
             space().into()
         } else {
             tip_element(&strings::connect_bar_field_tip())
         };
-        let input = tooltip(input, tip, Position::Bottom);
+        let input = tip(input, field_tip, Position::Bottom);
         let controls = row![
             key_select(QuickProtocol::ALL, Some(self.protocol), Message::Protocol)
                 .text_size(TEXT_BASE),
@@ -1143,6 +1143,7 @@ mod tests {
         use crate::panels::row_cues::paint::render_with_pointer;
         use crate::theme::ThemeCatalog;
 
+        crate::widgets::named_button::TipDelay::instant_on_this_thread();
         let catalog = ThemeCatalog::builtin();
         let theme = catalog.themes().first().expect("a theme").iced();
         let background = theme.palette().background;

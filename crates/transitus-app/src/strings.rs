@@ -4308,6 +4308,21 @@ pub const TITLE_BAR_MAXIMIZE_HINT: &str = "Maximize";
 pub const TITLE_BAR_RESTORE_HINT: &str = "Restore";
 pub const TITLE_BAR_CLOSE_HINT: &str = "Close";
 
+/// The tip of the main title bar's icon and name.
+pub fn title_bar_version(version: impl Display) -> String {
+    format!("{APP_NAME} {version}")
+}
+
+pub const LABEL_TOOLTIP_DELAY: &str = "Tooltip delay";
+
+/// "Instant", or the delay in milliseconds.
+pub fn tooltip_delay_label(millis: u32) -> String {
+    match millis {
+        0 => "Instant".to_owned(),
+        millis => format!("{millis} ms"),
+    }
+}
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

@@ -36,13 +36,14 @@
 use std::sync::OnceLock;
 
 use iced::mouse::Interaction;
-use iced::widget::{column, container, image, mouse_area, row, space, stack, text};
+use iced::widget::{column, container, image, mouse_area, row, space, stack, text, tooltip};
 use iced::window::{self, Direction};
 use iced::{Alignment, Border, Element, Length, Task, Theme};
+use transitus_core::build_info::RELEASE_VERSION_TEXT;
 
 use crate::snap_layouts::{Inset, MaximizeButton};
 use crate::widgets::icon::Icon;
-use crate::widgets::named_button::named_icon;
+use crate::widgets::named_button::{named_icon, tip, tip_element};
 use crate::windows::WindowRole;
 use crate::{layout, strings, style, windows};
 
@@ -208,8 +209,13 @@ impl TitleBar {
         content: Element<'a, M>,
         wrap: impl Fn(Message) -> M + 'a,
     ) -> Element<'a, M> {
+        let version = tip_element(&strings::title_bar_version(RELEASE_VERSION_TEXT));
         let row = row![
-            identity(strings::APP_NAME.to_owned()),
+            tip(
+                identity(strings::APP_NAME.to_owned()),
+                version,
+                tooltip::Position::Bottom
+            ),
             content,
             space().width(CONTROLS_WIDTH),
         ]

@@ -120,6 +120,7 @@ use crate::vnc::tab::VncTab;
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
+use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
@@ -418,6 +419,7 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        TipDelay::set_global(settings.effective().tooltip_delay_ms);
         let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
         sessions.set_input_config(input_config.clone());
         let mut session_lock = SessionLock::new(vault);
@@ -687,6 +689,7 @@ impl App {
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
                 self.input_config
                     .set(self.settings.effective().terminal_input.into());
+                TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());

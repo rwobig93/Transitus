@@ -384,6 +384,12 @@ pub struct UserSettings {
     /// A file written before this setting existed loads with the app's own title bar.
     #[serde(default)]
     pub title_bar: TitleBarStyle,
+    /// Milliseconds the pointer rests on a control before its tooltip shows; `0` shows it at
+    /// once. No admin policy governs it. A file written before this setting existed loads with
+    /// [`UserSettings::DEFAULT_TOOLTIP_DELAY_MS`]; resolution clamps it to
+    /// [`crate::settings::MAX_TOOLTIP_DELAY_MS`].
+    #[serde(default = "default_tooltip_delay_ms")]
+    pub tooltip_delay_ms: u32,
     pub update_mode: UpdateMode,
     /// Whether the app looks for updates by itself, on a schedule (15-8); on by default. A manual
     /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
@@ -424,6 +430,11 @@ pub struct UserSettings {
     pub schema_version: u32,
 }
 
+/// The serde default of [`UserSettings::tooltip_delay_ms`].
+fn default_tooltip_delay_ms() -> u32 {
+    UserSettings::DEFAULT_TOOLTIP_DELAY_MS
+}
+
 /// The serde default of [`UserSettings::update_checks`].
 fn default_update_checks() -> bool {
     true
@@ -457,6 +468,9 @@ impl UserSettings {
     /// Current schema version for [`UserSettings`], consumed by storage
     /// migrations (2-2).
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// The default of [`UserSettings::tooltip_delay_ms`].
+    pub const DEFAULT_TOOLTIP_DELAY_MS: u32 = 1300;
 }
 
 impl Default for UserSettings {
@@ -466,6 +480,7 @@ impl Default for UserSettings {
             custom_theme: None,
             window_mode: WindowMode::default(),
             title_bar: TitleBarStyle::default(),
+            tooltip_delay_ms: default_tooltip_delay_ms(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
@@ -955,6 +970,43 @@ mod tests {
     }
 
     #[test]
+    fn the_tooltip_delay_defaults_persists_and_loads_from_an_old_file() {
+        assert_eq!(UserSettings::default().tooltip_delay_ms, 1300);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                tooltip_delay_ms: 0,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        assert_eq!(store.load().expect("load").into_value().tooltip_delay_ms, 0);
+
+        let path = dir.path().join("settings.toml");
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("tooltip_delay_ms"))
+            .map(|line| {
+                format!(
+                    "{line}
+"
+                )
+            })
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("old file loads")
+                .into_value()
+                .tooltip_delay_ms,
+            1300
+        );
+    }
+
+    #[test]
     fn a_settings_file_without_a_title_bar_loads_the_custom_title_bar() {
         assert_eq!(UserSettings::default().title_bar, TitleBarStyle::Custom);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -995,6 +1047,7 @@ mod tests {
             custom_theme: Some("sunset".to_owned()),
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 1,
@@ -1056,6 +1109,7 @@ mod tests {
             custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 2,

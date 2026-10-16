@@ -593,7 +593,7 @@ pub struct RdpForm {
     pub reconnects: String,
     /// The monitors the session uses; a tab by default.
     pub monitors: RdpMonitorChoice,
-    /// Clipboard directions (7-4), off by default.
+    /// Clipboard directions (7-4), both by default.
     pub clipboard: ClipboardSharing,
     /// The shared folder (7-4), none by default.
     pub drive: DriveForm,
@@ -611,7 +611,7 @@ impl Default for RdpForm {
             scale: String::new(),
             reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
             monitors: RdpMonitorChoice::default(),
-            clipboard: ClipboardSharing::default(),
+            clipboard: RdpChannelSettings::default().clipboard,
             drive: DriveForm::default(),
             smartcard: None,
             smartcard_sign_in: false,
@@ -2306,13 +2306,15 @@ mod tests {
     fn a_shared_folder_needs_a_full_path_and_the_warning_accepted() {
         let folder = std::env::temp_dir().join("transitus-share");
         let mut forms = ProtocolForms::default();
+        assert_eq!(forms.rdp.clipboard, ClipboardSharing::Both);
+        assert_eq!(forms.vnc.clipboard, VncClipboard::Off);
         assert_eq!(
             saved_channels(&forms, &none()),
             RdpChannelSettings::default()
         );
 
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
-            ClipboardSharing::Both,
+            ClipboardSharing::ToRemote,
         )));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
             "relative/dir".into(),
@@ -2351,7 +2353,7 @@ mod tests {
         forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)));
         assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
         let saved = saved_channels(&forms, &none());
-        assert_eq!(saved.clipboard, ClipboardSharing::Both);
+        assert_eq!(saved.clipboard, ClipboardSharing::ToRemote);
         assert_eq!(saved.drive, Some(RdpDriveShare::new(folder.clone())));
 
         // Reopened: the stored folder is accepted already; another one asks again.
@@ -2382,7 +2384,7 @@ mod tests {
 
         let mut forms = ProtocolForms::default();
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
-            ClipboardSharing::Both,
+            ClipboardSharing::ToRemote,
         )));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder("relative".into())));
         assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());

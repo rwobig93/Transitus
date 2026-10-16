@@ -36,7 +36,7 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
 | Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown. 0 turns auto-reconnect off |
-| Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
+| Clipboard | Both | Off, to the server only, from the server only, or both. Text only. Sessions saved without a choice and imported sessions share both ways |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
 | Read-only (the server cannot change files) | Off | On lets the server read the folder but change nothing. Needs a shared folder |
@@ -66,9 +66,9 @@ If a pinned server presents a different certificate later, you get a changed-cer
 
 ### Clipboard, shared folder and smart card
 
-Nothing is shared unless the session says so, and an administrator can turn each of the three off for every session
+The clipboard is shared both ways unless the session turns it off; the folder and the reader are shared only when the session says so. An administrator can turn each of the three off for every session
 
-- **Clipboard** exchanges plain text only, in the directions you pick. Files are never copied through the clipboard. Text is limited to 16 MiB
+- **Clipboard** exchanges plain text only, in the directions you pick. Files are never copied through the clipboard. Text is limited to 16 MiB. A paste shortcut (Ctrl+V, Ctrl+Shift+V or Shift+Insert) in the remote desktop waits a moment for what you copied locally to reach the server, so it pastes the current text
 - **Shared folder** makes one folder visible to the server as a drive. The server, and anyone signed in on it, can read, change and delete every file in that folder and its subfolders while the session is connected, so share a folder made for this. A whole disk cannot be shared, links inside the folder are refused (on Windows and Linux no symbolic link, junction or mount point inside the folder is followed, even one that stays inside it; a folder on a network share follows the file server's own link rules, so share a local folder), and you must confirm the share in the dialog. A standing warning shows while a folder is shared. With **Read-only** the drive is shown to the server as a read-only volume and Transitus refuses every request that would create, write, overwrite, rename, delete or change the attributes of a file there, while reading and listing work as usual; changing a read-only share back to read and write asks you to confirm it again. The drive shows the server the real size and free space of the disk that holds the folder (the space available to you, so quotas count), refreshed every few seconds; where that cannot be read, it shows a fixed 1 TiB disk with 512 GiB free
 - **Smart card reader** lets the server use the card in that reader. A reader plugged in after you opened the session editor appears after **Refresh readers**; a saved reader that is not attached stays selectable and is marked as not attached. The server asks for the PIN itself, and a server that tries wrong PINs can block the card. Redirect a reader only to a server you trust. Smart card sign-in through NLA is not supported; the session can instead turn NLA off for itself to sign in at the server's own screen, which shows a warning. See [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md) for the administrator's view
 

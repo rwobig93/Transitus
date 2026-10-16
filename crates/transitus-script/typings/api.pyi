@@ -451,7 +451,7 @@ class ProtocolConfigSerial(TypedDict):
 class ProtocolConfigRdp(TypedDict):
 	protocol: Literal["Rdp"]
 	channels: NotRequired[RdpChannelSettings]
-	"""Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."""
+	"""Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else."""
 	credential: NotRequired[str | None]
 	display: RdpDisplaySettings
 	host: str
@@ -552,7 +552,7 @@ class ProxyRefSocksValue(TypedDict):
 	version: NotRequired[SocksVersion]
 
 class RdpChannelSettings(TypedDict):
-	"""What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder."""
+	"""What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader."""
 
 	clipboard: NotRequired[VncClipboard]
 	"""Clipboard text directions."""
@@ -591,7 +591,7 @@ RdpSecurity: TypeAlias = Literal["Nla", "TlsOnly"]
 
 class RdpSessionConfig(TypedDict):
 	channels: NotRequired[RdpChannelSettings]
-	"""Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."""
+	"""Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else."""
 	credential: NotRequired[str | None]
 	display: RdpDisplaySettings
 	host: str

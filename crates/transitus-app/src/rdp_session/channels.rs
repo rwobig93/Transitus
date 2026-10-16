@@ -9,7 +9,9 @@
 //!   `ClipboardBridge` (timeout, 16 MiB cap), and it lands on the local clipboard.
 //! - **Clipboard to the server:** a click into the display, or its window regaining focus,
 //!   reads the local clipboard and offers it when it changed; the server gets the text only
-//!   when it pastes.
+//!   when it pastes. A paste chord typed in the display ([`PasteBarrier`]) holds the input from
+//!   that key on until the offer is answered, so the server pastes the current text, not the
+//!   one before.
 //!
 //! - **Smart card (7-11):** the one reader the session names is redirected, the same way (off by
 //!   default, the admin policy wins); the server then asks for the PIN itself.
@@ -21,11 +23,14 @@
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use iced::Task;
 use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
-use transitus_display::{ClipboardBridge, ClipboardContent, ClipboardError, RemoteInputEvent};
+use transitus_display::{
+    ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
+};
 use transitus_rdp::{ChannelConfig, DriveShare, RdpSession, SmartCardShare};
 
 use super::Message;
@@ -35,7 +40,10 @@ use crate::workspace::TabId;
 /// Clipboard reads closer together than this count as one.
 const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 
-/// The channels of one RDP tab. Nothing is shared by default.
+/// The longest a paste chord holds the input back when the clipboard offer is not answered.
+pub const PASTE_FALLBACK: Duration = Duration::from_secs(1);
+
+/// The channels of one RDP tab; nothing is shared until [`TabChannels::plan`] says so.
 #[derive(Debug, Default)]
 pub struct TabChannels {
     clipboard: ClipboardSharing,
@@ -48,6 +56,148 @@ pub struct TabChannels {
     last: Option<String>,
     /// When the local clipboard was last read for an offer.
     read_at: Option<Instant>,
+    paste: PasteBarrier,
+}
+
+/// Holds the input from a paste chord (Ctrl+V, Ctrl+Shift+V, Shift+Insert) on until the local
+/// clipboard reached the server, which then pastes the current text instead of the one before.
+/// Input is held only from the chord's key to the answer of the offer (or the
+/// [`PASTE_FALLBACK`], or a [`release`](Self::release)) and always goes out in its order, so
+/// keys never stick and nothing is held without a paste.
+#[derive(Debug, Default)]
+pub struct PasteBarrier {
+    /// The Ctrl and Shift keys down, as far as the input seen here says.
+    modifiers: BTreeSet<Scancode>,
+    hold: Option<Hold>,
+    /// Offers of local text the server has not answered yet.
+    offers: usize,
+    /// Numbers the holds, so the fallback of an earlier one does nothing.
+    holds: u64,
+}
+
+#[derive(Debug)]
+struct Hold {
+    id: u64,
+    events: Vec<RemoteInputEvent>,
+    /// The local clipboard was read for this paste and offered, unless unchanged or empty.
+    read: bool,
+}
+
+/// What [`PasteBarrier::admit`] lets through.
+#[derive(Debug, Default, PartialEq)]
+pub struct Admitted {
+    /// The input to send now.
+    pub send: Vec<RemoteInputEvent>,
+    /// A paste chord started the hold with this number: read the local clipboard for it and
+    /// schedule its fallback.
+    pub hold: Option<u64>,
+}
+
+impl PasteBarrier {
+    const V: Scancode = Scancode::new(0x2F);
+    const INSERT: Scancode = Scancode::extended(0x52);
+    const CONTROLS: [Scancode; 2] = [Scancode::CONTROL_LEFT, Scancode::CONTROL_RIGHT];
+    const SHIFTS: [Scancode; 2] = [Scancode::SHIFT_LEFT, Scancode::SHIFT_RIGHT];
+
+    /// Passes `input` on, holding it from a paste chord on when `armed` (text may go to the
+    /// server) and behind a hold that is still waiting.
+    pub fn admit(&mut self, input: Vec<RemoteInputEvent>, armed: bool) -> Admitted {
+        let mut admitted = Admitted::default();
+        for event in input {
+            let paste = self.note(&event);
+            match &mut self.hold {
+                Some(hold) => hold.events.push(event),
+                None if paste && armed => {
+                    self.holds += 1;
+                    self.hold = Some(Hold {
+                        id: self.holds,
+                        events: vec![event],
+                        read: false,
+                    });
+                    admitted.hold = Some(self.holds);
+                }
+                None => admitted.send.push(event),
+            }
+        }
+        admitted
+    }
+
+    /// Follows the modifiers; whether `event` presses the key of a paste chord.
+    fn note(&mut self, event: &RemoteInputEvent) -> bool {
+        let RemoteInputEvent::Key(key) = event else {
+            return false;
+        };
+        if let Some(code) = key.scancode
+            && (Self::CONTROLS.contains(&code) || Self::SHIFTS.contains(&code))
+        {
+            if key.pressed {
+                self.modifiers.insert(code);
+            } else {
+                self.modifiers.remove(&code);
+            }
+            return false;
+        }
+        let held = |keys: [Scancode; 2]| keys.iter().any(|code| self.modifiers.contains(code));
+        key.pressed
+            && ((held(Self::CONTROLS) && Self::is_v(key))
+                || (held(Self::SHIFTS) && key.scancode == Some(Self::INSERT)))
+    }
+
+    /// The V key by the text it types (the local layout), else by its position.
+    fn is_v(key: &KeyEvent) -> bool {
+        match key.text {
+            Some(text) => text.eq_ignore_ascii_case(&'v'),
+            None => key.scancode == Some(Self::V),
+        }
+    }
+
+    /// Whether input is held now.
+    pub fn is_holding(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// An offer of local text went to the server.
+    pub fn offered(&mut self) {
+        self.offers += 1;
+    }
+
+    /// The server answered an offer (or it failed): the held input when nothing is pending.
+    pub fn answered(&mut self) -> Vec<RemoteInputEvent> {
+        self.offers = self.offers.saturating_sub(1);
+        self.settle()
+    }
+
+    /// The local clipboard was read (and offered when it changed) for hold `hold`: the held
+    /// input when no offer is pending.
+    pub fn read(&mut self, hold: u64) -> Vec<RemoteInputEvent> {
+        match &mut self.hold {
+            Some(current) if current.id == hold => current.read = true,
+            _ => return Vec::new(),
+        }
+        self.settle()
+    }
+
+    /// The fallback of hold `hold` is due: its input, when it is still held.
+    pub fn expired(&mut self, hold: u64) -> Vec<RemoteInputEvent> {
+        if self.hold.as_ref().is_some_and(|current| current.id == hold) {
+            self.release()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Everything held, at once (the display lost the keyboard, the session ends).
+    pub fn release(&mut self) -> Vec<RemoteInputEvent> {
+        self.hold.take().map(|hold| hold.events).unwrap_or_default()
+    }
+
+    fn settle(&mut self) -> Vec<RemoteInputEvent> {
+        if self.offers == 0 && self.hold.as_ref().is_some_and(|hold| hold.read) {
+            self.release()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 impl TabChannels {
@@ -165,8 +315,26 @@ impl TabChannels {
         true
     }
 
-    /// Offers the local clipboard's `text` unless it is empty or what was exchanged last.
-    pub fn local(&mut self, session: &RdpSession, text: Option<String>) -> Task<Message> {
+    /// Offers the local clipboard's `text` unless it is empty or what was exchanged last; the
+    /// task ends with the server's answer. `paste` is the hold the text was read for.
+    pub fn local(
+        &mut self,
+        session: &RdpSession,
+        text: Option<String>,
+        paste: Option<u64>,
+    ) -> Task<Result<(), ClipboardError>> {
+        let task = self.offer(session, text);
+        if let Some(hold) = paste {
+            Self::forward(Some(session), self.paste.read(hold));
+        }
+        task
+    }
+
+    fn offer(
+        &mut self,
+        session: &RdpSession,
+        text: Option<String>,
+    ) -> Task<Result<(), ClipboardError>> {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
@@ -179,7 +347,45 @@ impl TabChannels {
             session.send_clipboard(text)
         };
         let sent = self.bridge.send(ClipboardContent::Text(text), offer);
-        Task::perform(sent, Message::ClipboardSent)
+        self.paste.offered();
+        Task::perform(sent, std::convert::identity)
+    }
+
+    /// Input from the display for the server: what goes now, and the hold a paste chord
+    /// started (read the clipboard for it, schedule its fallback). A paste reads at once
+    /// whatever the debounce says.
+    pub fn admit(&mut self, input: Vec<RemoteInputEvent>) -> Admitted {
+        let admitted = self.paste.admit(input, self.clipboard.to_remote());
+        if admitted.hold.is_some() {
+            self.read_at = Some(Instant::now());
+        }
+        admitted
+    }
+
+    /// Whether a paste chord holds input now.
+    pub fn holds_input(&self) -> bool {
+        self.paste.is_holding()
+    }
+
+    /// The server answered an offer of local text (or it failed).
+    pub fn answered(&mut self, session: Option<&RdpSession>) {
+        Self::forward(session, self.paste.answered());
+    }
+
+    /// The fallback of paste hold `hold` is due.
+    pub fn expired(&mut self, session: Option<&RdpSession>, hold: u64) {
+        Self::forward(session, self.paste.expired(hold));
+    }
+
+    /// Sends whatever a paste chord holds now.
+    pub fn release(&mut self, session: Option<&RdpSession>) {
+        Self::forward(session, self.paste.release());
+    }
+
+    fn forward(session: Option<&RdpSession>, input: Vec<RemoteInputEvent>) {
+        if let Some(session) = session.filter(|_| !input.is_empty()) {
+            session.send_input(input);
+        }
     }
 }
 
@@ -258,12 +464,25 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_shared_unless_the_session_asks() {
+    fn only_the_clipboard_is_shared_unless_the_session_asks() {
         let (config, channels, notice) =
             TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
-        assert_eq!(config, ChannelConfig::default());
+        assert_eq!(
+            config,
+            ChannelConfig {
+                clipboard: ClipboardSharing::Both,
+                ..ChannelConfig::default()
+            }
+        );
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
+
+        let no_clipboard = RdpChannelGate {
+            clipboard: false,
+            ..RdpChannelGate::default()
+        };
+        let (config, _, _) = TabChannels::plan(&RdpChannelSettings::default(), no_clipboard);
+        assert_eq!(config, ChannelConfig::default(), "the admin lock wins");
     }
 
     /// Acceptance (7-4, 7-11): a channel the admin policy turns off stays off whatever the
@@ -386,5 +605,164 @@ mod tests {
             channels.clipboard = sharing;
             assert!(!channels.wants_refocus(), "{sharing:?}");
         }
+    }
+
+    fn key(scancode: Scancode, text: Option<char>, pressed: bool) -> RemoteInputEvent {
+        RemoteInputEvent::Key(KeyEvent {
+            scancode: Some(scancode),
+            text,
+            pressed,
+        })
+    }
+
+    const CTRL: Scancode = Scancode::CONTROL_LEFT;
+    const A: Scancode = Scancode::new(0x1E);
+
+    fn ctrl_v() -> [RemoteInputEvent; 2] {
+        [key(CTRL, None, true), key(PasteBarrier::V, Some('v'), true)]
+    }
+
+    /// Acceptance: the keys of a paste wait for the server to take the local text, then go
+    /// in their order, followed by what was typed meanwhile.
+    #[test]
+    fn a_paste_chord_holds_its_input_until_the_offer_is_answered() {
+        let mut barrier = PasteBarrier::default();
+        let [ctrl, v] = ctrl_v();
+        let admitted = barrier.admit(vec![ctrl, v], true);
+        assert_eq!(admitted.send, [ctrl], "keys before the chord go at once");
+        let hold = admitted.hold.expect("a hold");
+
+        let later = vec![
+            key(PasteBarrier::V, Some('v'), false),
+            key(CTRL, None, false),
+            key(A, Some('a'), true),
+        ];
+        assert_eq!(barrier.admit(later.clone(), true), Admitted::default());
+        barrier.offered();
+        assert!(
+            barrier.read(hold).is_empty(),
+            "the offer is not answered yet"
+        );
+        assert!(barrier.is_holding());
+
+        let mut expected = vec![v];
+        expected.extend(later);
+        assert_eq!(barrier.answered(), expected);
+        assert!(!barrier.is_holding());
+        let up = key(A, Some('a'), false);
+        assert_eq!(barrier.admit(vec![up], true).send, [up]);
+        assert!(
+            barrier.answered().is_empty(),
+            "nothing held, nothing pending"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_clipboard_releases_on_the_read_and_an_earlier_offer_is_awaited() {
+        let mut barrier = PasteBarrier::default();
+        let [ctrl, v] = ctrl_v();
+        let hold = barrier.admit(vec![ctrl, v], true).hold.expect("a hold");
+        assert_eq!(barrier.read(hold), [v], "nothing to offer: go");
+
+        // A click offered the text just before; the paste waits for that answer.
+        barrier.offered();
+        let v_again = key(PasteBarrier::V, Some('v'), true);
+        let hold = barrier
+            .admit(vec![v_again], true)
+            .hold
+            .expect("ctrl still down");
+        assert!(barrier.read(hold).is_empty());
+        assert_eq!(barrier.answered(), [v_again]);
+    }
+
+    #[test]
+    fn every_paste_chord_holds_and_nothing_else_does() {
+        let insert = key(PasteBarrier::INSERT, None, true);
+        let shift = key(Scancode::SHIFT_RIGHT, None, true);
+        let ctrl_right = key(Scancode::CONTROL_RIGHT, None, true);
+        let v = key(PasteBarrier::V, Some('V'), true);
+        let pastes = [
+            vec![shift, insert],
+            vec![ctrl_right, shift, v],
+            // A layout with V elsewhere: the typed text decides.
+            vec![
+                key(CTRL, None, true),
+                key(Scancode::new(0x34), Some('v'), true),
+            ],
+            // No text (an IME, a dead key state): the key position decides.
+            vec![key(CTRL, None, true), key(PasteBarrier::V, None, true)],
+        ];
+        for input in pastes {
+            let mut barrier = PasteBarrier::default();
+            let last = *input.last().expect("a key");
+            let admitted = barrier.admit(input.clone(), true);
+            assert!(admitted.hold.is_some(), "{input:?}");
+            assert_eq!(barrier.release(), [last]);
+        }
+
+        let typing = [
+            vec![v],
+            vec![ctrl_right, insert],
+            vec![shift, key(A, Some('A'), true)],
+            vec![key(CTRL, None, true), key(PasteBarrier::V, Some('k'), true)],
+            vec![key(CTRL, None, true), key(CTRL, None, false), v],
+            vec![
+                key(CTRL, None, true),
+                key(PasteBarrier::V, Some('v'), false),
+            ],
+            vec![
+                key(CTRL, None, true),
+                click(),
+                RemoteInputEvent::PointerMove { x: 2, y: 2 },
+            ],
+        ];
+        for input in typing {
+            let mut barrier = PasteBarrier::default();
+            let admitted = barrier.admit(input.clone(), true);
+            assert_eq!(admitted.send, input);
+            assert!(admitted.hold.is_none() && !barrier.is_holding());
+        }
+
+        let mut barrier = PasteBarrier::default();
+        let admitted = barrier.admit(ctrl_v().to_vec(), false);
+        assert_eq!(admitted.send, ctrl_v(), "sending is off: never held");
+        assert!(admitted.hold.is_none());
+    }
+
+    /// Keys never stick: the fallback and a release let the held input go, and a stale
+    /// fallback or read does not touch a later hold.
+    #[test]
+    fn the_fallback_and_a_release_let_the_held_input_go() {
+        let mut barrier = PasteBarrier::default();
+        let [ctrl, v] = ctrl_v();
+        let first = barrier.admit(vec![ctrl, v], true).hold.expect("a hold");
+        barrier.offered();
+        assert!(barrier.expired(first + 1).is_empty(), "not this hold");
+        assert_eq!(barrier.expired(first), [v]);
+        assert!(barrier.read(first).is_empty() && barrier.answered().is_empty());
+
+        let v_again = key(PasteBarrier::V, Some('v'), true);
+        let second = barrier.admit(vec![v_again], true).hold.expect("a new hold");
+        assert_ne!(first, second);
+        assert!(barrier.expired(first).is_empty() && barrier.read(first).is_empty());
+        assert!(barrier.is_holding());
+        assert_eq!(barrier.release(), [v_again]);
+        assert!(barrier.release().is_empty() && barrier.expired(second).is_empty());
+    }
+
+    #[test]
+    fn a_paste_holds_only_with_sending_on_and_counts_as_the_read_of_a_refocus() {
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        let admitted = channels.admit(ctrl_v().to_vec());
+        assert!(admitted.hold.is_some() && channels.holds_input());
+        assert!(!channels.wants_refocus(), "the paste just read it");
+        channels.release(None);
+        assert!(!channels.holds_input());
+
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        channels.clipboard = ClipboardSharing::FromRemote;
+        let admitted = channels.admit(ctrl_v().to_vec());
+        assert_eq!(admitted.send, ctrl_v());
+        assert!(admitted.hold.is_none() && !channels.holds_input());
     }
 }

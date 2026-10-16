@@ -393,7 +393,7 @@
 
 ---@class ProtocolConfigRdp
 ---@field protocol "Rdp"
----@field channels? RdpChannelSettings # Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+---@field channels? RdpChannelSettings # Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else.
 ---@field credential? string
 ---@field display RdpDisplaySettings
 ---@field host string
@@ -477,7 +477,7 @@
 ---@field username? string # Proxy user name (SOCKS5) or user id (SOCKS4/4a).
 ---@field version? SocksVersion
 
---- What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder.
+--- What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader.
 ---@class RdpChannelSettings
 ---@field clipboard? VncClipboard # Clipboard text directions.
 ---@field drive? RdpDriveShare # The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk.
@@ -503,7 +503,7 @@
 ---@alias RdpSecurity "Nla"|"TlsOnly"
 
 ---@class RdpSessionConfig
----@field channels? RdpChannelSettings # Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+---@field channels? RdpChannelSettings # Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else.
 ---@field credential? string
 ---@field display RdpDisplaySettings
 ---@field host string

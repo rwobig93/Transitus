@@ -1662,11 +1662,11 @@
       ]
     },
     "RdpChannelSettings": {
-      "description": "What an RDP session shares with the server over virtual channels (7-4). Everything is off\nby default: the clipboard in both directions and every local folder.",
+      "description": "What an RDP session shares with the server over virtual channels (7-4). By default only the\nclipboard, in both directions (the admin policy can turn it off); no local folder or smart\ncard reader.",
       "properties": {
         "clipboard": {
           "$ref": "#/$defs/VncClipboard",
-          "default": "Off",
+          "default": "Both",
           "description": "Clipboard text directions."
         },
         "drive": {
@@ -1777,11 +1777,11 @@
         "channels": {
           "$ref": "#/$defs/RdpChannelSettings",
           "default": {
-            "clipboard": "Off",
+            "clipboard": "Both",
             "drive": null,
             "smartcard": null
           },
-          "description": "Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."
+          "description": "Virtual channels (7-4); a session saved without them shares the clipboard both ways and\nnothing else."
         },
         "credential": {
           "format": "uuid",

@@ -1354,6 +1354,71 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
     }
 }
 
+/// A paste chord in the display reads the clipboard for it and schedules the fallback; plain
+/// typing does neither, and input held without the keyboard on the display goes at once.
+#[test]
+fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
+    use transitus_core::model::ClipboardSharing;
+    use transitus_display::{KeyEvent, RemoteInputEvent, Scancode};
+
+    let key = |code, text, pressed| {
+        RemoteInputEvent::Key(KeyEvent {
+            scancode: Some(Scancode::new(code)),
+            text,
+            pressed,
+        })
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let window = windows.main_window();
+    let input = |rdp: &mut RdpSessions, windows: &mut WindowModes, tab, events| {
+        rdp.on_display(tab, window, remote_display::Event::Input(events), windows)
+            .task
+            .units()
+    };
+
+    let paste = vec![key(0x1D, None, true), key(0x2F, Some('v'), true)];
+    let typing = vec![key(0x1E, Some('a'), true), key(0x1E, Some('a'), false)];
+    let tab = start_saved(
+        &mut rdp,
+        &mut windows,
+        clipboard_session(dir.path(), ClipboardSharing::Both),
+        Some("pw"),
+    );
+    assert_eq!(input(&mut rdp, &mut windows, tab, typing), 0);
+    assert_eq!(
+        input(&mut rdp, &mut windows, tab, paste.clone()),
+        2,
+        "read and fallback"
+    );
+    assert!(
+        !rdp.entries[&tab].channels.holds_input(),
+        "the display does not hold the keyboard"
+    );
+    let _ = rdp.update(
+        Message::PasteDue {
+            tab,
+            generation: rdp.entries[&tab].generation,
+            hold: 1,
+        },
+        &mut windows,
+    );
+
+    let tab = start_saved(
+        &mut rdp,
+        &mut windows,
+        clipboard_session(dir.path(), ClipboardSharing::FromRemote),
+        Some("pw"),
+    );
+    assert_eq!(
+        input(&mut rdp, &mut windows, tab, paste),
+        0,
+        "sending is off"
+    );
+}
+
 // ---- 18-6: the tab body ----
 
 /// `target` on a closed local port, so a started session fails fast and offline.

@@ -344,7 +344,7 @@ export interface ProxyRefSocksValue {
 	version?: SocksVersion;
 }
 
-/** What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder. */
+/** What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader. */
 export interface RdpChannelSettings {
 	/** Clipboard text directions. */
 	clipboard?: VncClipboard;
@@ -383,7 +383,7 @@ export interface RdpMonitorChoice {
 export type RdpSecurity = "Nla" | "TlsOnly";
 
 export interface RdpSessionConfig {
-	/** Virtual channels (7-4); sessions saved before 7-4 have none and share nothing. */
+	/** Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else. */
 	channels?: RdpChannelSettings;
 	credential?: string | null;
 	display: RdpDisplaySettings;

@@ -339,7 +339,7 @@ mod tests {
             (
                 LockedSessionField::RdpClipboard,
                 rdp(
-                    channels_with(|c| c.clipboard = ClipboardSharing::Both),
+                    channels_with(|c| c.clipboard = ClipboardSharing::ToRemote),
                     None,
                 ),
             ),
@@ -595,7 +595,7 @@ mod tests {
     fn an_unlocked_field_may_change() {
         let stored = rdp(RdpChannelSettings::default(), None);
         let next = rdp(
-            channels_with(|c| c.clipboard = ClipboardSharing::Both),
+            channels_with(|c| c.clipboard = ClipboardSharing::ToRemote),
             Some(ProxyRef::Session(SessionId::random())),
         );
         let only_drive = LockedFields {
@@ -611,7 +611,7 @@ mod tests {
     fn creating_a_session_must_keep_the_defaults_of_locked_fields() {
         let defaults = rdp(RdpChannelSettings::default(), None);
         let set = rdp(
-            channels_with(|c| c.clipboard = ClipboardSharing::Both),
+            channels_with(|c| c.clipboard = ClipboardSharing::ToRemote),
             Some(ProxyRef::Session(SessionId::random())),
         );
 
@@ -625,7 +625,7 @@ mod tests {
     #[test]
     fn a_locked_field_left_as_stored_does_not_block_other_edits() {
         let stored = rdp(
-            channels_with(|c| c.clipboard = ClipboardSharing::Both),
+            channels_with(|c| c.clipboard = ClipboardSharing::ToRemote),
             Some(ProxyRef::Session(SessionId::random())),
         );
         let mut renamed = stored.clone();

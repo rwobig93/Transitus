@@ -77,6 +77,7 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 - Strict KEX (Terrapin countermeasure): warn when the peer lacks it
 - Agent forwarding is off by default with a warning; prefer jump hosts. X11 is untrusted by default and trusted is an explicit opt-in
 - RDP enforces NLA by default with a warned opt-out, and validates the server certificate (OS store or pin) with no silent self-signed accept
+- RDP clipboard text is shared in both directions by default (owner decision, phase 23): new, quick-connect and imported sessions, and saved sessions without an explicit clipboard value, get Both, while a saved value (Off included) is kept. Rationale: copy and paste is what users expect of an RDP client; local text is only offered when the user clicks into, returns to or pastes into the display, and is handed over when the server asks for it (delayed rendering). The admin policy `rdp_clipboard = false` still forces it Off at every connect and locks the field. Drive and smart card redirection stay off by default, and the VNC clipboard stays Off (deny by default, like OSC 52)
 - VNC classic auth is DES with 8-character passwords and no transport encryption: prefer VeNCrypt with TLS, recommend an SSH tunnel, and warn on DES-only servers
 
 ## Admin policy and enterprise

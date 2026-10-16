@@ -79,7 +79,7 @@ mod tests {
 
     fn clipboard_on() -> RdpChannelSettings {
         RdpChannelSettings {
-            clipboard: ClipboardSharing::Both,
+            clipboard: ClipboardSharing::ToRemote,
             ..RdpChannelSettings::default()
         }
     }

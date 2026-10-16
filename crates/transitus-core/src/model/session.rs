@@ -415,7 +415,8 @@ pub struct RdpSessionConfig {
     /// auto-reconnect off.
     #[serde(default = "rdp_default_reconnect_attempts")]
     pub reconnect_attempts: u32,
-    /// Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+    /// Virtual channels (7-4); a session saved without them shares the clipboard both ways and
+    /// nothing else.
     #[serde(default)]
     pub channels: RdpChannelSettings,
 }
@@ -423,9 +424,10 @@ pub struct RdpSessionConfig {
 /// The clipboard directions a session shares. VNC (7-9) and RDP (7-4) offer the same choice.
 pub type ClipboardSharing = VncClipboard;
 
-/// What an RDP session shares with the server over virtual channels (7-4). Everything is off
-/// by default: the clipboard in both directions and every local folder.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What an RDP session shares with the server over virtual channels (7-4). By default only the
+/// clipboard, in both directions (the admin policy can turn it off); no local folder or smart
+/// card reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RdpChannelSettings {
@@ -437,6 +439,16 @@ pub struct RdpChannelSettings {
     /// The one local smart card reader the server may use (7-11); `None` redirects none.
     /// Other local readers stay hidden from the server.
     pub smartcard: Option<RdpSmartCardShare>,
+}
+
+impl Default for RdpChannelSettings {
+    fn default() -> Self {
+        Self {
+            clipboard: ClipboardSharing::Both,
+            drive: None,
+            smartcard: None,
+        }
+    }
 }
 
 /// A local folder shared with an RDP server as a drive (7-4).
@@ -1164,7 +1176,7 @@ mod tests {
         assert_eq!(config.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
         assert_eq!(config.display.scale_percent, None);
         assert_eq!(config.channels, RdpChannelSettings::default());
-        assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
+        assert_eq!(config.channels.clipboard, ClipboardSharing::Both);
         assert_eq!(config.channels.drive, None);
         assert_eq!(config.channels.smartcard, None);
         assert_eq!(config.display.monitors, RdpMonitorChoice::default());
@@ -1253,6 +1265,19 @@ mod tests {
             choice(vec!["mon\nitor".into()]).validate(),
             Err(RdpMonitorChoiceError::NameControl)
         );
+    }
+
+    /// Owner decision: an RDP session without an explicit clipboard choice shares both ways; a
+    /// saved choice, Off included, is kept.
+    #[test]
+    fn rdp_clipboard_defaults_to_both_unless_the_session_saved_a_choice() {
+        let unset = toml::from_str::<RdpChannelSettings>("[drive]\npath = \"/srv\"\n")
+            .expect("channels without a clipboard");
+        assert_eq!(unset.clipboard, ClipboardSharing::Both);
+        assert_eq!(unset.drive, Some(RdpDriveShare::new("/srv")));
+        let off = toml::from_str::<RdpChannelSettings>("clipboard = \"Off\"\n").expect("off");
+        assert_eq!(off.clipboard, ClipboardSharing::Off);
+        assert_eq!(VncClipboard::default(), VncClipboard::Off, "VNC stays off");
     }
 
     #[test]

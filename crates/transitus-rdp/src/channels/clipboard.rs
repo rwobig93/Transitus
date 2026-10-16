@@ -517,6 +517,20 @@ mod tests {
         assert_eq!(h.server_asks_for(TEXT), [Sent::Data(None)]);
     }
 
+    /// Each offer replaces the text the server gets: after a second answered offer it pastes
+    /// the second text, never the first.
+    #[tokio::test]
+    async fn the_latest_answered_offer_is_what_the_server_pastes() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        for text in ["first", "second"] {
+            let (sent, rx) = offer(&mut h, text);
+            assert_eq!(sent, [Sent::FormatList(vec![13])]);
+            h.server(ClipboardPdu::FormatListResponse(FormatListResponse::Ok));
+            assert_eq!(rx.await.expect("reply"), Ok(()));
+        }
+        assert_eq!(h.server_asks_for(TEXT), [Sent::Data(Some("second".into()))]);
+    }
+
     #[tokio::test]
     async fn a_direction_that_is_off_is_refused_whatever_the_owner_or_server_asks() {
         let mut h = Harness::new(ClipboardSharing::ToRemote).ready();

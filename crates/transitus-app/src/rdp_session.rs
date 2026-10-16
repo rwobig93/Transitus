@@ -26,10 +26,11 @@
 //! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
 //! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
 //! the tunnel, and a session whose chain cannot be opened never falls back to a direct
-//! connection. Clipboard and the shared folder (7-4, [`channels`]) are off
-//! unless the session turns them on and the admin policy allows them; a shared folder is a
-//! standing warning. Smart card sign-in (7-12, [`channels`]) turns NLA off for that session
-//! alone, asks for and sends no password, and adds its own standing warning.
+//! connection. The clipboard (7-4, [`channels`]) is shared both ways unless the session or
+//! the admin policy turns it off; the shared folder is off unless the session turns it on and
+//! the policy allows it, and is a standing warning. Smart card sign-in (7-12, [`channels`])
+//! turns NLA off for that session alone, asks for and sends no password, and adds its own
+//! standing warning.
 //!
 //! # Multi-monitor (7-3)
 //!
@@ -74,7 +75,7 @@ use transitus_rdp::{
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault};
 
-use self::channels::TabChannels;
+use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
@@ -325,14 +326,26 @@ pub enum Message {
         generation: u64,
         result: Result<String, ClipboardError>,
     },
-    /// The local clipboard, read to offer it to the server (7-4).
+    /// The local clipboard, read to offer it to the server (7-4); `paste` is the paste hold it
+    /// was read for.
     LocalClipboard {
         tab: TabId,
         generation: u64,
         text: Option<String>,
+        paste: Option<u64>,
     },
     /// An offer of local clipboard text ended (7-4).
-    ClipboardSent(Result<(), ClipboardError>),
+    ClipboardSent {
+        tab: TabId,
+        generation: u64,
+        result: Result<(), ClipboardError>,
+    },
+    /// The fallback of paste hold `hold` is due: its input goes whatever the server said.
+    PasteDue {
+        tab: TabId,
+        generation: u64,
+        hold: u64,
+    },
 }
 
 /// A connect the vault credential answers completely (username, and password or smart card), so
@@ -634,8 +647,8 @@ impl RdpSessions {
         }
     }
 
-    /// The channel settings the session of `key` stores now (7-4); a quick connect shares
-    /// nothing.
+    /// The channel settings the session of `key` stores now (7-4); a quick connect has the
+    /// defaults (the clipboard both ways, nothing else).
     fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
         let RdpKey::Saved(id) = key else {
             return RdpChannelSettings::default();
@@ -1017,6 +1030,7 @@ impl RdpSessions {
         if let Some(entry) = self.entries.get_mut(&tab) {
             entry.connection.disconnect_by_user();
             entry.waiting = None;
+            entry.channels.release(entry.session.as_ref());
             if let Some(session) = &entry.session {
                 session.disconnect();
             }
@@ -1113,6 +1127,7 @@ impl RdpSessions {
                 };
                 entry.connection.pump_ended();
                 entry.session = None;
+                entry.channels.release(None);
                 entry.sync_chrome();
                 Effects {
                     task: Task::none(),
@@ -1171,17 +1186,41 @@ impl RdpSessions {
                 tab,
                 generation,
                 text,
+                paste,
             } => match self.current(tab, generation) {
                 Some(Entry {
                     session: Some(session),
                     channels,
                     ..
-                }) => Effects::task(channels.local(session, text)),
+                }) => Effects::task(channels.local(session, text, paste).map(move |result| {
+                    Message::ClipboardSent {
+                        tab,
+                        generation,
+                        result,
+                    }
+                })),
                 _ => Effects::none(),
             },
-            Message::ClipboardSent(result) => {
+            Message::ClipboardSent {
+                tab,
+                generation,
+                result,
+            } => {
                 if let Err(err) = result {
                     tracing::debug!(error = %strings::rdp_clipboard_failed(&err), "RDP clipboard");
+                }
+                if let Some(entry) = self.current(tab, generation) {
+                    entry.channels.answered(entry.session.as_ref());
+                }
+                Effects::none()
+            }
+            Message::PasteDue {
+                tab,
+                generation,
+                hold,
+            } => {
+                if let Some(entry) = self.current(tab, generation) {
+                    entry.channels.expired(entry.session.as_ref(), hold);
                 }
                 Effects::none()
             }
@@ -1218,6 +1257,10 @@ impl RdpSessions {
                         entry.auth_failed = true;
                     }
                     _ => {}
+                }
+                // A paste waiting on a connection that dropped does not wait for its answer.
+                if !matches!(entry.connection.state(), ConnectionState::Connected) {
+                    entry.channels.release(entry.session.as_ref());
                 }
                 entry.sync_chrome();
                 // 7-3: an ended session takes its monitor windows with it.
@@ -1310,7 +1353,7 @@ impl RdpSessions {
                 // Coming back to the display offers what was copied elsewhere meanwhile.
                 let read = self.entries.get_mut(&tab).and_then(|entry| {
                     (entry.session.is_some() && entry.channels.wants_refocus())
-                        .then(|| entry.read_local_clipboard(tab))
+                        .then(|| entry.read_local_clipboard(tab, None))
                 });
                 Effects::task(read.unwrap_or_else(Task::none))
             }
@@ -1344,12 +1387,24 @@ impl RdpSessions {
                     return Effects::none();
                 };
                 // A click into the display offers what was copied elsewhere meanwhile (7-4).
-                let read = entry
-                    .channels
-                    .wants_local(&input)
-                    .then(|| entry.read_local_clipboard(tab));
-                session.send_input(input);
-                Effects::task(read.unwrap_or_else(Task::none))
+                let click = entry.channels.wants_local(&input);
+                let admitted = entry.channels.admit(input);
+                if !admitted.send.is_empty() {
+                    session.send_input(admitted.send);
+                }
+                let read = match admitted.hold {
+                    Some(hold) => Task::batch([
+                        entry.read_local_clipboard(tab, Some(hold)),
+                        entry.paste_fallback(tab, hold),
+                    ]),
+                    None if click => entry.read_local_clipboard(tab, None),
+                    None => Task::none(),
+                };
+                // Input held for a paste goes at once when the keyboard left the display.
+                if entry.channels.holds_input() && !holds_keyboard(windows, tab, entry.group) {
+                    entry.channels.release(Some(session));
+                }
+                Effects::task(read)
             }
             remote_display::Event::Resize(request) => {
                 let changed = entry.note_request(request);
@@ -1492,6 +1547,15 @@ fn for_each_display(
     }
 }
 
+/// Whether the tab's display or one of its monitor windows holds the keyboard.
+fn holds_keyboard(windows: &mut WindowModes, tab: TabId, group: Option<MonitorGroup>) -> bool {
+    let mut held = false;
+    for_each_display(windows, tab, group, |display| {
+        held |= display.has_keyboard();
+    });
+    held
+}
+
 impl Entry {
     /// Remembers the size the tab's display asked for; whether it differs from the last one.
     fn note_request(&mut self, request: DisplayRequest) -> bool {
@@ -1513,13 +1577,25 @@ impl Entry {
         *self.chrome.lock().unwrap_or_else(PoisonError::into_inner) = self.snapshot();
     }
 
-    /// Reads the local clipboard for this session to offer.
-    fn read_local_clipboard(&self, tab: TabId) -> Task<Message> {
+    /// Reads the local clipboard for this session to offer, for paste hold `paste` if any.
+    fn read_local_clipboard(&self, tab: TabId, paste: Option<u64>) -> Task<Message> {
         let generation = self.generation;
         iced::clipboard::read().map(move |text| Message::LocalClipboard {
             tab,
             generation,
             text,
+            paste,
+        })
+    }
+
+    /// Releases paste hold `hold` after [`PASTE_FALLBACK`] if the server has not answered.
+    fn paste_fallback(&self, tab: TabId, hold: u64) -> Task<Message> {
+        let generation = self.generation;
+        let wait = async { tokio::time::sleep(PASTE_FALLBACK).await };
+        Task::perform(wait, move |()| Message::PasteDue {
+            tab,
+            generation,
+            hold,
         })
     }
 

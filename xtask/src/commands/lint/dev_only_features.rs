@@ -1,8 +1,9 @@
 //! Enforces `[workspace.metadata.transitus].dev-only-features` (2-8): `crate/feature`
-//! pairs that Cargo has no native way to restrict to `[dev-dependencies]`. Today the
-//! only entry is `transitus-vault/test-util`, which exposes the vault's test-only
-//! keyring KEK constructors (2-4 review finding 7, human decision N15) - a production
-//! dependency enabling it would bypass the sealed KEK sources.
+//! pairs that Cargo has no native way to restrict to `[dev-dependencies]`. `transitus-vault/test-util`
+//! exposes the vault's test-only keyring KEK constructors (2-4 review finding 7, human
+//! decision N15) - a production dependency enabling it would bypass the sealed KEK sources.
+//! `transitus-app/screenshots` adds the GUI capture hook (`xtask screenshots`); no other crate
+//! may depend on the app with it, and `xtask package` and the release builds never pass it.
 //!
 //! `transitus-proto` legitimately enables tokio's own `test-util` feature in its own
 //! `[dev-dependencies]`; this check only inspects the `crate/feature` pairs listed in
@@ -333,6 +334,38 @@ mod tests {
                 .check_manifest(manifest, "transitus-proto/Cargo.toml")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_screenshots_feature_may_not_be_a_dependency_feature() {
+        let check = DevOnlyFeatureCheck {
+            features: vec![DevOnlyFeature::parse("transitus-app/screenshots").unwrap()],
+        };
+        let manifest = r#"
+            [package]
+            name = "consumer"
+
+            [dependencies]
+            transitus-app = { path = "../transitus-app", features = ["screenshots"] }
+        "#;
+        let err = check
+            .check_manifest(manifest, "consumer/Cargo.toml")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("transitus-app/screenshots"), "{err}");
+    }
+
+    #[test]
+    fn the_workspace_lists_the_screenshots_feature_and_no_member_enables_it() {
+        let root = crate::commands::workspace_root();
+        let check = DevOnlyFeatureCheck::from_workspace(&root).expect("from_workspace");
+
+        assert!(
+            check
+                .features
+                .contains(&DevOnlyFeature::parse("transitus-app/screenshots").unwrap())
+        );
+        check.check_workspace(&root).expect("workspace manifests");
     }
 
     #[test]

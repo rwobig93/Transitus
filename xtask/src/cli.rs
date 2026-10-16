@@ -102,6 +102,20 @@ pub enum Command {
     },
     /// Regenerate CHANGELOG.md with git-cliff.
     Changelog,
+    /// Render the GUI scenarios to PNG files for the documentation: builds the app with its
+    /// dev-only `screenshots` feature and runs it on a throwaway portable profile (not part of
+    /// `ci`; needs a desktop session).
+    Screenshots {
+        /// Pixels per logical pixel of the PNGs (0.5 to 8).
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        /// Capture one scenario by name instead of all of them.
+        #[arg(long)]
+        scenario: Option<String>,
+        /// Where the PNGs and the run report go.
+        #[arg(long, default_value = "target/screenshots")]
+        output: PathBuf,
+    },
     /// Lint a commit message, a git ref range, or an MR title against the
     /// Conventional Commits header format (`type(scope)!: subject`).
     CommitLint {

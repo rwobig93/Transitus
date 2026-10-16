@@ -27,6 +27,10 @@ path = "src/main.rs"
 [features]
 e2e-update-hooks = ["transitus-update/e2e-test-hooks"]
 
+# Captures the GUI to PNG files for the documentation (`xtask screenshots`, `app/dev_screenshots`).
+# Dev-only: never in a release package, enforced by the dev-only features check of `xtask lint`.
+screenshots = []
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path

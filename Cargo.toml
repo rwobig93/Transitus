@@ -42,7 +42,7 @@ all = "warn"
 # enforces this list itself (2-8) - see
 # `xtask/src/commands/lint/dev_only_features.rs`.
 [workspace.metadata.transitus]
-dev-only-features = ["transitus-vault/test-util"]
+dev-only-features = ["transitus-vault/test-util", "transitus-app/screenshots"]
 
 # 7-2: IronRDP's connector with sspi 0.22 until an IronRDP release has it; every published
 # ironrdp-connector conflicts with russh over curve25519-dalek. Remove with vendor/ once a

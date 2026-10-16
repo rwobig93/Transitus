@@ -18,6 +18,7 @@ mod pre_push;
 mod release_guard;
 mod release_manifest;
 mod release_notes;
+mod screenshots;
 mod test;
 mod third_party_notices;
 mod version;
@@ -36,6 +37,7 @@ pub use pre_push::PrePushCommand;
 pub use release_guard::ReleaseGuardCommand;
 pub use release_manifest::ReleaseManifestCommand;
 pub use release_notes::ReleaseNotesCommand;
+pub use screenshots::ScreenshotsCommand;
 pub use test::TestCommand;
 pub use third_party_notices::ThirdPartyNoticesCommand;
 pub use version::VersionCommand;
@@ -95,6 +97,15 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             action: action.clone(),
         }),
         Command::Changelog => Box::new(ChangelogCommand),
+        Command::Screenshots {
+            scale,
+            scenario,
+            output,
+        } => Box::new(ScreenshotsCommand {
+            scale: *scale,
+            scenario: scenario.clone(),
+            output: output.clone(),
+        }),
         Command::Icons { check } => Box::new(IconsCommand { check: *check }),
         Command::CommitLint { ref_range, title } => Box::new(CommitLintCommand {
             ref_range: ref_range.clone(),
@@ -177,7 +188,8 @@ pub(crate) struct FeaturePass {
 }
 
 impl FeaturePass {
-    /// 15-9: the e2e update hooks (test builds only; see crates/transitus-update/src/e2e.rs).
+    /// 15-9: the e2e update hooks (test builds only; see crates/transitus-update/src/e2e.rs), and the
+    /// GUI screenshot hook (`xtask screenshots`; never in a package).
     pub(crate) const ALL: &'static [FeaturePass] = &[
         FeaturePass {
             package: "transitus-update",
@@ -187,6 +199,11 @@ impl FeaturePass {
         FeaturePass {
             package: "transitus-app",
             features: "e2e-update-hooks",
+            tests: false,
+        },
+        FeaturePass {
+            package: "transitus-app",
+            features: "screenshots",
             tests: false,
         },
     ];

@@ -126,6 +126,9 @@ use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
+#[cfg(feature = "screenshots")]
+mod dev_screenshots;
+
 /// Every event the app reacts to. See the module docs for how to add a variant.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -199,6 +202,9 @@ pub enum Message {
     PasteReview(paste_review::Message),
     /// Opens a file viewer window for a local file (`viewer`).
     ViewerRequest(ViewerRequest),
+    /// The screenshot run (dev-only `screenshots` feature, `dev_screenshots`).
+    #[cfg(feature = "screenshots")]
+    Screenshot(dev_screenshots::Message),
     /// The content of a file viewer window.
     Viewer(window::Id, viewer::Message),
 }
@@ -274,6 +280,9 @@ pub struct App {
     connect_bar: ConnectBar,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
+    /// The screenshot run, when the environment asks for one.
+    #[cfg(feature = "screenshots")]
+    screenshots: Option<dev_screenshots::Run>,
     /// How often [`App::after_windows_changed`] ran, for tests of what skips it.
     #[cfg(test)]
     window_passes: usize,
@@ -283,6 +292,8 @@ impl App {
     /// Loads the settings and themes, and opens the main window (with the vault unlock dialog
     /// over it when the vault waits for its master password).
     pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
+        #[cfg(feature = "screenshots")]
+        let (screenshots, vault) = dev_screenshots::begin(paths, vault);
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
         // Read before the main window opens, which reopens where it was.
@@ -290,6 +301,10 @@ impl App {
         let window_notice = window_states.load(paths.config_dir());
         let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
         app.settings.set_paths(paths.clone());
+        #[cfg(feature = "screenshots")]
+        {
+            app.screenshots = screenshots;
+        }
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
@@ -371,6 +386,14 @@ impl App {
         ]);
         #[cfg(not(debug_assertions))]
         let demo = Task::none();
+        #[cfg(feature = "screenshots")]
+        let capture = if app.screenshots.is_some() {
+            app.screenshot_start()
+        } else {
+            Task::none()
+        };
+        #[cfg(not(feature = "screenshots"))]
+        let capture = Task::none();
         (
             app,
             Task::batch([
@@ -379,6 +402,7 @@ impl App {
                 panels_ready,
                 session_tree_ready,
                 demo,
+                capture,
                 prompts,
                 rdp_prompts,
                 automation,
@@ -456,6 +480,8 @@ impl App {
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             paste_reviews: PasteReviews::default(),
+            #[cfg(feature = "screenshots")]
+            screenshots: None,
             #[cfg(test)]
             window_passes: 0,
         };
@@ -1039,6 +1065,8 @@ impl App {
                     .update(message, &self.windows)
                     .map(Message::Updates);
             }
+            #[cfg(feature = "screenshots")]
+            Message::Screenshot(message) => return self.route_screenshot(message),
         }
         Task::none()
     }
@@ -2829,15 +2857,18 @@ pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
         App::update,
         App::view,
     );
-    let result = theme::FONT_FILES
+    let daemon = theme::FONT_FILES
         .into_iter()
         .fold(daemon, |daemon, font| daemon.font(font))
         .font(crate::widgets::icon::ICON_FONT_FILE)
         .default_font(theme::MONO_FONT)
         .title(App::title)
         .theme(App::theme)
-        .subscription(App::subscription)
-        .run();
+        .subscription(App::subscription);
+    // Screenshot runs scale the layout so the PNGs come out at the asked scale (dev_screenshots).
+    #[cfg(feature = "screenshots")]
+    let daemon = daemon.scale_factor(App::screenshot_scale);
+    let result = daemon.run();
     // 15-6: the loop is over; stop the update service and start the new version when asked.
     updates::finish_exit();
     result

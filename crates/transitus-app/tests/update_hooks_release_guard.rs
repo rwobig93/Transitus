@@ -1,7 +1,7 @@
 //! 15-9 release guard on a real `cargo build` output: the `transitus` binary carries the e2e
 //! update hook marker exactly when it was built with the `e2e-update-hooks` feature, and the
 //! shipped `--check-for-updates` command exists in every build. `xtask package` runs the same
-//! marker scan on every package it builds.
+//! marker scan on every package it builds. The same goes for the screenshot hook and its marker.
 
 use std::process::Command;
 
@@ -9,8 +9,11 @@ use std::process::Command;
 /// the feature still knows what to look for).
 const MARKER: &[u8] = b"TRANSITUS-E2E-UPDATE-HOOKS-ENABLED";
 
-fn contains_marker(bytes: &[u8]) -> bool {
-    bytes.windows(MARKER.len()).any(|window| window == MARKER)
+/// The marker `app::dev_screenshots::MARKER` embeds.
+const SCREENSHOTS_MARKER: &[u8] = b"TRANSITUS-DEV-SCREENSHOTS-ENABLED";
+
+fn contains_marker(bytes: &[u8], marker: &[u8]) -> bool {
+    bytes.windows(marker.len()).any(|window| window == marker)
 }
 
 #[test]
@@ -18,9 +21,20 @@ fn the_gui_binary_carries_the_hook_marker_only_in_a_hooks_build() {
     let binary = std::fs::read(env!("CARGO_BIN_EXE_transitus")).expect("the built binary");
 
     assert_eq!(
-        contains_marker(&binary),
+        contains_marker(&binary, MARKER),
         cfg!(feature = "e2e-update-hooks"),
         "a default build must not contain the e2e hook marker"
+    );
+}
+
+#[test]
+fn the_gui_binary_carries_the_screenshot_marker_only_in_a_screenshots_build() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_transitus")).expect("the built binary");
+
+    assert_eq!(
+        contains_marker(&binary, SCREENSHOTS_MARKER),
+        cfg!(feature = "screenshots"),
+        "a default build must not contain the screenshot hook"
     );
 }
 

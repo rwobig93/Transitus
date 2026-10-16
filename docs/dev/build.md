@@ -93,6 +93,7 @@ Run them as `cargo xtask <command>`
 | `release-notes`, `release-manifest` | Release steps, see [Release process](release-process.md). `release-manifest --notes-file` embeds the release notes |
 | `third-party-notices` | Writes the third-party license file |
 | `icons` | Regenerates `packaging/icons/transitus.ico` (16 to 256 px) from `packaging/appimage/transitus.png`. The `.ico` is committed, so builds never need this; `--check` fails when the committed file is out of date, and `cargo xtask test` checks the same |
+| `screenshots` | Renders the GUI scenarios to PNG files, see [Screenshots](#screenshots). Needs a desktop session, so not part of `ci` |
 
 Always start xtask through the alias or the wrappers: they build it into `target/xtask`. Running it from `target/debug` fails on Windows, because the nested `cargo nextest run` rebuilds xtask while it is running
 
@@ -108,7 +109,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`. Not part of `cargo xtask ci` |
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
-| Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
+| Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` and with `screenshots` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
 | Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci` and not run by CI: a local release check |
 
 To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
@@ -134,6 +135,25 @@ It passes when it ends with `update e2e: N passed, 0 failed`. Use `--with-tests`
 - On Windows the script needs Git for Windows (bash), see [Windows runner](windows-runner.md#prerequisites)
 
 The scripts are a local release check: run them on the platforms you ship before cutting a release, and after a change to `transitus-update` or the packaging. CI does not run them. The MSI case (`run.ps1 -Msi`) installs a per-user MSI in the current user's profile; it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block
+
+## Screenshots
+
+`cargo xtask screenshots` renders the windows of the GUI to PNG files for the documentation. It builds `transitus-app` with the dev-only `screenshots` feature (debug profile), copies the executable with a `portable` marker into `<output>/stage` so the run owns a throwaway profile, and runs it. The app fills that profile with fictional `*.example.test` sessions, placeholder credentials and canned terminal text, opens each scenario at a fixed size and writes `<scenario>.png` and a `results.txt` report next to it. The command prints the pixel size of every file; `oxipng` shrinks them when it is installed
+
+```bash
+cargo xtask screenshots                         # every scenario at 1x into target/screenshots
+cargo xtask screenshots --scale 2               # 2x pixels, for sharp documentation images
+cargo xtask screenshots --scenario settings     # one scenario
+cargo xtask screenshots --output docs/images    # somewhere else
+```
+
+- The PNG size is the scenario size times `--scale`, whatever the display scaling is. A window larger than the desktop allows (a 2x shot on a small monitor) is captured at the size it got, and the report says so
+- A scenario whose window does not exist in this build (the update window and the extensibility drawer until they land) is skipped with a warning; the other scenarios still run
+- Scenarios are the rows of `SCENARIOS` in `crates/transitus-app/src/app/dev_screenshots/scenario.rs`. Add a row, and an arm in `App::screenshot_open` for a new window. The fake profile is `dev_screenshots/fixture.rs`
+- Without `--scenario` the run takes the scenario list from the app, so a new row needs no change in xtask
+- The feature is listed in `dev-only-features` of the root `Cargo.toml`: `cargo xtask lint` fails when a manifest enables it outside `[dev-dependencies]`, `xtask package` and the release builds never pass it, and `release-guard` fails when a default binary carries its marker `TRANSITUS-DEV-SCREENSHOTS-ENABLED`
+- The app refuses to run a request outside portable mode, so a run never touches a real profile. Run it by hand from a staged folder with `TRANSITUS_DEV_SCREENSHOT=<directory>,<scenario or all>` (and `TRANSITUS_DEV_SCREENSHOT_SCALE`) in a build with the feature
+- Do not commit generated PNGs without a decision on where documentation images live
 
 ## API documentation
 

@@ -1074,20 +1074,27 @@ impl RdpSessions {
             }
             TabAction::Retry | TabAction::EditCredentials => {
                 let force_password = action == TabAction::EditCredentials || entry.auth_failed;
-                let target = entry.target.clone();
-                self.ask_account(Ok(target), Some(tab), force_password)
+                self.ask_again(tab, force_password)
             }
         }
     }
 
-    /// Asks for the account of tab `tab` again and connects it. A tab of a saved session reads
-    /// the session again, so edits made since the tab opened apply; a quick tab keeps its
-    /// target, and so does a tab whose session was deleted, with a notice.
+    /// Asks for the account of tab `tab` again and connects it.
     fn reconnect(&mut self, tab: TabId) -> Effects {
         let Some(entry) = self.entries.get(&tab) else {
             return Effects::none();
         };
-        let (target, force_password) = (entry.target.clone(), entry.auth_failed);
+        self.ask_again(tab, entry.auth_failed)
+    }
+
+    /// Asks for the account of tab `tab` and connects it to the target it has now: a tab of a
+    /// saved session reads the session again, so edits made since the tab opened apply; a quick
+    /// tab keeps its target, and so does a tab whose session was deleted, with a notice.
+    fn ask_again(&mut self, tab: TabId, force_password: bool) -> Effects {
+        let Some(entry) = self.entries.get(&tab) else {
+            return Effects::none();
+        };
+        let target = entry.target.clone();
         if let RdpKey::Saved(id) = target.key {
             match self.saved_target(id, &self.proxy, self.locked_proxy) {
                 Some(saved) => return self.ask_account(saved, Some(tab), force_password),

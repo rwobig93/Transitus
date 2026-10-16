@@ -1,8 +1,9 @@
-//! Which color profile a terminal session uses, read from the data directory when its tab opens.
+//! Which color profile a terminal session uses, read from the data directory when its tab opens
+//! and again when it reconnects.
 //!
 //! A session's own choice wins; a choice that no longer exists falls back to the default color
 //! profile, and with neither the terminal keeps following the app theme. A profile saved later
-//! reaches the tabs opened afterwards, not the ones already showing.
+//! reaches the tabs opened afterwards and a tab when it reconnects, not a connected one.
 
 use std::path::Path;
 
@@ -59,11 +60,13 @@ impl<'a> ColorProfiles<'a> {
         }
     }
 
-    /// Gives `terminal` the colors of the profile `settings` selects, if there is one.
+    /// Gives `terminal` the colors of the profile `settings` selects; with none, the terminal
+    /// follows the app theme again.
     pub fn apply(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
-        if let Some(profile) = self.for_session(settings) {
-            terminal.set_theme_override(Some(Derived::profile_terminal_theme(&profile)));
-        }
+        terminal.set_theme_override(
+            self.for_session(settings)
+                .map(|profile| Derived::profile_terminal_theme(&profile)),
+        );
     }
 }
 

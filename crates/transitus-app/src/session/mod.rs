@@ -66,7 +66,7 @@ use std::sync::{Arc, Mutex};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{Session, SessionId};
+use transitus_core::model::{Session, SessionId, TerminalSettings};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::TabTitle;
@@ -794,9 +794,14 @@ impl Sessions {
     /// A fresh terminal for `spec`, in the colors and with the highlight rules of its profiles.
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
-        ColorProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
-        HighlightProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
+        self.apply_profiles(&mut terminal, &spec.terminal);
         terminal
+    }
+
+    /// Reads the color and highlight profiles `settings` choose and gives them to `terminal`.
+    fn apply_profiles(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
+        ColorProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
+        HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
     }
 
     /// Opens a new tab for `spec` and connects it.
@@ -1041,9 +1046,15 @@ impl Sessions {
         }
     }
 
-    /// Starts a new connection for the tab with the spec it has.
+    /// Starts a new connection for the tab with the spec it has, in the colors and with the
+    /// highlight rules its profiles hold now.
     fn restart(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         self.apply_title_rule(tab, windows);
+        if let Some(entry) = self.entries.get(&tab)
+            && let Some(terminal) = windows.terminal_mut(tab)
+        {
+            self.apply_profiles(terminal, &entry.spec.terminal);
+        }
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -1202,7 +1213,7 @@ impl Sessions {
                 let ok = result.is_ok();
                 self.prompts.override_finished(&host, port, result);
                 if ok {
-                    self.reconnect_host(&host, port, windows)
+                    self.reconnect_host(&host, port, effective, locked, windows)
                 } else {
                     Effects::none()
                 }
@@ -1249,8 +1260,16 @@ impl Sessions {
         ))
     }
 
-    /// Reconnects the disconnected tabs of `host:port` (after a key override).
-    fn reconnect_host(&mut self, host: &str, port: u16, windows: &mut WindowModes) -> Effects {
+    /// Reconnects the disconnected tabs of `host:port` (after a key override), each with the
+    /// session as the store holds it now.
+    fn reconnect_host(
+        &mut self,
+        host: &str,
+        port: u16,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
         let tabs: Vec<TabId> = self
             .entries
             .iter()
@@ -1261,7 +1280,11 @@ impl Sessions {
             .map(|(tab, _)| *tab)
             .collect();
         tabs.into_iter().fold(Effects::none(), |effects, tab| {
-            effects.and(self.restart(tab, windows))
+            if self.read_saved_again(tab, effective, locked) {
+                effects.and(self.restart(tab, windows))
+            } else {
+                effects
+            }
         })
     }
 

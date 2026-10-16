@@ -715,6 +715,76 @@ fn a_manual_reconnect_reads_the_saved_session_again_so_edits_apply() {
     assert_eq!(rdp.entries[&tab].target.endpoint(), "new.example:3391");
 }
 
+/// A tab of `session` whose connect failed, so its body offers Retry and Edit credentials. The
+/// target dials a closed local port, which the failure event stands in for.
+fn failed_tab(rdp: &mut RdpSessions, windows: &mut WindowModes, session: &Session) -> TabId {
+    let tab = connect(
+        rdp,
+        windows,
+        local(
+            resolve(session, &ProxyMode::System, false)
+                .expect("an RDP session")
+                .expect("connectable"),
+        ),
+    );
+    report_size(rdp, windows, tab);
+    send(
+        rdp,
+        windows,
+        tab,
+        RdpEvent::State(TransportState::Failed(ErrorKind::Io)),
+    );
+    assert!(
+        rdp.entries[&tab]
+            .snapshot()
+            .actions()
+            .contains(&TabAction::Retry),
+        "the body offers a retry"
+    );
+    tab
+}
+
+#[test]
+fn retry_and_edit_credentials_read_the_saved_session_again_so_edits_apply() {
+    for action in [TabAction::Retry, TabAction::EditCredentials] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut session, store, mut rdp) = stored_session(dir.path());
+        let mut windows = windows();
+        let tab = failed_tab(&mut rdp, &mut windows, &session);
+        assert_eq!(rdp.entries[&tab].target.endpoint(), "127.0.0.1:1");
+        if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+            config.host = "new.example".into();
+            config.port = 3391;
+        }
+        store.save(&session).expect("edit");
+
+        let _ = rdp.update(Message::Tab(tab, action), &mut windows);
+        finish_reconnect(&mut rdp, &mut windows);
+
+        assert_eq!(
+            rdp.entries[&tab].target.endpoint(),
+            "new.example:3391",
+            "{action:?}"
+        );
+    }
+}
+
+#[test]
+fn retry_of_a_deleted_session_keeps_the_target_and_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (session, store, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let tab = failed_tab(&mut rdp, &mut windows, &session);
+    store.delete(session.id).expect("delete");
+
+    let _ = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(rdp.has_prompt(), "the notice was there, the dialog follows");
+    finish_reconnect(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "127.0.0.1:1");
+}
+
 #[test]
 fn a_manual_reconnect_of_a_deleted_session_keeps_the_target_and_says_so() {
     let dir = tempfile::tempdir().expect("tempdir");

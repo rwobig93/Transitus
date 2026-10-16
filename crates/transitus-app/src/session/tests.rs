@@ -50,6 +50,7 @@ use crate::workspace::{self, Content, TabId};
 mod credential_username;
 mod forward_policy;
 mod keepalive;
+mod reconnect_properties;
 mod ssh_options;
 mod tab_title;
 

@@ -1,10 +1,11 @@
 //! Which highlight profile a terminal session uses, read from the data directory when its tab
-//! opens.
+//! opens and again when it reconnects.
 //!
 //! A session's own choice wins; a choice that no longer exists falls back to the default
 //! highlight profile, and with neither the terminal highlights nothing. A profile saved later
-//! reaches the tabs opened afterwards, not the ones already showing. Rules that do not compile
-//! are left out (and logged by position, never by pattern) and the others still apply.
+//! reaches the tabs opened afterwards and a tab when it reconnects, not a connected one. Rules
+//! that do not compile are left out (and logged by position, never by pattern) and the others
+//! still apply.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -45,30 +46,30 @@ impl<'a> HighlightProfiles<'a> {
         profiles.store.load(default).ok()
     }
 
-    /// Gives `terminal` the highlight rules of the profile `settings` selects, if there is one.
+    /// Gives `terminal` the highlight rules of the profile `settings` selects; with none, the
+    /// terminal highlights nothing.
     pub fn apply(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
-        let Some(profile) = self.for_session(settings) else {
-            return;
-        };
-        let rules = CompiledRules::new(&profile.name, &profile.rules);
-        match &rules.failure {
-            Some(ProfileFailure::TooManyRules { count }) => {
-                tracing::warn!(count, "highlight profile has too many rules, not applied");
+        let rules = self
+            .for_session(settings)
+            .map(|profile| CompiledRules::new(&profile.name, &profile.rules));
+        if let Some(rules) = &rules {
+            match &rules.failure {
+                Some(ProfileFailure::TooManyRules { count }) => {
+                    tracing::warn!(count, "highlight profile has too many rules, not applied");
+                }
+                Some(ProfileFailure::Engine(_)) => {
+                    tracing::warn!("highlight profile is too large for the engine, not applied");
+                }
+                None => {}
             }
-            Some(ProfileFailure::Engine(_)) => {
-                tracing::warn!("highlight profile is too large for the engine, not applied");
+            let skipped: Vec<usize> = rules.skipped().into_iter().map(|at| at + 1).collect();
+            if !skipped.is_empty() {
+                tracing::warn!(rules = ?skipped, "highlight rules that do not compile are skipped");
             }
-            None => {}
         }
-        let skipped: Vec<usize> = rules.skipped().into_iter().map(|at| at + 1).collect();
-        if !skipped.is_empty() {
-            tracing::warn!(rules = ?skipped, "highlight rules that do not compile are skipped");
-        }
-        if let Some(compiled) = rules.compiled {
-            terminal
-                .highlight_mut()
-                .set_session_override(Some(Arc::new(compiled)));
-        }
+        terminal
+            .highlight_mut()
+            .set_session_override(rules.and_then(|rules| rules.compiled).map(Arc::new));
     }
 }
 

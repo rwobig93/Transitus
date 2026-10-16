@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, Folder, ProtocolConfig, RdpSecurity, Session, SshAuthMethod,
+    ClipboardSharing, CredentialRef, Folder, ProtocolConfig, RdpSecurity, Session, SshAuthMethod,
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, RemminaImporter,
@@ -130,6 +130,21 @@ fn an_rdp_profile_maps_the_target_and_its_security() {
     assert_eq!(rdp.port, 3390);
     assert_eq!(rdp.security, RdpSecurity::TlsOnly);
     assert_eq!(rdp.proxy, None);
+}
+
+#[test]
+fn disableclipboard_turns_the_rdp_clipboard_off_and_its_absence_keeps_both() {
+    let clipboard = |lines: &str| {
+        let bundle = parse(&profile("RDP", &format!("server=h.test\n{lines}"))).expect("parse");
+        match &bundle.entities.sessions[0].protocol {
+            ProtocolConfig::Rdp(rdp) => rdp.channels.clipboard,
+            other => panic!("an RDP session, got {other:?}"),
+        }
+    };
+
+    assert_eq!(clipboard("disableclipboard=1"), ClipboardSharing::Off);
+    assert_eq!(clipboard("disableclipboard=0"), ClipboardSharing::Both);
+    assert_eq!(clipboard(""), ClipboardSharing::Both);
 }
 
 #[test]
@@ -416,6 +431,7 @@ fn fields_without_a_transitus_equivalent_are_reported_by_name_only() {
         "name",
         "group",
         "security",
+        "disableclipboard",
         "gateway_server",
         "notes_text",
     ] {

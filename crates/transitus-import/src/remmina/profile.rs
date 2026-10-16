@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings,
-    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
-    TransferMode, VncDisplaySettings, VncSessionConfig,
+    ClipboardSharing, CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
+    RdpChannelSettings, RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshAuthMethod,
+    SshSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
@@ -235,6 +235,10 @@ impl<'a> ProfileMapper<'a> {
                 RdpSecurity::Nla
             }
         };
+        let mut channels = RdpChannelSettings::default();
+        if file.take_flag("disableclipboard")? {
+            channels.clipboard = ClipboardSharing::Off;
+        }
         let credential = self.password(file, key, extra, credentials);
         Ok(ProtocolConfig::Rdp(RdpSessionConfig {
             host,
@@ -244,7 +248,7 @@ impl<'a> ProfileMapper<'a> {
             proxy: None,
             security,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
-            channels: RdpChannelSettings::default(),
+            channels,
         }))
     }
 

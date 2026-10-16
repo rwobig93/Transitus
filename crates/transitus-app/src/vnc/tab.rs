@@ -3,10 +3,12 @@
 //! security warnings) and the in-tab questions (unknown server identity, password).
 //!
 //! The display is the tab's `Content::RemoteDisplay`, routed by the workspace like an RDP one:
-//! its input, resize and full-screen requests reach the app as `workspace::Event::RemoteDisplay`
-//! and are handled by `VncSessions::on_workspace_event`. Bar and prompt messages reach the tab
-//! through the workspace ([`TabMessage`] inside a `ChromeMessage`, routed by display id);
-//! connection events come through the app's VNC hub (`super::Message`, routed by tab id).
+//! its input and resize requests reach the app as `workspace::Event::RemoteDisplay`
+//! and are handled by `VncSessions::on_workspace_event`; full screen is the window's
+//! (`WindowModes`, which tells the action bar). Bar and prompt messages reach the tab through
+//! the workspace ([`TabMessage`], or the action bar's own, inside a `ChromeMessage`, routed by
+//! display id); connection events come through the app's VNC hub (`super::Message`, routed by
+//! tab id).
 //! Closing the tab drops the tab and with it this chrome, which aborts its connection task.
 //!
 //! # Keyboard
@@ -22,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Length, Task, window};
+use iced::{Alignment, Element, Length, Task};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
 use transitus_display::{
@@ -48,7 +50,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
-use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
+use crate::widgets::action_bar::{ActionBarSetting, KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::key_button::key_button;
@@ -86,8 +88,6 @@ enum Action {
     ClipboardSent(Result<(), ClipboardError>),
     /// Split, span or fit the monitor windows (7-6); handled by the app through the hub.
     Monitors(Request),
-    /// The action bar over the display.
-    Bar(action_bar::Message),
 }
 
 /// Where the connection stands.
@@ -215,7 +215,7 @@ pub struct VncTab {
     layout_note: Option<String>,
     /// The last pointer shape the server sent, for monitor windows opened later.
     last_cursor: Option<CursorImage>,
-    bar: ActionBar,
+    bar: TabBar,
 }
 
 impl std::fmt::Debug for VncTab {
@@ -265,7 +265,7 @@ impl VncTab {
             split_shown: None,
             layout_note: None,
             last_cursor: None,
-            bar: ActionBar::collapsed(&KeyCombo::ALL),
+            bar: TabBar::collapsed(&KeyCombo::ALL),
         };
         (tab, display)
     }
@@ -511,8 +511,11 @@ impl VncTab {
 
     /// A message of the action bar over the display, as the workspace delivers it (tests).
     #[cfg(test)]
-    pub fn bar_message(&self, message: action_bar::Message) -> TabMessage {
-        self.message(Action::Bar(message))
+    pub fn bar_message(
+        &self,
+        message: crate::widgets::action_bar::Message<crate::widgets::action_bar::ExitFullscreen>,
+    ) -> ChromeMessage {
+        ChromeMessage::new(self.id(), message)
     }
 
     /// Connects the way `recipe` says from the next connect on (a saved session read again).
@@ -788,17 +791,6 @@ impl VncTab {
                     self.hub.send(Message::Monitors { tab, request });
                 }
             }
-            Action::Bar(message) => {
-                let (pressed, timer) = self.bar.update(message, Instant::now());
-                if let Some(action_bar::Action::Send(combo)) = pressed {
-                    self.send_combo(combo);
-                }
-                let id = self.id();
-                return timer.map(move |message| TabMessage {
-                    id,
-                    action: Action::Bar(message),
-                });
-            }
         }
         Task::none()
     }
@@ -810,7 +802,7 @@ impl VncTab {
             remote_display::Event::Input(events) => self.send_input(events),
             // The window size is not requested from the server (SetDesktopSize is sent only
             // for "Fit remote to monitors", 7-6); the scale mode fits the image and the
-            // negotiated scale stays 1.0. Full screen belongs to the window, which the host
+            // negotiated scale stays 1.0. Full screen belongs to the window, which `WindowModes`
             // toggles.
             remote_display::Event::Resize(_) | remote_display::Event::ToggleFullscreen => {}
         }
@@ -898,14 +890,9 @@ impl VncTab {
             .center(Length::Fill)
             .into()
         } else if self.shows_display() {
-            let shown = ActionBarSetting::shown() && self.can_send_keys();
+            let chords = ActionBarSetting::shown() && self.can_send_keys();
             let display = display.view().map(workspace::Message::RemoteDisplay);
-            self.bar.over(display, shown, move |message| {
-                wrap(TabMessage {
-                    id,
-                    action: Action::Bar(message),
-                })
-            })
+            self.bar.over_tab(display, id, chords)
         } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
             FailurePanel::new(
                 report.clone(),
@@ -931,6 +918,12 @@ impl VncTab {
             container(text(self.summary()).style(crate::theme::secondary_text))
                 .center(Length::Fill)
                 .into()
+        };
+        // Exit full screen stays reachable whatever the body is.
+        let body = if self.bar.is_fullscreen() && !self.shows_display() {
+            self.bar.over_tab(body, id, false)
+        } else {
+            body
         };
         column![self.bar(self.keyboard_cue(display)).map(wrap), body]
             .height(Length::Fill)
@@ -1229,6 +1222,12 @@ impl Chrome for VncTab {
     }
 
     fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
+        if let Some((combo, task)) = self.bar.chrome_update(message, Instant::now()) {
+            if let Some(combo) = combo {
+                self.send_combo(combo);
+            }
+            return task;
+        }
         let Some(message) = message.payload::<TabMessage>() else {
             return Task::none();
         };
@@ -1286,18 +1285,6 @@ pub fn cursor_image(cursor: transitus_rfb::pseudo::cursor::CursorImage) -> Optio
     image
         .map_err(|err| tracing::debug!(error = %err, "VNC cursor shape refused"))
         .ok()
-}
-
-/// Toggles full screen for `window` (Ctrl+Alt+Enter in the display).
-pub fn toggle_fullscreen<T: Send + 'static>(window: window::Id) -> Task<T> {
-    window::mode(window).then(move |mode| {
-        let next = if mode == window::Mode::Fullscreen {
-            window::Mode::Windowed
-        } else {
-            window::Mode::Fullscreen
-        };
-        window::set_mode(window, next)
-    })
 }
 
 /// Hands identity questions of connection `generation` to the tab and waits for the answer

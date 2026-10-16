@@ -24,8 +24,8 @@
 //! beyond the local monitors (or all of them where the platform cannot enumerate) open as
 //! ordinary windows. Each window shows its screen with the tab's scale mode and an `InputMapper`
 //! origin at the screen's position, so its input reaches the VNC tab's session in desktop
-//! coordinates. Closing any window or pressing Ctrl+Alt+Enter closes the group and the tab
-//! spans again; closing the VNC tab closes the windows.
+//! coordinates. Closing any window, Exit full screen on its action bar or Ctrl+Alt+Enter closes
+//! the group and the tab spans again; closing the VNC tab closes the windows.
 //!
 //! # Mixed DPI
 //!
@@ -484,8 +484,8 @@ impl VncSplits {
         (Resync::Updated(split.targets.clone()), Task::none())
     }
 
-    /// Monitor window groups closed (by the user, the OS, Ctrl+Alt+Enter or [`Self::close`]):
-    /// the VNC tabs whose split ended with them, which span again.
+    /// Monitor window groups closed (by the user, the OS, Exit full screen, Ctrl+Alt+Enter or
+    /// [`Self::close`]): the VNC tabs whose split ended with them, which span again.
     pub fn groups_closed(&mut self, groups: &[MonitorGroup]) -> Vec<TabId> {
         let ended: Vec<_> = self
             .splits

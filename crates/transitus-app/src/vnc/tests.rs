@@ -548,7 +548,7 @@ async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
         [super::input::Outbound::Key { down: false, .. }]
     ));
     for event in &events {
-        let _ = vnc.on_workspace_event(main, event, &mut windows);
+        let _ = vnc.on_workspace_event(event, &mut windows);
     }
 }
 
@@ -711,7 +711,6 @@ async fn serve_positions(
 async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer() {
     use super::multimonitor::Request;
     use crate::widgets::remote_display;
-    use crate::windows::WindowRole;
     use crate::workspace::Event;
     use transitus_display::{LocalInput, Monitor};
 
@@ -836,11 +835,6 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
 
     // A pointer 3,4 into the second window is 19,4 on the server; the window reports it as its
     // VNC tab's, like every monitor window.
-    let window = windows
-        .registry()
-        .ids_with_role(WindowRole::RemoteMonitor)
-        .nth(1)
-        .expect("the second screen's window");
     let events = windows.monitor_displays_mut(group)[1]
         .input_mut()
         .map(LocalInput::PointerMoved { x: 3, y: 4 });
@@ -848,7 +842,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         tab,
         event: remote_display::Event::Input(events),
     };
-    let _ = vnc.on_workspace_event(window, &event, &mut windows);
+    let _ = vnc.on_workspace_event(&event, &mut windows);
     let sent = bounded(async { pointer.recv().await.expect("a pointer event") }).await;
     assert_eq!(sent, (19, 4));
 
@@ -1557,7 +1551,10 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
 /// and Delete pressed in order and released in reverse, once the tab is connected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
-    use crate::widgets::action_bar::{Action, KeyCombo, Message as BarMessage};
+    use crate::widgets::action_bar::{Action, ExitFullscreen, KeyCombo};
+    use crate::workspace::Chrome;
+
+    type BarMessage = crate::widgets::action_bar::Message<ExitFullscreen>;
 
     let (addr, mut keys) = key_server().await;
     let no_chains = |_: &str| None;
@@ -1615,7 +1612,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
         let pressed: BarMessage = BarMessage::Pressed(Action::Send(KeyCombo::CtrlAltDel));
         let message = chrome.bar_message(pressed);
-        let _ = chrome.update(message);
+        let _ = Chrome::update(chrome, &message);
     }
     for key in expected {
         assert_eq!(bounded(keys.recv()).await, Some(key), "from the bar");

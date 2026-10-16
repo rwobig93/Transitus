@@ -25,6 +25,12 @@
 //! 5. While a modal dialog is open in the main window (`WindowModes::set_modal`) the displays
 //!    send nothing and show a banner; opening one releases what they hold (as events for the
 //!    owner), and the keyboard is not re-claimed on close: the user clicks the display.
+//! 6. Every window has the full-screen action bar (`ActionBar::fullscreen`, open for a moment
+//!    after it opens, then folded to its handle on the left edge). Exit full screen closes the
+//!    group like Ctrl+Alt+Enter; a chord goes to the owner as its key presses and releases, in
+//!    the same `workspace::Event::RemoteDisplay` input event as the display's (nothing while a
+//!    modal dialog is open). With the "Remote action bar" setting off the bar holds Exit full
+//!    screen alone.
 //!
 //! Remote screens that are not one-to-one with local monitors (VNC splits) open through
 //! [`MonitorWindows::open_screens`]: each [`ScreenWindow`] names its monitor, or none when the
@@ -37,6 +43,7 @@
 //! the same output (a manual check in the human-review list).
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use iced::widget::{Stack, container, space, text};
 use iced::{Element, Length, Size, Task, window};
@@ -45,6 +52,7 @@ use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 use crate::monitors;
 use crate::strings;
 use crate::style;
+use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, ExitFullscreen};
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::windows::{WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::TabId;
@@ -56,11 +64,17 @@ const MIN_WINDOW: Size = Size::new(320.0, 200.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonitorGroup(u64);
 
-/// A display message from monitor window `window`.
+/// A message of the display or the action bar of monitor window `window`.
 #[derive(Clone, Debug)]
 pub struct Message {
     window: window::Id,
-    display: remote_display::Message,
+    kind: Kind,
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Display(remote_display::Message),
+    Bar(action_bar::Message<ExitFullscreen>),
 }
 
 impl Message {
@@ -71,7 +85,19 @@ impl Message {
     /// A message of `display` as window `window` hosts it (tests of the hosts' routing).
     #[cfg(test)]
     pub fn for_test(window: window::Id, display: remote_display::Message) -> Self {
-        Self { window, display }
+        Self {
+            window,
+            kind: Kind::Display(display),
+        }
+    }
+
+    /// A message of the action bar of window `window` (tests of the hosts' routing).
+    #[cfg(test)]
+    pub fn bar_for_test(window: window::Id, bar: action_bar::Message<ExitFullscreen>) -> Self {
+        Self {
+            window,
+            kind: Kind::Bar(bar),
+        }
     }
 }
 
@@ -99,6 +125,7 @@ struct MonitorWindow {
     /// Position in the layout (0 = the remote primary).
     index: usize,
     display: RemoteDisplay,
+    bar: ActionBar<ExitFullscreen>,
 }
 
 /// Every monitor window. See the module docs.
@@ -129,7 +156,7 @@ impl MonitorWindows {
         layout: &MonitorLayout,
         framebuffers: impl IntoIterator<Item = SharedFramebuffer>,
         placement_scale: f32,
-    ) -> (MonitorGroup, Task<window::Id>) {
+    ) -> (MonitorGroup, Task<Message>) {
         let screens = layout
             .monitors()
             .iter()
@@ -155,7 +182,7 @@ impl MonitorWindows {
         owner: TabId,
         screens: Vec<ScreenWindow>,
         placement_scale: f32,
-    ) -> (MonitorGroup, Task<window::Id>) {
+    ) -> (MonitorGroup, Task<Message>) {
         self.next_group += 1;
         let group = MonitorGroup(self.next_group);
         let mut tasks = Vec::new();
@@ -185,6 +212,7 @@ impl MonitorWindows {
                 .input_mut()
                 .set_desktop_origin(screen.origin.0, screen.origin.1);
             let (id, task) = registry.open(WindowRole::RemoteMonitor, &request);
+            let (bar, timer) = ActionBar::fullscreen(Instant::now());
             self.windows.insert(
                 id,
                 MonitorWindow {
@@ -192,12 +220,22 @@ impl MonitorWindows {
                     group,
                     index,
                     display,
+                    bar,
                 },
             );
-            tasks.push(task);
+            tasks.push(task.discard());
+            tasks.push(Self::bar_task(id, timer));
         }
-        tracing::debug!(?group, windows = tasks.len(), "monitor windows opened");
+        tracing::debug!(?group, windows = tasks.len() / 2, "monitor windows opened");
         (group, Task::batch(tasks))
+    }
+
+    /// The bar task of window `id`, as its messages.
+    fn bar_task(id: window::Id, task: Task<action_bar::Message<ExitFullscreen>>) -> Task<Message> {
+        task.map(move |bar| Message {
+            window: id,
+            kind: Kind::Bar(bar),
+        })
     }
 
     /// Closes every window of `group`; reported by [`take_closed`](Self::take_closed) once
@@ -228,26 +266,43 @@ impl MonitorWindows {
         self.close_group(registry, window.group)
     }
 
-    /// Hands a display message to its display. Input goes back to the owner's session;
-    /// resize requests are dropped and "leave full screen" closes the group.
-    pub fn update<M: Send + 'static>(
+    /// Hands a message to its display or action bar. Input and chords go back to the owner's
+    /// session; resize requests are dropped and "leave full screen" (Ctrl+Alt+Enter or Exit full
+    /// screen) closes the group.
+    pub fn update(
         &mut self,
         registry: &mut WindowRegistry,
         message: Message,
-    ) -> (Option<(TabId, remote_display::Event)>, Task<M>) {
-        let Some(window) = self.windows.get_mut(&message.window) else {
+    ) -> (Option<(TabId, remote_display::Event)>, Task<Message>) {
+        let id = message.window;
+        let Some(window) = self.windows.get_mut(&id) else {
             return (None, Task::none());
         };
-        match window.display.update(message.display) {
-            Some(event @ remote_display::Event::Input(_)) => {
-                (Some((window.owner, event)), Task::none())
-            }
-            Some(remote_display::Event::ToggleFullscreen) => {
-                let group = window.group;
-                (None, self.close_group(registry, group))
-            }
-            Some(remote_display::Event::Resize(_)) | None => (None, Task::none()),
-        }
+        let (owner, group) = (window.owner, window.group);
+        let exit = match message.kind {
+            Kind::Display(display) => match window.display.update(display) {
+                Some(event @ remote_display::Event::Input(_)) => {
+                    return (Some((owner, event)), Task::none());
+                }
+                Some(remote_display::Event::ToggleFullscreen) => true,
+                Some(remote_display::Event::Resize(_)) | None => false,
+            },
+            Kind::Bar(bar) => match window.bar.update(bar, Instant::now()) {
+                (Some(action_bar::Action::Lead(ExitFullscreen)), _) => true,
+                (Some(action_bar::Action::Send(combo)), _) => {
+                    let event = (!self.modal)
+                        .then(|| (owner, remote_display::Event::Input(combo.events())));
+                    return (event, Task::none());
+                }
+                (None, timer) => return (None, Self::bar_task(id, timer)),
+            },
+        };
+        let task = if exit {
+            self.close_group(registry, group)
+        } else {
+            Task::none()
+        };
+        (None, task)
     }
 
     /// A modal dialog opened (`true`) or the last one closed. Dialogs are drawn in the main
@@ -312,10 +367,11 @@ impl MonitorWindows {
             .push(banner)
             .width(Length::Fill)
             .height(Length::Fill);
-        Some(Element::from(layers).map(move |display| Message {
-            window: id,
-            display,
-        }))
+        let content = Element::from(layers).map(Kind::Display);
+        let view = window
+            .bar
+            .over(content, ActionBarSetting::shown(), Kind::Bar);
+        Some(view.map(move |kind| Message { window: id, kind }))
     }
 
     fn ids_of(&self, group: MonitorGroup) -> impl Iterator<Item = window::Id> + '_ {
@@ -331,6 +387,9 @@ mod tests {
     use transitus_display::{DesktopSurfaces, LocalInput, Monitor, RemoteInputEvent};
 
     use super::*;
+    use crate::widgets::action_bar::KeyCombo;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::named_button::ControlName;
     use crate::windows::Lifecycle;
 
     fn monitor(x: i32, y: i32, width: u32, height: u32, primary: bool) -> Monitor {
@@ -426,13 +485,83 @@ mod tests {
     /// The display of window `id` as a hosted window message (`input` of `None` is a click).
     fn message_of(monitors: &MonitorWindows, id: window::Id, input: Option<LocalInput>) -> Message {
         let display = &monitors.windows[&id].display;
-        Message {
-            window: id,
-            display: match input {
+        Message::for_test(
+            id,
+            match input {
                 Some(input) => display.input_message(input),
                 None => display.click_message(),
             },
+        )
+    }
+
+    fn bar_message(id: window::Id, action: action_bar::Action<ExitFullscreen>) -> Message {
+        Message::bar_for_test(id, action_bar::Message::Pressed(action))
+    }
+
+    #[test]
+    fn every_monitor_window_opens_with_the_full_screen_bar_exit_first() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let (_group, ids) = open(&mut registry, &mut monitors, TabId::test(1));
+        for id in ids {
+            let bar = &monitors.windows[&id].bar;
+            assert!(bar.is_fullscreen() && bar.is_expanded(), "{id:?}");
+            let names: Vec<String> =
+                collect::<ControlName, Message>(monitors.view(id).expect("a view"))
+                    .into_iter()
+                    .map(|name| name.name)
+                    .collect();
+            assert_eq!(
+                names.first().map(String::as_str),
+                Some(strings::ACTION_BAR_EXIT_FULLSCREEN),
+                "{names:?}"
+            );
         }
+    }
+
+    #[test]
+    fn exit_full_screen_on_one_monitor_window_closes_the_group() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let (group, ids) = open(&mut registry, &mut monitors, TabId::test(1));
+        for id in &ids {
+            registry.opened(*id);
+        }
+        let exit = bar_message(ids[1], action_bar::Action::Lead(ExitFullscreen));
+        let (sent, _task) = monitors.update(&mut registry, exit);
+        assert!(sent.is_none(), "nothing for the remote desktop");
+        for id in &ids {
+            assert_eq!(
+                registry.info(*id).map(|info| info.lifecycle),
+                Some(Lifecycle::Closing),
+                "{id:?}"
+            );
+        }
+        for id in ids {
+            registry.closed(id);
+            let _: Task<()> = monitors.closed(&mut registry, id);
+        }
+        assert_eq!(monitors.take_closed(), [group]);
+    }
+
+    #[test]
+    fn a_chord_from_a_monitor_window_goes_to_the_owner_as_its_keys_unless_a_dialog_is_open() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let tab = TabId::test(4);
+        let (_group, ids) = open(&mut registry, &mut monitors, tab);
+        let send = || bar_message(ids[0], action_bar::Action::Send(KeyCombo::CtrlAltDel));
+
+        let (sent, _task) = monitors.update(&mut registry, send());
+        let Some((owner, remote_display::Event::Input(events))) = sent else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(owner, tab);
+        assert_eq!(events, KeyCombo::CtrlAltDel.events());
+
+        monitors.set_modal(true);
+        let (sent, _task) = monitors.update(&mut registry, send());
+        assert!(sent.is_none(), "held back like the display's own input");
     }
 
     fn key_press() -> LocalInput {
@@ -451,9 +580,9 @@ mod tests {
         let (_group, ids) = open(&mut registry, &mut monitors, tab);
         let (first, second) = (ids[0], ids[1]);
         let click = message_of(&monitors, first, None);
-        let (_, _task) = monitors.update::<()>(&mut registry, click);
+        let (_, _task) = monitors.update(&mut registry, click);
         let press = message_of(&monitors, first, Some(key_press()));
-        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        let (sent, _task) = monitors.update(&mut registry, press);
         assert!(sent.is_some(), "a clicked display takes keys");
 
         let released = monitors.set_modal(true);
@@ -474,7 +603,7 @@ mod tests {
                 None,
             ] {
                 let message = message_of(&monitors, id, input);
-                let (sent, _task) = monitors.update::<()>(&mut registry, message);
+                let (sent, _task) = monitors.update(&mut registry, message);
                 assert!(sent.is_none(), "nothing reaches the remote desktop");
             }
             assert!(!monitors.windows[&id].display.has_keyboard());
@@ -483,15 +612,15 @@ mod tests {
 
         assert!(monitors.set_modal(false).is_empty());
         let press = message_of(&monitors, first, Some(key_press()));
-        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        let (sent, _task) = monitors.update(&mut registry, press);
         assert!(
             sent.is_none(),
             "closing the dialog does not claim the keyboard"
         );
         let click = message_of(&monitors, first, None);
-        let _ = monitors.update::<()>(&mut registry, click);
+        let _ = monitors.update(&mut registry, click);
         let press = message_of(&monitors, first, Some(key_press()));
-        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        let (sent, _task) = monitors.update(&mut registry, press);
         assert!(sent.is_some(), "a click on the display resumes input");
     }
 
@@ -503,7 +632,7 @@ mod tests {
         let (_group, ids) = open(&mut registry, &mut monitors, TabId::test(1));
 
         let click = message_of(&monitors, ids[0], None);
-        let _ = monitors.update::<()>(&mut registry, click);
+        let _ = monitors.update(&mut registry, click);
         assert!(!monitors.windows[&ids[0]].display.has_keyboard());
     }
 

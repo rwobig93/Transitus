@@ -21,7 +21,7 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 - The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Alt+R, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
 - The remote side still sees the Ctrl, Shift and Alt key presses of a shortcut, but not the letter. After Alt+R the remote application may react to the Alt key alone, for example by highlighting its menu bar
 - AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
-- The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
+- The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen. **Exit full screen** on their action bar does the same, see [Leave full screen](#leave-full-screen)
 
 While a dialog is open in the main window (a password prompt, a host key question, the session editor), the full-screen monitor windows send nothing to the remote desktop and show "A dialog is open in the main window". Keys they held are released when the dialog opens, and clicking a window after the dialog closes resumes its input
 
@@ -34,8 +34,16 @@ Windows never passes Ctrl+Alt+Del to an application, so pressing it cannot unloc
 - **Remote action bar**: point at the thin handle on the left edge of a connected desktop. It opens into buttons for Ctrl+Alt+Del, Ctrl+Alt+End, Ctrl+Shift+Esc, Alt+Tab, Win, Win+L and Esc, and folds again when the pointer leaves. A click sends the keys to the remote side without taking the keyboard from the desktop, and the desktop under the bar keeps its size
 - **Tab menu**: right-click the tab (or press the Menu key or Shift+F10 on it) and choose **Send action**, then the keys. From the keyboard, Right or Enter opens the list, Up and Down move in it, Left or Escape goes back
 - Ctrl+Alt+End is what a remote desktop opened inside this one needs for its own Ctrl+Alt+Del
-- The keys go only to a connected session; a view-only VNC session shows no bar and offers no **Send action**
-- Turn the bar off with **Remote action bar** under **Remote desktop** in the [settings](settings.md#settings-window); **Send action** stays in the tab menu
+- The keys go only to a connected session; a view-only VNC session shows no bar in its tab and offers no **Send action**
+- Turn the bar off with **Remote action bar** under **Remote desktop** in the [settings](settings.md#settings-window); **Send action** stays in the tab menu, and full-screen windows keep a bar with **Exit full screen** alone
+
+### Leave full screen
+
+Ctrl+Alt+Enter in a desktop puts its window in full screen, and in full screen the action bar gets an **Exit full screen** button above the keys. The same bar is on every full-screen monitor window, including the screen windows of a VNC **Split screens**
+
+- The bar is open for 3 seconds when full screen starts, then folds to the thin handle on the left edge. Point at the handle to open it again; it folds 3 seconds after the pointer leaves
+- **Exit full screen**, like Ctrl+Alt+Enter, returns a tab's window to its normal size. In the monitor windows it closes all of them: an RDP session on monitors disconnects, and a split VNC tab shows its whole desktop again
+- In a full-screen window the bar stays over the tab while it reconnects or shows a failure, with **Exit full screen** alone
 
 ## RDP
 
@@ -84,7 +92,7 @@ The clipboard is shared both ways unless the session turns it off; the folder an
 
 ### Several monitors
 
-In the **Display** setting of the session editor, or for one run in the connect dialog, choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The session remembers monitors by their system name, so one you plug in later starts ticked, and a monitor you left out that is not connected now stays listed as not connected in the editor. The connect dialog starts from the saved choice; what you change there applies to that run of Transitus only and is not saved. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, or pressing Ctrl+Alt+Enter in one, closes the group and disconnects the session
+In the **Display** setting of the session editor, or for one run in the connect dialog, choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The session remembers monitors by their system name, so one you plug in later starts ticked, and a monitor you left out that is not connected now stays listed as not connected in the editor. The connect dialog starts from the saved choice; what you change there applies to that run of Transitus only and is not saved. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, pressing Ctrl+Alt+Enter in one or choosing **Exit full screen** on its [action bar](#leave-full-screen) closes the group and disconnects the session
 
 The server is told about all your monitors while connecting, so each window shows its own monitor from the start. If the combined desktop is wider or taller than 8192 pixels, or the server does not accept this extra connection data, the session connects with the primary monitor alone and switches to the full layout once the server supports it, which makes the desktop resize once
 
@@ -123,7 +131,7 @@ Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the d
 
 ### Several screens
 
-For a server with several screens, **Split screens** shows one screen per window on your monitors, **Span** returns to the single view, and **Fit remote to monitors** asks the server to resize its screens to your monitors' sizes. Servers that do not report screens are split into side-by-side columns. Ctrl+Alt+Enter in a screen window returns to the tab
+For a server with several screens, **Split screens** shows one screen per window on your monitors, **Span** returns to the single view, and **Fit remote to monitors** asks the server to resize its screens to your monitors' sizes. Servers that do not report screens are split into side-by-side columns. Ctrl+Alt+Enter or **Exit full screen** in a screen window returns to the tab
 
 ### Limits
 

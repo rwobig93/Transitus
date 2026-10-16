@@ -501,7 +501,6 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     // The tab's own size requests do not reach a multi-monitor session.
     let _ = rdp.on_display(
         tab,
-        windows.main_window(),
         remote_display::Event::Resize(DisplayRequest {
             width: 800,
             height: 600,
@@ -995,10 +994,8 @@ fn start_saved(
         .and_then(|workspace| workspace.active_tab())
         .map(|tab| tab.id())
         .expect("a tab opened");
-    let window = windows.main_window();
     let _ = rdp.on_display(
         tab,
-        window,
         remote_display::Event::Resize(DisplayRequest {
             width: 800,
             height: 600,
@@ -1442,9 +1439,8 @@ fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
     let mut rdp = RdpSessions::default();
     rdp.open_system(dir.path(), None, false);
     let mut windows = windows();
-    let window = windows.main_window();
     let input = |rdp: &mut RdpSessions, windows: &mut WindowModes, tab, events| {
-        rdp.on_display(tab, window, remote_display::Event::Input(events), windows)
+        rdp.on_display(tab, remote_display::Event::Input(events), windows)
             .task
             .units()
     };
@@ -1509,10 +1505,8 @@ fn body_of(windows: &mut WindowModes, tab: TabId) -> Option<Snapshot> {
 
 /// The display reports its first size, which starts the waiting session.
 fn report_size(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {
-    let window = windows.main_window();
     let _ = rdp.on_display(
         tab,
-        window,
         remote_display::Event::Resize(DisplayRequest {
             width: 800,
             height: 600,

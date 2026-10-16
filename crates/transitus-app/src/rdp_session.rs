@@ -38,9 +38,9 @@
 //! screen on all or some local monitors (`crate::monitors`), optionally spanned as one remote
 //! monitor. Then the tab stays as the session's handle (status bar, disconnect, reconnect)
 //! and the session connects at once into one framebuffer per monitor, shown by a group of
-//! monitor windows (`crate::monitor_windows`). Closing any of them, or Ctrl+Alt+Enter in one,
-//! closes the group and disconnects; a session that ends closes the group; closing the tab
-//! does both.
+//! monitor windows (`crate::monitor_windows`). Closing any of them, Exit full screen on the
+//! action bar of one or Ctrl+Alt+Enter in one closes the group and disconnects; a session that
+//! ends closes the group; closing the tab does both.
 
 pub mod channels;
 pub mod monitor_picker;
@@ -1364,9 +1364,7 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.tab_title_default.clone_from(&effective.tab_title);
         match event {
-            workspace::Event::RemoteDisplay { tab, event } => {
-                self.on_display(tab, window, event, windows)
-            }
+            workspace::Event::RemoteDisplay { tab, event } => self.on_display(tab, event, windows),
             workspace::Event::TabClosed { tab, .. } => {
                 let monitors = self.close_monitor_windows(tab, windows);
                 self.close(tab);
@@ -1401,7 +1399,6 @@ impl RdpSessions {
     fn on_display(
         &mut self,
         tab: TabId,
-        window: window::Id,
         event: remote_display::Event,
         windows: &mut WindowModes,
     ) -> Effects {
@@ -1449,10 +1446,8 @@ impl RdpSessions {
                     Effects::none()
                 }
             }
-            remote_display::Event::ToggleFullscreen => Effects {
-                task: Task::none(),
-                windows: toggle_fullscreen(window),
-            },
+            // Full screen is the window's (`WindowModes`), which never reports it here.
+            remote_display::Event::ToggleFullscreen => Effects::none(),
         }
     }
 
@@ -1747,20 +1742,6 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
         .width(Length::Fill)
         .style(style::card)
         .into()
-}
-
-/// Flips window `window` between windowed and full screen.
-fn toggle_fullscreen(window: window::Id) -> Task<window_modes::Message> {
-    window::mode(window)
-        .then(move |mode| {
-            let next = if mode == window::Mode::Fullscreen {
-                window::Mode::Windowed
-            } else {
-                window::Mode::Fullscreen
-            };
-            window::set_mode::<()>(window, next)
-        })
-        .discard()
 }
 
 /// Focuses the first input of the dialog.

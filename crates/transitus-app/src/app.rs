@@ -1655,7 +1655,7 @@ impl App {
             // 7-14: VNC tabs raise the same remote display events as RDP ones.
             tasks.push(
                 self.vnc
-                    .on_workspace_event(window, &event, &mut self.windows)
+                    .on_workspace_event(&event, &mut self.windows)
                     .map(Message::Vnc),
             );
             if matches!(event, workspace::Event::LayoutRestored) {

@@ -10,6 +10,17 @@
 //! waiting. Extra buttons such as Exit full screen go before the chords
 //! ([`ActionBar::with_leading`]).
 //!
+//! # Full screen
+//!
+//! A remote tab keeps a [`TabBar`] and follows its window into and out of full screen
+//! ([`FullscreenChange`], which `WindowModes` sends every remote tab of the window as a chrome
+//! message; [`TabBar::chrome_update`] applies it with the bar's own messages). In full screen
+//! the folded bar becomes [`ActionBar::fullscreen`]: Exit full screen first, then the chords,
+//! open for three seconds and then folded to the handle, opening again on hover. The monitor
+//! windows (`monitor_windows`) start with the same bar. Exit full screen in a tab asks the
+//! tab's display to leave full screen the way Ctrl+Alt+Enter in it does, so the window handles
+//! both alike.
+//!
 //! # Input
 //!
 //! - the buttons are pointer-only: a click on one does not take the keyboard from the display
@@ -21,7 +32,10 @@
 //! - the bar has a fixed width and the display keeps its full size under it, so showing or
 //!   folding the bar never resizes the remote desktop
 //!
-//! The "Remote action bar" setting hides it everywhere ([`ActionBarSetting`]).
+//! The "Remote action bar" setting hides the chords everywhere ([`ActionBarSetting`]). The
+//! leading buttons stay: a full-screen window has no other visible way out, so with the setting
+//! off its bar holds Exit full screen alone, while a tab's folded bar (no leading button) is
+//! gone.
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,14 +49,19 @@ pub use transitus_display::KeyCombo;
 
 use super::annotated::annotate;
 use super::named_button::{ControlName, tip, tip_element};
+use super::remote_display;
 use crate::strings;
 use crate::style::{self, SPACE_XS, TEXT_SM};
+use crate::workspace::{self, ChromeMessage};
 
 /// The folded bar: a thin strip on the left edge, in logical pixels.
 const HANDLE_WIDTH: f32 = 6.0;
 const HANDLE_HEIGHT: f32 = 48.0;
 /// Width of the column of buttons.
 const BUTTONS_WIDTH: f32 = 120.0;
+/// How long the full-screen bar stays open on its own: after it appears and after the pointer
+/// leaves it.
+const FULLSCREEN_COLLAPSE: Duration = Duration::from_secs(3);
 
 /// Whether remote displays show the bar; set from the settings like the tooltip delay.
 static SHOWN: AtomicBool = AtomicBool::new(true);
@@ -76,6 +95,25 @@ pub enum Message<L = Infallible> {
     /// An auto-collapse timer ran out; only the latest one folds the bar.
     CollapseDue,
 }
+
+/// The leading button of the full-screen bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitFullscreen;
+
+/// What `WindowModes` tells the bar of each remote tab of a window about full screen, as a
+/// chrome message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullscreenChange {
+    /// The window went full screen: the full-screen bar, open for a moment.
+    Entered,
+    /// The tab arrived in a window that is full screen: the full-screen bar, folded.
+    Joined,
+    /// The window left full screen, or the tab left the window: the folded bar of a tab.
+    Left,
+}
+
+/// The bar of a remote tab: folded, or the full-screen bar while its window is full screen.
+pub type TabBar = ActionBar<ExitFullscreen>;
 
 /// A button before the chords.
 #[derive(Clone, Copy, Debug)]
@@ -152,17 +190,17 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         })
     }
 
-    /// `content` (the remote display) with the bar over its left edge, or with nothing over it
-    /// when `shown` is false. Either way `content` is the first layer of a stack, so hiding the
-    /// bar keeps its widget state.
+    /// `content` (the remote display) with the bar over its left edge: the leading buttons,
+    /// and the chords when `chords`; nothing over it when that leaves no button. Either way
+    /// `content` is the first layer of a stack, so hiding the bar keeps its widget state.
     pub fn over<'a, M: 'a>(
         &'a self,
         content: impl Into<Element<'a, M>>,
-        shown: bool,
+        chords: bool,
         wrap: impl Fn(Message<L>) -> M + 'a,
     ) -> Element<'a, M> {
-        let bar: Element<'a, M> = if shown {
-            self.view().map(wrap)
+        let bar: Element<'a, M> = if chords || !self.leading.is_empty() {
+            self.view(chords).map(wrap)
         } else {
             space().into()
         };
@@ -171,13 +209,13 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
 
     /// The bar alone: as tall as its parent, as wide as the handle or the buttons, centered
     /// vertically on the left edge.
-    pub fn view(&self) -> Element<'_, Message<L>> {
+    fn view(&self, chords: bool) -> Element<'_, Message<L>> {
         let face: Element<'_, Message<L>> = if self.expanded {
             let leading = self
                 .leading
                 .iter()
                 .map(|lead| Self::button(lead.label, lead.tip, Action::Lead(lead.action)));
-            let combos = self.combos.iter().map(|&combo| {
+            let combos = self.combos.iter().filter(|_| chords).map(|&combo| {
                 Self::button(
                     strings::key_combo_label(combo),
                     strings::key_combo_tip(combo),
@@ -237,10 +275,6 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
 
 /// The parts the full-screen bar uses: an expanded start, an auto-collapse delay and leading
 /// buttons.
-#[allow(
-    dead_code,
-    reason = "the tab bodies use a folded bar; the full-screen bar adopts these"
-)]
 impl<L: Copy + Send + 'static> ActionBar<L> {
     /// A bar open from the start. With `auto_collapse` it folds that long after `now` unless
     /// the pointer is on it, and that long after the pointer leaves it; the task is the first
@@ -266,8 +300,95 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         self
     }
 
+    #[cfg(test)]
     pub fn is_expanded(&self) -> bool {
         self.expanded
+    }
+}
+
+impl ActionBar<ExitFullscreen> {
+    /// The bar of a full-screen window: Exit full screen, then the chords; open from `now` for
+    /// a moment (the task is its timer), then folded to the handle like a tab's.
+    pub fn fullscreen(now: Instant) -> (Self, Task<Message<ExitFullscreen>>) {
+        let (bar, timer) = Self::expanded(&KeyCombo::ALL, Some(FULLSCREEN_COLLAPSE), now);
+        (bar.with_exit(), timer)
+    }
+
+    fn with_exit(self) -> Self {
+        self.with_leading(
+            ExitFullscreen,
+            strings::ACTION_BAR_EXIT_FULLSCREEN,
+            strings::ACTION_BAR_EXIT_FULLSCREEN_TIP,
+        )
+    }
+
+    /// Whether this is the full-screen bar (the one with Exit full screen).
+    pub fn is_fullscreen(&self) -> bool {
+        !self.leading.is_empty()
+    }
+
+    /// Follows the window of a remote tab into or out of full screen; the task is the timer of
+    /// a bar that opens.
+    pub fn follow(
+        &mut self,
+        change: FullscreenChange,
+        now: Instant,
+    ) -> Task<Message<ExitFullscreen>> {
+        let (bar, timer) = match change {
+            FullscreenChange::Entered => Self::fullscreen(now),
+            FullscreenChange::Joined => {
+                let folded = Self {
+                    auto_collapse: Some(FULLSCREEN_COLLAPSE),
+                    ..Self::collapsed(&KeyCombo::ALL)
+                };
+                (folded.with_exit(), Task::none())
+            }
+            FullscreenChange::Left => (Self::collapsed(&KeyCombo::ALL), Task::none()),
+        };
+        *self = bar;
+        timer
+    }
+
+    /// Applies a message of a remote tab's chrome when it is the bar's: one of its own or a
+    /// [`FullscreenChange`]. Returns the chord to send and the task to run as the chrome's;
+    /// `None` leaves the message to the chrome. Exit full screen asks the tab's display to
+    /// leave full screen as Ctrl+Alt+Enter in it does.
+    pub fn chrome_update(
+        &mut self,
+        message: &ChromeMessage,
+        now: Instant,
+    ) -> Option<(Option<KeyCombo>, Task<workspace::Message>)> {
+        let display = message.display();
+        let wrap = move |message: Message<ExitFullscreen>| {
+            workspace::Message::Chrome(ChromeMessage::new(display, message))
+        };
+        if let Some(change) = message.payload::<FullscreenChange>() {
+            return Some((None, self.follow(*change, now).map(wrap)));
+        }
+        let (pressed, timer) = self.update(*message.payload::<Message<ExitFullscreen>>()?, now);
+        Some(match pressed {
+            Some(Action::Lead(ExitFullscreen)) => (
+                None,
+                Task::done(workspace::Message::RemoteDisplay(
+                    remote_display::Message::toggle_fullscreen(display),
+                )),
+            ),
+            Some(Action::Send(combo)) => (Some(combo), timer.map(wrap)),
+            None => (None, timer.map(wrap)),
+        })
+    }
+
+    /// The body of the remote tab whose display is `display`, with the bar over it (see
+    /// [`ActionBar::over`]); its messages go to the tab's chrome.
+    pub fn over_tab<'a>(
+        &'a self,
+        content: impl Into<Element<'a, workspace::Message>>,
+        display: u64,
+        chords: bool,
+    ) -> Element<'a, workspace::Message> {
+        self.over(content, chords, move |message| {
+            workspace::Message::Chrome(ChromeMessage::new(display, message))
+        })
     }
 }
 
@@ -530,5 +651,121 @@ mod tests {
         let _ = bar.update(Message::Hovered(true), Instant::now());
         let mut probe = Probe::new(view(&bar, false));
         assert!(names(&mut probe).is_empty(), "nor when it would be open");
+    }
+
+    /// The names of the controls `bar` shows over an empty body.
+    fn shown(bar: &TabBar, chords: bool) -> Vec<String> {
+        let view = bar.over(space(), chords, std::convert::identity);
+        crate::widgets::annotated::probe::collect::<ControlName, Message<ExitFullscreen>>(view)
+            .into_iter()
+            .map(|name| name.name)
+            .collect()
+    }
+
+    /// The messages `task` yields at once (none of a timer still waiting).
+    fn outputs<T: Send + 'static>(task: Task<T>) -> Vec<T> {
+        use std::task::{Context, Poll, Waker};
+
+        use iced::futures::StreamExt;
+
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let mut messages = Vec::new();
+        for _ in 0..8 {
+            match std::future::Future::poll(std::pin::pin!(stream.next()), &mut context) {
+                Poll::Ready(Some(iced_runtime::Action::Output(message))) => messages.push(message),
+                Poll::Ready(Some(_)) | Poll::Pending => {}
+                Poll::Ready(None) => break,
+            }
+        }
+        messages
+    }
+
+    #[test]
+    fn a_tab_bar_follows_its_window_into_full_screen_and_folds_after_three_seconds() {
+        TipDelay::instant_on_this_thread();
+        let start = Instant::now();
+        let mut bar = TabBar::collapsed(&KeyCombo::ALL);
+        assert!(!bar.is_fullscreen());
+        assert_eq!(shown(&bar, true), [strings::ACTION_BAR_NAME]);
+
+        let _timer = bar.follow(FullscreenChange::Entered, start);
+        assert!(bar.is_fullscreen() && bar.is_expanded());
+        let names = shown(&bar, true);
+        assert_eq!(names[0], strings::ACTION_BAR_EXIT_FULLSCREEN);
+        assert_eq!(names.len(), 1 + KeyCombo::ALL.len());
+        let _ = bar.update(Message::CollapseDue, start + Duration::from_millis(2_999));
+        assert!(bar.is_expanded());
+        let _ = bar.update(Message::CollapseDue, start + Duration::from_secs(3));
+        assert!(!bar.is_expanded(), "folded to the handle");
+        assert_eq!(shown(&bar, true), [strings::ACTION_BAR_NAME]);
+        let _ = bar.update(Message::Hovered(true), start + Duration::from_secs(4));
+        assert!(bar.is_expanded(), "opens again on hover");
+
+        let _ = bar.follow(FullscreenChange::Left, start);
+        assert!(!bar.is_fullscreen() && !bar.is_expanded());
+
+        let joined = bar.follow(FullscreenChange::Joined, start);
+        assert!(
+            bar.is_fullscreen() && !bar.is_expanded(),
+            "a late tab starts folded"
+        );
+        assert!(outputs(joined).is_empty(), "with no timer");
+        let _ = bar.update(Message::Hovered(true), start);
+        let _ = bar.update(Message::Hovered(false), start);
+        assert!(
+            bar.is_expanded(),
+            "and folds a while after the pointer leaves"
+        );
+    }
+
+    #[test]
+    fn with_the_chords_off_a_full_screen_bar_keeps_exit_alone_and_a_tab_bar_is_gone() {
+        TipDelay::instant_on_this_thread();
+        let (bar, _timer) = TabBar::fullscreen(Instant::now());
+        assert_eq!(shown(&bar, false), [strings::ACTION_BAR_EXIT_FULLSCREEN]);
+        assert!(shown(&TabBar::collapsed(&KeyCombo::ALL), false).is_empty());
+    }
+
+    #[test]
+    fn a_tab_bar_in_a_chrome_sends_chords_and_turns_exit_into_the_displays_full_screen_request() {
+        let mut remote = remote_display::RemoteDisplay::blank();
+        let display = remote.id();
+        let now = Instant::now();
+        let mut bar = TabBar::collapsed(&KeyCombo::ALL);
+        let chrome = |payload: Message<ExitFullscreen>| ChromeMessage::new(display, payload);
+
+        let (send, _) = bar
+            .chrome_update(&ChromeMessage::new(display, FullscreenChange::Entered), now)
+            .expect("the bar's");
+        assert_eq!(send, None);
+        assert!(bar.is_fullscreen());
+
+        let (send, _) = bar
+            .chrome_update(&chrome(Message::Pressed(Action::Send(KeyCombo::Win))), now)
+            .expect("the bar's");
+        assert_eq!(send, Some(KeyCombo::Win));
+
+        let (send, task) = bar
+            .chrome_update(&chrome(Message::Pressed(Action::Lead(ExitFullscreen))), now)
+            .expect("the bar's");
+        assert_eq!(send, None);
+        let out = outputs(task);
+        let [workspace::Message::RemoteDisplay(message)] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(
+            remote.update(message.clone()),
+            Some(remote_display::Event::ToggleFullscreen),
+            "what Ctrl+Alt+Enter in the display asks for"
+        );
+
+        assert!(
+            bar.chrome_update(&ChromeMessage::new(display, "other"), now)
+                .is_none(),
+            "left to the chrome"
+        );
     }
 }

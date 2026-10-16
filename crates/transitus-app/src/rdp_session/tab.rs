@@ -19,7 +19,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::strings;
 use crate::style;
-use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
+use crate::widgets::action_bar::{ActionBarSetting, KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{FailurePanel, FailureReport};
 use crate::widgets::key_button::key_button;
@@ -203,7 +203,7 @@ pub struct RdpTab {
     display: u64,
     snapshot: SharedSnapshot,
     actions: mpsc::UnboundedSender<(TabId, TabAction)>,
-    bar: ActionBar,
+    bar: TabBar,
 }
 
 impl RdpTab {
@@ -217,7 +217,7 @@ impl RdpTab {
             display,
             snapshot: SharedSnapshot::default(),
             actions,
-            bar: ActionBar::collapsed(&KeyCombo::ALL),
+            bar: TabBar::collapsed(&KeyCombo::ALL),
         }
     }
 
@@ -276,34 +276,30 @@ impl Chrome for RdpTab {
 
     fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
         let snapshot = self.snapshot();
-        let id = self.display;
         if snapshot.body() == Body::Display {
-            let shown = ActionBarSetting::shown() && snapshot.sends_keys();
+            let chords = ActionBarSetting::shown() && snapshot.sends_keys();
             let display = display.view().map(workspace::Message::RemoteDisplay);
-            return self.bar.over(display, shown, move |message| {
-                workspace::Message::Chrome(ChromeMessage::new(id, message))
-            });
+            return self.bar.over_tab(display, self.display, chords);
+        }
+        if self.bar.is_fullscreen() {
+            // Exit full screen stays reachable over the panels too.
+            return self
+                .bar
+                .over_tab(self.panel(&snapshot), self.display, false);
         }
         self.panel(&snapshot)
     }
 
     fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
-        let mut action = message.payload::<TabAction>().copied();
-        let mut timer = Task::none();
-        if let Some(message) = message.payload::<action_bar::Message>() {
-            let (pressed, task) = self.bar.update(*message, Instant::now());
-            if let Some(action_bar::Action::Send(combo)) = pressed {
-                action = Some(TabAction::Send(combo));
-            }
-            let id = self.display;
-            timer = task
-                .map(move |message| workspace::Message::Chrome(ChromeMessage::new(id, message)));
-        }
+        let (action, task) = match self.bar.chrome_update(message, Instant::now()) {
+            Some((combo, task)) => (combo.map(TabAction::Send), task),
+            None => (message.payload::<TabAction>().copied(), Task::none()),
+        };
         if let Some(action) = action {
             // The receiver lives as long as the RDP registry; a closed one has nobody to act.
             let _ = self.actions.send((self.tab, action));
         }
-        timer
+        task
     }
 }
 
@@ -460,8 +456,11 @@ mod tests {
 #[cfg(test)]
 mod action_bar_tests {
     use super::*;
+    use crate::widgets::action_bar::{Action, ExitFullscreen, FullscreenChange};
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::named_button::ControlName;
+
+    type BarMessage = crate::widgets::action_bar::Message<ExitFullscreen>;
 
     fn bar_shown(chrome: &RdpTab, display: &RemoteDisplay) -> bool {
         collect::<ControlName, workspace::Message>(chrome.view(display))
@@ -499,15 +498,76 @@ mod action_bar_tests {
             "the body is the reconnect panel"
         );
 
-        let pressed: action_bar::Message =
-            action_bar::Message::Pressed(action_bar::Action::Send(KeyCombo::CtrlAltDel));
+        let pressed = BarMessage::Pressed(Action::Send(KeyCombo::CtrlAltDel));
         let _ = chrome.update(&ChromeMessage::new(display.id(), pressed));
         assert_eq!(
             receiver.try_recv().ok(),
             Some((tab, TabAction::Send(KeyCombo::CtrlAltDel)))
         );
-        let hovered: action_bar::Message = action_bar::Message::Hovered(true);
+        let hovered = BarMessage::Hovered(true);
         let _ = chrome.update(&ChromeMessage::new(display.id(), hovered));
         assert!(receiver.try_recv().is_err(), "hovering sends nothing");
+    }
+
+    fn labels(chrome: &RdpTab, display: &RemoteDisplay) -> Vec<String> {
+        collect::<ControlName, workspace::Message>(chrome.view(display))
+            .into_iter()
+            .map(|name| name.name)
+            .collect()
+    }
+
+    #[test]
+    fn in_full_screen_the_bar_opens_with_exit_first_and_stays_over_the_panels() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let display = RemoteDisplay::blank();
+        let mut chrome = RdpTab::new(TabId::test(1), display.id(), sender);
+        let connected = Snapshot {
+            state: ConnectionState::Connected,
+            first_frame: true,
+            awaiting_start: false,
+            ..Snapshot::default()
+        };
+        *chrome.shared().lock().expect("snapshot") = connected.clone();
+        let change = |change| ChromeMessage::new(display.id(), change);
+
+        let _ = chrome.update(&change(FullscreenChange::Entered));
+        let shown = labels(&chrome, &display);
+        assert_eq!(
+            shown.first().map(String::as_str),
+            Some(strings::ACTION_BAR_EXIT_FULLSCREEN),
+            "{shown:?}"
+        );
+        assert!(shown.iter().any(|name| name == "Ctrl+Alt+Del"), "{shown:?}");
+
+        *chrome.shared().lock().expect("snapshot") = Snapshot {
+            state: ConnectionState::Reconnecting,
+            ..connected
+        };
+        let shown = labels(&chrome, &display);
+        assert!(
+            shown
+                .iter()
+                .any(|name| name == strings::ACTION_BAR_EXIT_FULLSCREEN),
+            "{shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|name| name == "Ctrl+Alt+Del"),
+            "{shown:?}"
+        );
+
+        let exit = BarMessage::Pressed(Action::Lead(ExitFullscreen));
+        let _ = chrome.update(&ChromeMessage::new(display.id(), exit));
+        assert!(
+            receiver.try_recv().is_err(),
+            "Exit is the window's, not the session's"
+        );
+
+        let _ = chrome.update(&change(FullscreenChange::Left));
+        assert!(
+            !labels(&chrome, &display)
+                .iter()
+                .any(|name| name == strings::ACTION_BAR_EXIT_FULLSCREEN),
+            "back to the panel alone"
+        );
     }
 }

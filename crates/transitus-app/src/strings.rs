@@ -151,7 +151,7 @@ pub const DESC_CONFIRM_MULTILINE_PASTE: &str =
     "Shows the text and asks before pasting something that holds several lines";
 pub const DESC_ALTERNATE_SCROLL: &str =
     "On full-screen programs the mouse wheel sends the Up and Down arrow keys";
-pub const DESC_REMOTE_ACTION_BAR: &str = "Pointing at the left edge of an RDP or VNC session shows buttons for keys such as Ctrl+Alt+Del. The tab menu has them under Send action too";
+pub const DESC_REMOTE_ACTION_BAR: &str = "Pointing at the left edge of an RDP or VNC session shows buttons for keys such as Ctrl+Alt+Del. The tab menu has them under Send action too. Full-screen windows keep their Exit full screen button when this is off";
 pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
@@ -4782,6 +4782,9 @@ pub const TAB_MENU_SEND_UNAVAILABLE: &str = "Only for a connected RDP or VNC ses
 // Remote action bar on RDP and VNC displays
 /// The name of the folded bar.
 pub const ACTION_BAR_NAME: &str = "Remote actions";
+/// The first button of the bar in a full-screen window, and its tip.
+pub const ACTION_BAR_EXIT_FULLSCREEN: &str = "Exit full screen";
+pub const ACTION_BAR_EXIT_FULLSCREEN_TIP: &str = "Leaves full screen, as Ctrl+Alt+Enter does";
 
 /// The text of a key chord button and tab menu item.
 pub const fn key_combo_label(combo: transitus_display::KeyCombo) -> &'static str {

@@ -32,6 +32,8 @@ Both modes can have extra windows, which look the same in either mode. Each has 
 
 Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are separate again: switching modes never touches them
 
+Ctrl+Alt+Enter in an RDP or VNC desktop puts its window, main or extra, in full screen, and every remote desktop tab in that window shows **Exit full screen** on its action bar, also a tab opened there later. **Exit full screen** or Ctrl+Alt+Enter again returns the window to its normal size, and a tab dragged out of a full-screen window moves into a normal one. See [Leave full screen](remote-desktop.md#leave-full-screen)
+
 The settings and session properties windows open centered over the main window, at the size you last gave that kind of window, also after a restart. All session properties windows share one size: the last one you close sets it
 
 ## Switching modes

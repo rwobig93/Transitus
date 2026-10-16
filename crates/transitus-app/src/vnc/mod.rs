@@ -535,12 +535,11 @@ impl VncSessions {
     }
 
     /// What the windows' workspaces report about VNC tabs: the display's input goes to the
-    /// server and its full-screen request to `window` (7-14, the same event RDP tabs raise).
-    /// A monitor window's display (7-17) is reported as its VNC tab's; a closed tab takes its
-    /// monitor windows with it.
+    /// server (7-14, the same event RDP tabs raise; full screen is `WindowModes`'). A monitor
+    /// window's display (7-17) is reported as its VNC tab's; a closed tab takes its monitor
+    /// windows with it.
     pub fn on_workspace_event(
         &mut self,
-        window: window::Id,
         event: &workspace::Event,
         windows: &mut WindowModes,
     ) -> Task<Message> {
@@ -552,9 +551,6 @@ impl VncSessions {
         let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return Task::none();
         };
-        if *event == remote_display::Event::ToggleFullscreen {
-            return tab::toggle_fullscreen(window);
-        }
         vnc.on_display_event(event.clone());
         Task::none()
     }

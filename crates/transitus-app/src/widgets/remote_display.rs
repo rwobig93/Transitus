@@ -12,7 +12,8 @@
 //!   matches back through [`RemoteDisplay::update`]. The [`Event`]s it returns are the
 //!   protocol's work: [`Event::Input`] to send, [`Event::Resize`] to request (debounced; report
 //!   the resulting desktop scale with [`RemoteDisplay::set_negotiated_scale`]),
-//!   [`Event::ToggleFullscreen`] for the window (Ctrl+Alt+Enter, never sent to the remote).
+//!   [`Event::ToggleFullscreen`] for the window (Ctrl+Alt+Enter, never sent to the remote;
+//!   `WindowModes` acts on it for a tab's display, `monitor_windows` for its own).
 //! - Pointer shapes go to [`RemoteDisplay::set_cursor`]; the widget hides the OS pointer over
 //!   the image and draws the shape at the display's scale (never the OS scale, FreeRDP #9687).
 //!   Until a shape arrives the OS pointer stays.
@@ -110,6 +111,15 @@ impl Message {
     /// take it from everything else (7-2).
     pub fn claims_keyboard(&self) -> bool {
         matches!(self.kind, Kind::Focus { focused: true, .. })
+    }
+
+    /// What Ctrl+Alt+Enter in display `display` sends, for a full-screen button of its host
+    /// (the action bar's Exit full screen), so both reach the window the same way.
+    pub fn toggle_fullscreen(display: u64) -> Self {
+        Self {
+            id: display,
+            kind: Kind::ToggleFullscreen,
+        }
     }
 }
 

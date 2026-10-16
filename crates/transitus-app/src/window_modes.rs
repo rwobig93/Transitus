@@ -34,6 +34,17 @@
 //! platform's default position: iced reports the pointer only inside a window, so the drop
 //! point on the desktop is unknown. Dropping onto another existing window is not supported.
 //!
+//! # Full screen
+//!
+//! Full screen is a window's: Ctrl+Alt+Enter in a tab's remote display (and the action bar's
+//! Exit full screen, which asks the display the same way) toggles the display's window, here
+//! rather than in the session hosts, and the window remembers it. Every remote tab of the
+//! window hears the change ([`FullscreenChange`] as a chrome message) and swaps its folded
+//! action bar for the full-screen bar; a tab that joins a full-screen window (its chrome
+//! attached there) gets the full-screen bar folded, and a tab dragged out of one gets its
+//! folded bar back. A monitor window is full screen by itself and handles its own exit
+//! (`monitor_windows`).
+//!
 //! # Switching modes (a deliberate, tested decision)
 //!
 //! - Central to Session list: the main window's tabs are closed (each reports `TabClosed`, so
@@ -61,7 +72,7 @@
 // it, and the queries serve 7-3/7-6.
 #![allow(dead_code, reason = "host API for 5-11, 7-3 and 7-6")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::space;
@@ -79,11 +90,14 @@ use crate::monitors;
 use crate::settings_screen::SettingsModel;
 use crate::strings;
 use crate::title_bar::{self, Command, Grip, TitleBar};
-use crate::widgets::remote_display::RemoteDisplay;
+use crate::widgets::action_bar::FullscreenChange;
+use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::window_state::Placement;
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
-use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, TitleRule, Workspace};
+use crate::workspace::{
+    self, Chrome, ChromeMessage, Content, LiveTracker, Tab, TabId, TitleRule, Workspace,
+};
 
 /// The kind of the mode-switch popup. Its Cancel button is the safe answer, so it is the button
 /// that takes keyboard focus when the question appears (see [`focus_question`]).
@@ -181,6 +195,8 @@ pub struct WindowModes {
     shutting_down: bool,
     /// Per-monitor remote display windows (7-3, 7-17).
     monitors: MonitorWindows,
+    /// Main and workspace windows in full screen (see the module docs).
+    fullscreen: BTreeSet<window::Id>,
     /// A modal dialog is open ([`WindowModes::set_modal`]); workspaces created meanwhile start
     /// without the keyboard too.
     modal: bool,
@@ -230,6 +246,7 @@ impl WindowModes {
             events: Vec::new(),
             shutting_down: false,
             monitors: MonitorWindows::default(),
+            fullscreen: BTreeSet::new(),
             modal: false,
             grip: Grip::default(),
             children,
@@ -389,13 +406,20 @@ impl WindowModes {
             .map(|(window, _)| window)
     }
 
-    /// Puts a protocol's chrome on remote display tab `tab`, in whichever window it is.
+    /// Puts a protocol's chrome on remote display tab `tab`, in whichever window it is; in a
+    /// full-screen window it hears so at once.
     pub fn attach_chrome(&mut self, tab: TabId, chrome: Box<dyn Chrome>) -> bool {
         let Some(window) = self.find_tab(tab) else {
             return false;
         };
-        self.workspace_mut(window)
-            .is_some_and(|workspace| workspace.attach_chrome(tab, chrome))
+        let attached = self
+            .workspace_mut(window)
+            .is_some_and(|workspace| workspace.attach_chrome(tab, chrome));
+        if attached && self.fullscreen.contains(&window) {
+            // Joining opens no bar, so there is no timer to keep.
+            let _ = self.tell_fullscreen(window, Some(tab), FullscreenChange::Joined);
+        }
+        attached
     }
 
     /// Swaps the placeholder of restored tab `tab`, in whichever window it is, for `content`.
@@ -498,7 +522,7 @@ impl WindowModes {
             framebuffers,
             placement_scale,
         );
-        (group, task.discard())
+        (group, task.map(Message::Monitor))
     }
 
     /// Opens one window per entry of `screens` for tab `owner`: full screen on its monitor, or an
@@ -512,7 +536,7 @@ impl WindowModes {
         let (group, task) =
             self.monitors
                 .open_screens(&mut self.registry, owner, screens, placement_scale);
-        (group, task.discard())
+        (group, task.map(Message::Monitor))
     }
 
     /// Closes the windows of `group` (reported by [`Self::take_closed_monitor_groups`]).
@@ -759,7 +783,7 @@ impl WindowModes {
                     self.events
                         .push((window, workspace::Event::RemoteDisplay { tab, event }));
                 }
-                task
+                task.map(Message::Monitor)
             }
             Message::TitleBar(id, message) => match self.grip.update(id, message) {
                 Some(Command::Close) => self.registry.close(id),
@@ -789,6 +813,10 @@ impl WindowModes {
                 workspace::Event::TabDraggedOut { tab, .. } => {
                     tasks.push(self.tab_dragged_out(id, tab));
                 }
+                workspace::Event::RemoteDisplay {
+                    event: remote_display::Event::ToggleFullscreen,
+                    ..
+                } => tasks.push(self.toggle_fullscreen(id)),
                 event => self.events.push((id, event)),
             }
         }
@@ -816,10 +844,63 @@ impl WindowModes {
         };
         let (window, _, task) = self.open_workspace_window(|target| target.attach_tab(detached));
         tracing::debug!(?source, ?window, "tab dragged out into a new window");
-        task
+        if !self.fullscreen.contains(&source) {
+            return task;
+        }
+        Task::batch([
+            task,
+            self.tell_fullscreen(window, Some(tab), FullscreenChange::Left),
+        ])
+    }
+
+    /// Ctrl+Alt+Enter, or Exit full screen, in a remote display of `window`: flips the window
+    /// between windowed and full screen and tells its remote tabs.
+    fn toggle_fullscreen(&mut self, window: window::Id) -> Task<Message> {
+        let (mode, change) = if self.fullscreen.remove(&window) {
+            (window::Mode::Windowed, FullscreenChange::Left)
+        } else {
+            self.fullscreen.insert(window);
+            (window::Mode::Fullscreen, FullscreenChange::Entered)
+        };
+        tracing::debug!(?window, ?mode, "window full screen toggled");
+        Task::batch([
+            window::set_mode(window, mode),
+            self.tell_fullscreen(window, None, change),
+        ])
+    }
+
+    /// Tells the remote tabs of `window` (or only `tab`) about `change`, as a chrome message.
+    fn tell_fullscreen(
+        &mut self,
+        window: window::Id,
+        tab: Option<TabId>,
+        change: FullscreenChange,
+    ) -> Task<Message> {
+        let Some(workspace) = self.workspace(window) else {
+            return Task::none();
+        };
+        let displays: Vec<u64> = workspace
+            .tabs()
+            .filter(|shown| tab.is_none_or(|only| shown.id() == only))
+            .filter_map(|shown| shown.content().display().map(RemoteDisplay::id))
+            .collect();
+        let tasks: Vec<_> = displays
+            .into_iter()
+            .map(|display| {
+                let message = workspace::Message::Chrome(ChromeMessage::new(display, change));
+                self.route_workspace(window, message)
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    /// Whether main or workspace window `window` is full screen.
+    pub fn is_fullscreen(&self, window: window::Id) -> bool {
+        self.fullscreen.contains(&window)
     }
 
     fn window_closed(&mut self, closed: ClosedWindow) -> Task<Message> {
+        self.fullscreen.remove(&closed.id);
         match closed.role {
             WindowRole::Main => {
                 if let Some(restored) = closed.restored {
@@ -1980,6 +2061,148 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(h.modes.monitor_displays_mut(group).len(), 1);
+    }
+
+    /// One monitor window of tab `tab`, opened and reported open.
+    fn monitor_window(h: &mut Harness, tab: TabId) -> window::Id {
+        let layout = transitus_display::MonitorLayout::new([transitus_display::Monitor {
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            scale: 1.0,
+            primary: true,
+        }])
+        .expect("layout");
+        let surfaces = transitus_display::DesktopSurfaces::per_monitor(&layout).expect("surfaces");
+        let _ = h
+            .modes
+            .open_monitor_windows(tab, &layout, surfaces.framebuffers().cloned(), 1.0);
+        let window = h
+            .modes
+            .registry
+            .ids_with_role(WindowRole::RemoteMonitor)
+            .next()
+            .expect("window");
+        h.opened(window);
+        window
+    }
+
+    #[test]
+    fn a_chord_from_a_monitor_windows_bar_reaches_its_owner_and_exit_closes_the_window() {
+        use crate::widgets::action_bar::{Action, ExitFullscreen, KeyCombo, Message as BarMessage};
+
+        let mut h = Harness::new(WindowMode::Central);
+        let tab = TabId::test(7);
+        let window = monitor_window(&mut h, tab);
+        let press = |action| {
+            Message::Monitor(monitor_windows::Message::bar_for_test(
+                window,
+                BarMessage::Pressed(action),
+            ))
+        };
+
+        h.send(press(Action::Send(KeyCombo::CtrlAltDel)));
+        let events = h.modes.take_events();
+        let expected = KeyCombo::CtrlAltDel.events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [(id, workspace::Event::RemoteDisplay {
+                    tab: owner,
+                    event: remote_display::Event::Input(sent),
+                })] if *id == window && *owner == tab && *sent == expected
+            ),
+            "{events:?}"
+        );
+
+        h.send(press(Action::Lead(ExitFullscreen)));
+        assert_eq!(
+            h.modes.registry.info(window).map(|info| info.lifecycle),
+            Some(windows::Lifecycle::Closing)
+        );
+    }
+
+    /// A chrome that keeps the full-screen changes it hears.
+    struct Heard(std::sync::Arc<std::sync::Mutex<Vec<FullscreenChange>>>);
+
+    impl Chrome for Heard {
+        fn kind(&self) -> &str {
+            "heard"
+        }
+
+        fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
+            display.view().map(workspace::Message::RemoteDisplay)
+        }
+
+        fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
+            if let Some(change) = message.payload::<FullscreenChange>() {
+                self.0.lock().expect("heard").push(*change);
+            }
+            Task::none()
+        }
+    }
+
+    #[test]
+    fn full_screen_from_a_tab_display_is_its_windows_and_every_remote_tab_hears_of_it() {
+        use FullscreenChange::{Entered, Joined, Left};
+
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let open = |h: &mut Harness| {
+            let display = RemoteDisplay::blank();
+            let id = display.id();
+            let content = Content::RemoteDisplay(Box::new(display));
+            let (placement, _) = h.modes.open_session("desk", None, content);
+            let heard = std::sync::Arc::default();
+            let chrome = Heard(std::sync::Arc::clone(&heard));
+            assert!(h.modes.attach_chrome(placement.tab, Box::new(chrome)));
+            (placement.tab, id, heard)
+        };
+        let heard = |log: &std::sync::Arc<std::sync::Mutex<Vec<FullscreenChange>>>| {
+            log.lock().expect("heard").clone()
+        };
+        let (moved, _, moved_heard) = open(&mut h);
+        let (_, display, stays_heard) = open(&mut h);
+        h.modes.take_events();
+        let toggle = || {
+            Message::Workspace(
+                main,
+                workspace::Message::RemoteDisplay(remote_display::Message::toggle_fullscreen(
+                    display,
+                )),
+            )
+        };
+
+        h.send(toggle());
+        assert!(h.modes.is_fullscreen(main));
+        let events = h.modes.take_events();
+        assert!(
+            !events
+                .iter()
+                .any(|(_, event)| matches!(event, workspace::Event::RemoteDisplay { .. })),
+            "the window's, not the session hosts': {events:?}"
+        );
+        assert_eq!(heard(&moved_heard), [Entered]);
+        assert_eq!(heard(&stays_heard), [Entered]);
+
+        let (_, _, joined_heard) = open(&mut h);
+        assert_eq!(heard(&joined_heard), [Joined], "it opens folded");
+
+        h.drag_out(main, moved);
+        assert_ne!(h.modes.find_tab(moved), Some(main));
+        assert_eq!(
+            heard(&moved_heard),
+            [Entered, Left],
+            "its new window is not"
+        );
+
+        h.send(toggle());
+        assert!(!h.modes.is_fullscreen(main));
+        assert_eq!(heard(&stays_heard), [Entered, Left]);
+        assert_eq!(heard(&joined_heard), [Joined, Left]);
+        assert_eq!(heard(&moved_heard), [Entered, Left], "not its window");
     }
 
     #[test]

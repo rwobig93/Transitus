@@ -15,7 +15,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 
 ## Quickstart: make a keepalive profile the default
 
-1. Choose **Profiles** in the toolbar. It opens in a window of its own (Ctrl+Shift+A also opens it) with one tab per kind, and the main window stays usable behind it. The window remembers its size
+1. Choose **Profiles** (the sliders icon) in the toolbar. It opens in a window of its own (Ctrl+Shift+A also opens it) with one tab per kind, and the main window stays usable behind it. The window remembers its size
 2. Open the **Keepalive** tab and choose **New profile**
 3. Enter a name, tick **Protocol keepalive** and enter `30` seconds
 4. Choose **Save**, then **Set as default**

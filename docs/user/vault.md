@@ -8,7 +8,7 @@ The vault is Transitus's encrypted store for passwords, SSH private keys with th
 
 Transitus uses the vault in the `vault` folder of its [data folder](settings.md#where-files-live). Without one, connections ask for passwords, key passphrases and PINs each time and nothing is saved
 
-1. Choose **Create vault** in the toolbar
+1. Choose **Create vault** (the shield with a plus at the right end of the toolbar; each toolbar icon shows its name when you hover it or Tab to it)
 2. Choose how the vault opens:
    - **With a master password**: type it twice. It needs at least 12 characters, and the line under the fields counts them. Nothing opens the vault without this password, and it cannot be recovered
    - **With the system keyring**: the vault's key is kept in Windows Credential Manager or the Secret Service on Linux, and the vault opens without a password whenever you are signed in. If the keyring cannot keep the key, a message says why and the dialog switches to a master password
@@ -22,7 +22,7 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 
 ## Manage credentials
 
-Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
+Choose **Credentials** (the key icon) in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
 
 The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. The window's close button closes the manager, asking first if a form holds typed text
 
@@ -51,7 +51,7 @@ A [button bar](button-bars.md) button can type a Password entry's password and, 
 | A master password | The **Unlock the credential vault** dialog opens with the window. Type the master password and choose **Unlock** or press Enter |
 | Your system keyring (Windows Credential Manager, Secret Service on Linux) | Unlocked without asking. If the keyring cannot give the key, the vault stays locked |
 
-Choose **Skip** or press Escape to leave the vault locked. Connections then ask for their passwords as if there were no vault. The toolbar shows **Vault: locked** while the vault is locked; choose it to open the dialog again
+Choose **Skip** or press Escape to leave the vault locked. Connections then ask for their passwords as if there were no vault. The toolbar shows a closed lock, named **Vault: locked**, while the vault is locked; choose it to open the dialog again. While the vault is unlocked the lock beside the key is open and locks the vault (**Lock vault**)
 
 A wrong password shows `Wrong password` with the number of failed attempts. There is no lockout, but from the fourth attempt on each attempt takes at least a second, also after closing and reopening the dialog. Unlocking with the right password resets the count
 

@@ -851,11 +851,19 @@ fn toolbar_buttons(lock: &SessionLock) -> usize {
     })
 }
 
+/// The icons the toolbar draws for the vault, which tell its state without a color.
+fn toolbar_icons(lock: &SessionLock) -> Vec<Icon> {
+    lock.toolbar_buttons().map_or_else(Vec::new, |buttons| {
+        buttons.iter().map(|(icon, ..)| *icon).collect()
+    })
+}
+
 #[test]
 fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_again() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut lock = without_a_vault(dir.path());
     assert_eq!(toolbar_buttons(&lock), 1, "Create vault");
+    assert_eq!(toolbar_icons(&lock), [Icon::ShieldPlus]);
 
     create_through_the_dialog(&mut lock, PASSWORD);
 
@@ -865,9 +873,11 @@ fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_
     assert!(lock.unlock_hub().is_some());
     assert!(dir.path().join("vault").join(VAULT_FILE).is_file());
     assert_eq!(toolbar_buttons(&lock), 2, "Credentials and Lock vault");
+    assert_eq!(toolbar_icons(&lock), [Icon::KeyRound, Icon::LockOpen]);
 
     lock.lock();
     assert_eq!(lock.state(), VaultState::Locked);
+    assert_eq!(toolbar_icons(&lock), [Icon::Lock]);
     let _ = lock.update(Message::OpenUnlock);
     let (result, _) = unlock_with(&mut lock, PASSWORD);
     assert_eq!(result, Ok(()));

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer, text as advanced_text};
 use iced::widget::button::{Status, Style};
 use iced::widget::tooltip::Position;
@@ -429,6 +429,7 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
         name,
         on_press,
         icon: None,
+        id: None,
         labelled: false,
         size: None,
         padding: Padding::new(4.0),
@@ -454,6 +455,7 @@ pub fn named_icon<'a, Message: Clone + 'a>(
 pub struct NamedButton<'a, Message> {
     glyph: &'a str,
     icon: Option<Icon>,
+    id: Option<Id>,
     name: &'a str,
     on_press: Option<Message>,
     labelled: bool,
@@ -469,6 +471,13 @@ pub struct NamedButton<'a, Message> {
 type StyleFn<'a> = Box<dyn Fn(&Theme, Status) -> Style + 'a>;
 
 impl<'a, Message: Clone + 'a> NamedButton<'a, Message> {
+    /// The widget id used by `focusable` operations such as `operation::focus(id)`.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
     /// Also draws the name on the button's face after the glyph.
     #[must_use]
     pub fn labelled(mut self, labelled: bool) -> Self {
@@ -555,6 +564,10 @@ impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Mes
             .height(button.height)
             .style(button.style)
             .on_press_maybe(button.on_press);
+        let key = match button.id {
+            Some(id) => key.id(id),
+            None => key,
+        };
         let control = focus_tip(
             key,
             ControlName {

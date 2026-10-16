@@ -1956,8 +1956,8 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        // The connect bar follows the Settings button and takes the room up to the right
-        // buttons (at most its width), in both modes.
+        // The connect bar takes the room up to the icon buttons on the right (at most its
+        // width), in both modes. Settings is the last of them, next to the window controls.
         let right = layout::button_group(
             [profile_editors::toolbar().map(Message::ProfileEditors)]
                 .into_iter()
@@ -1965,10 +1965,10 @@ impl App {
                     self.session_lock
                         .toolbar()
                         .map(|vault| vault.map(Message::SessionLock)),
-                ),
+                )
+                .chain([layout::settings_button(Message::OpenSettings)]),
         );
         let toolbar = layout::toolbar_row(
-            layout::toolbar(Message::OpenSettings),
             self.connect_bar
                 .view(Placement::Toolbar)
                 .map(Message::ConnectBar),

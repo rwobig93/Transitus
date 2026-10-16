@@ -22,7 +22,8 @@
 use iced::widget::{column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length, Theme};
 
-use crate::widgets::key_button::key_button;
+use crate::widgets::icon::Icon;
+use crate::widgets::named_button::{NamedButton, named_icon};
 use crate::{strings, style};
 
 /// A named region of the main window.
@@ -88,6 +89,8 @@ impl<M> Default for Slots<'_, M> {
 pub const TOOLBAR_HEIGHT: f32 = 40.0;
 const STATUS_BAR_HEIGHT: f32 = 28.0;
 const PADDING: f32 = 6.0;
+/// The size of a toolbar icon button's glyph.
+const TOOLBAR_ICON_SIZE: f32 = 16.0;
 /// The clear space between two toolbar groups, with the separator centered in it.
 pub const TOOLBAR_GAP: f32 = style::SPACE_MD * 2.0;
 const SEPARATOR_HEIGHT: f32 = 24.0;
@@ -165,16 +168,20 @@ fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
         .into()
 }
 
-/// The toolbar's Settings button, sending `open_settings`. It takes only the room the button
-/// needs; `App::main_view` lays out the rest of the toolbar around it.
-pub fn toolbar<M: Clone + 'static>(open_settings: M) -> Element<'static, M> {
-    row![
-        key_button(text(strings::NAV_SETTINGS))
-            .style(style::button_secondary)
-            .on_press(open_settings)
-    ]
-    .align_y(Alignment::Center)
-    .into()
+/// A toolbar button drawn as `icon` and named `name` by its tooltip, sending `message`.
+pub fn toolbar_icon<'a, M: Clone + 'a>(
+    icon: Icon,
+    name: &'a str,
+    message: M,
+) -> NamedButton<'a, M> {
+    named_icon(icon, name, Some(message))
+        .size(TOOLBAR_ICON_SIZE)
+        .padding(PADDING)
+}
+
+/// The toolbar's Settings button, sending `open_settings`.
+pub fn settings_button<M: Clone + 'static>(open_settings: M) -> Element<'static, M> {
+    toolbar_icon(Icon::Settings, strings::NAV_SETTINGS, open_settings).into()
 }
 
 /// The vertical line between two toolbar groups, centered in a [`TOOLBAR_GAP`] wide slot.
@@ -207,15 +214,11 @@ pub fn button_group<'a, M: 'a>(
         .into()
 }
 
-/// The toolbar: `settings`, the `connect` bar and the `right` buttons with a separator in a
-/// [`TOOLBAR_GAP`] between the groups. The connect bar gives way first when the window is
-/// narrow, so the gaps hold at every width.
-pub fn toolbar_row<'a, M: 'a>(
-    settings: Element<'a, M>,
-    connect: Element<'a, M>,
-    right: Element<'a, M>,
-) -> Element<'a, M> {
-    row![settings, separator(), connect, separator(), right]
+/// The toolbar: the `connect` bar and the `right` buttons with a separator in a [`TOOLBAR_GAP`]
+/// between the groups. The connect bar gives way first when the window is narrow, so the gaps
+/// hold at every width.
+pub fn toolbar_row<'a, M: 'a>(connect: Element<'a, M>, right: Element<'a, M>) -> Element<'a, M> {
+    row![connect, separator(), right]
         .width(Length::Fill)
         .padding([0.0, style::SPACE_SM])
         .align_y(Alignment::Center)
@@ -237,8 +240,7 @@ mod tests {
 
     use super::*;
 
-    /// The Settings button is reached by Tab and pressed by Enter or Space, and it is the only
-    /// control on the toolbar.
+    /// The Settings button is reached by Tab and pressed by Enter or Space.
     #[test]
     fn the_settings_button_works_from_the_keyboard() {
         use iced::keyboard::key::Named;
@@ -246,7 +248,7 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         for key in [Named::Enter, Named::Space] {
-            let mut probe = Probe::new(toolbar("settings"));
+            let mut probe = Probe::new(settings_button("settings"));
             let pressed = probe.activate_each(key);
 
             assert_eq!(pressed, [vec!["settings"]], "{key:?}");
@@ -292,8 +294,8 @@ mod tests {
         }
     }
 
-    /// The real toolbar parts: the Settings button, the connect bar at `connect_width`, the
-    /// Profiles button and the unlocked vault's buttons, in a window `window` wide.
+    /// The real toolbar parts: the connect bar at `connect_width`, the Profiles button, the
+    /// unlocked vault's buttons and the Settings button.
     struct Parts {
         connect: crate::widgets::connect_bar::ConnectBar,
         lock: crate::session_lock::SessionLock,
@@ -331,10 +333,10 @@ mod tests {
                             Lock::Lock => "lock",
                             other => panic!("unexpected {other:?}"),
                         })
-                    })),
+                    }))
+                    .chain([settings_button("settings")]),
             );
             toolbar_row(
-                toolbar("settings"),
                 container(self.connect.view(Placement::Toolbar).map(|_| "connect"))
                     .width(Length::Fill)
                     .id("toolbar-test-connect-region")
@@ -375,12 +377,13 @@ mod tests {
         let parts = Parts::new(CONNECT_WIDTH_MAX);
         for window in [1280.0, 700.0] {
             let placed = parts.placed(window);
-            let [profiles, credentials, lock] = placed.focusables[placed.focusables.len() - 3..]
+            let [profiles, credentials, lock, settings] = placed.focusables
+                [placed.focusables.len() - 4..]
                 .iter()
                 .map(|(_, bounds)| *bounds)
                 .collect::<Vec<_>>()
                 .try_into()
-                .expect("three right buttons");
+                .expect("four right buttons");
             let connect = region(&placed);
 
             assert!(
@@ -394,42 +397,42 @@ mod tests {
                 "{window}: even spacing"
             );
             assert_eq!(
+                lock.x - (credentials.x + credentials.width),
+                settings.x - (lock.x + lock.width),
+                "{window}: even spacing to Settings"
+            );
+            assert_eq!(
                 credentials.x - (profiles.x + profiles.width),
                 style::SPACE_SM,
                 "{window}"
             );
             assert!(
-                lock.x + lock.width <= window - style::SPACE_SM,
+                settings.x + settings.width <= window - style::SPACE_SM,
                 "{window}: inside the row padding"
             );
         }
     }
 
     #[test]
-    fn two_separators_divide_settings_the_connect_bar_and_the_right_buttons() {
+    fn one_separator_divides_the_connect_bar_from_the_right_buttons() {
         let parts = Parts::new(crate::panels::state::CONNECT_WIDTH_DEFAULT);
         let placed = parts.placed(1280.0);
         let separators = placed.separators();
         let connect = region(&placed);
-        let settings = placed.focusables[0].1;
-        let profiles = placed.focusables[placed.focusables.len() - 3].1;
+        let profiles = placed.focusables[placed.focusables.len() - 4].1;
 
-        assert_eq!(separators.len(), 2);
+        assert_eq!(separators.len(), 1);
         assert!(
-            separators[0].x >= settings.x + settings.width && separators[0].x < connect.x,
-            "between Settings and the connect bar"
-        );
-        assert!(
-            separators[1].x >= connect.x + connect.width && separators[1].x < profiles.x,
+            separators[0].x >= connect.x + connect.width && separators[0].x < profiles.x,
             "between the connect bar and the right buttons"
         );
         assert!(separators.iter().all(|line| line.y > 0.0));
     }
 
-    /// Tab visits Settings, the connect bar's controls, then Profiles, Credentials and Lock
-    /// vault; the separators take no focus.
+    /// Tab visits the connect bar's controls, then Profiles, Credentials, Lock vault and
+    /// Settings; the separator takes no focus.
     #[test]
-    fn tab_visits_settings_the_connect_bar_then_the_right_buttons_in_order() {
+    fn tab_visits_the_connect_bar_then_the_right_buttons_in_order() {
         use crate::panels::focus_probe::Probe;
         use crate::widgets::connect_bar::Placement;
 
@@ -441,15 +444,43 @@ mod tests {
         let mut probe = Probe::new(parts.row());
         let pressed = probe.activate_each(iced::keyboard::key::Named::Enter);
 
-        assert_eq!(pressed.len(), 1 + connect_controls + 3);
-        assert_eq!(pressed[0], ["settings"]);
+        assert_eq!(pressed.len(), connect_controls + 4);
         // The connect bar may publish as focus leaves it; each button's own press comes last.
         let last = |at: usize| pressed[at].last().copied();
         let end = pressed.len();
         assert_eq!(
-            [last(end - 3), last(end - 2), last(end - 1)],
-            [Some("profiles"), Some("credentials"), Some("lock")]
+            [last(end - 4), last(end - 3), last(end - 2), last(end - 1)],
+            [
+                Some("profiles"),
+                Some("credentials"),
+                Some("lock"),
+                Some("settings")
+            ]
         );
+    }
+
+    /// The four buttons are icons whose names are their tooltips, and the vault's state is told
+    /// by the shape of its icon.
+    #[test]
+    fn the_right_buttons_are_named_icons_and_the_vault_state_is_told_by_shape() {
+        use crate::widgets::named_button::ControlName;
+
+        let parts = Parts::new(crate::panels::state::CONNECT_WIDTH_DEFAULT);
+        let names =
+            crate::widgets::annotated::probe::collect::<ControlName, &'static str>(parts.row());
+        let tail = &names[names.len() - 4..];
+
+        let expected = [
+            (Icon::Sliders, strings::PROFILES_TOOLBAR),
+            (Icon::KeyRound, strings::VAULT_MANAGE_BUTTON),
+            (Icon::LockOpen, strings::VAULT_LOCK_BUTTON),
+            (Icon::Settings, strings::NAV_SETTINGS),
+        ];
+        for (control, (icon, name)) in tail.iter().zip(expected) {
+            assert_eq!(control.glyph, icon.glyph().to_string(), "{name}");
+            assert_eq!(control.name, name);
+            assert!(!control.labelled, "{name} is icon only");
+        }
     }
 
     /// How many panel regions `view` drew: the children of the body row (the centre column and

@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use iced::widget::{row, text};
+use iced::widget::row;
 use iced::{Element, Subscription, Task, event, keyboard, mouse, time, touch, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -78,8 +78,8 @@ use crate::dialogs::home::DialogOwner;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
-use crate::widgets::key_button::key_button;
-use crate::{strings, style};
+use crate::widgets::icon::Icon;
+use crate::{layout, strings, style};
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -934,33 +934,50 @@ impl SessionLock {
         }
     }
 
-    /// The toolbar's vault buttons: "Create vault" without a vault (once the app knows where
-    /// it goes), "Vault: locked" to unlock, and "Credentials" and "Lock vault" while unlocked.
-    /// The words carry the state, not a color.
+    /// The toolbar's vault buttons, icons named by their tooltips: "Create vault" (a shield with
+    /// a plus) without a vault (once the app knows where it goes), "Vault: locked" (a closed
+    /// lock) to unlock, and "Credentials" (a key) and "Lock vault" (an open lock) while
+    /// unlocked. The shape of the icon carries the state, not a color.
     pub fn toolbar(&self) -> Option<Element<'_, Message>> {
-        let buttons: &[(&str, Message)] = match self.state {
-            VaultState::Missing if self.dirs.is_some() => {
-                &[(strings::VAULT_CREATE_BUTTON, Message::Create)]
-            }
-            VaultState::Missing => return None,
-            VaultState::Locked => &[(strings::VAULT_LOCKED_BUTTON, Message::OpenUnlock)],
-            VaultState::Unlocked => &[
-                (strings::VAULT_MANAGE_BUTTON, Message::Manage),
-                (strings::VAULT_LOCK_BUTTON, Message::Lock),
-            ],
-        };
-        let buttons = buttons.iter().enumerate().map(|(index, (label, message))| {
-            let button = key_button(text(*label))
-                .style(style::button_secondary)
-                .on_press(*message);
-            let button = if index == 0 {
-                button.id(TOOLBAR_ID)
-            } else {
-                button
-            };
-            button.into()
-        });
+        let buttons = self.toolbar_buttons()?;
+        let buttons = buttons
+            .iter()
+            .enumerate()
+            .map(|(index, (icon, name, message))| {
+                let button = layout::toolbar_icon(*icon, name, *message);
+                let button = if index == 0 {
+                    button.id(TOOLBAR_ID)
+                } else {
+                    button
+                };
+                button.into()
+            });
         Some(row(buttons).spacing(style::SPACE_SM).into())
+    }
+
+    /// What [`Self::toolbar`] draws for the vault's state: an icon, its name and its message.
+    fn toolbar_buttons(&self) -> Option<&'static [(Icon, &'static str, Message)]> {
+        Some(match self.state {
+            VaultState::Missing if self.dirs.is_some() => &[(
+                Icon::ShieldPlus,
+                strings::VAULT_CREATE_BUTTON,
+                Message::Create,
+            )],
+            VaultState::Missing => return None,
+            VaultState::Locked => &[(
+                Icon::Lock,
+                strings::VAULT_LOCKED_BUTTON,
+                Message::OpenUnlock,
+            )],
+            VaultState::Unlocked => &[
+                (
+                    Icon::KeyRound,
+                    strings::VAULT_MANAGE_BUTTON,
+                    Message::Manage,
+                ),
+                (Icon::LockOpen, strings::VAULT_LOCK_BUTTON, Message::Lock),
+            ],
+        })
     }
 
     /// Draws the unlock dialog over `base` while it is open; the caller picks the window

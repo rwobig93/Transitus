@@ -68,9 +68,11 @@ use iced::{Element, Length, Task};
 use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
 use super::ModalKeys;
 use super::popup::{self, Popup};
+use crate::layout;
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
+use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
@@ -488,10 +490,8 @@ impl Dialog {
 
 /// The toolbar button that opens the editors.
 pub fn toolbar<'a>() -> Element<'a, Message> {
-    key_button(text(strings::PROFILES_TOOLBAR))
-        .style(style::button_secondary)
+    layout::toolbar_icon(Icon::Sliders, strings::PROFILES_TOOLBAR, Message::Show)
         .id(TOOLBAR_ID)
-        .on_press(Message::Show)
         .into()
 }
 

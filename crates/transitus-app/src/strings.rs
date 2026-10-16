@@ -735,6 +735,8 @@ pub const LABEL_UPDATE_INTERVAL: &str = "Check interval";
 pub const LABEL_UPDATE_LAST_CHECK: &str = "Last check";
 pub const LABEL_UPDATE_CHECK_NOW: &str = "Check for updates";
 pub const BUTTON_UPDATE_CHECK_NOW: &str = "Check now";
+pub const LABEL_UPDATE_NOW: &str = "Update available";
+pub const BUTTON_UPDATE_NOW: &str = "Update now";
 pub const UPDATES_OFF_BY_ADMIN: &str = "Updates are turned off by your administrator";
 pub const UPDATE_BACKGROUND_CHECKS_OFF: &str = "Background checks are off";
 pub const UPDATE_CHECK_BUSY: &str = "A check or an update is already in progress";
@@ -4468,18 +4470,36 @@ pub fn update_close_sessions_and_install(sessions: usize) -> String {
     format!("Close {} and install", count_noun(sessions, "session"))
 }
 
+// Update window
+pub const UPDATE_WINDOW_TITLE: &str = "Update";
+
+/// The title of the update window.
+pub fn update_window_title() -> String {
+    format!("{UPDATE_WINDOW_TITLE} - {APP_NAME}")
+}
+
 // Update dialogs: details
 pub const UPDATE_DETAILS_TITLE: &str = "Update available";
-pub const UPDATE_NOTES_HEADING: &str = "What is new";
+pub const UPDATE_CURRENT_VERSION_HEADING: &str = "Current version";
+pub const UPDATE_AVAILABLE_VERSION_HEADING: &str = "Available version";
+pub const UPDATE_SIZE_HEADING: &str = "Download size";
+pub const UPDATE_WHAT_HAPPENS_HEADING: &str = "What will happen";
+pub const UPDATE_NOTES_HEADING: &str = "Changelog";
 pub const UPDATE_NO_NOTES: &str = "No release notes were published for this version";
+pub const UPDATE_NOTES_RELEASE_PAGE: &str = "Read the changelog on the release page";
+pub const UPDATE_SIZE_UNKNOWN: &str = "Not published for this installation";
+pub const UPDATE_SIZE_PENDING: &str = "Known after the next update check";
+pub const UPDATE_NOTES_PENDING: &str = "The release notes appear after the next update check";
+pub const UPDATE_DETAILS_PENDING: &str = "Transitus found this update before it last closed. Installing is possible once it has checked again, shortly after start or when you choose Check now";
 
-pub fn update_versions_line(running: impl Display, new: impl Display) -> String {
-    format!("You are running {running}. The new version is {new}")
+/// A download size, such as `3.0 MiB`.
+pub fn update_download_size(bytes: u64) -> String {
+    update_bytes(bytes)
 }
 
-pub fn update_size_line(bytes: u64) -> String {
-    format!("Download size: {}", update_bytes(bytes))
-}
+// Update dialogs: a check started from the update window
+pub const UPDATE_CHECKING_TITLE: &str = "Checking for updates";
+pub const UPDATE_CHECKING_LINE: &str = "This window shows the result when the check is done";
 
 fn update_bytes(bytes: u64) -> String {
     byte_size(usize::try_from(bytes).unwrap_or(usize::MAX))

@@ -30,12 +30,15 @@
 //! # Seams for the other items
 //!
 //! - 15-7 (UI, done): `view.rs` turns the status into the status line indicator, `dialog.rs` is
-//!   the modal dialog (details, confirmations, progress, errors, restart) whose buttons are the
-//!   user-action [`Message`] variants; `App::view` draws [`Updates::status_line`] and
-//!   [`Updates::overlay`], `App::modal_open` asks [`Updates::is_modal`]. The one-time
+//!   the content of the update window (details, confirmations, progress, errors, restart) whose
+//!   buttons are the user-action [`Message`] variants; `App::view` draws
+//!   [`Updates::status_line`] and, in the `WindowRole::Update` window, [`Updates::window_view`].
+//!   The app opens that window on [`Message::Open`] while [`Updates::window_open`] says so and
+//!   closes it when it turns false; the window is not modal. The one-time
 //!   [`Updates::take_msi_result`] notice is shown and dismissed there, and "Restart now" sends
 //!   [`Message::RestartNow`].
-//! - 15-8 (settings): `Check now`, the running version, install kind and last check come from
+//! - 15-8 (settings): `Check now`, the running version, install kind, last check and the version
+//!   on offer (shown with Update now, which sends [`Message::Open`]) come from
 //!   [`Updates::control`]; a saved setting reaches the service through the `Message::Settings`
 //!   route arm, which already calls [`Updates::settings_changed`].
 //! - 15-9 (e2e hooks): the headless entry point uses [`UpdateControl`] and `UpdateService`
@@ -91,12 +94,12 @@ pub enum Message {
     /// The user chose "Restart now" after an update that takes effect on restart.
     RestartNow,
 
-    // ---- the update dialog (15-7, see `dialog`) ----
-    /// The status line indicator was pressed: open the dialog.
+    // ---- the update window (15-7, see `dialog`) ----
+    /// The status line indicator or Settings' Update now was pressed: open the update window.
     Open,
-    /// Answer of `FocusRestore::capture` when the dialog opened.
+    /// Answer of `FocusRestore::capture` when the window opened.
     Remembered(Id),
-    /// Close the dialog (Close, Later, Escape).
+    /// Close the window (Close, Later, Escape).
     Close,
     /// Leave a confirmation for the details (Cancel, Escape).
     Back,
@@ -111,6 +114,8 @@ pub enum Message {
     CancelDownload,
     /// Try the failed check or install again.
     Retry,
+    /// Check again for an update remembered from the previous run, so it can be installed.
+    CheckNow,
     ReleasePage,
     OpenLogFolder,
     /// Copy the `sudo apt install` command of a downloaded deb.
@@ -219,6 +224,21 @@ impl Updates {
         ])
     }
 
+    /// Uses `control` in place of the service and never checks: the screenshot run's fixture.
+    #[cfg(feature = "screenshots")]
+    pub fn attach_fixture(&mut self, control: Arc<dyn UpdateControl>, paths: &AppPaths) {
+        self.attach(control, paths.clone(), ExitSlot::default());
+    }
+
+    /// Updates on a fake service that reports `status`, for the tests of other modules.
+    #[cfg(test)]
+    pub fn faked(status: UpdateStatus, paths: AppPaths) -> Self {
+        let mut updates = Self::default();
+        let control = Arc::new(tests::FakeControl::reporting(status));
+        updates.attach(control, paths, ExitSlot::default());
+        updates
+    }
+
     /// Uses `control` as the service; `exit` is where the end of the GUI loop finds it.
     fn attach(&mut self, control: Arc<dyn UpdateControl>, paths: AppPaths, exit: ExitSlot) {
         self.status = control.status();
@@ -257,6 +277,7 @@ impl Updates {
             | Message::Skip
             | Message::CancelDownload
             | Message::Retry
+            | Message::CheckNow
             | Message::ReleasePage
             | Message::OpenLogFolder
             | Message::CopyCommand

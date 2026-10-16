@@ -245,6 +245,7 @@ fn info(notes: Option<&str>, page: Option<&str>) -> UpdateInfo {
         download_size: Some(3 * 1024 * 1024),
         release_notes: notes.map(str::to_owned),
         release_page: page.map(|page| page.parse().expect("url")),
+        remembered: false,
     }
 }
 
@@ -287,21 +288,48 @@ fn rejected() -> UpdateStatus {
 
 // ---- what each status shows ---------------------------------------------------------------------
 
+/// The headings and texts of `sections`, in order.
+fn headed(sections: &[Section]) -> Vec<(&'static str, &str)> {
+    sections
+        .iter()
+        .map(|section| (section.heading, section.body.as_str()))
+        .collect()
+}
+
+fn remembered() -> UpdateStatus {
+    UpdateStatus::Available {
+        info: Box::new(UpdateInfo {
+            download_size: None,
+            release_notes: None,
+            release_page: None,
+            remembered: true,
+            ..info(None, None)
+        }),
+        decision: InstallDecision::NotifyOnly,
+    }
+}
+
 #[test]
 fn an_available_update_shows_versions_size_install_type_and_notes() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available());
     let model = rig.model();
     assert_eq!(model.title, "Update available");
+    assert!(model.lines.is_empty(), "{:?}", model.lines);
     assert_eq!(
-        model.lines,
-        vec![
-            "You are running 1.1.0. The new version is 1.2.0".to_owned(),
-            "Download size: 3.0 MiB".to_owned(),
-            strings::UPDATE_KIND_SWAP.to_owned(),
+        headed(&model.facts),
+        [
+            ("Current version", "1.1.0"),
+            ("Available version", "1.2.0"),
+            ("Download size", "3.0 MiB"),
         ]
     );
+    assert_eq!(
+        headed(&model.sections),
+        [("What will happen", strings::UPDATE_KIND_SWAP)]
+    );
     assert_eq!(model.notes.as_deref(), Some("Faster startup"));
+    assert!(!model.notes_link, "the notes are there");
     assert_eq!(
         model.labels(),
         [
@@ -335,7 +363,11 @@ fn the_install_sentence_follows_the_install_type() {
     for (kind, sentence) in cases {
         let mut rig = Rig::new(kind.clone());
         let _ = rig.event(available());
-        assert!(rig.model().lines.contains(&sentence.to_owned()), "{kind:?}");
+        assert_eq!(
+            headed(&rig.model().sections),
+            [("What will happen", sentence)],
+            "{kind:?}"
+        );
     }
     assert!(strings::UPDATE_KIND_MSI_MACHINE.contains("administrator approval"));
     assert!(strings::UPDATE_KIND_DEB.contains("administrator rights"));
@@ -374,8 +406,121 @@ fn missing_notes_say_so() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available_with(None, None));
     assert_eq!(rig.model().notes.as_deref(), Some(strings::UPDATE_NO_NOTES));
+    assert!(!rig.model().notes_link, "no page to link to");
     let _ = rig.event(available_with(Some("\x1b\x00"), None));
     assert_eq!(rig.model().notes.as_deref(), Some(strings::UPDATE_NO_NOTES));
+}
+
+#[test]
+fn missing_notes_link_to_a_valid_release_page_from_the_changelog() {
+    let mut rig = Rig::new(portable());
+    rig.open(available_with(None, Some(RELEASE_PAGE)));
+    let model = rig.model();
+    assert!(model.notes_link);
+    let mut keys = Ui::new(model.into_view());
+    keys.focus(ids::NOTES_RELEASE);
+    assert_eq!(keys.tap(Named::Enter), vec![Message::ReleasePage]);
+
+    let _ = rig.event(available_with(None, Some("https://evil.example/releases")));
+    assert!(!rig.model().notes_link, "only the release origin is linked");
+}
+
+#[test]
+fn a_missing_download_size_says_it_is_not_published() {
+    let mut rig = Rig::new(portable());
+    let _ = rig.event(UpdateStatus::Available {
+        info: Box::new(UpdateInfo {
+            download_size: None,
+            ..info(Some("Faster startup"), None)
+        }),
+        decision: InstallDecision::NotifyOnly,
+    });
+    let model = rig.model();
+    assert_eq!(
+        headed(&model.facts)[2],
+        ("Download size", strings::UPDATE_SIZE_UNKNOWN)
+    );
+    assert_eq!(
+        model.default,
+        Some(Message::Install),
+        "a full offer installs"
+    );
+}
+
+#[test]
+fn an_update_remembered_from_the_last_run_waits_for_the_check_before_installing() {
+    let mut rig = Rig::new(portable());
+    rig.open(remembered());
+    let model = rig.model();
+    assert_eq!(model.lines, [strings::UPDATE_DETAILS_PENDING]);
+    assert_eq!(
+        headed(&model.facts),
+        [
+            ("Current version", "1.1.0"),
+            ("Available version", "1.2.0"),
+            ("Download size", strings::UPDATE_SIZE_PENDING),
+        ]
+    );
+    assert_eq!(model.notes.as_deref(), Some(strings::UPDATE_NOTES_PENDING));
+    assert!(!model.notes_link);
+    assert_eq!(
+        model.labels(),
+        [
+            "Install now",
+            "Check now",
+            "Remind me tomorrow",
+            "Skip this version",
+            "Close"
+        ]
+    );
+    assert!(
+        !model.buttons[0].enabled,
+        "installing is refused until then"
+    );
+    assert!(model.buttons[1..].iter().all(|button| button.enabled));
+    assert_eq!(model.default, None, "Enter installs nothing");
+
+    let mut keys = ui(&rig);
+    assert!(
+        keys.send(&[press(Named::Enter, false), release(Named::Enter)], None)
+            .is_empty()
+    );
+    keys.focus(ids::INSTALL);
+    assert_ne!(
+        keys.focused(),
+        Some(Ui::<Message>::named(ids::INSTALL)),
+        "a disabled button takes no focus"
+    );
+
+    let _ = rig.send(Message::CheckNow);
+    assert_eq!(rig.service.calls(), [Call::CheckNow]);
+    let _ = rig.event(available());
+    let model = rig.model();
+    assert!(model.buttons[0].enabled, "the check filled in the offer");
+    assert_eq!(model.default, Some(Message::Install));
+    assert!(!model.labels().contains(&"Check now"));
+}
+
+#[test]
+fn a_check_started_from_the_window_shows_in_it_until_the_result() {
+    let mut rig = Rig::new(portable());
+    rig.open(remembered());
+    let _ = rig.send(Message::CheckNow);
+    let checking = rig.event(UpdateStatus::Checking);
+    assert!(rig.updates.window_open(), "the window stays for the check");
+    assert_eq!(rig.model().title, strings::UPDATE_CHECKING_TITLE);
+    assert_eq!(rig.model().labels(), ["Close"]);
+    assert_eq!(
+        checking.units(),
+        1,
+        "the new content asks for its own focus"
+    );
+    let _ = rig.event(available());
+    assert_eq!(rig.model().title, "Update available");
+
+    let _ = rig.event(UpdateStatus::Checking);
+    let _ = rig.event(UpdateStatus::UpToDate);
+    assert!(!rig.updates.window_open(), "nothing new: the window closes");
 }
 
 #[test]
@@ -529,7 +674,7 @@ fn statuses_without_news_have_no_dialog_and_never_open_one() {
         assert!(Model::build(&rig.updates).is_none(), "{status:?}");
         assert!(rig.updates.indicator().is_none(), "{status:?}");
         let _ = rig.send(Message::Open);
-        assert!(!rig.updates.is_modal(), "{status:?}");
+        assert!(!rig.updates.window_open(), "{status:?}");
     }
 }
 
@@ -683,7 +828,7 @@ fn an_installer_result_is_a_one_time_notice_with_the_next_step() {
     );
 
     let _ = rig.send(Message::DismissNotice);
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
     assert_eq!(rig.updates.indicator(), None, "shown once");
     assert!(rig.updates.take_msi_result().is_none());
 }
@@ -709,7 +854,7 @@ fn install_now_asks_to_install() {
     let _ = rig.send(Message::Install);
     assert_eq!(rig.service.calls(), [Call::Install]);
     assert!(
-        rig.updates.is_modal(),
+        rig.updates.window_open(),
         "the dialog stays to show the progress"
     );
 }
@@ -723,7 +868,7 @@ fn remind_me_tomorrow_asks_for_a_day_and_closes() {
         rig.service.calls(),
         [Call::RemindLater(Duration::from_secs(24 * 60 * 60))]
     );
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
 }
 
 #[test]
@@ -732,7 +877,7 @@ fn skip_this_version_skips_the_offered_version_and_closes() {
     rig.open(available());
     let _ = rig.send(Message::Skip);
     assert_eq!(rig.service.calls(), [Call::Skip(v(1, 2))]);
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
 }
 
 #[test]
@@ -771,7 +916,7 @@ fn restart_now_is_the_existing_message_and_later_closes() {
     assert_eq!(model.buttons[0].message, Message::RestartNow);
     assert_eq!(model.buttons[1].message, Message::Close);
     let _ = rig.send(Message::Close);
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
     assert!(
         rig.updates.indicator().is_some(),
         "Later keeps the indicator"
@@ -857,7 +1002,7 @@ fn sessions_open_ask_to_close_them_and_declining_installs_on_next_start() {
         rig.service.calls(),
         [Call::Install, Call::InstallOnNextStart]
     );
-    assert!(!rig.updates.is_modal(), "declining closes the dialog");
+    assert!(!rig.updates.window_open(), "declining closes the dialog");
 }
 
 #[test]
@@ -902,7 +1047,7 @@ fn next_start_is_hidden_when_the_service_refuses_it() {
         model.feedback.as_deref(),
         Some(strings::UPDATE_FEEDBACK_NOT_AUTOMATIC)
     );
-    assert!(rig.updates.is_modal(), "the question stays");
+    assert!(rig.updates.window_open(), "the question stays");
 }
 
 #[test]
@@ -1070,7 +1215,7 @@ fn a_busy_or_refused_command_says_why_and_keeps_the_dialog() {
         rig.open(available());
         let _ = rig.send(Message::Install);
         assert_eq!(rig.model().feedback.as_deref(), Some(text));
-        assert!(rig.updates.is_modal());
+        assert!(rig.updates.window_open());
     }
 }
 
@@ -1080,9 +1225,9 @@ fn a_busy_or_refused_command_says_why_and_keeps_the_dialog() {
 fn the_indicator_opens_the_dialog_and_close_closes_it() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available());
-    assert!(!rig.updates.is_modal(), "never opens by itself");
+    assert!(!rig.updates.window_open(), "never opens by itself");
     let opened = rig.send(Message::Open);
-    assert!(rig.updates.is_modal());
+    assert!(rig.updates.window_open());
     assert_eq!(
         opened.units(),
         2,
@@ -1091,7 +1236,7 @@ fn the_indicator_opens_the_dialog_and_close_closes_it() {
     let again = rig.send(Message::Open);
     assert_eq!(again.units(), 1, "a reopen keeps the first focus answer");
     let closed = rig.send(Message::Close);
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
     assert_eq!(closed.units(), 0, "nothing was remembered to restore");
 }
 
@@ -1107,14 +1252,48 @@ fn a_remembered_focus_is_given_back_on_close() {
 }
 
 #[test]
+fn opening_the_open_window_again_keeps_its_question() {
+    let mut rig = Rig::new(portable());
+    *rig.service.install.lock().expect("lock") = CommandOutcome::NeedsConfirmation { sessions: 2 };
+    rig.open(available());
+    let _ = rig.send(Message::Install);
+    let again = rig.send(Message::Open);
+    assert_eq!(rig.model().title, "Install the update?");
+    assert_eq!(again.units(), 1, "focus goes to the question's safe button");
+}
+
+#[test]
+fn a_window_the_os_closed_closes_the_update_ui_and_gives_focus_back() {
+    let mut rig = Rig::new(msi(MsiScope::PerUser));
+    rig.open(available());
+    let _ = rig.send(Message::Remembered(Id::new(
+        crate::updates::view::INDICATOR_ID,
+    )));
+    let _ = rig.send(Message::Install);
+    let closed = rig.updates.window_closed();
+    assert!(!rig.updates.window_open());
+    assert_eq!(closed.units(), 1, "the remembered focus is restored");
+    let _ = rig.send(Message::Open);
+    assert_eq!(
+        rig.model().title,
+        "Update available",
+        "the question was dropped with the window"
+    );
+    assert_eq!(rig.service.calls(), [], "closing asked the service nothing");
+}
+
+#[test]
 fn an_open_dialog_closes_when_nothing_is_left_to_show() {
     let mut rig = Rig::new(portable());
     rig.open(available());
-    assert!(rig.updates.is_modal());
+    assert!(rig.updates.window_open());
     let _ = rig.event(UpdateStatus::UpToDate);
-    assert!(!rig.updates.is_modal());
+    assert!(!rig.updates.window_open());
     let _ = rig.event(available());
-    assert!(!rig.updates.is_modal(), "it does not come back by itself");
+    assert!(
+        !rig.updates.window_open(),
+        "it does not come back by itself"
+    );
 }
 
 #[test]
@@ -1143,10 +1322,10 @@ fn without_a_service_there_is_nothing_to_show() {
     let mut updates = Updates::default();
     let (windows, _open) = WindowModes::new(WindowMode::Central, policy());
     assert!(updates.indicator().is_none());
-    assert!(!updates.is_modal());
+    assert!(!updates.window_open());
     let _ = updates.update(Message::Open, &windows);
     let _ = updates.update(Message::Install, &windows);
-    assert!(!updates.is_modal());
+    assert!(!updates.window_open());
 }
 
 // ---- keyboard ------------------------------------------------------------------------------------------
@@ -1273,6 +1452,7 @@ fn tab_reaches_every_button_of_every_dialog() {
     let mut rigs = Vec::new();
     for (kind, status) in [
         (portable(), available()),
+        (portable(), remembered()),
         (portable(), UpdateStatus::Downloading { done: 1, total: 2 }),
         (portable(), install_failed(InstallError::Cancelled)),
         (portable(), restart_required()),
@@ -1307,12 +1487,16 @@ fn tab_reaches_every_button_of_every_dialog() {
         let model = rig.model();
         let mut keys = ui(&rig);
         let mut reached = Vec::new();
-        for _ in 0..model.buttons.len() {
+        let enabled: Vec<&Button> = model
+            .buttons
+            .iter()
+            .filter(|button| button.enabled)
+            .collect();
+        for _ in 0..enabled.len() {
             keys.tab();
             reached.push(keys.focused().expect("a button has focus"));
         }
-        let expected: Vec<String> = model
-            .buttons
+        let expected: Vec<String> = enabled
             .iter()
             .map(|button| Ui::<Message>::named(button.id))
             .collect();
@@ -1325,6 +1509,7 @@ fn every_dialog_starts_on_a_button_that_does_not_install() {
     let mut safe = Vec::new();
     for (kind, status) in [
         (portable(), available()),
+        (portable(), remembered()),
         (portable(), UpdateStatus::Downloading { done: 1, total: 2 }),
         (portable(), install_failed(InstallError::Cancelled)),
         (portable(), restart_required()),
@@ -1382,16 +1567,35 @@ fn the_status_line_gets_the_indicator_only_when_there_is_news() {
 }
 
 #[test]
-fn the_dialog_is_drawn_over_the_window_only_while_it_is_open() {
+fn the_window_has_content_only_while_it_is_open() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available());
-    {
-        let mut ui = Ui::new(rig.updates.overlay(base(), |message| message));
-        assert!(ui.focusables().is_empty(), "closed: nothing is drawn");
-    }
+    assert!(
+        rig.updates.window_view().is_none(),
+        "closed: nothing is drawn"
+    );
 
     let _ = rig.send(Message::Open);
     let buttons = rig.model().buttons.len();
-    let mut ui = Ui::new(rig.updates.overlay(base(), |message| message));
+    let mut ui = Ui::new(rig.updates.window_view().expect("open"));
     assert_eq!(ui.focusables().len(), buttons, "every button is on screen");
+}
+
+#[test]
+fn the_window_content_fills_the_window_with_the_buttons_at_the_bottom() {
+    // The harness lays views out in a 900x700 window; the content has 16 px of padding.
+    for status in [available(), UpdateStatus::Downloading { done: 1, total: 2 }] {
+        let mut rig = Rig::new(portable());
+        rig.open(status.clone());
+        let mut ui = Ui::new(rig.model().into_view());
+        let buttons = ui.bounds_of(ids::BUTTONS).expect("the button row");
+        assert!(
+            (buttons.y + buttons.height - (700.0 - 16.0)).abs() < 1.0,
+            "{status:?}: {buttons:?}"
+        );
+        assert!(
+            (buttons.width - (900.0 - 32.0)).abs() < 1.0,
+            "{status:?}: {buttons:?}"
+        );
+    }
 }

@@ -29,6 +29,14 @@ pub(super) struct FakeControl {
 }
 
 impl FakeControl {
+    /// A fake whose `status` is `status`.
+    pub(super) fn reporting(status: UpdateStatus) -> Self {
+        Self {
+            status: Mutex::new(Some(status)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn shutdowns(&self) -> usize {
         self.shutdowns.load(Ordering::SeqCst)
     }

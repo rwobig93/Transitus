@@ -212,6 +212,9 @@ pub struct UpdateInfo {
     pub release_notes: Option<String>,
     /// The release's web page (https, on the release server). Unsigned display data.
     pub release_page: Option<Url>,
+    /// Announced from an earlier run's check before this run's check answered: only the versions
+    /// are filled in, and installing is refused until that check returns.
+    pub remembered: bool,
 }
 
 impl UpdateInfo {
@@ -224,6 +227,7 @@ impl UpdateInfo {
             download_size: None,
             release_notes: None,
             release_page: None,
+            remembered: true,
         }
     }
 }
@@ -1333,6 +1337,7 @@ impl Worker {
             download_size: self.factory.download_size(update),
             release_notes: update.release_notes().map(str::to_string),
             release_page: update.release_page.clone(),
+            remembered: false,
         }
     }
 

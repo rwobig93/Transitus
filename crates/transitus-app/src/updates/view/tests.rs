@@ -25,6 +25,7 @@ fn available() -> UpdateStatus {
             download_size: Some(1024),
             release_notes: None,
             release_page: None,
+            remembered: false,
         }),
         decision: InstallDecision::NotifyOnly,
     }

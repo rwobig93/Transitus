@@ -103,6 +103,8 @@ pub enum RowId {
     UpdateInterval,
     UpdateLastCheck,
     UpdateCheckNow,
+    /// Listed only while an update is on offer; opens the update window.
+    UpdateNow,
     VaultIdleLock,
     PanelTabTitles,
     SendLineEnding,
@@ -138,7 +140,7 @@ impl RowId {
     const TAB_TITLES: [Self; 2] = [Self::TabTitleMode, Self::TabTitleTemplate];
 
     /// The rows of the Updates section, in display order.
-    const UPDATES: [Self; 11] = [
+    const UPDATES: [Self; 12] = [
         Self::UpdatesOff,
         Self::UpdateVersion,
         Self::UpdateChecks,
@@ -150,6 +152,7 @@ impl RowId {
         Self::UpdateInterval,
         Self::UpdateLastCheck,
         Self::UpdateCheckNow,
+        Self::UpdateNow,
     ];
 
     /// What the setting does, shown by the info icon after the label. A row without one has no
@@ -191,7 +194,8 @@ impl RowId {
             | Self::UpdateWindowDays
             | Self::UpdateInterval
             | Self::UpdateLastCheck
-            | Self::UpdateCheckNow => return None,
+            | Self::UpdateCheckNow
+            | Self::UpdateNow => return None,
         })
     }
 }
@@ -230,6 +234,8 @@ pub struct UpdateInfo {
     install: Option<InstallKind>,
     last_check: Option<LastCheck>,
     check_now: CheckNow,
+    /// The version on offer; the Update now row is listed only while there is one.
+    available: Option<semver::Version>,
 }
 
 impl UpdateInfo {
@@ -243,6 +249,10 @@ impl UpdateInfo {
             version,
             install,
             last_check,
+            available: match status {
+                UpdateStatus::Available { info, .. } => Some(info.version.clone()),
+                _ => None,
+            },
             check_now: match status {
                 UpdateStatus::Disabled => CheckNow::Disabled,
                 UpdateStatus::Checking
@@ -268,6 +278,7 @@ impl UpdateInfo {
             install: None,
             last_check: None,
             check_now: CheckNow::Unavailable,
+            available: None,
         }
     }
 
@@ -487,6 +498,8 @@ pub enum SettingsRequest {
     DeleteTheme(String),
     /// Open the import and export window in this mode, or switch the open one to it.
     OpenImportExport(Direction),
+    /// Open the update window on the update on offer (Update now).
+    OpenUpdateWindow,
 }
 
 /// What the screen shows for one setting.
@@ -728,6 +741,8 @@ pub enum Message {
     /// The Check now button. Not sent to the service here: the app takes the request with
     /// [`SettingsModel::take_check_request`].
     CheckForUpdates,
+    /// The Update now button; the app opens the update window.
+    UpdateNow,
     VaultIdleLockSelected(IdleLockChoice),
     /// The panel edge tab titles switch; the app applies it to the panels.
     PanelTabTitlesToggled(bool),
@@ -1176,6 +1191,8 @@ impl SettingsModel {
                     RowState::Disabled
                 };
             }
+            // Listed only while an update is on offer; the update window does the rest.
+            RowId::UpdateNow => return RowState::Editable,
         };
         if locked {
             RowState::AdminLocked
@@ -1534,6 +1551,14 @@ impl SettingsModel {
             String::new(),
             self.updates.check_now_status(),
         ));
+        if let Some(version) = &self.updates.available {
+            rows.push(row(
+                RowId::UpdateNow,
+                strings::LABEL_UPDATE_NOW,
+                version.to_string(),
+                None,
+            ));
+        }
         rows
     }
 
@@ -1719,6 +1744,12 @@ impl SettingsModel {
                 // The button is disabled while it cannot work; a stray message is dropped too.
                 if self.is_editable(RowId::UpdateCheckNow) && self.effective.updates_enabled {
                     self.check_request = true;
+                }
+                return;
+            }
+            Message::UpdateNow => {
+                if self.updates.available.is_some() {
+                    self.requests.push(SettingsRequest::OpenUpdateWindow);
                 }
                 return;
             }
@@ -2199,6 +2230,14 @@ impl SettingsModel {
             (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
+            (RowId::UpdateNow, _) => row![
+                text(row.value.clone()),
+                key_button(text(strings::BUTTON_UPDATE_NOW))
+                    .on_press_maybe(editable.then_some(Message::UpdateNow))
+            ]
+            .spacing(style::SPACE_MD)
+            .align_y(iced::Alignment::Center)
+            .into(),
             (RowId::TabTitleMode, true) => {
                 let choice = |value| Choice {
                     value,
@@ -4492,6 +4531,66 @@ mod tests {
             let info = UpdateInfo::new("1.0.0".to_owned(), None, None, &status);
             assert_eq!(info.check_now, CheckNow::Ready, "{status:?}");
         }
+    }
+
+    #[test]
+    fn update_now_is_listed_only_while_an_update_is_on_offer_and_opens_the_update_window() {
+        let available = UpdateStatus::Available {
+            info: Box::new(transitus_update::UpdateInfo {
+                version: semver::Version::new(1, 3, 0),
+                running: semver::Version::new(1, 0, 0),
+                download_size: None,
+                release_notes: None,
+                release_page: None,
+                remembered: true,
+            }),
+            decision: transitus_update::InstallDecision::NotifyOnly,
+        };
+        let (mut model, _dir) = model_with(LockedFields::default());
+        for status in [
+            UpdateStatus::Idle { last_check: None },
+            UpdateStatus::Checking,
+            UpdateStatus::UpToDate,
+            UpdateStatus::Downloading { done: 1, total: 2 },
+            UpdateStatus::RestartRequired {
+                version: semver::Version::new(1, 3, 0),
+            },
+        ] {
+            model.set_updates(UpdateInfo::new("1.0.0".to_owned(), None, None, &status));
+            assert!(
+                !model.rows().iter().any(|row| row.id == RowId::UpdateNow),
+                "{status:?}"
+            );
+            model.update(Message::UpdateNow);
+            assert!(model.take_requests().is_empty(), "{status:?}");
+        }
+
+        model.set_updates(UpdateInfo::new("1.0.0".to_owned(), None, None, &available));
+        let rows = model.rows();
+        let last = rows
+            .iter()
+            .rfind(|row| RowId::UPDATES.contains(&row.id))
+            .expect("update rows");
+        assert_eq!(
+            (last.id, last.label, last.value.as_str(), last.state),
+            (
+                RowId::UpdateNow,
+                strings::LABEL_UPDATE_NOW,
+                "1.3.0",
+                RowState::Editable
+            ),
+            "listed after Check for updates"
+        );
+        model.update(Message::UpdateNow);
+        assert_eq!(model.take_requests(), [SettingsRequest::OpenUpdateWindow]);
+
+        model.set_updates(UpdateInfo::new(
+            "1.0.0".to_owned(),
+            None,
+            None,
+            &UpdateStatus::Disabled,
+        ));
+        assert!(!model.rows().iter().any(|row| row.id == RowId::UpdateNow));
     }
 
     #[test]

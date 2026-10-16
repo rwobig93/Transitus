@@ -1,16 +1,22 @@
-//! The update dialog and what its buttons do (15-7).
+//! The update window's content and what its buttons do (15-7).
 //!
-//! One modal dialog shows whatever the update needs from the user right now. [`Model`] is that
-//! content as plain values, built from the service's status plus the little the UI itself
-//! remembers ([`UpdateUi`]); [`Model::into_view`] draws it. Every button is a [`Message`], and
-//! [`Updates::ui_update`] sends each one to exactly one [`UpdateControl`] command.
+//! One window (`WindowRole::Update`) shows whatever the update needs from the user right now,
+//! from the details of an offer through the download, the questions before an install and the
+//! result. [`Model`] is that content as plain values, built from the service's status plus the
+//! little the UI itself remembers ([`UpdateUi`]); [`Model::into_view`] draws it. Every button is
+//! a [`Message`], and [`Updates::ui_update`] sends each one to exactly one [`UpdateControl`]
+//! command. The app opens the window when [`Updates::window_open`] turns true after
+//! `Message::Open`, and closes it when it turns false; a window closed by the OS is reported back
+//! with [`Updates::window_closed`].
 //!
 //! # What shows when
 //!
-//! | Status | Dialog | Buttons |
+//! | Status | Window | Buttons |
 //! |---|---|---|
-//! | `Available` | versions, size, what installing does for this install type, release notes | Install now (Download now for a deb, none for an unknown install), Remind me tomorrow, Skip this version, Release page, Close |
+//! | `Available` | Current version, Available version, Download size, What will happen and Changelog sections | Install now (Download now for a deb, none for an unknown install), Remind me tomorrow, Skip this version, Release page, Close |
+//! | `Available`, remembered from the previous run | the same, with the size and notes still unknown | Install now disabled, Check now, Remind me tomorrow, Skip this version, Close |
 //! | `Available`, install pressed | a confirmation (below) | |
+//! | `Checking`, while the window is open | "Checking for updates" | Close |
 //! | `Downloading` | progress bar, bytes and percent | Cancel download, Close (the download goes on) |
 //! | `Failed` (cancelled) | "Download paused" | Resume, Close |
 //! | `Failed` (other) | one sentence for the class of failure | Retry (when trying again can work), Open log folder, Release page, Close |
@@ -18,7 +24,7 @@
 //! | `ManualInstall` | the verified package and its `sudo apt install` command | Copy command, Close |
 //! | `Deferred` | when the install happens | Install now, Close |
 //! | `Ready`, `Applying`, `InstallerLaunched` | "Installing update" | Close |
-//! | `Disabled`, `Idle`, `Checking`, `UpToDate` | no dialog | |
+//! | `Disabled`, `Idle`, `UpToDate`, `Checking` while closed | no window (an open one closes) | |
 //!
 //! A result of the installer run before this start is shown first, once, with what to do next.
 //!
@@ -35,15 +41,15 @@
 //!
 //! # Keyboard
 //!
-//! The dialog follows the modal contract of `dialogs::keys`: Escape is the dialog's cancel (Close,
-//! or Cancel on a confirmation), focus starts on the safe button (Close, Later, Cancel, never one
-//! that installs), Enter with nothing focused runs the default (Install now on the details of an
-//! installable update, Restart now when no session is open) and a focused button is pressed by
-//! Enter on release. Tab reaches every button (`dialogs::modal`).
+//! The window follows the modal contract of `dialogs::keys`: Escape is the window's cancel
+//! (Close, or Cancel on a confirmation), focus starts on the safe button (Close, Later, Cancel,
+//! never one that installs), Enter with nothing focused runs the default (Install now on the
+//! details of an installable update, Restart now when no session is open) and a focused button is
+//! pressed by Enter on release. Tab moves between the buttons inside the window.
 //!
 //! # Security
 //!
-//! The dialog only asks the service to act; verification and policy are the service's. Release
+//! The window only asks the service to act; verification and policy are the service's. Release
 //! notes are drawn as plain text ([`PlainText`]); the one clickable thing is the release page,
 //! opened only when it is https on the release origin (`opener::release_page`).
 
@@ -52,7 +58,7 @@ use std::time::Duration;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, progress_bar, row, space, text};
-use iced::{Element, Font, Length, Task};
+use iced::{Element, Font, Length, Padding, Task};
 use transitus_update::install::{MsiInstallResult, MsiScope};
 use transitus_update::{
     CommandOutcome, DeferredUntil, InstallKind, Refusal, UpdateFailure, UpdateInfo, UpdateStatus,
@@ -61,17 +67,17 @@ use transitus_update::{
 use super::control::UpdateControl;
 use super::view::{self, FailureClass, Indicator, PlainText};
 use super::{Message, Updates};
-use crate::dialogs::{self, FocusRestore, ModalKeys};
+use crate::dialogs::{FocusRestore, ModalKeys};
 use crate::opener::{self, Opener, SystemOpener};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::section_card::SectionCard;
 
 /// "Remind me tomorrow".
 const REMIND_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
-const DIALOG_WIDTH: f32 = 560.0;
-/// The release notes scroll inside a box this tall.
-const NOTES_HEIGHT: f32 = 220.0;
+/// Text size of the window's title.
+const TITLE_SIZE: f32 = 20.0;
 
 /// Widget ids of the buttons, so focus can be asked for the safe one.
 mod ids {
@@ -90,6 +96,10 @@ mod ids {
     pub const PROCEED: &str = "update-proceed";
     pub const NEXT_START: &str = "update-install-next-start";
     pub const BACK: &str = "update-back";
+    pub const CHECK: &str = "update-check-now";
+    pub const NOTES_RELEASE: &str = "update-notes-release-page";
+    /// The container of the button row.
+    pub const BUTTONS: &str = "update-buttons";
 }
 
 /// Whether "Install on next start" is on offer in a confirmation.
@@ -184,6 +194,8 @@ pub struct Button {
     pub message: Message,
     /// The first, highlighted choice.
     pub primary: bool,
+    /// Drawn but not pressable (and skipped by Tab) while `false`.
+    pub enabled: bool,
 }
 
 impl Button {
@@ -193,16 +205,55 @@ impl Button {
             label: label.into(),
             message,
             primary: true,
+            enabled: true,
         }
     }
 
     fn plain(id: &'static str, label: impl Into<String>, message: Message) -> Self {
         Self {
-            id,
-            label: label.into(),
-            message,
             primary: false,
+            ..Self::primary(id, label, message)
         }
+    }
+
+    fn disabled(self) -> Self {
+        Self {
+            enabled: false,
+            ..self
+        }
+    }
+
+    fn view<'a>(self) -> Element<'a, Message> {
+        let widget = key_button(text(self.label))
+            .id(self.id)
+            .on_press_maybe(self.enabled.then_some(self.message));
+        if self.primary {
+            widget.into()
+        } else {
+            widget.style(style::button_secondary).into()
+        }
+    }
+}
+
+/// One headed block of the update details.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    pub heading: &'static str,
+    pub body: String,
+}
+
+impl Section {
+    fn new(heading: &'static str, body: impl Into<String>) -> Self {
+        Self {
+            heading,
+            body: body.into(),
+        }
+    }
+
+    fn view<'a>(self) -> Element<'a, Message> {
+        SectionCard::new(self.heading)
+            .push(text(self.body).size(style::TEXT_BASE))
+            .into_element()
     }
 }
 
@@ -213,8 +264,14 @@ pub struct Model {
     pub scope: &'static str,
     pub title: String,
     pub lines: Vec<String>,
-    /// Release notes, plain text.
+    /// Short facts drawn side by side (the versions and the download size).
+    pub facts: Vec<Section>,
+    /// Headed blocks drawn across the window (what installing does).
+    pub sections: Vec<Section>,
+    /// Release notes, plain text, under the Changelog heading.
     pub notes: Option<String>,
+    /// The changelog links to the release page: the notes are missing and the page is known.
+    pub notes_link: bool,
     /// A command to copy.
     pub command: Option<String>,
     /// Bytes done and total of a download.
@@ -240,7 +297,10 @@ impl Model {
             scope,
             title: title.into(),
             lines: Vec::new(),
+            facts: Vec::new(),
+            sections: Vec::new(),
             notes: None,
+            notes_link: false,
             command: None,
             progress: None,
             feedback: None,
@@ -275,16 +335,24 @@ impl Model {
     }
 
     /// Whether any status or notice has a dialog (the same answer as [`Model::build`] being
-    /// `Some`, without building it).
+    /// `Some`, without building it). A check shows only in a window that is already open.
     fn exists(updates: &Updates) -> bool {
         updates.msi_result.is_some()
-            || !matches!(
-                updates.status,
-                UpdateStatus::Disabled
-                    | UpdateStatus::Idle { .. }
-                    | UpdateStatus::Checking
-                    | UpdateStatus::UpToDate
-            )
+            || match updates.status {
+                UpdateStatus::Disabled | UpdateStatus::Idle { .. } | UpdateStatus::UpToDate => {
+                    false
+                }
+                UpdateStatus::Checking => updates.ui.open,
+                UpdateStatus::Available { .. }
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Ready
+                | UpdateStatus::Applying
+                | UpdateStatus::RestartRequired { .. }
+                | UpdateStatus::InstallerLaunched { .. }
+                | UpdateStatus::ManualInstall { .. }
+                | UpdateStatus::Deferred { .. }
+                | UpdateStatus::Failed { .. } => true,
+            }
     }
 
     /// The dialog for what the service reports now, `None` when there is nothing to ask.
@@ -298,6 +366,7 @@ impl Model {
             Self::confirmation(confirm)
         } else {
             match &updates.status {
+                UpdateStatus::Checking if ui.open => Self::checking(),
                 UpdateStatus::Disabled
                 | UpdateStatus::Idle { .. }
                 | UpdateStatus::Checking
@@ -329,24 +398,52 @@ impl Model {
             strings::UPDATE_DETAILS_TITLE,
             Message::Close,
             ids::CLOSE,
-        )
-        .line(strings::update_versions_line(&info.running, &info.version));
-        if let Some(size) = info.download_size {
-            model = model.line(strings::update_size_line(size));
+        );
+        if info.remembered {
+            model = model.line(strings::UPDATE_DETAILS_PENDING);
         }
-        model = model.line(kind_sentence(kind));
+        let size = match info.download_size {
+            Some(size) => strings::update_download_size(size),
+            None if info.remembered => strings::UPDATE_SIZE_PENDING.to_owned(),
+            None => strings::UPDATE_SIZE_UNKNOWN.to_owned(),
+        };
+        model.facts = vec![
+            Section::new(
+                strings::UPDATE_CURRENT_VERSION_HEADING,
+                info.running.to_string(),
+            ),
+            Section::new(
+                strings::UPDATE_AVAILABLE_VERSION_HEADING,
+                info.version.to_string(),
+            ),
+            Section::new(strings::UPDATE_SIZE_HEADING, size),
+        ];
+        model.sections = vec![Section::new(
+            strings::UPDATE_WHAT_HAPPENS_HEADING,
+            kind_sentence(kind),
+        )];
+        let page = opener::release_page(info).is_some();
         let notes = info
             .release_notes
             .as_deref()
             .map(PlainText::clean)
             .filter(|notes| !notes.is_empty());
-        model.notes = Some(notes.unwrap_or_else(|| strings::UPDATE_NO_NOTES.to_owned()));
-        if installable {
-            model = model.button(Button::primary(
-                ids::INSTALL,
-                install_label(kind),
-                Message::Install,
+        model.notes_link = notes.is_none() && page;
+        model.notes = Some(match notes {
+            Some(notes) => notes,
+            None if info.remembered => strings::UPDATE_NOTES_PENDING.to_owned(),
+            None => strings::UPDATE_NO_NOTES.to_owned(),
+        });
+        let install = Button::primary(ids::INSTALL, install_label(kind), Message::Install);
+        if installable && info.remembered {
+            // The service refuses to install until this run's check has answered.
+            model = model.button(install.disabled()).button(Button::plain(
+                ids::CHECK,
+                strings::BUTTON_UPDATE_CHECK_NOW,
+                Message::CheckNow,
             ));
+        } else if installable {
+            model = model.button(install);
             model.default = Some(Message::Install);
         }
         model = model
@@ -360,10 +457,22 @@ impl Model {
                 strings::UPDATE_SKIP_VERSION,
                 Message::Skip,
             ));
-        if opener::release_page(info).is_some() {
+        if page {
             model = model.button(release_button());
         }
         model.button(Self::close_button())
+    }
+
+    /// A check the user started from the window; the result replaces it.
+    fn checking() -> Self {
+        Self::new(
+            "update-checking",
+            strings::UPDATE_CHECKING_TITLE,
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(strings::UPDATE_CHECKING_LINE)
+        .button(Self::close_button())
     }
 
     fn confirmation(confirm: &Confirm) -> Self {
@@ -586,11 +695,19 @@ impl Model {
         model
     }
 
-    /// Draws the dialog with its key contract.
+    /// Draws the window's content with its key contract: the sections at the top, the changelog
+    /// filling the space left and the buttons at the bottom.
     pub fn into_view<'a>(self) -> Element<'a, Message> {
-        let mut content = column![text(self.title).size(18)].spacing(8);
+        let mut content = column![text(self.title).size(TITLE_SIZE)].spacing(style::SPACE_MD);
         for line in self.lines {
-            content = content.push(text(line).size(13));
+            content = content.push(text(line).size(style::TEXT_BASE));
+        }
+        if !self.facts.is_empty() {
+            let facts = self.facts.into_iter().map(Section::view);
+            content = content.push(row(facts).spacing(style::SPACE_MD));
+        }
+        for section in self.sections {
+            content = content.push(section.view());
         }
         if let Some((done, total)) = self.progress {
             let fraction = view::percent(done, total).map_or(0.0, f32::from);
@@ -604,41 +721,50 @@ impl Model {
                     .style(style::card),
             );
         }
-        if let Some(notes) = self.notes {
-            content = content
-                .push(text(strings::UPDATE_NOTES_HEADING).size(14))
-                .push(
-                    container(style::scroll(container(text(notes).size(13)).padding(8)))
-                        .height(Length::Fixed(NOTES_HEIGHT))
-                        .width(Length::Fill)
-                        .style(style::card),
-                );
+        match self.notes {
+            Some(notes) => {
+                // The right padding keeps the scroll bar off the text.
+                let notes = container(text(notes).size(style::TEXT_BASE))
+                    .padding(Padding::ZERO.right(style::SPACE_MD));
+                let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING)
+                    .push(style::scroll(notes).height(Length::Fill));
+                if self.notes_link {
+                    changelog = changelog.push(
+                        key_button(text(strings::UPDATE_NOTES_RELEASE_PAGE))
+                            .id(ids::NOTES_RELEASE)
+                            .style(style::button_secondary)
+                            .on_press(Message::ReleasePage),
+                    );
+                }
+                content = content.push(changelog.into_element());
+            }
+            // Without a changelog to fill the window the buttons still sit at the bottom.
+            None => content = content.push(space::vertical()),
         }
         if let Some(feedback) = self.feedback {
-            content = content.push(text(feedback).size(13));
+            content = content.push(text(feedback).size(style::TEXT_BASE));
         }
-        let buttons = self.buttons.into_iter().map(|button| {
-            let widget = key_button(text(button.label))
-                .id(button.id)
-                .on_press(button.message);
-            let widget = if button.primary {
-                widget
-            } else {
-                widget.style(style::button_secondary)
-            };
-            Element::from(widget)
-        });
-        content =
-            content.push(row![space::horizontal(), row(buttons).spacing(8).wrap()].spacing(8));
-        let dialog: Element<'a, Message> = container(content)
+        let buttons = self.buttons.into_iter().map(Button::view);
+        content = content.push(
+            container(
+                row![
+                    space::horizontal(),
+                    row(buttons).spacing(style::SPACE_SM).wrap()
+                ]
+                .spacing(style::SPACE_SM),
+            )
+            .id(ids::BUTTONS),
+        );
+        let window: Element<'a, Message> = container(content)
             .padding(16)
-            .max_width(DIALOG_WIDTH)
-            .style(style::card)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into();
         ModalKeys::new(self.scope)
             .cancel(self.cancel)
             .default_action_maybe(self.default)
-            .wrap(dialog)
+            .with_tab_traversal()
+            .wrap(window)
     }
 }
 
@@ -738,24 +864,23 @@ impl Updates {
         }
     }
 
-    /// Draws the dialog over `base` when it is up.
-    pub fn overlay<'a, M: 'a>(
-        &self,
-        base: Element<'a, M>,
-        wrap: impl Fn(Message) -> M + 'a,
-    ) -> Element<'a, M> {
+    /// The content of the update window while it is open.
+    pub fn window_view(&self) -> Option<Element<'_, Message>> {
         if !self.ui.open {
-            return base;
+            return None;
         }
-        match Model::build(self) {
-            Some(model) => dialogs::modal(base, model.into_view().map(wrap)),
-            None => base,
-        }
+        Model::build(self).map(Model::into_view)
     }
 
-    /// Whether the dialog is up: a modal over the main window.
-    pub fn is_modal(&self) -> bool {
+    /// Whether the update window should be open. The app opens it after [`Message::Open`] and
+    /// closes it once this turns false; it is not modal.
+    pub fn window_open(&self) -> bool {
         self.ui.open && self.control.is_some() && Model::exists(self)
+    }
+
+    /// The update window went away without asking (the OS or its title bar closed it).
+    pub fn window_closed(&mut self) -> Task<Message> {
+        self.close_dialog()
     }
 
     pub(super) fn focus_target(&self) -> FocusTarget {
@@ -814,6 +939,7 @@ impl Updates {
             Message::Skip => self.skip(),
             Message::CancelDownload => self.cancel_download(),
             Message::Retry => self.retry(),
+            Message::CheckNow => self.check_now(),
             Message::ReleasePage => {
                 self.open_release_page();
                 false
@@ -835,10 +961,9 @@ impl Updates {
         if !Model::exists(self) || self.control.is_none() {
             return Task::none();
         }
+        // Opening again only brings the window forward: a question on screen stays.
         let first = !self.ui.open;
         self.ui.open = true;
-        self.ui.confirm = None;
-        self.ui.feedback = None;
         let Some(model) = Model::build(self) else {
             return Task::none();
         };
@@ -997,15 +1122,18 @@ impl Updates {
             self.ui.rejected_retried = true;
         }
         match error {
-            UpdateFailure::Check(_) => {
-                let Some(control) = self.control.clone() else {
-                    return false;
-                };
-                let outcome = control.check_now();
-                self.settle(&outcome)
-            }
+            UpdateFailure::Check(_) => self.check_now(),
             UpdateFailure::Install(_) => self.install(),
         }
+    }
+
+    /// Checks again; the window stays open and shows the check, then its result.
+    fn check_now(&mut self) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let outcome = control.check_now();
+        self.settle(&outcome)
     }
 
     fn open_release_page(&mut self) {

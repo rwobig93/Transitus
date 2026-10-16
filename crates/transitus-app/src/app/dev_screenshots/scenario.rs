@@ -91,7 +91,7 @@ pub const SCENARIOS: &[Scenario] = &[
         (640.0, 560.0),
         ThemeChoice::Dark,
     ),
-    Scenario::new("update", Target::Update, (640.0, 480.0), ThemeChoice::Dark),
+    Scenario::new("update", Target::Update, (820.0, 680.0), ThemeChoice::Dark),
     Scenario::new(
         "extensibility-drawer",
         Target::ExtensibilityDrawer,

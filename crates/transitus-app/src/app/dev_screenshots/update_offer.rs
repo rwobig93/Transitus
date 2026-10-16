@@ -1,0 +1,120 @@
+//! The update service of a screenshot run: idle, so nothing is ever checked or downloaded, until
+//! the `update` scenario announces [`offer`] the way the real service would. The running version
+//! is the build's own, so Settings shows it as usual.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use semver::Version;
+use transitus_core::settings::UpdateMode;
+use transitus_update::install::MsiScope;
+use transitus_update::{
+    CommandOutcome, InstallDecision, InstallKind, InstallerHandoff, LastCheck, UpdateInfo,
+    UpdateSettings, UpdateStatus,
+};
+
+use crate::updates::UpdateControl;
+
+const NOTES: &str = "\
+Highlights
+- Session tabs keep their scroll position when they move to another window
+- The update window shows the changelog, the download size and what installing does
+
+Fixes
+- Reconnecting an RDP session applies its edited properties
+- VNC sessions that need credentials ask for them before connecting";
+
+/// The size of the offered package: 18.4 MiB.
+const DOWNLOAD_SIZE: u64 = 19_293_798;
+
+/// The service the screenshot run attaches instead of the real one.
+pub fn update_fixture() -> Arc<dyn UpdateControl> {
+    Arc::new(FixtureService)
+}
+
+/// The update the `update` scenario shows: the next minor version, with notes and a size.
+pub fn offer() -> UpdateStatus {
+    let running = running();
+    let version = Version::new(running.major, running.minor + 1, 0);
+    let page = format!("https://gitlab.wobig.tech/applications/transitus/-/releases/v{version}");
+    UpdateStatus::Available {
+        info: Box::new(UpdateInfo {
+            version,
+            running,
+            download_size: Some(DOWNLOAD_SIZE),
+            release_notes: Some(NOTES.to_owned()),
+            release_page: page.parse().ok(),
+            remembered: false,
+        }),
+        decision: InstallDecision::NotifyOnly,
+    }
+}
+
+fn running() -> Version {
+    transitus_core::build_info::release_version()
+}
+
+/// Answers every command and changes nothing.
+struct FixtureService;
+
+impl UpdateControl for FixtureService {
+    fn status(&self) -> UpdateStatus {
+        UpdateStatus::Idle { last_check: None }
+    }
+
+    fn install_kind(&self) -> InstallKind {
+        InstallKind::Msi {
+            scope: MsiScope::PerUser,
+        }
+    }
+
+    fn running_version(&self) -> Version {
+        running()
+    }
+
+    fn last_check(&self) -> Option<LastCheck> {
+        None
+    }
+
+    fn check_now(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn install(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn confirm_install(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn install_on_next_start(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn cancel(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn remind_later(&self, _: Duration) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn skip_version(&self, _: &Version) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn sessions_changed(&self) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn settings_changed(&self, _: UpdateSettings, _: UpdateMode) -> CommandOutcome {
+        CommandOutcome::Accepted
+    }
+
+    fn take_installer_handoff(&self) -> Option<InstallerHandoff> {
+        None
+    }
+
+    fn shutdown(&self) {}
+}

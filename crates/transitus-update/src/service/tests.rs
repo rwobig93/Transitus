@@ -897,8 +897,13 @@ fn a_remembered_update_is_announced_at_start_and_replaced_by_the_check() {
     };
     assert_eq!(decision, InstallDecision::NotifyOnly);
     assert_eq!(
-        (info.version, info.running, info.download_size),
-        (v(NEW), v(RUNNING), None)
+        (
+            info.version,
+            info.running,
+            info.download_size,
+            info.remembered
+        ),
+        (v(NEW), v(RUNNING), None, true)
     );
     assert_eq!(fx.release.requests(), 0);
     assert_eq!(
@@ -912,7 +917,7 @@ fn a_remembered_update_is_announced_at_start_and_replaced_by_the_check() {
     assert_eq!(shape(&statuses), ["Checking", "Available"], "{statuses:?}");
     assert!(matches!(
         statuses.last(),
-        Some(UpdateStatus::Available { info, .. }) if info.download_size.is_some()
+        Some(UpdateStatus::Available { info, .. }) if info.download_size.is_some() && !info.remembered
     ));
     assert_eq!(service.install(), CommandOutcome::Accepted);
     service.shutdown();

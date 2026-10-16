@@ -36,7 +36,8 @@
 //! settings are a window of their own too ([`App::open_settings`]), at most one at a time, and
 //! so are the credential manager ([`App::open_vault_manager`]; its state is `session_lock`'s)
 //! and the profile editors ([`App::route_profile_editors`]; their state is `profile_editors`)
-//! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`);
+//! and the theme editor ([`App::route_theme_editor`]; its state is `theme_editors`)
+//! and the update window ([`App::open_update_window`]; its state is `updates`');
 //! file viewers ([`App::open_viewer`], any number, state in `viewers`) are read-only windows
 //! opened by a [`Message::ViewerRequest`]; [`App::update`] keeps each window and its state in
 //! step. All of them are dialog windows
@@ -376,10 +377,7 @@ impl App {
             )
             .map(Message::Automation);
         app.sync_local_api();
-        let updates = app
-            .updates
-            .start(paths, app.settings.effective(), app.settings.locked())
-            .map(Message::Updates);
+        let updates = app.start_updates(paths);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
@@ -413,6 +411,20 @@ impl App {
                 vault_requests,
             ]),
         )
+    }
+
+    /// Starts the update service. A screenshot run gets the fixture service instead, so nothing is
+    /// checked and the update window shows a fixed offer (`dev_screenshots`).
+    fn start_updates(&mut self, paths: &AppPaths) -> Task<Message> {
+        #[cfg(feature = "screenshots")]
+        if self.screenshots.is_some() {
+            self.updates
+                .attach_fixture(dev_screenshots::update_fixture(), paths);
+            return Task::none();
+        }
+        self.updates
+            .start(paths, self.settings.effective(), self.settings.locked())
+            .map(Message::Updates)
     }
 
     /// Builds the app from already loaded parts, returning the task that opens the main window.
@@ -508,6 +520,7 @@ impl App {
             self.sync_credentials_window(),
             self.sync_profiles_window(),
             self.sync_theme_editor_window(),
+            self.sync_update_window(),
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
@@ -1066,6 +1079,7 @@ impl App {
                 );
                 return Task::batch([task, opened]);
             }
+            Message::Updates(updates::Message::Open) => return self.open_update_window(),
             Message::Updates(message) => {
                 return self
                     .updates
@@ -1362,6 +1376,7 @@ impl App {
                 SettingsRequest::OpenImportExport(direction) => {
                     tasks.push(self.open_import_export(direction));
                 }
+                SettingsRequest::OpenUpdateWindow => tasks.push(self.open_update_window()),
             }
         }
         Task::batch(tasks)
@@ -1780,7 +1795,6 @@ impl App {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
                 let main = self.paste_review_overlay(window, main);
-                let main = self.updates.overlay(main, Message::Updates);
                 let main = self.prompt_overlays(window, main);
                 let main = self.session_lock.overlay_main(main, Message::VaultSetup);
                 self.unlock_overlay(window, main)
@@ -1868,6 +1882,14 @@ impl App {
                     .view(window)
                     .map(move |message| Message::Viewer(window, message));
                 ChildWindows::frame(slim, viewer)
+            }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::Update) => {
+                let update = self
+                    .updates
+                    .window_view()
+                    .map_or_else(|| space().into(), |view| view.map(Message::Updates));
+                ChildWindows::frame(slim, update)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -2153,7 +2175,6 @@ impl App {
             || self.panels.has_popup()
             || self.windows.pending_switch().is_some()
             || self.windows.pending_exit().is_some()
-            || self.updates.is_modal()
     }
 
     /// Whether `window` draws a dialog.
@@ -2640,6 +2661,47 @@ impl App {
                 self.theme_editors.close();
                 Task::none()
             }
+            _ => Task::none(),
+        }
+    }
+
+    /// The update window, unless it is closing.
+    fn update_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Update).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the update window on what the update needs now (the status bar notice and Settings'
+    /// Update now), or brings it forward when it is open. Nothing opens while there is nothing
+    /// to show.
+    fn open_update_window(&mut self) -> Task<Message> {
+        let task = self
+            .updates
+            .update(updates::Message::Open, &self.windows)
+            .map(Message::Updates);
+        if !self.updates.window_open() {
+            return task;
+        }
+        match self.update_window() {
+            Some(window) => Task::batch([
+                self.windows.focus_window(window).map(Message::Windows),
+                task,
+            ]),
+            // The first focus request has to find the window's widgets.
+            None => self.open_child(ChildKind::Update).1.chain(task),
+        }
+    }
+
+    /// Keeps the update window and the update UI together: the window closes once the update
+    /// has nothing left to show or the user closed it, and a window the OS closed closes the UI.
+    fn sync_update_window(&mut self) -> Task<Message> {
+        match (self.updates.window_open(), self.update_window()) {
+            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (true, None) => self.updates.window_closed().map(Message::Updates),
             _ => Task::none(),
         }
     }
@@ -4645,6 +4707,109 @@ mod tests {
             strings::secondary_window_title(None),
             "its viewer is dropped"
         );
+    }
+
+    // ---- Update window ----
+
+    fn update_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Update)
+            .collect()
+    }
+
+    fn update_status(status: transitus_update::UpdateStatus) -> Message {
+        Message::Updates(updates::Message::Event(
+            transitus_update::UpdateEvent::StateChanged(status),
+        ))
+    }
+
+    /// An app whose update service offers 1.3.0.
+    fn app_with_offer(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        let offer = transitus_update::UpdateStatus::Available {
+            info: Box::new(transitus_update::UpdateInfo {
+                version: semver::Version::new(1, 3, 0),
+                running: semver::Version::new(1, 0, 0),
+                download_size: Some(1024),
+                release_notes: Some("Faster".to_owned()),
+                release_page: None,
+                remembered: false,
+            }),
+            decision: transitus_update::InstallDecision::NotifyOnly,
+        };
+        let data = dir.path().join("update-data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("portable"), b"").expect("marker");
+        let paths = AppPaths::resolve_from(&data).expect("portable paths");
+        app.updates = Updates::faked(offer, paths);
+        app
+    }
+
+    #[test]
+    fn the_update_notice_opens_one_update_window_that_is_not_modal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        assert!(update_windows(&app).is_empty(), "never opens by itself");
+
+        let opened = app.update(Message::Updates(updates::Message::Open));
+        let windows = update_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::update_window_title());
+        assert!(!app.modal_open(), "a window, not a modal");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        drop(app.view(window));
+
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        assert_eq!(update_windows(&app), [window], "no second window");
+    }
+
+    #[test]
+    fn the_update_window_closes_when_the_update_flow_ends_or_the_user_closes_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        let window = update_windows(&app)[0];
+        let _ = app.update(update_status(transitus_update::UpdateStatus::UpToDate));
+        assert!(closing(&app, window), "nothing left to show");
+        close_window(&mut app, window);
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        assert!(update_windows(&app).is_empty(), "up to date: nothing opens");
+
+        let mut app = app_with_offer(&dir);
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        let window = update_windows(&app)[0];
+        let _ = app.update(Message::Updates(updates::Message::Close));
+        assert!(closing(&app, window), "Close closes the window");
+        close_window(&mut app, window);
+        assert!(!app.updates.window_open());
+
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        let window = update_windows(&app)[0];
+        title_bar_close(&mut app, window);
+        close_window(&mut app, window);
+        assert!(!app.updates.window_open(), "the title bar closed it");
+        let _ = app.update(Message::Updates(updates::Message::Open));
+        assert_eq!(update_windows(&app).len(), 1, "it opens again");
+    }
+
+    #[test]
+    fn update_now_in_settings_opens_the_update_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let _ = app.update(Message::OpenSettings);
+        assert!(
+            app.settings
+                .rows()
+                .iter()
+                .any(|row| row.id == settings_screen::RowId::UpdateNow)
+        );
+
+        let _ = app.update(settings_message(settings_screen::Message::UpdateNow));
+        assert_eq!(update_windows(&app).len(), 1);
+        assert!(app.updates.window_open());
     }
 
     // ---- Theme editor window (20-24) ----

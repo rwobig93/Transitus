@@ -583,6 +583,7 @@ mod tests {
                 download_size: Some(10),
                 release_notes: None,
                 release_page: None,
+                remembered: false,
             }),
             decision: InstallDecision::NotifyOnly,
         }

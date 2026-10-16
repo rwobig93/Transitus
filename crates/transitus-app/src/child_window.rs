@@ -47,6 +47,9 @@ pub enum ChildKind {
     ThemeEditor,
     /// A read-only view of one file; any number are open, and closing is never asked about.
     FileViewer,
+    /// The update window: details, progress, questions and results of the whole update flow;
+    /// at most one is open. The OS or the title bar closes it directly.
+    Update,
 }
 
 impl ChildKind {
@@ -60,6 +63,7 @@ impl ChildKind {
             Self::BulkProperties => WindowRole::BulkProperties,
             Self::ThemeEditor => WindowRole::ThemeEditor,
             Self::FileViewer => WindowRole::FileViewer,
+            Self::Update => WindowRole::Update,
         }
     }
 
@@ -73,6 +77,7 @@ impl ChildKind {
             Self::BulkProperties => WindowKey::BulkProperties,
             Self::ThemeEditor => WindowKey::ThemeEditor,
             Self::FileViewer => WindowKey::FileViewer,
+            Self::Update => WindowKey::Update,
         }
     }
 
@@ -86,6 +91,7 @@ impl ChildKind {
             Self::Profiles => Size::new(980.0, 720.0),
             Self::ThemeEditor => Size::new(860.0, 720.0),
             Self::FileViewer => Size::new(900.0, 700.0),
+            Self::Update => Size::new(820.0, 680.0),
         }
     }
 
@@ -99,6 +105,7 @@ impl ChildKind {
             Self::Profiles => Size::new(720.0, 480.0),
             Self::ThemeEditor => Size::new(680.0, 420.0),
             Self::FileViewer => Size::new(520.0, 360.0),
+            Self::Update => Size::new(640.0, 520.0),
         }
     }
 
@@ -231,7 +238,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 7] = [
+    const KINDS: [ChildKind; 8] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -239,6 +246,7 @@ mod tests {
         ChildKind::BulkProperties,
         ChildKind::ThemeEditor,
         ChildKind::FileViewer,
+        ChildKind::Update,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -283,6 +291,23 @@ mod tests {
         assert_eq!(kind.default_size(), Size::new(900.0, 700.0));
         let request = ChildWindows::default().request(kind, None, Some(MONITOR));
         assert!(!request.settings().exit_on_close_request);
+        assert_eq!(request.settings().min_size, Some(kind.min_size()));
+    }
+
+    #[test]
+    fn the_update_window_is_wider_than_the_old_dialog_and_remembers_its_own_size() {
+        let kind = ChildKind::Update;
+        assert_eq!(kind.default_size(), Size::new(820.0, 680.0));
+        assert_eq!(kind.key().name(), "update");
+        assert_eq!(
+            KINDS
+                .iter()
+                .filter(|other| other.key() == kind.key())
+                .count(),
+            1
+        );
+        let request = ChildWindows::default().request(kind, None, Some(MONITOR));
+        assert!(request.settings().exit_on_close_request);
         assert_eq!(request.settings().min_size, Some(kind.min_size()));
     }
 
@@ -388,6 +413,7 @@ mod tests {
         assert!(asks(ChildKind::ThemeEditor));
         assert!(!asks(ChildKind::Settings));
         assert!(!asks(ChildKind::FileViewer));
+        assert!(!asks(ChildKind::Update));
     }
 
     #[test]

@@ -6,10 +6,12 @@ Transitus looks for new stable releases by itself, shows a notice in the status 
 
 ## Install an update
 
-1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it to open **Update available**, which lists the versions, the download size, what installing does for your install type and the release notes (plain text)
-2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress and verifies it. **Close** hides the dialog and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
-3. If sessions are open, Transitus asks first: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
+1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, or **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
+2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress in the same window and verifies it. **Close** closes the window and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
+3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
+
+The update window is a window of its own, so you can keep working in Transitus while it is open. It follows the whole update: the details, the download, the question about open sessions, a failure and the restart. It closes by itself when there is nothing left to show
 
 The check itself only finds out that a newer version exists. Nothing is downloaded until you choose to install
 
@@ -25,12 +27,12 @@ The check itself only finds out that a newer version exists. Nothing is download
 | `Update X downloaded` | A Debian package was downloaded and verified | Copy the install command |
 | `Update X installs on next start` | You chose **Install on next start** | Install now instead |
 | `Update X installs when sessions close` | Automatic mode waits for your last session to close | Install now instead |
-| `Update failed` or `Update check failed` | See the sentence in the dialog | **Retry** where offered |
+| `Update failed` or `Update check failed` | See the sentence in the update window | **Retry** where offered |
 | `Update X installed` or `Update X was not installed` | Result of a Windows Installer run, shown once on the next start | Read what to do next |
 
 A check that fails in the background stays quiet until the third one in a row. A check you start yourself always reports its result
 
-Transitus checks once about 10 seconds after each start (when **Automatically check for updates** is on and updates are not turned off), then at the configured interval. An update found earlier is shown in the status bar straight away and replaced by the result of that check. Installing it waits for that check to finish
+Transitus checks once about 10 seconds after each start (when **Automatically check for updates** is on and updates are not turned off), then at the configured interval. An update found earlier is shown in the status bar straight away and replaced by the result of that check. Until then the update window shows its download size and changelog as not known yet and **Install now** is unavailable. **Check now** in the window checks at once, and the window shows the result
 
 ## What each button does
 
@@ -40,7 +42,8 @@ Transitus checks once about 10 seconds after each start (when **Automatically ch
 | **Remind me tomorrow** | Hides this version from background checks for 24 hours |
 | **Skip this version** | Hides this version from background checks until a newer one is released. **Check now** in Settings still shows it |
 | **Release page** | Opens the release page in your browser (only an https page on the release server opens) |
-| **Close** | Closes the dialog and changes nothing |
+| **Check now** | Checks again for an update found before Transitus last closed, so it can be installed |
+| **Close** | Closes the update window and changes nothing |
 | **Open log folder** | Shows the log folder, or the installer log folder after a failed Windows Installer run |
 | **Copy command** | Copies the `sudo apt install` command of a downloaded Debian package |
 | **Restart now** / **Later** | Restarts into the new version now, or keeps working in the old one |
@@ -56,7 +59,7 @@ Settings shows your install type under **Updates** ([Settings](settings.md#updat
 | Windows portable zip, Linux tarball | The update is installed at once and takes effect when you restart. The previous version stays in `.transitus-update/rollback-<version>` next to the program, and your `data` folder is not touched | The same, inside the install window |
 | AppImage | The `.AppImage` file is replaced and takes effect when you restart. The previous file stays next to it as `<file>.previous` | The same, inside the install window |
 | Debian package | Transitus downloads and verifies the package, then shows the command to install it with root rights: `sudo apt install <file>.deb`. It never runs `sudo` itself | Never installs on its own |
-| Anything else (a development build, a moved program) | Not possible. The dialog offers the release page | Notify only |
+| Anything else (a development build, a moved program) | Not possible. The update window offers the release page | Notify only |
 
 If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files
 

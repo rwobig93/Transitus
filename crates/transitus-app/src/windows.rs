@@ -130,6 +130,9 @@ pub enum WindowRole {
     /// A read-only view of one file, in a window of its own (`viewer::Viewers`); any number are
     /// open. The OS or the title bar closes it directly.
     FileViewer,
+    /// The update window (`updates`); at most one is open. The OS or the title bar closes it
+    /// directly.
+    Update,
 }
 
 impl WindowRole {
@@ -150,6 +153,7 @@ impl WindowRole {
             Self::BulkProperties => Some(ChildKind::BulkProperties),
             Self::ThemeEditor => Some(ChildKind::ThemeEditor),
             Self::FileViewer => Some(ChildKind::FileViewer),
+            Self::Update => Some(ChildKind::Update),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1318,6 +1322,7 @@ mod tests {
             WindowRole::BulkProperties,
             WindowRole::ThemeEditor,
             WindowRole::FileViewer,
+            WindowRole::Update,
         ];
         for role in titled {
             assert!(

@@ -102,6 +102,7 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
 | Last check | The time (your local time) and the result, or **Never checked** | | Shown for information |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
+| Update available | The version on offer and **Update now** | | Shown only while an update is available. **Update now** opens the update window ([Updates](updates.md#install-an-update)) |
 
 With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
 

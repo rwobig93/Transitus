@@ -14,6 +14,7 @@
 mod fixture;
 mod run;
 mod scenario;
+mod update_offer;
 
 use std::time::Instant;
 
@@ -23,9 +24,11 @@ use transitus_core::paths::AppPaths;
 pub use self::run::Run;
 use self::run::{RESULTS_FILE, Step, TICK, WindowProbe, write_png};
 use self::scenario::{Request, Scenario, Target};
+pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
 use crate::session_lock::VaultAtStart;
 use crate::settings_screen;
+use crate::updates;
 use crate::widgets::terminal::Terminal;
 use crate::windows::WindowRole;
 
@@ -207,7 +210,14 @@ impl App {
                 let open = self.open_vault_manager();
                 (self.credentials_window(), open)
             }
-            Target::Update => return Err("the update window is not part of this build"),
+            Target::Update => {
+                let offer = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
+                    update_offer::offer(),
+                ));
+                let offered = self.route(AppMessage::Updates(offer));
+                let open = self.route(AppMessage::Updates(updates::Message::Open));
+                (self.update_window(), Task::batch([offered, open]))
+            }
             Target::ExtensibilityDrawer => {
                 return Err("the extensibility drawer is not part of this build");
             }

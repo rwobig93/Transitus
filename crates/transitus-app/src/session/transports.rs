@@ -558,7 +558,7 @@ impl AuthFactory {
         })
     }
 
-    /// The registry: agent keys first (5-1), then the credential's key and the default key
+    /// The registry: the credential's key first, then agent keys (5-1) and the default key
     /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10, delegating the ticket
     /// when `delegate_credentials`), the stored password and finally a password prompt.
     /// While the vault is locked a stored credential first asks for the vault to be unlocked;
@@ -586,17 +586,21 @@ impl AuthFactory {
                 }))
                 .register_keyboard_interactive_password(provider.clone(), *credential);
         }
+        // The credential's key goes before the agent's keys, which could otherwise use up the
+        // server's authentication attempts first.
+        if let Some((credential, _)) = &stored {
+            registry.register_signer(Arc::new(LocalKeySigner::new(
+                vec![KeySpec::new(KeySource::Vault(*credential))],
+                credentials.clone(),
+            )));
+        }
         if self.sources.agent {
             registry.register_signer(Arc::new(AgentSigner::new(Arc::new(SystemAgent::detect()))));
         }
-        let mut keys = Vec::new();
-        if let Some((credential, _)) = stored {
-            keys.push(KeySpec::new(KeySource::Vault(credential)));
-        }
         let key_dir = self.sources.key_dir.as_deref();
-        keys.extend(
-            existing_files(key_dir, &DEFAULT_KEYS).map(|path| KeySpec::new(KeySource::File(path))),
-        );
+        let keys: Vec<KeySpec> = existing_files(key_dir, &DEFAULT_KEYS)
+            .map(|path| KeySpec::new(KeySource::File(path)))
+            .collect();
         if !keys.is_empty() {
             registry.register_signer(Arc::new(LocalKeySigner::new(keys, credentials.clone())));
         }
@@ -2135,6 +2139,90 @@ mod tests {
             assert_eq!(kinds_of(&registry), kinds, "{method:?}");
             assert!(registry.signers().is_empty(), "{method:?}");
         }
+    }
+
+    /// What each signer offers in registration order; the agent is the machine's, so it is
+    /// only named.
+    async fn signer_order(
+        registry: &AuthRegistry,
+    ) -> Vec<(String, Vec<transitus_ssh::russh::keys::PublicKey>)> {
+        use transitus_ssh::signer::SignerContext;
+        let prompter = CountingPrompter::default();
+        let context = SignerContext {
+            host: "host",
+            port: 22,
+            username: "user",
+            prompter: &prompter,
+        };
+        let mut order = Vec::new();
+        for signer in registry.signers() {
+            let keys = match signer.name() {
+                "agent" => Vec::new(),
+                _ => signer
+                    .identities(&context)
+                    .await
+                    .unwrap_or_else(|err| panic!("{err}"))
+                    .into_iter()
+                    .map(|identity| identity.public_key)
+                    .collect(),
+            };
+            order.push((signer.name().to_owned(), keys));
+        }
+        order
+    }
+
+    fn write_default_key(dir: &Path, key: &transitus_ssh::russh::keys::PrivateKey) {
+        let text = key
+            .to_openssh(transitus_ssh::russh::keys::ssh_key::LineEnding::LF)
+            .expect("encode key");
+        std::fs::write(dir.join("id_ed25519"), text.as_bytes()).expect("write key file");
+    }
+
+    #[tokio::test]
+    async fn the_credentials_key_is_offered_before_the_agents_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (credential_key, file_key) = (random_key(), random_key());
+        write_default_key(dir.path(), &file_key);
+        let (vault, ids) = vault_with(dir.path(), vec![stored_key(&credential_key)]);
+        let mut factory = factory(AuthSources {
+            agent: true,
+            key_dir: Some(dir.path().to_owned()),
+            ..AuthSources::prompts_only()
+        });
+        factory.vault = Some(vault);
+
+        let registry = factory.registry(&SshAuthMethod::Agent, Some(ids[0]), false, None);
+        assert_eq!(
+            signer_order(&registry).await,
+            [
+                ("key".to_owned(), vec![credential_key.public_key().clone()]),
+                ("agent".to_owned(), Vec::new()),
+                ("key".to_owned(), vec![file_key.public_key().clone()]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_credential_the_agents_keys_come_before_the_key_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_key = random_key();
+        write_default_key(dir.path(), &file_key);
+        let (vault, _) = vault_with(dir.path(), Vec::new());
+        let mut factory = factory(AuthSources {
+            agent: true,
+            key_dir: Some(dir.path().to_owned()),
+            ..AuthSources::prompts_only()
+        });
+        factory.vault = Some(vault);
+
+        let registry = factory.registry(&SshAuthMethod::PublicKey, None, false, None);
+        assert_eq!(
+            signer_order(&registry).await,
+            [
+                ("agent".to_owned(), Vec::new()),
+                ("key".to_owned(), vec![file_key.public_key().clone()]),
+            ]
+        );
     }
 
     #[tokio::test]

@@ -126,7 +126,7 @@ Every source available on your machine is used:
 
 | Method | Sources, in order |
 | --- | --- |
-| Public key | SSH agent, the vault credential's key and the default key files `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, security keys (`~/.ssh/id_ed25519_sk`, `id_ecdsa_sk`), smart cards (Windows CNG, or PKCS#11 when a module path is set under [Settings](settings.md)) |
+| Public key | The vault credential's key (so many agent keys cannot use up the server's attempts first), the SSH agent and the default key files `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, security keys (`~/.ssh/id_ed25519_sk`, `id_ecdsa_sk`), smart cards (Windows CNG, or PKCS#11 when a module path is set under [Settings](settings.md)) |
 | Kerberos | The system ticket (SSPI on Windows, the system GSSAPI library on Linux) |
 | Keyboard interactive | The vault credential's password for the server's password question, then dialogs |
 | Password | The vault credential's password, then a password prompt |

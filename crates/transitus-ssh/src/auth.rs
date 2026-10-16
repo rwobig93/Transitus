@@ -15,8 +15,9 @@
 //! - [`AuthSession`] - the per-connection view an `AuthMethod` drives russh through.
 //!
 //! Default order (5-1 Steps, 3): `none` (discovers the offered methods) -> `publickey`
-//! (agent keys, then vault/file keys and other signer backends in registration order, then
-//! OpenSSH user certificates) -> `gssapi-with-mic` -> `keyboard-interactive` -> `password`.
+//! (an assigned credential's key first, then agent keys, vault/file keys and other signer
+//! backends in registration order, then OpenSSH user certificates) -> `gssapi-with-mic` ->
+//! `keyboard-interactive` -> `password`.
 
 use std::fmt;
 use std::str::FromStr;

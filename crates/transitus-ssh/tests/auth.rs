@@ -196,6 +196,68 @@ async fn configured_order_overrides_the_default() {
     assert!(prompter.seen.lock().unwrap().is_empty());
 }
 
+/// A server asking one keyboard-interactive round of `prompts`, accepting `answers`.
+fn kbd_only_server(prompts: &[(&str, bool)], answers: &[&str]) -> Behavior {
+    Behavior {
+        methods: vec![MethodKind::KeyboardInteractive],
+        keyboard_interactive: Some((
+            prompts
+                .iter()
+                .map(|(text, echo)| ((*text).into(), *echo))
+                .collect(),
+            answers.iter().map(|answer| (*answer).into()).collect(),
+        )),
+        ..Behavior::default()
+    }
+}
+
+/// Authenticates against `server` with the standard registry plus a stored keyboard-interactive
+/// password `hunter2`.
+async fn with_stored_kbd_password(
+    server: &TestServer,
+    prompter: Arc<ScriptedPrompter>,
+) -> transitus_ssh::auth::AuthSuccess {
+    let (credentials, credential) = MemoryCredentials::password("hunter2");
+    let mut registry = AuthRegistry::standard(AuthOrder::default());
+    registry.register_keyboard_interactive_password(credentials, credential);
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    bounded(client.authenticate(&registry, prompter))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_stored_password_answers_the_keyboard_interactive_password_question_first() {
+    let server = TestServer::start(kbd_only_server(&[("Password: ", false)], &["hunter2"])).await;
+    let prompter = ScriptedPrompter::new(Vec::new());
+    let success = with_stored_kbd_password(&server, prompter.clone()).await;
+
+    assert_eq!(success.method, AuthMethodKind::KeyboardInteractive);
+    assert!(
+        prompter.seen.lock().unwrap().is_empty(),
+        "the stored password runs before the prompting method"
+    );
+}
+
+#[tokio::test]
+async fn a_keyboard_interactive_round_asking_more_than_a_password_goes_to_the_prompt() {
+    let server = TestServer::start(kbd_only_server(
+        &[("Password: ", false), ("Code: ", true)],
+        &["hunter2", "42"],
+    ))
+    .await;
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["hunter2", "42"])]);
+    let success = with_stored_kbd_password(&server, prompter.clone()).await;
+
+    assert_eq!(success.method, AuthMethodKind::KeyboardInteractive);
+    assert_eq!(prompter.kinds(), [PromptKind::KeyboardInteractive]);
+}
+
 #[tokio::test]
 async fn cancelled_keyboard_interactive_aborts_without_trying_password() {
     let server = TestServer::start(kbd_and_password_server()).await;

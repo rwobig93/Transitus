@@ -1284,6 +1284,12 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
     .into()
 }
 
+/// Whether the assigned credential decides the authentication method, which shows the
+/// Authentication row inactive like a fixed row. A bulk edit keeps the row editable.
+fn credential_decides_auth(fields: &FieldView<'_>) -> bool {
+    !fields.is_bulk() && fields.form.general().credential.is_some()
+}
+
 /// The SSH tab; without `terminal` (SFTP and SCP sessions) only the connection rows, no
 /// transfer mode or forwarding.
 fn ssh_view<'a>(
@@ -1361,19 +1367,32 @@ fn ssh_view<'a>(
         },
     );
 
+    // The stored method stays as it is: it applies again once the credential is cleared.
+    let by_credential = credential_decides_auth(fields);
+    let auth_notes: &[&'static str] = if by_credential {
+        &[strings::EDITOR_SSH_AUTH_BY_CREDENTIAL]
+    } else {
+        &[]
+    };
+
     let mut content = column![
-        fields.row(
+        fields.noted_row(
             FieldId::SshAuthMethod,
             strings::EDITOR_LABEL_SSH_AUTH,
-            shown_auth,
-            move || fields.choice(
-                FieldId::SshAuthMethod,
-                methods,
-                Some(&current_auth),
-                |method| {
-                    Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(method))))
-                }
-            ),
+            shown_auth.clone(),
+            auth_notes,
+            move || if by_credential {
+                text(shown_auth).into()
+            } else {
+                fields.choice(
+                    FieldId::SshAuthMethod,
+                    methods,
+                    Some(&current_auth),
+                    |method| {
+                        Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(method))))
+                    },
+                )
+            },
         ),
         fields.row(
             FieldId::SshProfile,
@@ -2195,6 +2214,70 @@ mod tests {
             },
         )));
         assert_eq!(stops(&forms), 5 + 2 + 3 + 6);
+    }
+
+    #[test]
+    fn a_credential_makes_the_authentication_row_inactive_until_it_is_cleared() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let forms = ProtocolForms::default();
+        let view_of = |session: &SessionForm| {
+            let fields = FieldView {
+                form: session,
+                errors: &[],
+                bulk: None,
+            };
+            let stops = Ui::new(ssh_view(
+                &fields,
+                &EditorContext::default(),
+                &forms.ssh,
+                true,
+            ))
+            .focusables()
+            .len();
+            (credential_decides_auth(&fields), stops)
+        };
+        let mut session = SessionForm::new_session(None, FieldPolicy::default());
+        let (decides, open) = view_of(&session);
+        assert!(!decides);
+
+        session
+            .edit(Edit::Credential(Some(
+                transitus_core::model::CredentialRef::random(),
+            )))
+            .expect("credential");
+        assert_eq!(
+            view_of(&session),
+            (true, open - 1),
+            "the method list is gone"
+        );
+
+        session.edit(Edit::Credential(None)).expect("cleared");
+        assert_eq!(view_of(&session), (false, open));
+    }
+
+    #[test]
+    fn a_bulk_edit_keeps_the_authentication_row_with_a_credential() {
+        use super::super::bulk::BulkForm;
+        use super::super::store::test_support::{folder, ssh_session};
+
+        let lab = folder("Lab", None);
+        let sessions = [
+            ssh_session("a", lab.id, "10.0.0.1"),
+            ssh_session("b", lab.id, "10.0.0.2"),
+        ];
+        let mut bulk = BulkForm::from_sessions(&sessions, FieldPolicy::default());
+        bulk.edit(Edit::Credential(Some(
+            transitus_core::model::CredentialRef::random(),
+        )))
+        .expect("credential");
+        let fields = FieldView {
+            form: bulk.scratch(),
+            errors: &[],
+            bulk: Some(&bulk),
+        };
+        assert!(fields.form.general().credential.is_some());
+        assert!(!credential_decides_auth(&fields));
     }
 
     fn stored_rdp() -> RdpSessionConfig {

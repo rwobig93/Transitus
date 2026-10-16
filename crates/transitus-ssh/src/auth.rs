@@ -3,9 +3,11 @@
 //! - [`AuthMethod`] - one wire method's attempt logic (object-safe, so methods register at
 //!   runtime). Built-ins: [`NoneMethod`], [`PublicKeyMethod`] (driven by registered
 //!   [`SshSigner`]s), [`GssapiMethod`] (driven by a [`GssapiBackend`]),
-//!   [`KeyboardInteractiveMethod`] and [`PasswordMethod`].
+//!   [`KeyboardInteractiveMethod`], [`StoredPasswordKeyboardInteractive`] and
+//!   [`PasswordMethod`].
 //! - [`AuthRegistry`] - the per-session set of methods, signers and GSSAPI backends plus the
-//!   configurable [`AuthOrder`]. 5-10 (`register_gssapi`), 5-13 and 5-14 (`register_signer`)
+//!   configurable [`AuthOrder`], which an [`OrderDecider`] may replace when authentication
+//!   starts. 5-10 (`register_gssapi`), 5-13 and 5-14 (`register_signer`)
 //!   extend it from their own modules; nothing in this file's dispatch loop changes.
 //! - [`AuthNegotiator`] - the dispatch loop: runs the registry's plan in order, skips
 //!   methods the server did not offer, stops at the first success and reports which method
@@ -457,6 +459,25 @@ impl<'s> AuthSession<'s> {
         &mut self,
         submethods: &str,
     ) -> Result<AttemptOutcome, AuthError> {
+        self.keyboard_interactive(submethods, None).await
+    }
+
+    /// Attempts `keyboard-interactive`, answering the first round that asks for exactly one
+    /// hidden answer (the server's password question) with `password`; every other info
+    /// request goes to the session's [`AuthPrompter`].
+    pub async fn try_keyboard_interactive_with_password(
+        &mut self,
+        submethods: &str,
+        password: Secret<String>,
+    ) -> Result<AttemptOutcome, AuthError> {
+        self.keyboard_interactive(submethods, Some(password)).await
+    }
+
+    async fn keyboard_interactive(
+        &mut self,
+        submethods: &str,
+        mut password: Option<Secret<String>>,
+    ) -> Result<AttemptOutcome, AuthError> {
         let mut response = self
             .handle
             .authenticate_keyboard_interactive_start(
@@ -504,10 +525,13 @@ impl<'s> AuthSession<'s> {
                 fields,
                 attempt: round,
             };
+            let asks_password = matches!(request.fields.as_slice(), [field] if !field.echo);
             let answers =
                 if expected == 0 && request.name.is_empty() && request.instructions.is_empty() {
                     // Empty round (servers use it to finish the exchange): nothing to show.
                     Vec::new()
+                } else if let Some(password) = password.take_if(|_| asks_password) {
+                    vec![password]
                 } else {
                     match self.prompter.prompt(&request).await {
                         PromptResponse::Answers(answers) if answers.len() == expected => answers,
@@ -704,6 +728,64 @@ pub enum PasswordSource {
     Prompt,
 }
 
+/// The password of a stored credential, or the outcome of a method that cannot use it.
+async fn stored_password(
+    provider: &dyn CredentialProvider,
+    credential: CredentialRef,
+) -> Result<Secret<String>, AttemptOutcome> {
+    match provider.resolve(credential).await {
+        Ok(EntryKind::Password(password)) => Ok(password),
+        Ok(_) => Err(AttemptOutcome::NotApplicable {
+            reason: "the referenced credential is not a password".into(),
+        }),
+        Err(err) => Err(AttemptOutcome::NotApplicable {
+            reason: err.to_string(),
+        }),
+    }
+}
+
+/// `keyboard-interactive` that answers the server's password question with a stored vault
+/// password, read only when the method runs (see
+/// [`AuthSession::try_keyboard_interactive_with_password`]).
+#[derive(Clone)]
+pub struct StoredPasswordKeyboardInteractive {
+    provider: Arc<dyn CredentialProvider>,
+    credential: CredentialRef,
+}
+
+impl StoredPasswordKeyboardInteractive {
+    pub fn new(provider: Arc<dyn CredentialProvider>, credential: CredentialRef) -> Self {
+        Self {
+            provider,
+            credential,
+        }
+    }
+
+    async fn run(&self, session: &mut AuthSession<'_>) -> Result<AttemptOutcome, AuthError> {
+        match stored_password(&*self.provider, self.credential).await {
+            Ok(password) => {
+                session
+                    .try_keyboard_interactive_with_password("", password)
+                    .await
+            }
+            Err(outcome) => Ok(outcome),
+        }
+    }
+}
+
+impl AuthMethod for StoredPasswordKeyboardInteractive {
+    fn kind(&self) -> AuthMethodKind {
+        AuthMethodKind::KeyboardInteractive
+    }
+
+    fn attempt<'a>(
+        &'a self,
+        session: &'a mut AuthSession<'_>,
+    ) -> BoxFuture<'a, Result<AttemptOutcome, AuthError>> {
+        Box::pin(self.run(session))
+    }
+}
+
 /// `password` authentication.
 #[derive(Clone)]
 pub struct PasswordMethod {
@@ -720,18 +802,9 @@ impl PasswordMethod {
             PasswordSource::Credential {
                 provider,
                 credential,
-            } => match provider.resolve(*credential).await {
-                Ok(EntryKind::Password(password)) => password,
-                Ok(_) => {
-                    return Ok(AttemptOutcome::NotApplicable {
-                        reason: "the referenced credential is not a password".into(),
-                    });
-                }
-                Err(err) => {
-                    return Ok(AttemptOutcome::NotApplicable {
-                        reason: err.to_string(),
-                    });
-                }
+            } => match stored_password(&**provider, *credential).await {
+                Ok(password) => password,
+                Err(outcome) => return Ok(outcome),
             },
             PasswordSource::Prompt => {
                 let request = PromptRequest {
@@ -888,10 +961,18 @@ impl AuthMethod for GssapiMethod {
     }
 }
 
+/// Picks the attempt order when an authentication starts, from what is only known then (such
+/// as the kind of a stored credential, read from the vault on demand).
+pub trait OrderDecider: Send + Sync {
+    /// The order for this authentication; `None` keeps the registry's own.
+    fn decide(&self) -> BoxFuture<'_, Option<AuthOrder>>;
+}
+
 /// Per-session authentication configuration: methods, signers, GSSAPI backends, order.
 #[derive(Clone, Default)]
 pub struct AuthRegistry {
     order: AuthOrder,
+    decider: Option<Arc<dyn OrderDecider>>,
     methods: Vec<Arc<dyn AuthMethod>>,
     signers: Vec<Arc<dyn SshSigner>>,
 }
@@ -901,6 +982,7 @@ impl AuthRegistry {
     pub fn new(order: AuthOrder) -> Self {
         Self {
             order,
+            decider: None,
             methods: Vec::new(),
             signers: Vec::new(),
         }
@@ -922,6 +1004,12 @@ impl AuthRegistry {
 
     pub fn set_order(&mut self, order: AuthOrder) -> &mut Self {
         self.order = order;
+        self
+    }
+
+    /// Lets `decider` replace the order once at the start of every authentication.
+    pub fn set_decider(&mut self, decider: Arc<dyn OrderDecider>) -> &mut Self {
+        self.decider = Some(decider);
         self
     }
 
@@ -948,6 +1036,18 @@ impl AuthRegistry {
         self.register(Arc::new(PasswordMethod::new(source)))
     }
 
+    /// Adds `keyboard-interactive` answered with the stored password of `credential`; it runs
+    /// before every other `keyboard-interactive` method.
+    pub fn register_keyboard_interactive_password(
+        &mut self,
+        provider: Arc<dyn CredentialProvider>,
+        credential: CredentialRef,
+    ) -> &mut Self {
+        let method = StoredPasswordKeyboardInteractive::new(provider, credential);
+        self.methods.insert(0, Arc::new(method));
+        self
+    }
+
     pub fn signers(&self) -> &[Arc<dyn SshSigner>] {
         &self.signers
     }
@@ -956,8 +1056,22 @@ impl AuthRegistry {
     /// [`AuthOrder`], the signer-driven [`PublicKeyMethod`] (for `publickey`, when any signer
     /// is registered) followed by registered methods of that kind.
     pub fn plan(&self) -> Vec<Arc<dyn AuthMethod>> {
+        self.plan_in(&self.order)
+    }
+
+    /// The [`plan`](Self::plan) of one authentication: in the order the decider picks now,
+    /// or the registry's own without a decider or when it keeps it.
+    pub async fn decided_plan(&self) -> Vec<Arc<dyn AuthMethod>> {
+        let decided = match &self.decider {
+            Some(decider) => decider.decide().await,
+            None => None,
+        };
+        self.plan_in(decided.as_ref().unwrap_or(&self.order))
+    }
+
+    fn plan_in(&self, order: &AuthOrder) -> Vec<Arc<dyn AuthMethod>> {
         let mut plan: Vec<Arc<dyn AuthMethod>> = Vec::new();
-        for kind in self.order.kinds() {
+        for kind in order.kinds() {
             if *kind == AuthMethodKind::PublicKey && !self.signers.is_empty() {
                 plan.push(Arc::new(PublicKeyMethod::new(self.signers.clone())));
             }
@@ -983,7 +1097,7 @@ impl AuthNegotiator {
         registry: &AuthRegistry,
         session: &mut AuthSession<'_>,
     ) -> Result<AuthSuccess, AuthError> {
-        let plan = registry.plan();
+        let plan = registry.decided_plan().await;
         let result = Self::dispatch(&plan, session).await;
         for method in &plan {
             method.finished().await;
@@ -1130,6 +1244,55 @@ mod tests {
 
         registry.set_order(AuthOrder::default());
         assert_eq!(labels(&registry.plan()), ["none", "ki", "pw-1", "pw-2"]);
+    }
+
+    /// Picks `order` and counts how often it was asked.
+    struct Picks {
+        order: Option<AuthOrder>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl OrderDecider for Picks {
+        fn decide(&self) -> BoxFuture<'_, Option<AuthOrder>> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let order = self.order.clone();
+            Box::pin(async move { order })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_decider_picks_the_order_of_each_authentication_once() {
+        let mut registry = AuthRegistry::new(AuthOrder::default());
+        registry
+            .register(Arc::new(Named(AuthMethodKind::Password, "pw")))
+            .register(Arc::new(Named(AuthMethodKind::KeyboardInteractive, "ki")));
+        assert_eq!(labels(&registry.decided_plan().await), ["ki", "pw"]);
+
+        let picks = Arc::new(Picks {
+            order: Some(AuthOrder::new([
+                AuthMethodKind::Password,
+                AuthMethodKind::KeyboardInteractive,
+            ])),
+            asked: Default::default(),
+        });
+        registry.set_decider(picks.clone());
+        assert_eq!(labels(&registry.decided_plan().await), ["pw", "ki"]);
+        assert_eq!(picks.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            labels(&registry.plan()),
+            ["ki", "pw"],
+            "the registry's own order is unchanged"
+        );
+
+        registry.set_decider(Arc::new(Picks {
+            order: None,
+            asked: Default::default(),
+        }));
+        assert_eq!(
+            labels(&registry.decided_plan().await),
+            ["ki", "pw"],
+            "a decider without an answer keeps the registry's order"
+        );
     }
 
     #[test]

@@ -295,19 +295,29 @@ impl Drop for OpenConnection {
 
 impl SshServer {
     pub async fn start() -> Self {
-        Self::start_with(None).await
+        Self::start_with(None, None).await
     }
 
     /// Like [`start`](Self::start), and serves the `sftp` subsystem over `files`.
     pub async fn start_with_sftp(files: SftpFiles) -> Self {
-        Self::start_with(Some(files)).await
+        Self::start_with(Some(files), None).await
     }
 
-    async fn start_with(sftp: Option<SftpFiles>) -> Self {
+    /// Like [`start`](Self::start), but offering only `publickey` and accepting only `key`.
+    pub async fn start_accepting_key(key: PublicKey) -> Self {
+        Self::start_with(None, Some(key)).await
+    }
+
+    async fn start_with(sftp: Option<SftpFiles>, user_key: Option<PublicKey>) -> Self {
         let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let host_key = host.public_key().clone();
+        let method = if user_key.is_some() {
+            MethodKind::PublicKey
+        } else {
+            MethodKind::Password
+        };
         let config = Arc::new(russh::server::Config {
-            methods: MethodSet::from(&[MethodKind::Password][..]),
+            methods: MethodSet::from(&[method][..]),
             auth_rejection_time: Duration::ZERO,
             auth_rejection_time_initial: Some(Duration::ZERO),
             keys: vec![host],
@@ -348,6 +358,7 @@ impl SshServer {
                     shells: Vec::new(),
                     sftp: sftp.clone(),
                     scp: scp.clone(),
+                    user_key: user_key.clone(),
                     channels: HashMap::new(),
                 };
                 if let Ok(running) =
@@ -409,6 +420,8 @@ struct ServerHandler {
     sftp: Option<SftpFiles>,
     /// Serves the `scp` exec requests.
     scp: ScpServer,
+    /// The only user key accepted, when the server offers `publickey`.
+    user_key: Option<PublicKey>,
     /// Session channels not yet claimed by a subsystem.
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
@@ -433,6 +446,18 @@ impl russh::server::Handler for ServerHandler {
         } else {
             Auth::reject()
         })
+    }
+
+    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
+        self.log(format!("auth:{user}"));
+        let accepted = self.user_key.as_ref();
+        Ok(
+            if accepted.is_some_and(|accepted| accepted.key_data() == key.key_data()) {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
     }
 
     async fn channel_open_session(

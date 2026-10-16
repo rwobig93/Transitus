@@ -12,7 +12,8 @@
 //! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
 //! - Algorithms: the session's custom algorithm set, else its SSH profile, else the default,
 //!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
-//! - Auth: every available method, the session's auth method first (see [`AuthFactory`]);
+//! - Auth: every available method, the method of the assigned credential first, else the
+//!   session's auth method (see [`AuthFactory`]);
 //!   Kerberos delegation only when the session asks for it, never to a jump host.
 //! - Agent forwarding, X11 forwarding and port forwards as the session asks, for the
 //!   destination only; trusted X11 asks the user before every connection (and reconnect) and
@@ -40,7 +41,7 @@ use transitus_proto::transport::{
 use transitus_serial::{PortBackend, SerialConfig, SerialControl, SerialTransport};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::agent::{AgentSigner, SystemAgent};
-use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, PasswordSource};
+use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, OrderDecider, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
 use transitus_ssh::events::SshEvent;
@@ -464,6 +465,46 @@ impl CredentialProvider for UnlockingCredentials {
     }
 }
 
+/// Lets the credential assigned to a session (or a jump hop) decide its method: read once when
+/// each authentication starts, a key puts `publickey` first and a password puts `password`
+/// then `keyboard-interactive` first. A credential that cannot be read (deleted, or the vault
+/// unlock skipped) leaves the session's own order.
+struct CredentialOrder {
+    provider: Arc<dyn CredentialProvider>,
+    credential: CredentialRef,
+}
+
+impl CredentialOrder {
+    fn for_kind(kind: &EntryKind) -> AuthOrder {
+        match kind {
+            EntryKind::Password(_) => AuthFactory::preferring(&[
+                AuthMethodKind::Password,
+                AuthMethodKind::KeyboardInteractive,
+            ]),
+            EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                AuthFactory::preferring(&[AuthMethodKind::PublicKey])
+            }
+        }
+    }
+}
+
+impl OrderDecider for CredentialOrder {
+    fn decide(&self) -> BoxFuture<'_, Option<AuthOrder>> {
+        Box::pin(async move {
+            match self.provider.resolve(self.credential).await {
+                Ok(kind) => Some(Self::for_kind(&kind)),
+                Err(err) => {
+                    tracing::info!(
+                        error = %err,
+                        "the session's credential cannot be read; its authentication setting applies"
+                    );
+                    None
+                }
+            }
+        })
+    }
+}
+
 impl AuthFactory {
     /// The same factory for a connection nobody is watching: a locked vault reads as locked
     /// and never asks for an unlock.
@@ -482,9 +523,15 @@ impl AuthFactory {
             SshAuthMethod::KeyboardInteractive => AuthMethodKind::KeyboardInteractive,
             SshAuthMethod::PublicKey | SshAuthMethod::Agent => AuthMethodKind::PublicKey,
         };
+        Self::preferring(&[preferred])
+    }
+
+    /// `none`, then `preferred`, then the rest in the default order.
+    fn preferring(preferred: &[AuthMethodKind]) -> AuthOrder {
         AuthOrder::new(
-            [AuthMethodKind::None, preferred]
+            [AuthMethodKind::None]
                 .into_iter()
+                .chain(preferred.iter().copied())
                 .chain(AuthOrder::DEFAULT),
         )
     }
@@ -517,6 +564,10 @@ impl AuthFactory {
     /// While the vault is locked a stored credential first asks for the vault to be unlocked;
     /// without a vault, or when that is skipped, the password is asked for instead. A
     /// `smartcard_key` restricts the smart card signers to that key.
+    ///
+    /// A stored credential decides which method goes first ([`CredentialOrder`]); `method`
+    /// applies only without one, or when it cannot be read. A stored password also answers
+    /// the server's keyboard-interactive password question.
     pub fn registry(
         &self,
         method: &SshAuthMethod,
@@ -526,13 +577,20 @@ impl AuthFactory {
     ) -> AuthRegistry {
         let mut registry = AuthRegistry::standard(Self::order(method));
         let credentials = self.credentials();
+        let stored = credential.zip(credentials.clone());
+        if let Some((credential, provider)) = &stored {
+            registry
+                .set_decider(Arc::new(CredentialOrder {
+                    provider: provider.clone(),
+                    credential: *credential,
+                }))
+                .register_keyboard_interactive_password(provider.clone(), *credential);
+        }
         if self.sources.agent {
             registry.register_signer(Arc::new(AgentSigner::new(Arc::new(SystemAgent::detect()))));
         }
         let mut keys = Vec::new();
-        if let (Some(credential), Some(_)) = (credential, &credentials)
-            && !matches!(method, SshAuthMethod::Password)
-        {
+        if let Some((credential, _)) = stored {
             keys.push(KeySpec::new(KeySource::Vault(credential)));
         }
         let key_dir = self.sources.key_dir.as_deref();
@@ -1908,5 +1966,271 @@ mod tests {
         .await
         .expect("the read did not wait for an unlock");
         assert!(matches!(read, Err(CredentialError::Locked)));
+    }
+
+    // ---- The assigned credential decides the method ----
+
+    /// An unlocked vault in `dir` holding `kinds`, and the ids of the entries in that order.
+    fn vault_with(dir: &Path, kinds: Vec<EntryKind>) -> (Arc<Mutex<Vault>>, Vec<CredentialRef>) {
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("pw".to_owned()),
+        )
+        .expect("kek");
+        let mut vault = Vault::create(dir, &kek).expect("create vault");
+        let ids = kinds
+            .into_iter()
+            .map(|kind| {
+                let entry = transitus_vault::VaultEntry::new(kind);
+                vault.put_entry(&entry).expect("put entry");
+                entry.id
+            })
+            .collect();
+        (Arc::new(Mutex::new(vault)), ids)
+    }
+
+    fn stored_key(key: &transitus_ssh::russh::keys::PrivateKey) -> EntryKind {
+        let text = key
+            .to_openssh(transitus_ssh::russh::keys::ssh_key::LineEnding::LF)
+            .expect("encode key");
+        EntryKind::SshKey {
+            private_key: transitus_core::logging::Secret::new(text.as_bytes().to_vec()),
+            passphrase: None,
+        }
+    }
+
+    fn stored_password(password: &str) -> EntryKind {
+        EntryKind::Password(transitus_core::logging::Secret::new(password.to_owned()))
+    }
+
+    fn random_key() -> transitus_ssh::russh::keys::PrivateKey {
+        transitus_ssh::russh::keys::PrivateKey::random(
+            &mut rand::rng(),
+            transitus_ssh::russh::keys::ssh_key::Algorithm::Ed25519,
+        )
+        .expect("generate key")
+    }
+
+    async fn decided_kinds(registry: &AuthRegistry) -> Vec<AuthMethodKind> {
+        registry
+            .decided_plan()
+            .await
+            .iter()
+            .map(|method| method.kind())
+            .collect()
+    }
+
+    fn kinds_of(registry: &AuthRegistry) -> Vec<AuthMethodKind> {
+        registry.plan().iter().map(|method| method.kind()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_key_credential_puts_publickey_first_whatever_the_session_says() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_ref = EntryKind::KeyFileRef(dir.path().join("id_ed25519"));
+        let (vault, ids) = vault_with(dir.path(), vec![stored_key(&random_key()), file_ref]);
+        let mut factory = factory(AuthSources::prompts_only());
+        factory.vault = Some(vault);
+        for credential in ids {
+            for method in [
+                SshAuthMethod::Password,
+                SshAuthMethod::KeyboardInteractive,
+                SshAuthMethod::Agent,
+            ] {
+                let registry = factory.registry(&method, Some(credential), false, None);
+                assert_eq!(
+                    decided_kinds(&registry).await[..2],
+                    [AuthMethodKind::None, AuthMethodKind::PublicKey],
+                    "{method:?}"
+                );
+                assert_eq!(
+                    registry.signers().len(),
+                    1,
+                    "the vault key signer is the only signer without agent or key files"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_credential_reaches_the_stored_password_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_password("pw")]);
+        let mut factory = factory(AuthSources::prompts_only());
+        factory.vault = Some(vault);
+
+        let registry = factory.registry(&SshAuthMethod::PublicKey, Some(ids[0]), false, None);
+        assert_eq!(
+            decided_kinds(&registry).await,
+            [
+                AuthMethodKind::None,
+                // The stored password, then the prompt.
+                AuthMethodKind::Password,
+                AuthMethodKind::Password,
+                // The stored password answering the server's question, then the prompt.
+                AuthMethodKind::KeyboardInteractive,
+                AuthMethodKind::KeyboardInteractive,
+                AuthMethodKind::PublicKey,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_cannot_be_read_leaves_the_sessions_method_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, _) = vault_with(dir.path(), Vec::new());
+        let mut factory = factory(AuthSources::prompts_only());
+        factory.vault = Some(vault);
+
+        let deleted = CredentialRef::random();
+        let registry = factory.registry(
+            &SshAuthMethod::KeyboardInteractive,
+            Some(deleted),
+            false,
+            None,
+        );
+        let decided = decided_kinds(&registry).await;
+        assert_eq!(decided, kinds_of(&registry));
+        assert_eq!(
+            decided[..2],
+            [AuthMethodKind::None, AuthMethodKind::KeyboardInteractive]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_credential_the_sessions_method_decides_as_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, _) = vault_with(dir.path(), Vec::new());
+        let mut factory = factory(AuthSources::prompts_only());
+        factory.vault = Some(vault);
+
+        let expected = [
+            (
+                SshAuthMethod::Password,
+                [
+                    AuthMethodKind::None,
+                    AuthMethodKind::Password,
+                    AuthMethodKind::KeyboardInteractive,
+                ],
+            ),
+            (
+                SshAuthMethod::KeyboardInteractive,
+                [
+                    AuthMethodKind::None,
+                    AuthMethodKind::KeyboardInteractive,
+                    AuthMethodKind::Password,
+                ],
+            ),
+            (
+                SshAuthMethod::PublicKey,
+                [
+                    AuthMethodKind::None,
+                    AuthMethodKind::KeyboardInteractive,
+                    AuthMethodKind::Password,
+                ],
+            ),
+        ];
+        for (method, kinds) in expected {
+            let registry = factory.registry(&method, None, false, None);
+            assert_eq!(decided_kinds(&registry).await, kinds, "{method:?}");
+            assert_eq!(kinds_of(&registry), kinds, "{method:?}");
+            assert!(registry.signers().is_empty(), "{method:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jump_hops_own_credential_decides_the_hops_method() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_key(&random_key())]);
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.auth.vault = Some(vault);
+        let mut hop = saved_hop(SshSessionOptions::default());
+        assert_eq!(
+            hop.ssh_config().map(|ssh| ssh.auth_method.clone()),
+            Some(SshAuthMethod::Password)
+        );
+        hop.credential = Some(ids[0]);
+
+        let setup = hop_setup(&connector, &hop)
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            decided_kinds(&setup.registry).await[..2],
+            [AuthMethodKind::None, AuthMethodKind::PublicKey]
+        );
+    }
+
+    /// Answers nothing and counts the questions.
+    #[derive(Default)]
+    struct CountingPrompter(std::sync::atomic::AtomicUsize);
+
+    impl AuthPrompter for CountingPrompter {
+        fn prompt<'a>(
+            &'a self,
+            _request: &'a transitus_ssh::prompt::PromptRequest,
+        ) -> BoxFuture<'a, transitus_ssh::prompt::PromptResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { transitus_ssh::prompt::PromptResponse::Unavailable })
+        }
+    }
+
+    /// Dials `target` on `server` through a connector over `vault`; the prompter must stay
+    /// silent.
+    async fn dial_without_prompts(
+        server_key: &transitus_ssh::russh::keys::PublicKey,
+        vault: Arc<Mutex<Vault>>,
+        target: &SshTarget,
+    ) -> transitus_ssh::auth::AuthSuccess {
+        let prompter = Arc::new(CountingPrompter::default());
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.verifier = Arc::new(PinnedHostKeys::new([server_key.clone()]));
+        connector.env.prompter = prompter.clone();
+        connector.env.auth.vault = Some(vault);
+        let dialer = connector
+            .ssh_dialer(target, None)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let client = super::super::test_support::bounded(dialer.dial())
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(prompter.0.load(Ordering::SeqCst), 0, "nothing was asked");
+        client.authenticated().cloned().expect("authenticated")
+    }
+
+    #[tokio::test]
+    async fn a_password_session_with_a_key_credential_signs_in_with_the_key() {
+        let key = random_key();
+        let server =
+            super::super::test_support::SshServer::start_accepting_key(key.public_key().clone())
+                .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_key(&key)]);
+        let target = SshTarget {
+            port: server.addr.port(),
+            auth_method: SshAuthMethod::Password,
+            credential: Some(ids[0]),
+            ..direct_target(false)
+        };
+
+        let success = dial_without_prompts(&server.host_key, vault, &target).await;
+        assert_eq!(success.method, AuthMethodKind::PublicKey);
+    }
+
+    #[tokio::test]
+    async fn a_public_key_session_with_a_password_credential_tries_the_password_first() {
+        let server = super::super::test_support::SshServer::start().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(
+            dir.path(),
+            vec![stored_password(super::super::test_support::SSH_PASSWORD)],
+        );
+        let target = SshTarget {
+            port: server.addr.port(),
+            auth_method: SshAuthMethod::PublicKey,
+            credential: Some(ids[0]),
+            ..direct_target(false)
+        };
+
+        let success = dial_without_prompts(&server.host_key, vault, &target).await;
+        let tried: Vec<AuthMethodKind> = success.attempts.iter().map(|a| a.method).collect();
+        assert_eq!(tried, [AuthMethodKind::None, AuthMethodKind::Password]);
     }
 }

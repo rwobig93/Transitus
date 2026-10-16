@@ -2082,6 +2082,9 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
 pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
 
+// Session editor: authentication while a credential is assigned
+pub const EDITOR_SSH_AUTH_BY_CREDENTIAL: &str = "Set by the credential";
+
 // Session editor: algorithms, Kerberos delegation and file transfer (17-73)
 pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
 pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";

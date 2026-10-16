@@ -59,7 +59,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Host, Port | all but Serial | Defaults: SSH, SFTP and SCP 22, Telnet 23, RDP 3389, VNC 5900, FTP 21 (990 with implicit TLS) |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
 | Connect through | all but Serial | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
-| Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
+| Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first when no credential is chosen. While a credential is chosen the row is inactive and shows "Set by the credential": the credential decides the method (see [Authentication](#authentication)). The stored choice is kept and applies again when you clear the credential |
 | Algorithm profile | SSH, SFTP, SCP | **Use default** or a saved [SSH algorithm profile](profiles.md) |
 | Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
 | Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
@@ -116,12 +116,19 @@ If the credential is in a locked vault, Transitus first asks you to unlock it. I
 
 ### Authentication
 
-Transitus first asks the server which methods it accepts, then tries the method the session names, then the others in this order: public key, Kerberos (`gssapi-with-mic`), keyboard interactive, password. Every source available on your machine is used:
+Transitus first asks the server which methods it accepts, then tries the method that comes first, then the others in this order: public key, Kerberos (`gssapi-with-mic`), keyboard interactive, password. Which method comes first:
+
+- With a vault credential chosen, the credential decides, whatever **Authentication** says: an SSH key or key file reference tries public key first, a password tries password first, then keyboard interactive, where the stored password answers the server's password question. Further questions, such as a one-time code, still appear as dialogs
+- Without a credential, or when the credential cannot be read (it was deleted, or you skip unlocking the vault), the session's **Authentication** method comes first
+- A jump host follows the same rules with its own saved session's credential and **Authentication**
+
+Every source available on your machine is used:
 
 | Method | Sources, in order |
 | --- | --- |
 | Public key | SSH agent, the vault credential's key and the default key files `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, security keys (`~/.ssh/id_ed25519_sk`, `id_ecdsa_sk`), smart cards (Windows CNG, or PKCS#11 when a module path is set under [Settings](settings.md)) |
 | Kerberos | The system ticket (SSPI on Windows, the system GSSAPI library on Linux) |
+| Keyboard interactive | The vault credential's password for the server's password question, then dialogs |
 | Password | The vault credential's password, then a password prompt |
 
 Passphrases, PINs, security key touches and keyboard-interactive questions appear as dialogs over the window. Without an unlocked vault, saved credentials cannot be read and Transitus asks for the password instead (see [Vault](vault.md)). For the platform setup of Kerberos and smart cards see the admin pages [Kerberos](../admin/kerberos.md) and [Smart card on Linux](../admin/smartcard-linux.md)

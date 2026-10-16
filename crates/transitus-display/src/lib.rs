@@ -45,8 +45,8 @@ pub use clipboard::{ClipboardBridge, ClipboardContent, ClipboardError, Direction
 pub use cursor::{CursorError, CursorImage, CursorQuad};
 pub use framebuffer::{Framebuffer, FramebufferError, SharedFramebuffer};
 pub use input::{
-    InputMapper, KeyEvent, KeyboardLayout, LocalInput, Modifiers, PointerButton, RemoteInputEvent,
-    Scancode, WheelDelta,
+    InputMapper, KeyCombo, KeyEvent, KeyboardLayout, LocalInput, Modifiers, PointerButton,
+    RemoteInputEvent, Scancode, WheelDelta,
 };
 pub use monitors::{DesktopSurfaces, MAX_MONITORS, Monitor, MonitorLayout};
 pub use rect::{DirtyRegion, Rect};

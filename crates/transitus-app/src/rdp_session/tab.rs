@@ -9,6 +9,7 @@
 //! `Message::Tab` through the channel the tab holds.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
@@ -19,6 +20,7 @@ use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
+use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
@@ -34,6 +36,8 @@ const MAX_REASON: usize = 300;
 pub const RETRY_ID: &str = "rdp-tab-retry";
 pub const EDIT_CREDENTIALS_ID: &str = "rdp-tab-edit-credentials";
 pub const CANCEL_ID: &str = "rdp-tab-cancel";
+/// A chord of the action bar; never a button of the body.
+pub const SEND_ID: &str = "rdp-tab-send";
 
 /// A button of the tab body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub enum TabAction {
     EditCredentials,
     /// Stop reconnecting.
     Cancel,
+    /// A chord of the action bar, for the connected session.
+    Send(KeyCombo),
 }
 
 impl TabAction {
@@ -53,6 +59,7 @@ impl TabAction {
             Self::Retry => strings::RDP_TAB_RETRY,
             Self::EditCredentials => strings::RDP_TAB_EDIT_CREDENTIALS,
             Self::Cancel => strings::RDP_TAB_CANCEL,
+            Self::Send(combo) => strings::key_combo_label(combo),
         }
     }
 
@@ -61,6 +68,7 @@ impl TabAction {
             Self::Retry => RETRY_ID,
             Self::EditCredentials => EDIT_CREDENTIALS_ID,
             Self::Cancel => CANCEL_ID,
+            Self::Send(_) => SEND_ID,
         }
     }
 }
@@ -112,6 +120,14 @@ impl Snapshot {
             ConnectionState::Connected if self.first_frame => Body::Display,
             ConnectionState::Connecting | ConnectionState::Connected => Body::Connecting,
         }
+    }
+
+    /// Whether the body shows the desktop of a connected session, which the action bar sends
+    /// chords to.
+    pub fn sends_keys(&self) -> bool {
+        self.body() == Body::Display
+            && !self.awaiting_start
+            && self.state == ConnectionState::Connected
     }
 
     /// The buttons the body offers.
@@ -175,6 +191,7 @@ pub struct RdpTab {
     display: u64,
     snapshot: SharedSnapshot,
     actions: mpsc::UnboundedSender<(TabId, TabAction)>,
+    bar: ActionBar,
 }
 
 impl RdpTab {
@@ -188,6 +205,7 @@ impl RdpTab {
             display,
             snapshot: SharedSnapshot::default(),
             actions,
+            bar: ActionBar::collapsed(&KeyCombo::ALL),
         }
     }
 
@@ -241,20 +259,35 @@ impl Chrome for RdpTab {
 
     fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
         let snapshot = self.snapshot();
-        if snapshot.body() == Body::Display {
-            return display.view().map(workspace::Message::RemoteDisplay);
-        }
         let id = self.display;
+        if snapshot.body() == Body::Display {
+            let shown = ActionBarSetting::shown() && snapshot.sends_keys();
+            let display = display.view().map(workspace::Message::RemoteDisplay);
+            return self.bar.over(display, shown, move |message| {
+                workspace::Message::Chrome(ChromeMessage::new(id, message))
+            });
+        }
         Self::panel(&snapshot)
             .map(move |action| workspace::Message::Chrome(ChromeMessage::new(id, action)))
     }
 
     fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
-        if let Some(action) = message.payload::<TabAction>() {
-            // The receiver lives as long as the RDP registry; a closed one has nobody to act.
-            let _ = self.actions.send((self.tab, *action));
+        let mut action = message.payload::<TabAction>().copied();
+        let mut timer = Task::none();
+        if let Some(message) = message.payload::<action_bar::Message>() {
+            let (pressed, task) = self.bar.update(*message, Instant::now());
+            if let Some(action_bar::Action::Send(combo)) = pressed {
+                action = Some(TabAction::Send(combo));
+            }
+            let id = self.display;
+            timer = task
+                .map(move |message| workspace::Message::Chrome(ChromeMessage::new(id, message)));
         }
-        Task::none()
+        if let Some(action) = action {
+            // The receiver lives as long as the RDP registry; a closed one has nobody to act.
+            let _ = self.actions.send((self.tab, action));
+        }
+        timer
     }
 }
 
@@ -346,5 +379,60 @@ mod tests {
             DisconnectReason::ClosedByUser.text(),
             "not the reason of an earlier drop"
         );
+    }
+}
+
+#[cfg(test)]
+mod action_bar_tests {
+    use super::*;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::named_button::ControlName;
+
+    fn bar_shown(chrome: &RdpTab, display: &RemoteDisplay) -> bool {
+        collect::<ControlName, workspace::Message>(chrome.view(display))
+            .iter()
+            .any(|name| name.name == strings::ACTION_BAR_NAME)
+    }
+
+    #[test]
+    fn the_bar_is_over_a_connected_desktop_only_and_its_chords_go_to_the_registry() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let display = RemoteDisplay::blank();
+        let tab = TabId::test(1);
+        let mut chrome = RdpTab::new(tab, display.id(), sender);
+        assert!(!chrome.snapshot().sends_keys());
+        assert!(
+            !bar_shown(&chrome, &display),
+            "waiting for the first size report"
+        );
+
+        let connected = Snapshot {
+            state: ConnectionState::Connected,
+            first_frame: true,
+            awaiting_start: false,
+            ..Snapshot::default()
+        };
+        *chrome.shared().lock().expect("snapshot") = connected.clone();
+        assert!(chrome.snapshot().sends_keys());
+        assert!(bar_shown(&chrome, &display));
+        *chrome.shared().lock().expect("snapshot") = Snapshot {
+            state: ConnectionState::Reconnecting,
+            ..connected
+        };
+        assert!(
+            !chrome.snapshot().sends_keys(),
+            "the body is the reconnect panel"
+        );
+
+        let pressed: action_bar::Message =
+            action_bar::Message::Pressed(action_bar::Action::Send(KeyCombo::CtrlAltDel));
+        let _ = chrome.update(&ChromeMessage::new(display.id(), pressed));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some((tab, TabAction::Send(KeyCombo::CtrlAltDel)))
+        );
+        let hovered: action_bar::Message = action_bar::Message::Hovered(true);
+        let _ = chrome.update(&ChromeMessage::new(display.id(), hovered));
+        assert!(receiver.try_recv().is_err(), "hovering sends nothing");
     }
 }

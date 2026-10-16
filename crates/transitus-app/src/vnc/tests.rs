@@ -1553,6 +1553,82 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     }
 }
 
+/// Ctrl+Alt+Del from the action bar and from the tab menu reaches the server as Control, Alt
+/// and Delete pressed in order and released in reverse, once the tab is connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
+    use crate::widgets::action_bar::{Action, KeyCombo, Message as BarMessage};
+
+    let (addr, mut keys) = key_server().await;
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let _ = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+    let tab_of = |windows: &mut WindowModes| -> bool {
+        let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        vnc.can_send_keys()
+    };
+    assert!(
+        !tab_of(&mut windows),
+        "a tab still connecting takes no chords"
+    );
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert!(tab_of(&mut windows));
+
+    let (control, alt, delete) = (0xFFE3, 0xFFE9, 0xFFFF);
+    let expected = [
+        (true, control),
+        (true, alt),
+        (true, delete),
+        (false, delete),
+        (false, alt),
+        (false, control),
+    ];
+    {
+        let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        let pressed: BarMessage = BarMessage::Pressed(Action::Send(KeyCombo::CtrlAltDel));
+        let message = chrome.bar_message(pressed);
+        let _ = chrome.update(message);
+    }
+    for key in expected {
+        assert_eq!(bounded(keys.recv()).await, Some(key), "from the bar");
+    }
+    {
+        let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        chrome.send_combo(KeyCombo::CtrlAltDel);
+    }
+    for key in expected {
+        assert_eq!(bounded(keys.recv()).await, Some(key), "from the tab menu");
+    }
+}
+
 fn host_port_of(windows: &mut WindowModes, tab: TabId) -> u16 {
     let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
     vnc.host_port().1

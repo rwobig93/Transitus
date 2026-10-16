@@ -38,6 +38,11 @@ impl Scancode {
     pub const ALT_RIGHT: Self = Self::extended(0x38);
     pub const SUPER_LEFT: Self = Self::extended(0x5B);
     pub const SUPER_RIGHT: Self = Self::extended(0x5C);
+    pub const ESC: Self = Self::new(0x01);
+    pub const TAB: Self = Self::new(0x0F);
+    pub const L: Self = Self::new(0x26);
+    pub const END: Self = Self::extended(0x4F);
+    pub const DELETE: Self = Self::extended(0x53);
 
     pub const fn new(code: u8) -> Self {
         Self {
@@ -180,6 +185,55 @@ pub enum RemoteInputEvent {
         delta_x: i32,
         delta_y: i32,
     },
+}
+
+/// A chord sent to the remote side as one action, for keys the local system keeps for itself
+/// (Windows never passes Ctrl+Alt+Del to an application) or that would act locally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyCombo {
+    CtrlAltDel,
+    /// What RDP clients send for Ctrl+Alt+Del inside a nested remote session.
+    CtrlAltEnd,
+    CtrlShiftEsc,
+    AltTab,
+    Win,
+    WinL,
+    Esc,
+}
+
+impl KeyCombo {
+    /// Every chord, in the order the action bar and the tab menu list them.
+    pub const ALL: [Self; 7] = [
+        Self::CtrlAltDel,
+        Self::CtrlAltEnd,
+        Self::CtrlShiftEsc,
+        Self::AltTab,
+        Self::Win,
+        Self::WinL,
+        Self::Esc,
+    ];
+
+    /// The keys of the chord, modifiers first.
+    pub const fn keys(self) -> &'static [Scancode] {
+        match self {
+            Self::CtrlAltDel => &[Scancode::CONTROL_LEFT, Scancode::ALT_LEFT, Scancode::DELETE],
+            Self::CtrlAltEnd => &[Scancode::CONTROL_LEFT, Scancode::ALT_LEFT, Scancode::END],
+            Self::CtrlShiftEsc => &[Scancode::CONTROL_LEFT, Scancode::SHIFT_LEFT, Scancode::ESC],
+            Self::AltTab => &[Scancode::ALT_LEFT, Scancode::TAB],
+            Self::Win => &[Scancode::SUPER_LEFT],
+            Self::WinL => &[Scancode::SUPER_LEFT, Scancode::L],
+            Self::Esc => &[Scancode::ESC],
+        }
+    }
+
+    /// The key events of the chord: each key pressed in order, then released in reverse. Sent
+    /// by scancode alone, so the remote layout gives them their meaning.
+    pub fn events(self) -> Vec<RemoteInputEvent> {
+        let keys = self.keys();
+        let presses = keys.iter().map(|&code| key(Some(code), None, true));
+        let releases = keys.iter().rev().map(|&code| key(Some(code), None, false));
+        presses.chain(releases).collect()
+    }
 }
 
 /// The keyboard layout the protocol negotiated, as a Windows keyboard layout identifier
@@ -546,6 +600,69 @@ mod tests {
         );
         assert_eq!(Scancode::CONTROL_RIGHT.qnum(), 0x9D);
         assert_eq!(KEY_C.qnum(), 0x2E);
+    }
+
+    /// `combo`'s events as (scancode, pressed), checking each is a key with no text.
+    fn sequence(combo: KeyCombo) -> Vec<(Scancode, bool)> {
+        combo
+            .events()
+            .into_iter()
+            .map(|event| match event {
+                RemoteInputEvent::Key(KeyEvent {
+                    scancode: Some(code),
+                    text: None,
+                    pressed,
+                }) => (code, pressed),
+                other => panic!("{combo:?} sent {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_combo_presses_its_keys_in_order_and_releases_them_in_reverse() {
+        let (ctrl, alt, shift, win) = (
+            Scancode::CONTROL_LEFT,
+            Scancode::ALT_LEFT,
+            Scancode::SHIFT_LEFT,
+            Scancode::SUPER_LEFT,
+        );
+        let tap = |keys: &[Scancode]| -> Vec<(Scancode, bool)> {
+            let presses = keys.iter().map(|&code| (code, true));
+            presses
+                .chain(keys.iter().rev().map(|&code| (code, false)))
+                .collect()
+        };
+        assert_eq!(
+            sequence(KeyCombo::CtrlAltDel),
+            [
+                (ctrl, true),
+                (alt, true),
+                (Scancode::DELETE, true),
+                (Scancode::DELETE, false),
+                (alt, false),
+                (ctrl, false),
+            ]
+        );
+        for (combo, keys) in [
+            (KeyCombo::CtrlAltEnd, vec![ctrl, alt, Scancode::END]),
+            (KeyCombo::CtrlShiftEsc, vec![ctrl, shift, Scancode::ESC]),
+            (KeyCombo::AltTab, vec![alt, Scancode::TAB]),
+            (KeyCombo::Win, vec![win]),
+            (KeyCombo::WinL, vec![win, Scancode::L]),
+            (KeyCombo::Esc, vec![Scancode::ESC]),
+        ] {
+            assert_eq!(sequence(combo), tap(&keys), "{combo:?}");
+        }
+        assert_eq!(
+            (
+                Scancode::DELETE.qnum(),
+                Scancode::END.qnum(),
+                Scancode::ESC.qnum(),
+                Scancode::TAB.qnum(),
+                Scancode::L.qnum()
+            ),
+            (0xD3, 0xCF, 0x01, 0x0F, 0x26)
+        );
     }
 
     #[test]

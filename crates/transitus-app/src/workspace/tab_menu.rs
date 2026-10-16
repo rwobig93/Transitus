@@ -1,4 +1,5 @@
-//! The context menu of a tab: Disconnect, Reconnect, Properties, Close and the bulk closes.
+//! The context menu of a tab: Disconnect, Reconnect, Send action (a submenu of key chords for an
+//! RDP or VNC desktop), Properties, Close and the bulk closes.
 //!
 //! A right press on any tab (not only the active one) or the Menu key or Shift+F10 on a tab
 //! that has keyboard focus opens it. [`TabMenu`] holds the one open menu and what its items
@@ -17,7 +18,8 @@ use iced::{Point, Task};
 use super::Message;
 use super::content::TabId;
 use crate::strings;
-use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem};
+use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, Submenu};
+use transitus_display::KeyCombo;
 
 /// What the tab menu can do to a tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +31,12 @@ pub enum TabAction {
     CloseRight,
     CloseLeft,
     CloseOthers,
+    /// Sends a key chord to the remote desktop of an RDP or VNC tab (the Send action submenu).
+    Send(KeyCombo),
 }
 
 impl TabAction {
-    /// The actions in the order the menu lists them.
+    /// The actions in the order the menu lists them; Send action follows Reconnect as a submenu.
     pub const ALL: [Self; 7] = [
         Self::Disconnect,
         Self::Reconnect,
@@ -56,7 +60,9 @@ impl TabAction {
             Self::CloseRight => order[at + 1..].to_vec(),
             Self::CloseLeft => order[..at].to_vec(),
             Self::CloseOthers => order.iter().copied().filter(|id| *id != tab).collect(),
-            Self::Disconnect | Self::Reconnect | Self::Properties | Self::Close => Vec::new(),
+            Self::Disconnect | Self::Reconnect | Self::Properties | Self::Close | Self::Send(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -69,6 +75,7 @@ impl TabAction {
             Self::CloseRight => strings::TAB_MENU_CLOSE_RIGHT,
             Self::CloseLeft => strings::TAB_MENU_CLOSE_LEFT,
             Self::CloseOthers => strings::TAB_MENU_CLOSE_OTHERS,
+            Self::Send(combo) => strings::key_combo_label(combo),
         }
     }
 
@@ -81,7 +88,8 @@ impl TabAction {
             | Self::Close
             | Self::CloseRight
             | Self::CloseLeft
-            | Self::CloseOthers => None,
+            | Self::CloseOthers
+            | Self::Send(_) => None,
         }
     }
 }
@@ -97,6 +105,8 @@ pub struct TabMenuState {
     close_right: bool,
     close_left: bool,
     close_others: bool,
+    /// Every chord of Send action together.
+    send_keys: bool,
 }
 
 impl Default for TabMenuState {
@@ -110,6 +120,7 @@ impl Default for TabMenuState {
             close_right: false,
             close_left: false,
             close_others: false,
+            send_keys: false,
         }
     }
 }
@@ -126,6 +137,7 @@ impl TabMenuState {
             TabAction::CloseRight => self.close_right = allowed,
             TabAction::CloseLeft => self.close_left = allowed,
             TabAction::CloseOthers => self.close_others = allowed,
+            TabAction::Send(_) => self.send_keys = allowed,
         }
         self
     }
@@ -139,6 +151,7 @@ impl TabMenuState {
             TabAction::CloseRight => self.close_right,
             TabAction::CloseLeft => self.close_left,
             TabAction::CloseOthers => self.close_others,
+            TabAction::Send(_) => self.send_keys,
         }
     }
 }
@@ -258,18 +271,42 @@ impl TabMenu {
                     (false, None) => item.enabled(false).into(),
                 },
             );
+            if action == TabAction::Reconnect {
+                entries.push(Self::send_menu(tab, open.allowed));
+            }
         }
         entries
+    }
+
+    /// The Send action row and its submenu of key chords, on for a connected RDP or VNC tab.
+    fn send_menu(tab: TabId, allowed: TabMenuState) -> MenuEntry<Message> {
+        let chords = KeyCombo::ALL
+            .into_iter()
+            .map(|combo| {
+                let action = TabAction::Send(combo);
+                MenuItem::new(action.label(), Message::TabAction(tab, action)).into()
+            })
+            .collect();
+        let menu = Submenu::new(strings::TAB_MENU_SEND, chords);
+        if allowed.enabled(TabAction::Send(KeyCombo::CtrlAltDel)) {
+            menu.into()
+        } else {
+            menu.enabled(false)
+                .disabled_reason(strings::TAB_MENU_SEND_UNAVAILABLE)
+                .into()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use iced::widget::text;
+    use iced::keyboard::key::Named;
+    use iced::widget::{space, text};
 
     use super::*;
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::context_menu::{MenuNode, context_menu};
+    use crate::widgets::key_button::test_support::{Ui, build, key_event, send};
 
     fn tab(n: u64) -> TabId {
         TabId::test(n)
@@ -327,6 +364,11 @@ mod tests {
                 item(strings::TAB_MENU_DISCONNECT, true, None),
                 item(strings::TAB_MENU_RECONNECT, false, None),
                 item(
+                    strings::TAB_MENU_SEND,
+                    false,
+                    Some(strings::TAB_MENU_SEND_UNAVAILABLE)
+                ),
+                item(
                     strings::TAB_MENU_PROPERTIES,
                     false,
                     Some(strings::TAB_MENU_PROPERTIES_QUICK)
@@ -352,7 +394,7 @@ mod tests {
 
         assert_eq!(
             rows,
-            [false, false, false, false, true, false, false, false]
+            [false, false, false, false, false, true, false, false, false]
         );
     }
 
@@ -387,7 +429,10 @@ mod tests {
             .iter()
             .map(|node| matches!(node, MenuNode::Item { enabled: true, .. }))
             .collect();
-        assert_eq!(enabled, [false, false, false, true, false, false, false]);
+        assert_eq!(
+            enabled,
+            [false, false, false, false, true, false, false, false]
+        );
     }
 
     #[test]
@@ -405,5 +450,81 @@ mod tests {
         assert_eq!(keyed.close().units(), 1, "focus goes back to the tab");
         assert_eq!(clicked.tab(), None);
         assert_eq!(keyed.tab(), None);
+    }
+
+    #[test]
+    fn send_action_lists_every_chord_for_the_tab_once_allowed() {
+        let mut menu = TabMenu::default();
+        menu.open_at(tab(1), Point::ORIGIN);
+        menu.set_allowed(TabMenuState::default().allowing(TabAction::Send(KeyCombo::Esc), true));
+        assert!(
+            KeyCombo::ALL
+                .iter()
+                .all(|&combo| menu_allows(&menu, TabAction::Send(combo))),
+            "one switch for every chord"
+        );
+        let entries = menu.entries(tab(1));
+        let Some(MenuEntry::Submenu(send)) = entries.get(2) else {
+            panic!("Send action follows Reconnect: {entries:?}");
+        };
+        let shown = collect::<MenuNode, Message>(
+            context_menu(
+                text("tab"),
+                vec![send.clone().into()],
+                menu.state_for(tab(1)),
+            )
+            .into(),
+        );
+        assert!(shown.contains(&item(strings::TAB_MENU_SEND, true, None)));
+
+        let mut keyed = TabMenu::default();
+        keyed.open_on_content(tab(1));
+        keyed.set_allowed(
+            TabMenuState::default()
+                .allowing(TabAction::Send(KeyCombo::CtrlAltDel), true)
+                .allowing(TabAction::Close, false),
+        );
+        let state = keyed.state_for(tab(1)).clone();
+        for (index, combo) in KeyCombo::ALL.into_iter().enumerate() {
+            let mut ui = build(
+                context_menu(
+                    space().width(80.0).height(20.0),
+                    keyed.entries(tab(1)),
+                    &state,
+                )
+                .on_close(Message::TabMenuClose)
+                .into(),
+            );
+            assert!(
+                press(&mut ui, Named::ArrowRight).is_empty(),
+                "opens Send action"
+            );
+            for _ in 0..index {
+                assert!(press(&mut ui, Named::ArrowDown).is_empty());
+            }
+            assert_eq!(
+                press(&mut ui, Named::Enter),
+                [
+                    Message::TabAction(tab(1), TabAction::Send(combo)),
+                    Message::TabMenuClose
+                ]
+                .map(|message| format!("{message:?}")),
+                "{combo:?}"
+            );
+        }
+    }
+
+    fn menu_allows(menu: &TabMenu, action: TabAction) -> bool {
+        menu.open
+            .as_ref()
+            .is_some_and(|open| open.allowed.enabled(action))
+    }
+
+    /// Presses `key` on an open menu; the messages it published, as their debug text.
+    fn press(ui: &mut Ui<Message>, key: Named) -> Vec<String> {
+        send(ui, &[key_event(true, key, false)], None)
+            .iter()
+            .map(|message| format!("{message:?}"))
+            .collect()
     }
 }

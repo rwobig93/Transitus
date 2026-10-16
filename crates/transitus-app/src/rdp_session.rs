@@ -66,7 +66,9 @@ use transitus_core::model::{
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::{TabTitle, TitleContext};
-use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
+use transitus_display::{
+    ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
+};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
     MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision,
@@ -1059,8 +1061,13 @@ impl RdpSessions {
         }
     }
 
-    /// A button of `tab`'s body, when the body offers it now.
+    /// A button of `tab`'s body, when the body offers it now; a chord of the action bar goes to
+    /// a connected session.
     fn on_tab_action(&mut self, tab: TabId, action: TabAction) -> Effects {
+        if let TabAction::Send(combo) = action {
+            self.send_combo(tab, combo);
+            return Effects::none();
+        }
         let Some(entry) = self.entries.get(&tab) else {
             return Effects::none();
         };
@@ -1076,6 +1083,7 @@ impl RdpSessions {
                 let force_password = action == TabAction::EditCredentials || entry.auth_failed;
                 self.ask_again(tab, force_password)
             }
+            TabAction::Send(_) => Effects::none(),
         }
     }
 
@@ -1506,6 +1514,30 @@ impl RdpSessions {
         self.entries.get(&tab).map_or_else(Vec::new, |entry| {
             offered_actions(entry.connection.state(), SftpButton::Hidden)
         })
+    }
+
+    /// Whether `tab` is an RDP tab whose session takes input now (the tab menu's Send action).
+    pub fn can_send_keys(&self, tab: TabId) -> bool {
+        self.entries.get(&tab).is_some_and(|entry| {
+            entry.session.is_some() && *entry.connection.state() == ConnectionState::Connected
+        })
+    }
+
+    /// Sends `combo` to `tab`'s session, behind any input a paste holds back; whether `tab` is
+    /// an RDP tab that could take it.
+    pub fn send_combo(&mut self, tab: TabId, combo: KeyCombo) -> bool {
+        if !self.can_send_keys(tab) {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return false;
+        };
+        // No chord holds a paste key, so nothing new is held back here.
+        let admitted = entry.channels.admit(combo.events());
+        if let Some(session) = entry.session.as_ref().filter(|_| !admitted.send.is_empty()) {
+            session.send_input(admitted.send);
+        }
+        true
     }
 
     /// Draws the first pending dialog over `base`; the caller picks the window

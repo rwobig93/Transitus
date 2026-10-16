@@ -117,6 +117,7 @@ use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::viewer::{self, ViewerRequest, Viewers};
 use crate::vnc::tab::VncTab;
+use crate::widgets::action_bar::{ActionBarSetting, KeyCombo};
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
@@ -444,6 +445,7 @@ impl App {
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
+        ActionBarSetting::set_global(settings.effective().remote_action_bar);
         let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
         sessions.set_input_config(input_config.clone());
         let mut session_lock = SessionLock::new(vault);
@@ -716,6 +718,7 @@ impl App {
                 self.input_config
                     .set(self.settings.effective().terminal_input.into());
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
+                ActionBarSetting::set_global(self.settings.effective().remote_action_bar);
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());
@@ -1224,6 +1227,10 @@ impl App {
                 found.session().and_then(saved_session_id).is_some()
                     && !matches!(found.content(), workspace::Content::Placeholder { .. }),
             )
+            .allowing(
+                TabAction::Send(KeyCombo::CtrlAltDel),
+                self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys),
+            )
     }
 
     /// Runs `action` on the active tab of `window`, as its chord does.
@@ -1255,6 +1262,14 @@ impl App {
                 }),
             // The workspace closes these itself and the host never allows them.
             TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers => Task::none(),
+            TabAction::Send(combo) => {
+                if !self.rdp.send_combo(tab, combo)
+                    && let Some((_, vnc)) = self.windows.display_tab_mut::<VncTab>(tab)
+                {
+                    vnc.send_combo(combo);
+                }
+                Task::none()
+            }
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)

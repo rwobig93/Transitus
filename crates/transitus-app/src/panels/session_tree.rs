@@ -4306,12 +4306,13 @@ mod tests {
         "Delete...",
     ];
 
-    /// One character per entry: `i` for an item, `-` for a separator.
+    /// One character per entry: `i` for an item, `s` for a submenu, `-` for a separator.
     fn entry_shape<M>(entries: &[MenuEntry<M>]) -> String {
         entries
             .iter()
             .map(|entry| match entry {
                 MenuEntry::Item(_) => 'i',
+                MenuEntry::Submenu(_) => 's',
                 MenuEntry::Separator => '-',
             })
             .collect()

@@ -419,6 +419,10 @@ pub struct UserSettings {
     /// Terminal input options. A file written before these existed loads with the defaults.
     #[serde(default)]
     pub terminal_input: TerminalInputSettings,
+    /// Whether RDP and VNC displays show the remote action bar on their left edge; no admin
+    /// policy governs it. A file written before this setting existed loads as on.
+    #[serde(default = "default_remote_action_bar")]
+    pub remote_action_bar: bool,
     /// What session tabs show unless a session chooses otherwise; no admin policy governs it. A
     /// file written before this existed loads the session name and the host title.
     #[serde(default = "TabTitle::app_default")]
@@ -437,6 +441,11 @@ fn default_tooltip_delay_ms() -> u32 {
 
 /// The serde default of [`UserSettings::update_checks`].
 fn default_update_checks() -> bool {
+    true
+}
+
+/// The serde default of [`UserSettings::remote_action_bar`].
+fn default_remote_action_bar() -> bool {
     true
 }
 
@@ -491,6 +500,7 @@ impl Default for UserSettings {
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
             terminal_input: TerminalInputSettings::default(),
+            remote_action_bar: default_remote_action_bar(),
             tab_title: TabTitle::app_default(),
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
@@ -1041,6 +1051,34 @@ mod tests {
     }
 
     #[test]
+    fn the_remote_action_bar_is_on_by_default_persists_and_loads_on_from_an_old_file() {
+        assert!(UserSettings::default().remote_action_bar);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                remote_action_bar: false,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        assert!(!store.load().expect("load").into_value().remote_action_bar);
+
+        let path = dir.path().join("settings.toml");
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("remote_action_bar"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(loaded.remote_action_bar);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
             theme: ThemeChoice::Light,
@@ -1076,6 +1114,7 @@ mod tests {
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },
+            remote_action_bar: false,
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
                 template: "{user}@{host}".to_owned(),
@@ -1137,6 +1176,7 @@ mod tests {
                 confirm_multiline_paste: true,
                 alternate_scroll: false,
             },
+            remote_action_bar: false,
             tab_title: TabTitle {
                 mode: TabTitleMode::Host,
                 template: String::new(),

@@ -71,6 +71,8 @@ pub struct EffectiveSettings {
     pub pkcs11_module_path: Option<PathBuf>,
     /// Terminal input options; only the user sets them.
     pub terminal_input: TerminalInputSettings,
+    /// RDP and VNC displays show the remote action bar; only the user sets it.
+    pub remote_action_bar: bool,
     /// What session tabs show unless a session chooses otherwise; only the user sets it.
     pub tab_title: TabTitle,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
@@ -299,6 +301,7 @@ pub fn resolve_settings(
             log_level,
             pkcs11_module_path,
             terminal_input,
+            remote_action_bar: user.unwrap_or(default).remote_action_bar,
             tab_title,
             rdp_channels,
             ssh_forwarding_gate,
@@ -378,6 +381,7 @@ mod tests {
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },
+            remote_action_bar: false,
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
                 template: "{host}".to_owned(),
@@ -542,6 +546,26 @@ mod tests {
         assert_eq!(
             resolve_settings(&policy, None, &default).0.tooltip_delay_ms,
             1300
+        );
+    }
+
+    #[test]
+    fn the_remote_action_bar_is_the_users_and_on_without_a_settings_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let off = UserSettings {
+            remote_action_bar: false,
+            ..UserSettings::default()
+        };
+        assert!(
+            !resolve_settings(&policy, Some(&off), &default)
+                .0
+                .remote_action_bar
+        );
+        assert!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .remote_action_bar
         );
     }
 

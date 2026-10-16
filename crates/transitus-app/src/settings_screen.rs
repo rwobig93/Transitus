@@ -85,6 +85,8 @@ pub enum RowId {
     CopyOnSelect,
     ConfirmMultilinePaste,
     AlternateScroll,
+    /// Whether RDP and VNC displays show the remote action bar.
+    RemoteActionBar,
     /// What session tabs show unless a session chooses otherwise.
     TabTitleMode,
     /// Listed only while the tab text is a template.
@@ -167,6 +169,7 @@ impl RowId {
             Self::CopyOnSelect => strings::DESC_COPY_ON_SELECT,
             Self::ConfirmMultilinePaste => strings::DESC_CONFIRM_MULTILINE_PASTE,
             Self::AlternateScroll => strings::DESC_ALTERNATE_SCROLL,
+            Self::RemoteActionBar => strings::DESC_REMOTE_ACTION_BAR,
             Self::TabTitleMode => strings::DESC_TAB_TITLE,
             Self::TabTitleTemplate => strings::DESC_TAB_TITLE_TEMPLATE,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
@@ -537,6 +540,7 @@ enum Edit {
     CopyOnSelect(bool),
     ConfirmMultilinePaste(bool),
     AlternateScroll(bool),
+    RemoteActionBar(bool),
     TabTitleMode(TabTitleMode),
     TabTitleTemplate(String),
     UpdateChecks(bool),
@@ -561,6 +565,7 @@ impl Edit {
             Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
             Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
             Edit::AlternateScroll(_) => RowId::AlternateScroll,
+            Edit::RemoteActionBar(_) => RowId::RemoteActionBar,
             Edit::TabTitleMode(_) => RowId::TabTitleMode,
             Edit::TabTitleTemplate(_) => RowId::TabTitleTemplate,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
@@ -593,6 +598,7 @@ impl Edit {
             Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
             Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
             Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
+            Edit::RemoteActionBar(on) => user.remote_action_bar = *on,
             Edit::TabTitleMode(mode) => user.tab_title.mode = *mode,
             Edit::TabTitleTemplate(template) => user.tab_title.template = template.clone(),
             Edit::UpdateChecks(on) => user.update_checks = *on,
@@ -637,6 +643,7 @@ settings_sections! {
     SmartCard => strings::SECTION_SMART_CARD,
     Automation => strings::SECTION_AUTOMATION,
     TerminalInput => strings::SECTION_TERMINAL_INPUT,
+    RemoteDesktop => strings::SECTION_REMOTE_DESKTOP,
     TabTitles => strings::SECTION_TAB_TITLES,
     Updates => strings::SECTION_UPDATES,
     Vault => strings::SECTION_VAULT,
@@ -704,6 +711,7 @@ pub enum Message {
     CopyOnSelectToggled(bool),
     ConfirmMultilinePasteToggled(bool),
     AlternateScrollToggled(bool),
+    RemoteActionBarToggled(bool),
     TabTitleModeSelected(TabTitleMode),
     TabTitleTemplateEdited(String),
     /// A placeholder chip: adds `{name}` to the end of the template being typed.
@@ -1132,6 +1140,7 @@ impl SettingsModel {
             | RowId::CopyOnSelect
             | RowId::ConfirmMultilinePaste
             | RowId::AlternateScroll
+            | RowId::RemoteActionBar
             | RowId::TabTitleMode
             | RowId::TabTitleTemplate
             | RowId::VaultIdleLock => false,
@@ -1304,6 +1313,12 @@ impl SettingsModel {
                 RowId::AlternateScroll,
                 strings::LABEL_ALTERNATE_SCROLL,
                 strings::on_off_label(self.effective.terminal_input.alternate_scroll).to_owned(),
+                None,
+            ),
+            row(
+                RowId::RemoteActionBar,
+                strings::LABEL_REMOTE_ACTION_BAR,
+                strings::on_off_label(self.effective.remote_action_bar).to_owned(),
                 None,
             ),
         ]
@@ -1632,6 +1647,7 @@ impl SettingsModel {
             Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
             Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
             Message::AlternateScrollToggled(on) => Edit::AlternateScroll(on),
+            Message::RemoteActionBarToggled(on) => Edit::RemoteActionBar(on),
             Message::TabTitleModeSelected(mode) => Edit::TabTitleMode(mode),
             Message::TabTitleTemplateEdited(draft) => {
                 if self.is_editable(RowId::TabTitleTemplate) {
@@ -1975,6 +1991,7 @@ impl SettingsModel {
             SettingsSection::SmartCard => rows_card(&[RowId::Pkcs11Module]),
             SettingsSection::Automation => rows_card(&[RowId::LocalApi]),
             SettingsSection::TerminalInput => rows_card(&RowId::TERMINAL_INPUT),
+            SettingsSection::RemoteDesktop => rows_card(&[RowId::RemoteActionBar]),
             SettingsSection::TabTitles => rows_card(&RowId::TAB_TITLES),
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
@@ -2121,6 +2138,10 @@ impl SettingsModel {
                     .on_toggle(Message::AlternateScrollToggled)
                     .into()
             }
+            (RowId::RemoteActionBar, true) => key_check(self.effective.remote_action_bar)
+                .label(strings::REMOTE_ACTION_BAR_ENABLE)
+                .on_toggle(Message::RemoteActionBarToggled)
+                .into(),
             (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
@@ -3280,6 +3301,26 @@ mod tests {
         assert_eq!(
             find(&all_locked, RowId::TooltipDelay).state,
             RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_remote_action_bar_row_is_on_by_default_saves_the_switch_and_explains_itself() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::RemoteActionBar);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "On", "the default");
+        assert_eq!(row.description, Some(strings::DESC_REMOTE_ACTION_BAR));
+
+        model.update(Message::RemoteActionBarToggled(false));
+
+        assert!(!model.effective().remote_action_bar);
+        assert_eq!(find(&model, RowId::RemoteActionBar).value, "Off");
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .remote_action_bar,
+            "reached the disk"
         );
     }
 
@@ -4600,12 +4641,13 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 13] = [
+    const LISTED_TITLES: [&str; 14] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
         strings::SECTION_AUTOMATION,
         strings::SECTION_TERMINAL_INPUT,
+        strings::SECTION_REMOTE_DESKTOP,
         strings::SECTION_TAB_TITLES,
         strings::SECTION_UPDATES,
         strings::SECTION_VAULT,
@@ -4903,7 +4945,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 13] = [
+        const CONTROLS: [(SettingsSection, usize); 14] = [
             // Theme, window mode, title bar and tooltip delay lists.
             (SettingsSection::Appearance, 4),
             // The OSC 52 list.
@@ -4914,6 +4956,8 @@ mod tests {
             (SettingsSection::Automation, 1),
             // The three terminal input switches.
             (SettingsSection::TerminalInput, 3),
+            // The remote action bar switch.
+            (SettingsSection::RemoteDesktop, 1),
             // The session tab text list (the template field joins it in Template mode).
             (SettingsSection::TabTitles, 1),
             // The checks switch, the mode list and the Check now button.

@@ -27,6 +27,16 @@ While a dialog is open in the main window (a password prompt, a host key questio
 
 After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
 
+### Send Ctrl+Alt+Del and other keys Windows keeps
+
+Windows never passes Ctrl+Alt+Del to an application, so pressing it cannot unlock or sign in to a remote Windows desktop. Use the remote action bar or the tab menu instead; both work for RDP and VNC
+
+- **Remote action bar**: point at the thin handle on the left edge of a connected desktop. It opens into buttons for Ctrl+Alt+Del, Ctrl+Alt+End, Ctrl+Shift+Esc, Alt+Tab, Win, Win+L and Esc, and folds again when the pointer leaves. A click sends the keys to the remote side without taking the keyboard from the desktop, and the desktop under the bar keeps its size
+- **Tab menu**: right-click the tab (or press the Menu key or Shift+F10 on it) and choose **Send action**, then the keys. From the keyboard, Right or Enter opens the list, Up and Down move in it, Left or Escape goes back
+- Ctrl+Alt+End is what a remote desktop opened inside this one needs for its own Ctrl+Alt+Del
+- The keys go only to a connected session; a view-only VNC session shows no bar and offers no **Send action**
+- Turn the bar off with **Remote action bar** under **Remote desktop** in the [settings](settings.md#settings-window); **Send action** stays in the tab menu
+
 ## RDP
 
 ### Settings

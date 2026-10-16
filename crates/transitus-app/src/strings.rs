@@ -101,6 +101,7 @@ pub const SECTION_SMART_CARD: &str = "Smart cards";
 pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
+pub const SECTION_REMOTE_DESKTOP: &str = "Remote desktop";
 /// Leads the policy problems entry of the settings section list.
 pub const SETTINGS_ISSUES_MARK: &str = "\u{26A0}";
 
@@ -115,6 +116,7 @@ pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
 pub const LABEL_COPY_ON_SELECT: &str = "Copy on select";
 pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Confirm multiline paste";
 pub const LABEL_ALTERNATE_SCROLL: &str = "Wheel as arrows";
+pub const LABEL_REMOTE_ACTION_BAR: &str = "Remote action bar";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
@@ -122,6 +124,8 @@ pub const BUTTON_APPLY: &str = "Apply";
 pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soon as it ends";
 pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
 pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
+pub const REMOTE_ACTION_BAR_ENABLE: &str =
+    "Show key buttons on the left edge of RDP and VNC sessions";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 
 // Settings screen: row descriptions, shown by the info icon after a label
@@ -147,6 +151,7 @@ pub const DESC_CONFIRM_MULTILINE_PASTE: &str =
     "Shows the text and asks before pasting something that holds several lines";
 pub const DESC_ALTERNATE_SCROLL: &str =
     "On full-screen programs the mouse wheel sends the Up and Down arrow keys";
+pub const DESC_REMOTE_ACTION_BAR: &str = "Pointing at the left edge of an RDP or VNC session shows buttons for keys such as Ctrl+Alt+Del. The tab menu has them under Send action too";
 pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
@@ -4263,6 +4268,8 @@ pub const CONTEXT_MENU_NAME: &str = "Context menu";
 /// Shown after a disabled menu item that gives no reason.
 pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
 pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
+/// Shown after a menu item that opens a submenu.
+pub const CONTEXT_MENU_SUBMENU_MARK: &str = "\u{25B8}";
 
 // SFTP and terminal context menus (18-23)
 pub const SFTP_MENU_OPEN: &str = "Open";
@@ -4674,6 +4681,44 @@ pub const TAB_MENU_SESSION_GONE: &str =
 /// Shown when Reconnect finds the saved session is now an SFTP or SCP session, which a terminal
 /// tab cannot connect.
 pub const TAB_MENU_SESSION_NOW_FILES: &str = "The saved session is now an SFTP or SCP session, so this terminal tab cannot reconnect to it. Open the session from the session list to browse its files";
+/// The tab menu entry that opens the list of key chords for a remote desktop.
+pub const TAB_MENU_SEND: &str = "Send action";
+/// Why Send action is off: shown in place of the submenu mark.
+pub const TAB_MENU_SEND_UNAVAILABLE: &str = "Only for a connected RDP or VNC session";
+
+// Remote action bar on RDP and VNC displays
+/// The name of the folded bar.
+pub const ACTION_BAR_NAME: &str = "Remote actions";
+
+/// The text of a key chord button and tab menu item.
+pub const fn key_combo_label(combo: transitus_display::KeyCombo) -> &'static str {
+    use transitus_display::KeyCombo;
+    match combo {
+        KeyCombo::CtrlAltDel => "Ctrl+Alt+Del",
+        KeyCombo::CtrlAltEnd => "Ctrl+Alt+End",
+        KeyCombo::CtrlShiftEsc => "Ctrl+Shift+Esc",
+        KeyCombo::AltTab => "Alt+Tab",
+        KeyCombo::Win => "Win",
+        KeyCombo::WinL => "Win+L",
+        KeyCombo::Esc => "Esc",
+    }
+}
+
+/// The tip of a key chord button: what the chord does on a Windows desktop.
+pub const fn key_combo_tip(combo: transitus_display::KeyCombo) -> &'static str {
+    use transitus_display::KeyCombo;
+    match combo {
+        KeyCombo::CtrlAltDel => "Sends Ctrl+Alt+Del: sign in, lock or open the security screen",
+        KeyCombo::CtrlAltEnd => {
+            "Sends Ctrl+Alt+End: Ctrl+Alt+Del for a remote session opened inside this one"
+        }
+        KeyCombo::CtrlShiftEsc => "Sends Ctrl+Shift+Esc: opens Task Manager",
+        KeyCombo::AltTab => "Sends Alt+Tab: switches to the previous window",
+        KeyCombo::Win => "Sends the Windows key: opens the Start menu",
+        KeyCombo::WinL => "Sends Win+L: locks the remote desktop",
+        KeyCombo::Esc => "Sends Esc",
+    }
+}
 
 // Standalone GUI (18-1)
 #[cfg(windows)]

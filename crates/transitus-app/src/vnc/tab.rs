@@ -19,6 +19,7 @@
 //! [`ModalKeys::with_tab_traversal`] moves focus inside the question instead.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task, window};
@@ -47,6 +48,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
+use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, KeyCombo};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
@@ -82,6 +84,8 @@ enum Action {
     ClipboardSent(Result<(), ClipboardError>),
     /// Split, span or fit the monitor windows (7-6); handled by the app through the hub.
     Monitors(Request),
+    /// The action bar over the display.
+    Bar(action_bar::Message),
 }
 
 /// Where the connection stands.
@@ -205,6 +209,7 @@ pub struct VncTab {
     layout_note: Option<String>,
     /// The last pointer shape the server sent, for monitor windows opened later.
     last_cursor: Option<CursorImage>,
+    bar: ActionBar,
 }
 
 impl std::fmt::Debug for VncTab {
@@ -252,6 +257,7 @@ impl VncTab {
             split_shown: None,
             layout_note: None,
             last_cursor: None,
+            bar: ActionBar::collapsed(&KeyCombo::ALL),
         };
         (tab, display)
     }
@@ -458,6 +464,25 @@ impl VncTab {
             self.state,
             TabState::Connecting | TabState::Connected | TabState::Reconnecting { .. }
         )
+    }
+
+    /// Whether the tab takes key chords now (the action bar and the tab menu's Send action):
+    /// connected and not view-only.
+    pub fn can_send_keys(&self) -> bool {
+        self.live.is_some() && self.state == TabState::Connected && !self.view_only
+    }
+
+    /// Sends `combo` to the server, when the tab takes key chords.
+    pub fn send_combo(&mut self, combo: KeyCombo) {
+        if self.can_send_keys() {
+            self.send_input(combo.events());
+        }
+    }
+
+    /// A message of the action bar over the display, as the workspace delivers it (tests).
+    #[cfg(test)]
+    pub fn bar_message(&self, message: action_bar::Message) -> TabMessage {
+        self.message(Action::Bar(message))
     }
 
     /// Connects the way `recipe` says from the next connect on (a saved session read again).
@@ -728,6 +753,17 @@ impl VncTab {
                     self.hub.send(Message::Monitors { tab, request });
                 }
             }
+            Action::Bar(message) => {
+                let (pressed, timer) = self.bar.update(message, Instant::now());
+                if let Some(action_bar::Action::Send(combo)) = pressed {
+                    self.send_combo(combo);
+                }
+                let id = self.id();
+                return timer.map(move |message| TabMessage {
+                    id,
+                    action: Action::Bar(message),
+                });
+            }
         }
         Task::none()
     }
@@ -827,7 +863,14 @@ impl VncTab {
             .center(Length::Fill)
             .into()
         } else if self.shows_display() {
-            display.view().map(workspace::Message::RemoteDisplay)
+            let shown = ActionBarSetting::shown() && self.can_send_keys();
+            let display = display.view().map(workspace::Message::RemoteDisplay);
+            self.bar.over(display, shown, move |message| {
+                wrap(TabMessage {
+                    id,
+                    action: Action::Bar(message),
+                })
+            })
         } else if self.asks_for_password() {
             self.password_view().map(wrap)
         } else {

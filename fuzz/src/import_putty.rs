@@ -6,6 +6,7 @@
 //! Seeds in `fuzz/corpus/import_putty/` are the `transitus-import` fixtures prefixed with the
 //! mode byte.
 
+use crate::bundle_check;
 use transitus_import::{
     ForwardKind, MAX_HOST_KEYS, PortForward, PuttyHostKey, PuttyImport, PuttyImporter, SessionName,
 };
@@ -55,10 +56,7 @@ fn check_import(result: transitus_import::Result<PuttyImport>) {
     let Ok(import) = result else {
         return;
     };
-    import
-        .bundle
-        .validate()
-        .expect("an imported bundle validates");
+    bundle_check::assert_valid(&import.bundle);
     assert!(import.host_keys.len() <= MAX_HOST_KEYS);
     import.host_keys.iter().for_each(check_host_key);
 }

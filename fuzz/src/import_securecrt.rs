@@ -3,11 +3,12 @@
 //!
 //! Seeds in `fuzz/corpus/import_securecrt/` are copies of the `transitus-import` fixtures.
 
+use crate::bundle_check;
 use transitus_import::{Importer, SecureCrtImporter};
 
 /// Runs one fuzz input.
 pub fn run(data: &[u8]) {
     if let Ok(bundle) = SecureCrtImporter::new().parse(data) {
-        bundle.validate().expect("an imported bundle validates");
+        bundle_check::assert_valid(&bundle);
     }
 }

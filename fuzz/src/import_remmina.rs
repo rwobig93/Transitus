@@ -5,6 +5,7 @@
 //! Seeds in `fuzz/corpus/import_remmina/` are the `transitus-import` fixtures prefixed with the
 //! mode byte.
 
+use crate::bundle_check;
 use transitus_import::{Importer, RemminaImporter, RemminaSecret};
 
 /// Runs one fuzz input.
@@ -33,6 +34,6 @@ pub fn run(data: &[u8]) {
 
 fn check(importer: RemminaImporter, profile: &[u8]) {
     if let Ok(bundle) = importer.parse(profile) {
-        bundle.validate().expect("an imported bundle validates");
+        bundle_check::assert_valid(&bundle);
     }
 }

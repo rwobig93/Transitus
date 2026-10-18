@@ -5,6 +5,7 @@
 //! A panic or failed assertion inside a harness is a defect in the code under test
 //! (transitus-term); it must be fixed there, never caught or suppressed here.
 
+pub mod bundle_check;
 pub mod grid_ops;
 pub mod reader;
 pub mod scp_parser;

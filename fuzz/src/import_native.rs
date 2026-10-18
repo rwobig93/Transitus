@@ -6,6 +6,7 @@
 //!
 //! Seeds in `fuzz/corpus/import_native/` are small envelopes and payloads.
 
+use crate::bundle_check;
 use transitus_import::format::HEADER_LEN;
 use transitus_import::{Envelope, ImportBundle};
 
@@ -18,6 +19,6 @@ pub fn run(data: &[u8]) {
         );
     }
     if let Ok(bundle) = ImportBundle::from_payload(data) {
-        bundle.validate().expect("a decoded payload validates");
+        bundle_check::assert_valid(&bundle);
     }
 }

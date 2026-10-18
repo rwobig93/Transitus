@@ -6,6 +6,7 @@
 //! Seeds in `fuzz/corpus/import_ssh_config/` are the `transitus-import` fixtures prefixed with
 //! the mode byte, plus small configs with quoting, negation, a jump chain and an `Include`.
 
+use crate::bundle_check;
 use transitus_import::{ImportBundle, Importer, SshConfigImporter};
 
 /// Runs one fuzz input.
@@ -21,7 +22,7 @@ pub fn run(data: &[u8]) {
     let second = importer.parse(body);
     match (first, second) {
         (Ok(first), Ok(second)) => {
-            first.validate().expect("an imported bundle validates");
+            bundle_check::assert_valid(&first);
             assert_same(&first, &second);
         }
         (Err(first), Err(second)) => assert_eq!(first.to_string(), second.to_string()),

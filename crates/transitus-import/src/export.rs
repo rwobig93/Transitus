@@ -11,7 +11,7 @@ use transitus_vault::{KdfParams, Vault, VaultEntry, VaultError};
 
 use crate::bundle::{Entities, ImportBundle};
 use crate::error::{ImportError, Result};
-use crate::format::{Envelope, Passphrase};
+use crate::format::Passphrase;
 use crate::stores::Stores;
 
 /// Which items to export. A folder brings its whole subtree; every exported folder and
@@ -81,8 +81,7 @@ impl<'a> Exporter<'a> {
 
     /// Encrypts the selection under `passphrase` into a complete export file.
     pub fn export(&self, selection: &Selection, passphrase: &Passphrase) -> Result<Vec<u8>> {
-        let payload = self.bundle(selection)?.to_payload()?;
-        Envelope::seal(&payload, passphrase, self.kdf)
+        self.bundle(selection)?.seal_with(passphrase, self.kdf)
     }
 
     /// Resolves the selection (see [`Selection`]) into the items an export holds.

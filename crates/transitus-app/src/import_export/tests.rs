@@ -463,6 +463,36 @@ fn credentials_go_into_the_file_only_with_an_unlocked_vault_and_a_ticked_box() {
 }
 
 #[test]
+fn sealing_runs_after_the_vault_is_released_and_the_file_still_holds_the_credentials() {
+    let data = Data::new();
+    let path = data.dir.path().join("sealed.txexport");
+    let mut vault_free = None;
+
+    let exported = data
+        .service
+        .export_with(
+            &ExportJob {
+                plan: ExportPlan {
+                    categories: Categories::default(),
+                    credentials_available: true,
+                },
+                passphrase: passphrase(),
+                path: path.clone(),
+                cancel: Cancel::default(),
+            },
+            |bundle, passphrase| {
+                vault_free = Some(data.vault.try_lock().is_ok());
+                bundle.seal(passphrase)
+            },
+        )
+        .expect("export");
+
+    assert_eq!(vault_free, Some(true), "the vault is free while sealing");
+    assert_eq!(exported.preview.count(ItemKind::Credential), 2);
+    assert!(read_back(&path).contains(&(ItemKind::Credential, 2)));
+}
+
+#[test]
 fn a_cancelled_export_writes_nothing_and_a_name_without_extension_gets_one() {
     let data = Data::new();
     let path = data.dir.path().join("never.txexport");

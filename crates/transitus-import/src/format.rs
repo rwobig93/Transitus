@@ -208,6 +208,15 @@ impl<'a> Envelope<'a> {
 }
 
 impl ImportBundle {
+    /// Encrypts the bundle under `passphrase` into a complete export file.
+    pub fn seal(&self, passphrase: &Passphrase) -> Result<Vec<u8>> {
+        self.seal_with(passphrase, KdfParams::RECOMMENDED)
+    }
+
+    pub(crate) fn seal_with(&self, passphrase: &Passphrase, kdf: KdfParams) -> Result<Vec<u8>> {
+        Envelope::seal(&self.to_payload()?, passphrase, kdf)
+    }
+
     /// Encodes the bundle as a native payload into one pre-sized, zeroize-on-drop buffer.
     /// `unmapped` is importer diagnostics and is not exported.
     pub(crate) fn to_payload(&self) -> Result<Zeroizing<Vec<u8>>> {

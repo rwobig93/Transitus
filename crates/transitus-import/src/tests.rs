@@ -638,6 +638,28 @@ fn a_wrong_passphrase_fails_like_tampering() {
 }
 
 #[test]
+fn a_built_bundle_seals_on_its_own_and_only_the_passphrase_opens_it() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&sample.selection())
+        .expect("bundle");
+
+    let file = bundle.seal(&passphrase(PASSPHRASE)).expect("seal");
+
+    let parsed = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    assert_eq!(parsed.entities, bundle.entities);
+    assert_eq!(parsed.credentials.len(), bundle.credentials.len());
+    assert!(matches!(
+        NativeImporter::new(passphrase("not the passphrase")).parse(&file),
+        Err(ImportError::Decrypt)
+    ));
+}
+
+#[test]
 fn foreign_corrupt_and_future_files_are_rejected_before_any_key_derivation_or_write() {
     let mut source = Install::new();
     let sample = Sample::seed(&mut source);

@@ -3,9 +3,10 @@
 //!
 //! The stores are opened under the app's data folder with the app's backup count for each
 //! piece of work, so an export or import always sees what is saved at that moment. A credential
-//! export holds the shared vault for the whole export: the vault cannot lock halfway through,
-//! and a lock request waits for the export to end. An import holds it the same way while it
-//! checks and writes.
+//! export holds the shared vault while it reads the credentials into the bundle: the vault
+//! cannot lock halfway through, and a lock request waits for that read to end. Sealing the
+//! bundle (the slow key derivation) happens after the vault is released. An import holds the
+//! vault while it checks and writes.
 //!
 //! An import is read ([`ImportExport::read`]), checked against the stores
 //! ([`ImportExport::prepare`]) and applied ([`ImportExport::apply`]). Credentials in a source
@@ -375,13 +376,27 @@ impl ImportExport {
     /// file there is replaced only by a complete export. Nothing is written once the job was
     /// cancelled.
     pub fn export(&self, job: &ExportJob) -> Result<Exported, ExportError> {
+        self.export_with(job, ImportBundle::seal)
+    }
+
+    /// [`Self::export`] with the sealing step given. The vault is held only while the bundle is
+    /// read; `seal` (the slow key derivation) runs after it is released, and the bundle is
+    /// dropped as soon as `seal` returns.
+    pub(super) fn export_with(
+        &self,
+        job: &ExportJob,
+        seal: impl FnOnce(&ImportBundle, &Passphrase) -> Result<Vec<u8>, ImportError>,
+    ) -> Result<Exported, ExportError> {
         if job.cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
-        let (file, preview) = self.with_exporter(job.plan, |exporter, selection| {
-            let preview = Preview::of(&exporter.bundle(selection)?, job.plan.categories);
-            Ok((exporter.export(selection, &job.passphrase)?, preview))
+        let (bundle, preview) = self.with_exporter(job.plan, |exporter, selection| {
+            let bundle = exporter.bundle(selection)?;
+            let preview = Preview::of(&bundle, job.plan.categories);
+            Ok((bundle, preview))
         })?;
+        let file = seal(&bundle, &job.passphrase)?;
+        drop(bundle);
         if job.cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }

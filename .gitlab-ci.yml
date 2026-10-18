@@ -18,8 +18,13 @@
 #                  here can fail on code or on time-dependent data such as advisories
 #   v* tag         packaging (the same jobs as on the MR), then manifest, signing and publishing
 #   schedule       deny:advisories always; fuzz:scheduled unless SCHEDULE_KIND is `advisories`
+#   cancellation   a newer commit to the same ref cancels the older pipeline's interruptible jobs
+#                  (`workflow:` auto_cancel); release jobs are `interruptible: false` and finish
 
 workflow:
+  # A newer commit to the same ref cancels only interruptible jobs; release jobs finish.
+  auto_cancel:
+    on_new_commit: interruptible
   rules:
     # One pipeline per change: run for merge requests, for pushes to the default branch, and
     # for scheduled pipelines. Suppress the separate "branch pipeline" that would

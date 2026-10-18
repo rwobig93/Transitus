@@ -32,7 +32,7 @@ mod record;
 mod sink;
 
 pub use ack::{Ack, AckDecoder};
-pub use command::{CommandFlags, RemoteShell, sink_command, source_command};
+pub use command::{CommandFlags, MAX_REMOTE_PATH_BYTES, RemoteShell, sink_command, source_command};
 pub use error::ProtocolError;
 pub use name::{
     MAX_NAME_BYTES, NameError, display_safe, display_safe_bytes, validate_name, validate_name_bytes,

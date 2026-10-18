@@ -30,8 +30,7 @@ use super::action::{ActionItem, PlanItem};
 use super::message::Planned;
 use crate::strings;
 
-/// Longest remote path accepted, in bytes (`PATH_MAX` on common systems).
-pub const MAX_REMOTE_PATH_BYTES: usize = 4096;
+pub use transitus_ssh::scp::wire::MAX_REMOTE_PATH_BYTES;
 /// Most files and folders in a folder that is uploaded.
 pub const MAX_TREE_ENTRIES: usize = 10_000;
 /// Deepest folder nesting in a folder that is uploaded.

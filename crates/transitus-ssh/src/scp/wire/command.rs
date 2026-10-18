@@ -17,6 +17,9 @@
 
 use super::error::ProtocolError;
 
+/// Longest remote path accepted, in bytes (`PATH_MAX` on common systems).
+pub const MAX_REMOTE_PATH_BYTES: usize = 4096;
+
 /// Flags of the remote `scp` process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommandFlags {
@@ -118,6 +121,9 @@ fn check_path(path: &str) -> Result<(), ProtocolError> {
     }
     if path.chars().any(char::is_control) {
         return Err(ProtocolError::BadRemotePath("contains a control character"));
+    }
+    if path.len() > MAX_REMOTE_PATH_BYTES {
+        return Err(ProtocolError::BadRemotePath("is too long"));
     }
     Ok(())
 }
@@ -271,6 +277,29 @@ mod tests {
         }
         assert_eq!(POSIX.quote("-a b").unwrap(), "'./-a b'");
         assert!(OTHER.quote("-a b").is_err());
+    }
+
+    #[test]
+    fn paths_longer_than_the_limit_are_refused() {
+        let longest = format!("/{}", "a".repeat(MAX_REMOTE_PATH_BYTES - 1));
+        let too_long = format!("{longest}a");
+        for shell in [POSIX, OTHER] {
+            assert_eq!(shell.quote(&longest).as_deref(), Ok(longest.as_str()));
+            assert!(source_command(&longest, CommandFlags::default(), shell).is_ok());
+            assert!(sink_command(&longest, CommandFlags::default(), shell).is_ok());
+            assert_eq!(
+                shell.quote(&too_long),
+                Err(ProtocolError::BadRemotePath("is too long"))
+            );
+            assert_eq!(
+                source_command(&too_long, CommandFlags::default(), shell),
+                Err(ProtocolError::BadRemotePath("is too long"))
+            );
+            assert_eq!(
+                sink_command(&too_long, CommandFlags::default(), shell),
+                Err(ProtocolError::BadRemotePath("is too long"))
+            );
+        }
     }
 
     #[test]

@@ -42,6 +42,32 @@ const MAX_REFLOW_BYTES: usize = 64 << 20;
 /// Feed pieces allowed per input.
 const MAX_CHUNKS: usize = 512;
 
+/// Parser work units (`TermParser::feed_work`, about one printed ASCII character each) an
+/// input may spend before the harness stops feeding it. Sequences that touch every row
+/// (DECALN, ED, scroll up, RIS, the alternate screen) on a 4096 row window cost thousands
+/// of units per byte, and the sanitizer build is 15 to 25 times slower than release, so
+/// without a cap one 128 KiB flood ran 15 to 60 s against the 10 s timeout. 1 << 21 units
+/// are about 0.2 s in a release build and a few seconds sanitized. The input still ends
+/// cleanly: the remaining bytes are dropped, then the final reflow, invariants and `probe`
+/// run.
+const MAX_TOTAL_WORK: usize = 1 << 21;
+
+/// Running total of the parser work one input has spent.
+#[derive(Debug, Default)]
+struct WorkBudget {
+    spent: usize,
+}
+
+impl WorkBudget {
+    fn charge(&mut self, units: usize) {
+        self.spent = self.spent.saturating_add(units);
+    }
+
+    fn exhausted(&self) -> bool {
+        self.spent >= MAX_TOTAL_WORK
+    }
+}
+
 /// A decoded `vt_parser` input.
 #[derive(Debug, Clone, Copy)]
 pub struct VtParserCase<'a> {
@@ -82,8 +108,14 @@ impl<'a> VtParserCase<'a> {
         self.flags & 0b100 != 0
     }
 
-    /// Runs the whole input, asserting the structural invariants after every chunk.
+    /// Runs the input, asserting the structural invariants after every chunk. Feeding stops
+    /// once [`MAX_TOTAL_WORK`] is spent.
     pub fn execute(&self) {
+        self.execute_counted();
+    }
+
+    /// [`Self::execute`], returning how many stream bytes the parser consumed.
+    fn execute_counted(&self) -> usize {
         let mut parser = TermParser::new(
             Grid::new(self.rows, self.cols),
             transitus_term::scrollback::Scrollback::new(scrollback_config(self.flags >> 3)),
@@ -105,12 +137,19 @@ impl<'a> VtParserCase<'a> {
         let mut mix = (u64::from(self.flags) << 24) | self.stream.len() as u64;
         let mut resizes = 0;
         let mut reflow_bytes = 0;
-        for piece in self.stream.chunks(chunk) {
+        let mut budget = WorkBudget::default();
+        let mut fed = 0;
+        'pieces: for piece in self.stream.chunks(chunk) {
             let mut rest = piece;
             while !rest.is_empty() {
                 let consumed = parser.feed(rest);
                 assert!(consumed > 0, "feed made no progress");
                 rest = &rest[consumed..];
+                fed += consumed;
+                budget.charge(parser.feed_work());
+                if budget.exhausted() {
+                    break 'pieces;
+                }
             }
             assert_grid_consistent(parser.grid());
             assert!(
@@ -144,6 +183,7 @@ impl<'a> VtParserCase<'a> {
         while parser.reflow_step(64).is_pending() {}
         assert_grid_consistent(parser.grid());
         self.probe(&mut parser);
+        fed
     }
 
     /// Reads the state back through the public accessors, so a stream that leaves the
@@ -194,5 +234,42 @@ struct CountingSink {
 impl TextSink for CountingSink {
     fn text(&mut self, text: &str) {
         self.bytes += text.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_is_exhausted_only_at_the_limit() {
+        let mut budget = WorkBudget::default();
+        budget.charge(MAX_TOTAL_WORK - 1);
+        assert!(!budget.exhausted());
+        budget.charge(1);
+        assert!(budget.exhausted());
+        budget.charge(usize::MAX);
+        assert!(budget.exhausted());
+    }
+
+    #[test]
+    fn a_decaln_flood_on_a_tall_window_stops_at_the_work_cap() {
+        let flood = decaln_flood();
+        let data = VtParserCase::encode(0, 253, 4, 0, &flood);
+        let case = VtParserCase::parse(&data).expect("header present");
+        let fed = case.execute_counted();
+        assert!(fed > 0 && fed < flood.len(), "fed {fed} of {}", flood.len());
+    }
+
+    #[test]
+    fn a_small_input_is_fed_completely() {
+        let data = VtParserCase::encode(0, 24, 80, 0, b"hello\x1b[2Jworld");
+        let case = VtParserCase::parse(&data).expect("header present");
+        assert_eq!(case.execute_counted(), case.stream.len());
+    }
+
+    /// 128 KiB of DECALN (`ESC # 8`), the stream of the `decaln_flood_tall_window` reproducer.
+    fn decaln_flood() -> Vec<u8> {
+        b"\x1b#8".repeat((128 << 10) / 3)
     }
 }

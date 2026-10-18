@@ -20,8 +20,14 @@
 #                                  `xtask test` (FeaturePass::ALL entries with tests on)
 #   TRANSITUS_LINUX_REPEAT         with TRANSITUS_LINUX_NEXTEST, run the tests this many times
 #                                  (default 1) to shake out flaky tests; the build is shared
-#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target);
-#                                  a second volume "<name>-cargo" caches downloaded crates
+#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target-<hash>,
+#                                  one per worktree path so concurrent runs do not share a build
+#                                  lock or stale artifacts); a second volume "<name>-cargo" caches
+#                                  downloaded crates. Without the override that cache is the one
+#                                  shared volume transitus-linux-target-cargo
+#
+# When a package named xtask is given, the git-cliff version and checksum pinned in
+# ci/linux/Dockerfile are installed first (its release notes tests need git-cliff on PATH).
 #
 # The source tree is mounted read-only; build output lives in the named volume (bind-mounted
 # target directories are far too slow).
@@ -33,9 +39,16 @@ if [ "$#" -eq 0 ]; then
 fi
 
 image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
-volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
 test_args="${TRANSITUS_LINUX_TEST_ARGS:-}"
 source_dir="$(pwd -W 2>/dev/null || pwd)"
+if [ -n "${TRANSITUS_LINUX_TARGET_VOLUME:-}" ]; then
+    volume="$TRANSITUS_LINUX_TARGET_VOLUME"
+    cargo_volume="${volume}-cargo"
+else
+    volume="transitus-linux-target-$(printf '%s' "$source_dir" | cksum | cut -d' ' -f1)"
+    cargo_volume="transitus-linux-target-cargo"
+fi
+echo "$0: target volume $volume, cargo cache volume $cargo_volume" >&2
 
 # apt packages: libpcsclite-dev (smart cards), softhsm2 (PKCS#11 tests), libxkbcommon-dev
 # (transitus-app), libudev-dev + pkg-config (FIDO through hidapi), python3 (3.11 in bookworm,
@@ -63,6 +76,25 @@ clippy_step="cargo clippy --locked ${clippy_scope} --all-targets -- -D warnings"
 if [ -n "${TRANSITUS_LINUX_SKIP_CLIPPY:-}" ]; then
     clippy_step="true"
 fi
+
+# The git-cliff pin lives in the CI image recipe too (sha512; the tarball holds git-cliff-<version>/git-cliff).
+cliff_install="true"
+for package in "$@"; do
+    if [ "$package" = "xtask" ]; then
+        dockerfile="$(dirname "$0")/../ci/linux/Dockerfile"
+        cliff_version="$(sed -n 's/^ARG GIT_CLIFF_VERSION=//p' "$dockerfile")"
+        cliff_sha512="$(sed -n 's/^ARG GIT_CLIFF_SHA512=//p' "$dockerfile")"
+        if [ -z "$cliff_version" ] || [ -z "$cliff_sha512" ]; then
+            echo "$0: GIT_CLIFF_VERSION/GIT_CLIFF_SHA512 not found in $dockerfile" >&2
+            exit 1
+        fi
+        cliff_url="https://github.com/orhun/git-cliff/releases/download/v${cliff_version}/git-cliff-${cliff_version}-x86_64-unknown-linux-musl.tar.gz"
+        cliff_install="curl -fsSL -o /tmp/git-cliff.tar.gz '${cliff_url}'
+        echo '${cliff_sha512}  /tmp/git-cliff.tar.gz' | sha512sum -c - >/dev/null
+        tar -xzf /tmp/git-cliff.tar.gz -C /usr/local/cargo/bin --strip-components=1 git-cliff-${cliff_version}/git-cliff"
+        break
+    fi
+done
 
 test_step="cargo test --locked ${test_scope} ${test_args}"
 if [ -n "${TRANSITUS_LINUX_NEXTEST:-}" ]; then
@@ -102,7 +134,7 @@ fi
 MSYS_NO_PATHCONV=1 docker run --rm \
     -v "${source_dir}:/src:ro" \
     -v "${volume}:/target" \
-    -v "${volume}-cargo:/usr/local/cargo/registry" \
+    -v "${cargo_volume}:/usr/local/cargo/registry" \
     -e CARGO_TARGET_DIR=/target \
     -e TRANSITUS_REQUIRE_SOFTHSM=1 \
     -e TRANSITUS_REQUIRE_PYTHON=1 \
@@ -113,4 +145,5 @@ MSYS_NO_PATHCONV=1 docker run --rm \
         apt-get install -y -qq --no-install-recommends ${apt_packages} >/dev/null
         rustup component add clippy >/dev/null 2>&1 || true
         ${clippy_step}
+        ${cliff_install}
         ${test_step}"

@@ -25,3 +25,7 @@ extend-exclude = ["transitus/api.pyi"]
 [tool.ruff.format]
 indent-style = "tab"
 quote-style = "double"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true

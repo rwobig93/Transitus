@@ -7,9 +7,10 @@
 # Usage: scripts/python-client-tests.sh            run on this host (needs Python 3.11+ with venv)
 #        scripts/python-client-tests.sh --docker   run in the CI Rust image with Debian's Python,
 #                                                  for hosts without Python (Windows)
-#   Type check (not a step; install mypy in a throwaway venv first), from examples/python:
-#     mypy --platform linux transitus && mypy --platform win32 transitus
-#   TRANSITUS_PYTHON               interpreter to use on this host (default: python3, then python)
+#        scripts/python-client-tests.sh --typecheck   only type-check the package: mypy (pinned below, in a
+#                                                  throwaway venv) for --platform linux and --platform win32;
+#                                                  combines with --docker (--docker --typecheck)
+#   TRANSITUS_PYTHON              interpreter to use on this host (default: python3, then python)
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo
 #   TRANSITUS_LINUX_IMAGE          image for --docker (default public.ecr.aws/docker/library/rust:1.98.1-bookworm)
@@ -17,8 +18,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$(pwd)"
+mypy_version="2.4.0"
 
 if [ "${1:-}" = "--docker" ]; then
+    shift
     image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
     volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
     source_dir="$(pwd -W 2>/dev/null || pwd)"
@@ -30,8 +33,18 @@ if [ "${1:-}" = "--docker" ]; then
         -e CARGO_TARGET_DIR=/target \
         -w /src \
         "$image" \
-        bash -c "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null && bash scripts/python-client-tests.sh"
+        bash -c "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null && bash scripts/python-client-tests.sh \"\$@\"" _ "$@"
 fi
+
+typecheck=0
+case "${1:-}" in
+    "") ;;
+    --typecheck) typecheck=1 ;;
+    *)
+        echo "$0: unknown argument: $1" >&2
+        exit 2
+        ;;
+esac
 
 python="${TRANSITUS_PYTHON:-}"
 if [ -z "$python" ]; then
@@ -48,6 +61,29 @@ if [ -z "$python" ]; then
 fi
 "$python" --version
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+make_venv() {
+    "$python" -m venv "$work/venv"
+    venv_python="$work/venv/bin/python"
+    if [ ! -x "$venv_python" ]; then
+        venv_python="$work/venv/Scripts/python.exe"
+    fi
+}
+
+if [ "$typecheck" = 1 ]; then
+    make_venv
+    "$venv_python" -m pip install --quiet "mypy==$mypy_version"
+    # The package branches on sys.platform, so each platform sees different code.
+    cd examples/python
+    for platform in linux win32; do
+        echo "--- mypy --platform $platform"
+        "$venv_python" -m mypy --cache-dir "$work/mypy-cache" --platform "$platform" transitus
+    done
+    exit 0
+fi
+
 if [ -z "${TRANSITUS_RPC_FIXTURE:-}" ]; then
     cargo build --locked -p transitus-script --example rpc_fixture
     target_dir="${CARGO_TARGET_DIR:-target}"
@@ -61,16 +97,10 @@ fi
 echo "--- tests against the source tree"
 (cd examples/python && "$python" -m unittest discover -s tests -v)
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 cp -r examples/python "$work/package"
 mkdir "$work/run"
 
 echo "--- tests against the pip-installed package"
-"$python" -m venv "$work/venv"
-venv_python="$work/venv/bin/python"
-if [ ! -x "$venv_python" ]; then
-    venv_python="$work/venv/Scripts/python.exe"
-fi
+make_venv
 "$venv_python" -m pip install --quiet "$work/package"
 (cd "$work/run" && "$venv_python" -m unittest discover -s "$repo/examples/python/tests" -v)

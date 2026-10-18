@@ -159,7 +159,13 @@ On a host without Python 3.11 or newer, run them in the CI Rust image with Docke
 bash scripts/python-client-tests.sh --docker
 ```
 
-The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. The CI jobs are in [script-examples.yml](../ci/script-examples.yml)
+The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. Type-check the package with mypy for both platforms (`--platform linux` and `--platform win32`, since the transport branches on `sys.platform`); this also takes `--docker`:
+
+```bash
+bash scripts/python-client-tests.sh --typecheck
+```
+
+The CI jobs are in [script-examples.yml](../ci/script-examples.yml)
 
 Run the Lua and JavaScript examples through `transitus-cli` against a throwaway data directory and check what they saved, the same steps CI runs:
 

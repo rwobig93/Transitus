@@ -135,5 +135,5 @@ The file is refused when it is not text, has a line that does not start with a k
 | The PuTTY folder or Remmina folder is empty | The program keeps its data elsewhere on this computer | **Browse...** to the folder it uses |
 | The **Credentials** box cannot be ticked | The vault is locked, or there is no vault | Press **Unlock** next to it, or [create a vault](vault.md) |
 | Export says the vault is locked | The vault locked (idle time, sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
-| No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity` |
+| No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity`. The Debian package recommends one of them, so `apt install` normally pulls it in |
 | Imported sessions ask for a user name | Third-party importers do not carry user names into sessions | Enter it when you connect |

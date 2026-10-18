@@ -96,7 +96,7 @@ sudo apt install ./transitus-<version>-linux-x86_64.deb
 
 `sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/`, the application launcher entry and icon under `/usr/share/applications/` and `/usr/share/icons/hicolor/`, and the Python runner support under `/usr/lib/transitus/`. It does not create `/etc/transitus/policy.d/`
 
-The package declares its shared-library dependencies automatically (cargo-deb `$auto`, plus `libudev1` explicitly) and recommends `libgssapi-krb5-2` and `pcscd`, which `apt install` pulls in unless recommends are disabled. Everything else is a runtime requirement you set up yourself where you use the feature
+The package declares its shared-library dependencies automatically (cargo-deb `$auto`, plus `libudev1` and `libcrypt1` explicitly; the bundled Python runtime links only glibc and `libcrypt1`, everything else it needs ships inside it) and recommends `libgssapi-krb5-2`, `pcscd` and `xdg-desktop-portal | zenity` (a file-chooser provider for the open and save dialogs), which `apt install` pulls in unless recommends are disabled. Everything else is a runtime requirement you set up yourself where you use the feature
 
 | Feature | Needs |
 | --- | --- |
@@ -114,6 +114,8 @@ chmod +x transitus-<version>-linux-x86_64.AppImage
 ```
 
 The tarball is extracted and run in place, with the same `portable` marker as the Windows zip. Both read policy from `/etc/transitus/policy.d/` like every other Linux install. An AppImage that updates itself replaces the `.AppImage` file and keeps the old one next to it as `<file>.previous`
+
+An AppImage cannot declare dependencies and the tarball is not installed by a package manager, so neither pulls in a file-chooser provider. The host needs an XDG desktop portal for file choosers (for example `xdg-desktop-portal-gtk`) or `zenity`, otherwise the open and save dialogs do not appear
 
 ## Apply policy and check it
 

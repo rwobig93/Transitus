@@ -234,12 +234,20 @@ lrwxrwxrwx root/root         0 2026-10-10 10:00 ./usr/lib/transitus/python-runti
         );
         assert!(has("depends", "libudev1"), "FIDO keys need libudev1");
         assert!(
+            has("depends", "libcrypt1"),
+            "the bundled Python runtime's _crypt module links libcrypt.so.1, which $auto cannot see"
+        );
+        assert!(
             has("recommends", "libgssapi-krb5-2"),
             "Kerberos loads it with dlopen, which $auto cannot see"
         );
         assert!(
             has("recommends", "pcscd"),
             "smart cards need the pcsc-lite daemon"
+        );
+        assert!(
+            has("recommends", "xdg-desktop-portal | zenity"),
+            "the file dialogs need a portal or zenity"
         );
     }
 }

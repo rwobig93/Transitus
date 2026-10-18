@@ -1,12 +1,15 @@
 //! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features` (2-8), checks that
-//! the Rust toolchain pins agree, then runs clippy with warnings denied.
+//! the Rust toolchain pins agree, checks the RDP credential logging audit record, then runs clippy
+//! with warnings denied.
 
 mod dev_only_features;
+mod logging_audit;
 mod toolchain_pins;
 
 use super::{FeaturePass, XtaskCommand, run_streaming, workspace_root};
 use anyhow::Result;
 use dev_only_features::DevOnlyFeatureCheck;
+use logging_audit::LoggingAuditCheck;
 use toolchain_pins::ToolchainPinCheck;
 
 /// The checks of `xtask lint` that read repository files and need no compiler, so
@@ -24,9 +27,14 @@ impl StaticChecks {
     pub(crate) fn toolchain_pins() -> Result<()> {
         ToolchainPinCheck::from_workspace(&workspace_root())?.check()
     }
+
+    /// Fails when a crate on the RDP credential path changed version since the logging audit.
+    pub(crate) fn logging_audit() -> Result<()> {
+        LoggingAuditCheck::from_workspace(&workspace_root())?.check()
+    }
 }
 
-/// Runs the dev-only-feature and toolchain pin checks, then
+/// Runs the dev-only-feature, toolchain pin and logging audit checks, then
 /// `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
 /// [`FeaturePass`] with its feature on.
 pub struct LintCommand;
@@ -39,6 +47,7 @@ impl XtaskCommand for LintCommand {
     fn run(&self) -> Result<()> {
         StaticChecks::dev_only_features()?;
         StaticChecks::toolchain_pins()?;
+        StaticChecks::logging_audit()?;
 
         const DENY_WARNINGS: [&str; 3] = ["--", "-D", "warnings"];
         run_streaming(

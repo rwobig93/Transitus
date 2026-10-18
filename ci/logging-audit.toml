@@ -1,0 +1,33 @@
+# Record of the RDP credential-logging audit behind CONTENT_LOGGING_TARGETS in
+# crates/transitus-core/src/logging/init.rs. `cargo xtask lint` compares it with Cargo.lock and
+# fails when a listed crate changed version, a listed crate left the lock, or a new `sspi`,
+# `ironrdp-*` or `picky*` crate entered the lock.
+#
+# After upgrading any of these crates, re-audit their debug and trace logging for secrets,
+# adjust CONTENT_LOGGING_TARGETS if needed, then update the versions and the date below.
+# Earlier audit dates are not recorded.
+
+audited = "2026-10-18"
+
+[crates]
+ironrdp-async = "0.10.0"
+ironrdp-bulk = "0.1.1"
+ironrdp-cliprdr = "0.7.0"
+ironrdp-connector = "0.10.0"
+ironrdp-core = "0.2.1"
+ironrdp-displaycontrol = "0.8.0"
+ironrdp-dvc = "0.8.0"
+ironrdp-error = "0.2.0"
+ironrdp-graphics = "0.9.0"
+ironrdp-pdu = "0.9.0"
+ironrdp-rdpdr = "0.7.0"
+ironrdp-rdpsnd = "0.9.0"
+ironrdp-session = "0.11.0"
+ironrdp-svc = "0.8.0"
+ironrdp-tokio = "0.10.0"
+picky = "7.0.0-rc.26"
+picky-asn1 = "0.10.1"
+picky-asn1-der = "0.5.6"
+picky-asn1-x509 = "0.15.4"
+picky-krb = "0.12.4"
+sspi = "0.22.1"

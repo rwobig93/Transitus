@@ -30,6 +30,9 @@ const LOG_FILE_PREFIX: &str = "transitus";
 ///   trace session and sub-session keys and the plain authenticator.
 /// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
 ///   (`random_bits`) is a session secret (`x224/mod.rs:155`, debug).
+///
+/// `ci/logging-audit.toml` records the audited crate versions and `cargo xtask lint` fails when
+/// the lock differs, so re-audit this list on every sspi, IronRDP or picky upgrade.
 const CONTENT_LOGGING_TARGETS: &[&str] = &[
     "ironrdp_rdpdr",
     "ironrdp_rdpsnd",

@@ -6622,6 +6622,7 @@ mod tests {
             name: "gone".into(),
             host: "h".into(),
             jump: None,
+            folder: None,
         };
 
         bar(&mut app, connect_bar::Message::Input("gone".into()));

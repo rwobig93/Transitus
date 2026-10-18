@@ -2615,6 +2615,7 @@ mod tests {
             name: "web".into(),
             host: "web.example".into(),
             jump: None,
+            folder: None,
         };
 
         send(&mut workspace, Message::NewTab(first));

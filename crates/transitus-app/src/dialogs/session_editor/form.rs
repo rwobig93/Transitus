@@ -197,6 +197,8 @@ impl FieldPolicy {
 pub enum ErrorKind {
     Name(NameError),
     FolderMissing,
+    /// Another session in the same folder already has this name.
+    NameTaken,
     HostEmpty,
     HostInvalid,
     PortInvalid,

@@ -149,6 +149,8 @@ pub struct GeneralForm {
     pub jump: JumpDraft,
     pub terminal: TerminalForm,
     pub tab_title: TabTitleForm,
+    /// The name and folder the opened session is stored with; `None` for a new session.
+    stored: Option<(String, Option<FolderId>)>,
 }
 
 impl GeneralForm {
@@ -167,6 +169,7 @@ impl GeneralForm {
             jump: JumpDraft::None,
             terminal: TerminalForm::default(),
             tab_title: TabTitleForm::default(),
+            stored: None,
         }
     }
 
@@ -185,6 +188,7 @@ impl GeneralForm {
             jump: JumpDraft::of(session.protocol.proxy()),
             terminal: TerminalForm::from_session(session),
             tab_title: TabTitleForm::from_session(session),
+            stored: Some((session.name.clone(), session.folder)),
         }
     }
 
@@ -237,6 +241,48 @@ impl GeneralForm {
             .filter(|port| *port != 0)
     }
 
+    /// The field to blame when saving would give the session the name of another session in
+    /// its folder: the name when it changed, else the folder. A name and folder as stored are
+    /// left alone, so sessions that already share a name stay editable.
+    fn sibling_clash(
+        &self,
+        id: SessionId,
+        policy: &FieldPolicy,
+        refs: &dyn References,
+    ) -> Option<FieldId> {
+        let (name, folder) = match &self.stored {
+            Some((name, folder)) => (
+                if policy.allows(FieldId::Name) {
+                    validate_name(&self.name).ok()?
+                } else {
+                    name.clone()
+                },
+                if policy.allows(FieldId::Folder) {
+                    self.folder
+                } else {
+                    *folder
+                },
+            ),
+            None => (validate_name(&self.name).ok()?, self.folder),
+        };
+        let renamed = self
+            .stored
+            .as_ref()
+            .is_none_or(|(stored, _)| *stored != name);
+        let moved = self
+            .stored
+            .as_ref()
+            .is_none_or(|(_, stored)| *stored != folder);
+        if !(renamed || moved) || !refs.sibling_name_taken(folder, &name, id) {
+            return None;
+        }
+        Some(if renamed {
+            FieldId::Name
+        } else {
+            FieldId::Folder
+        })
+    }
+
     /// What is wrong with the draft. Locked fields are skipped: they are not written, so a
     /// problem in one is not something the user could fix here.
     pub fn validate(
@@ -258,6 +304,9 @@ impl GeneralForm {
             && !refs.has_folder(folder)
         {
             report(FieldId::Folder, ErrorKind::FolderMissing);
+        }
+        if let Some(field) = self.sibling_clash(id, policy, refs) {
+            report(field, ErrorKind::NameTaken);
         }
         if self.protocol.is_network() {
             if policy.allows(FieldId::Host)
@@ -1371,6 +1420,7 @@ mod tests {
                     name: (*name).to_owned(),
                     host: "h".to_owned(),
                     jump: None,
+                    folder: None,
                 })
                 .collect(),
             credentials,
@@ -1401,6 +1451,7 @@ mod tests {
                     name: format!("sw-{n:04}"),
                     host: format!("Core{n}.lab.example"),
                     jump: None,
+                    folder: None,
                 })
                 .collect(),
             ..EditorContext::default()

@@ -819,6 +819,7 @@ mod tests {
             name: name.to_owned(),
             host: host.to_owned(),
             jump: None,
+            folder: None,
         }
     }
 

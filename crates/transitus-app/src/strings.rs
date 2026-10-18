@@ -1864,6 +1864,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
         ErrorKind::FolderMissing => "That folder no longer exists",
+        ErrorKind::NameTaken => "Another session in that folder already has this name",
         ErrorKind::HostEmpty => "Enter a host",
         ErrorKind::HostInvalid => "That is not a valid host name or address",
         ErrorKind::PortInvalid => "The port must be a number from 1 to 65535",

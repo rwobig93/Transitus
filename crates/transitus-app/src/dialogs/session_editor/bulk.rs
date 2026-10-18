@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use transitus_core::model::{Session, SessionId};
 
-use super::form::{Edit, FieldId, FieldPolicy, FormError, Rejected, SessionForm};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, Rejected, SessionForm};
 use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
 use super::store::{EditorError, References};
 use super::tab_title::TabTitleEdit;
@@ -266,11 +266,29 @@ impl BulkForm {
                 }
             }
         }
+        if errors.is_empty() && Self::moved_into_clash(stored, &edited) {
+            errors.push(FormError::new(FieldId::Folder, ErrorKind::NameTaken));
+        }
         if errors.is_empty() {
             Ok(edited)
         } else {
             Err(errors)
         }
+    }
+
+    /// Whether two sessions of the save end up in one folder with the same name, ignoring case,
+    /// where at least one of them is moved there. `prepare` checks each against the stored
+    /// sessions; this covers the pairs inside the selection.
+    fn moved_into_clash(stored: &[Session], edited: &[Session]) -> bool {
+        let names: Vec<String> = edited.iter().map(|s| s.name.to_lowercase()).collect();
+        (0..edited.len()).any(|a| {
+            (a + 1..edited.len()).any(|b| {
+                edited[a].folder == edited[b].folder
+                    && names[a] == names[b]
+                    && (stored[a].folder != edited[a].folder
+                        || stored[b].folder != edited[b].folder)
+            })
+        })
     }
 
     fn prepare(&self, stored: &Session, refs: &dyn References) -> Result<Session, Vec<FormError>> {
@@ -1016,5 +1034,69 @@ mod tests {
             "150".into(),
         ))))
         .expect("an RDP field now applies");
+    }
+
+    #[test]
+    fn moving_into_a_folder_holding_a_session_of_the_same_name_is_refused_and_writes_nothing() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", None);
+        let a = ssh_session("web", lab.id, "10.0.0.1");
+        let b = ssh_session("db", lab.id, "10.0.0.2");
+        let taken = ssh_session("Web", core.id, "10.0.0.3");
+        let (dir, store) = store_with(&[lab, core.clone()], &[a.clone(), b.clone(), taken]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+        let errors = store.save_bulk(&bulk).expect_err("a name is taken");
+
+        assert_eq!(
+            errors,
+            [FormError::new(FieldId::Folder, ErrorKind::NameTaken)]
+        );
+        assert_eq!(stored(dir.path(), a.id), a);
+        assert_eq!(stored(dir.path(), b.id), b);
+        assert_eq!(backups(dir.path(), b.id), 0, "the free one was not written");
+    }
+
+    #[test]
+    fn two_selected_sessions_with_one_name_cannot_move_into_one_folder() {
+        let (lab, other, core) = (
+            folder("Lab", None),
+            folder("Other", None),
+            folder("Core", None),
+        );
+        let a = ssh_session("web", lab.id, "10.0.0.1");
+        let b = ssh_session("WEB", other.id, "10.0.0.2");
+        let (dir, store) = store_with(&[lab, other, core.clone()], &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+        let errors = store.save_bulk(&bulk).expect_err("the names collide");
+
+        assert_eq!(
+            errors,
+            [FormError::new(FieldId::Folder, ErrorKind::NameTaken)]
+        );
+        assert_eq!(stored(dir.path(), a.id), a);
+        assert_eq!(stored(dir.path(), b.id), b);
+    }
+
+    #[test]
+    fn a_move_to_a_free_folder_saves_and_sessions_already_sharing_a_name_stay_editable() {
+        let (lab, core) = (folder("Lab", None), folder("Core", None));
+        let a = ssh_session("dup", lab.id, "10.0.0.1");
+        let b = ssh_session("dup", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(&[lab, core.clone()], &[a.clone(), b.clone()]);
+
+        let mut described = form(&[a.clone(), b.clone()]);
+        described
+            .edit(Edit::Description("rack 4".to_owned()))
+            .expect("description");
+        assert_eq!(store.save_bulk(&described).expect("saves").saved.len(), 2);
+
+        let mut moved = form(std::slice::from_ref(&a));
+        moved.edit(Edit::Folder(Some(core.id))).expect("folder");
+        assert_eq!(store.save_bulk(&moved).expect("saves").saved, [a.id]);
+        assert_eq!(stored(dir.path(), a.id).folder, Some(core.id));
     }
 }

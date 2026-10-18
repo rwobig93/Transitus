@@ -13,7 +13,7 @@
 # <kind>` runs the same `cargo build --release -p transitus-app -p transitus-cli` with the same
 # version stamp (xtask/src/commands/package/layout.rs), so the second and later kinds reuse the
 # first kind's build and only stage, compress and hash:
-#   package:windows   msi, then zip
+#   package:windows   msi, then zip, then release-guard (below)
 #   package:linux     deb, then AppImage, then tarball, then release-guard (below)
 # Until pipeline 953 package:linux was three `parallel: matrix` jobs, one package each, because
 # deb + AppImage + tarball (about 170 MB, pipeline 946) were above GitLab's 100 MB default
@@ -34,7 +34,7 @@
 # every release package for the e2e update hook marker (xtask/src/commands/package/
 # hooks_guard.rs). `xtask release-guard` adds a release-mode run of the
 # `update_hooks_release_guard` test (marker scan plus `--check-for-updates` exists in a release
-# build), so package:linux also runs it, with the same version stamp as the package build so
+# build), so both package jobs run it, with the same version stamp as the package build so
 # cargo reuses the release build instead of compiling it again.
 #
 # Expiry: one value for both pipeline kinds, because `artifacts:expire_in` takes no variables
@@ -71,12 +71,18 @@ package:windows:
   extends:
     - .windows_job
     - .package_job
-  # Healthy 829 s (pipeline 953; msi 654 s + zip 592 s as separate jobs in 946). The Windows
-  # runner runs one job at a time, so its jobs never slow each other down.
-  timeout: 35m
+  # Healthy 829 s for msi + zip (pipeline 953; msi 654 s + zip 592 s as separate jobs in 946);
+  # release-guard's release test build is not measured yet, 50m is a guess. The Windows runner
+  # runs one job at a time, so its jobs never slow each other down.
+  timeout: 50m
   script:
     - .\scripts\xtask.ps1 package msi
     - .\scripts\xtask.ps1 package zip
+    - |
+      # Same stamp as the package build and package:linux: the tag without the `v`, else 0.0.0-dev.
+      $version = "$env:CI_COMMIT_TAG" -replace '^v', ''
+      $env:TRANSITUS_RELEASE_VERSION = if ($version) { $version } else { '0.0.0-dev' }
+    - .\scripts\xtask.ps1 release-guard
   artifacts:
     paths:
       - target/package/dist/*.msi

@@ -76,11 +76,16 @@ pub struct ToolchainPinCheck {
 
 impl ToolchainPinCheck {
     /// Workspace-relative paths of the pins; the first is the reference.
-    const SOURCES: [(&'static str, PinKind); 4] = [
+    const SOURCES: [(&'static str, PinKind); 9] = [
         ("rust-toolchain.toml", PinKind::Channel),
         ("ci/linux/Dockerfile", PinKind::DockerArg),
         ("scripts/linux-check.sh", PinKind::ImageTag),
         ("scripts/fuzz-docker.sh", PinKind::ImageTag),
+        ("scripts/kerberos-e2e.sh", PinKind::ImageTag),
+        ("scripts/scp-e2e.sh", PinKind::ImageTag),
+        ("scripts/sftp-e2e.sh", PinKind::ImageTag),
+        ("scripts/rdp-smartcard-e2e.sh", PinKind::ImageTag),
+        ("scripts/python-client-tests.sh", PinKind::ImageTag),
     ];
 
     /// Reads the pinned files below `workspace_root`.
@@ -140,16 +145,33 @@ mod tests {
     const SCRIPT: &str =
         "# image (default rust:1.98.1-bookworm)\nimage=\"${IMAGE:-rust:1.98.1-bookworm}\"\n";
 
+    /// Checks every pinned source, each with matching contents unless `overrides` replaces its text.
+    fn check_files(overrides: &[(&str, &str)]) -> Result<()> {
+        let files = ToolchainPinCheck::SOURCES
+            .iter()
+            .map(|&(path, kind)| {
+                let default = match kind {
+                    PinKind::Channel => TOOLCHAIN,
+                    PinKind::DockerArg => DOCKERFILE,
+                    PinKind::ImageTag => SCRIPT,
+                };
+                let text = overrides
+                    .iter()
+                    .find(|(overridden, _)| *overridden == path)
+                    .map_or(default, |&(_, text)| text);
+                PinnedFile::new(path, kind, text)
+            })
+            .collect();
+        ToolchainPinCheck { files }.check()
+    }
+
     fn check(toolchain: &str, dockerfile: &str, linux_check: &str, fuzz: &str) -> Result<()> {
-        ToolchainPinCheck {
-            files: vec![
-                PinnedFile::new("rust-toolchain.toml", PinKind::Channel, toolchain),
-                PinnedFile::new("ci/linux/Dockerfile", PinKind::DockerArg, dockerfile),
-                PinnedFile::new("scripts/linux-check.sh", PinKind::ImageTag, linux_check),
-                PinnedFile::new("scripts/fuzz-docker.sh", PinKind::ImageTag, fuzz),
-            ],
-        }
-        .check()
+        check_files(&[
+            ("rust-toolchain.toml", toolchain),
+            ("ci/linux/Dockerfile", dockerfile),
+            ("scripts/linux-check.sh", linux_check),
+            ("scripts/fuzz-docker.sh", fuzz),
+        ])
     }
 
     fn message(result: Result<()>) -> String {
@@ -185,6 +207,19 @@ mod tests {
             text.contains("`scripts/fuzz-docker.sh` pins Rust 1.97.0"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn an_e2e_script_drift_is_reported() {
+        let drifted = SCRIPT.replace("1.98.1", "1.97.0");
+        let text = message(check_files(&[("scripts/scp-e2e.sh", &drifted)]));
+        assert!(
+            text.contains(
+                "`scripts/scp-e2e.sh` pins Rust 1.97.0 but `rust-toolchain.toml` pins 1.98.1"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("sftp-e2e"), "{text}");
     }
 
     #[test]
@@ -232,5 +267,29 @@ mod tests {
             .unwrap()
             .check()
             .unwrap();
+    }
+
+    #[test]
+    fn every_script_with_an_image_tag_is_checked() {
+        let tag = Regex::new(r"\brust:\d+\.\d+\.\d+").unwrap();
+        let root = crate::commands::workspace_root();
+        let mut unchecked = Vec::new();
+        for entry in fs::read_dir(root.join("scripts")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "sh") {
+                continue;
+            }
+            let name = format!("scripts/{}", path.file_name().unwrap().to_string_lossy());
+            let listed = ToolchainPinCheck::SOURCES
+                .iter()
+                .any(|&(source, _)| source == name);
+            if !listed && tag.is_match(&fs::read_to_string(&path).unwrap()) {
+                unchecked.push(name);
+            }
+        }
+        assert!(
+            unchecked.is_empty(),
+            "add these scripts to ToolchainPinCheck::SOURCES: {unchecked:?}"
+        );
     }
 }

@@ -27,7 +27,9 @@ pub fn run(data: &[u8]) {
                 match forward.kind {
                     ForwardKind::Dynamic => assert!(forward.destination.is_none()),
                     ForwardKind::Local | ForwardKind::Remote => {
-                        assert!(forward.destination.is_some_and(|(_, port)| port != 0));
+                        assert!(forward.destination.is_some_and(
+                            |(_, port)| port != transitus_import::ForwardPort::Number(0)
+                        ));
                     }
                 }
             }

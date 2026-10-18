@@ -89,7 +89,9 @@ use cell_pipeline::{PackedOverlay, TerminalPrimitive};
 use clipboard::{
     ClipboardKind, PasteJob, PasteRefusal, PendingWrite, Prompt, Prompts, osc52_kinds,
 };
-pub use clipboard::{PREVIEW_LINES, PreparedPaste, count_invisible, preview, remove_invisible};
+pub use clipboard::{
+    PREVIEW_LINES, PreparedPaste, count_invisible, is_invisible, preview, remove_invisible,
+};
 use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
 pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};

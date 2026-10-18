@@ -301,7 +301,7 @@ pub fn preview(text: &str, keep_lines: bool, max_lines: usize) -> String {
 
 /// Zero-width, bidirectional and other format characters that draw nothing yet change how text
 /// reads or what it contains (control characters are not part of the set).
-fn is_invisible(c: char) -> bool {
+pub fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00ad}'

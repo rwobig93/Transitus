@@ -26,7 +26,7 @@ use crate::theme::TabStatus;
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReport};
 use crate::widgets::remote_display::RemoteDisplay;
-use crate::widgets::terminal::{Terminal, TerminalTheme};
+use crate::widgets::terminal::{Terminal, TerminalTheme, is_invisible};
 
 /// The persisted name of [`Content::Terminal`].
 pub const KIND_TERMINAL: &str = "terminal";
@@ -637,11 +637,15 @@ pub const MAX_TITLE_CHARS: usize = 100;
 /// Longest window title a host can show on a tab, in characters.
 pub const MAX_HOST_TITLE_CHARS: usize = 64;
 
-/// Removes control characters (a title or label may come from a file or a remote peer) and
-/// cuts the text to `max` characters.
+/// Zero width joiner: the one invisible character kept, so emoji sequences survive.
+const ZERO_WIDTH_JOINER: char = '\u{200d}';
+
+/// Removes control characters and invisible or direction-control characters (a title or label
+/// may come from a file or a remote peer), keeping the zero width joiner, and cuts the text to
+/// `max` characters.
 pub fn sanitize_text(text: &str, max: usize) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && (*c == ZERO_WIDTH_JOINER || !is_invisible(*c)))
         .take(max)
         .collect::<String>()
         .trim()
@@ -697,6 +701,36 @@ mod tests {
 
         assert!(!tab.title().contains('\x1b') && !tab.title().contains('\n'));
         assert_eq!(tab.title().chars().count(), MAX_TITLE_CHARS);
+    }
+
+    const SPOOFING: &str =
+        "\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{200e}\u{200f}\u{061c}\u{200b}\u{feff}";
+
+    #[test]
+    fn titles_lose_direction_overrides_and_invisible_characters() {
+        let tracker = LiveTracker::default();
+        let mut tab = Tab::new(
+            &tracker,
+            format!("{SPOOFING}ro{SPOOFING}ot"),
+            None,
+            placeholder("x"),
+        );
+        assert_eq!(tab.title(), "root");
+
+        tab.set_host_title(Some(&format!("{SPOOFING}gnp.exe{SPOOFING}")));
+        assert_eq!(tab.host_title(), Some("gnp.exe"));
+
+        tab.set_host_title(Some(SPOOFING));
+        assert_eq!(tab.host_title(), None, "only invisible characters is empty");
+    }
+
+    #[test]
+    fn sanitizing_keeps_zero_width_joiners_plain_text_and_the_cap() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(sanitize_text(&format!(" {family} "), 100), family);
+        assert_eq!(sanitize_text("  plain title  ", 100), "plain title");
+        assert_eq!(sanitize_text(&format!("a{SPOOFING}bcd"), 3), "abc");
+        assert_eq!(sanitize_text(SPOOFING, 100), "");
     }
 
     fn tab_titled(title: &str) -> Tab {

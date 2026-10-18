@@ -650,6 +650,29 @@ mod tests {
         assert_eq!(tile.tabs[1].session.as_deref(), Some("key"));
     }
 
+    #[test]
+    fn labels_and_titles_lose_direction_overrides_and_invisible_characters() {
+        let tile = SavedTile {
+            label: Some("\u{202e}lab\u{2066}el\u{200b}".to_owned()),
+            active: 0,
+            tabs: vec![saved_tab(
+                "\u{feff}ti\u{200e}tle\u{061c}",
+                "ter\u{202e}minal",
+                Some("k\u{200f}ey"),
+            )],
+        };
+
+        let clean = layout(SavedNode::Tile(tile)).sanitized().expect("ok");
+
+        let SavedNode::Tile(tile) = clean.root else {
+            unreachable!("a tile")
+        };
+        assert_eq!(tile.label.as_deref(), Some("label"));
+        assert_eq!(tile.tabs[0].title, "title");
+        assert_eq!(tile.tabs[0].kind, "terminal");
+        assert_eq!(tile.tabs[0].session.as_deref(), Some("key"));
+    }
+
     fn chain(depth: usize) -> SavedNode {
         let mut node = tile(vec![]);
         for _ in 0..depth {

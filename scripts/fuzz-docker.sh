@@ -9,12 +9,15 @@
 #   scripts/fuzz-docker.sh check                      cargo +nightly check of the fuzz crate (all targets)
 #   scripts/fuzz-docker.sh test                       fuzz crate unit tests (corpus and regression replay)
 #   scripts/fuzz-docker.sh seeds                      regenerate the protocol seed corpora (12-3)
-#   scripts/fuzz-docker.sh replay <target> <file...>  run one target once per file (a saved crash or timeout)
+#   scripts/fuzz-docker.sh replay <target> <file...>  run one target once per file (a saved crash or timeout),
+#                                                     report PASS or FAIL per file, exit non-zero if any failed
 #
 # Environment:
 #   FUZZ_TARGET_VOLUME  named volume for CARGO_TARGET_DIR (build output and the work corpus,
 #                       which must not live on a bind mount: about 10x slower), default
-#                       transitus-fuzz-target
+#                       transitus-fuzz-target-<checksum of this checkout's path> so two checkouts
+#                       (or a git archive copy) never share build output
+#   FUZZ_REPLAY_TIMEOUT per-file timeout in seconds for replay, default 60
 #   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
 #   FUZZ_IMAGE          container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
@@ -35,7 +38,9 @@ shift || true
 toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-09-25}"
 cargo_fuzz_version="0.13.2"
 image="${FUZZ_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
-target_volume="${FUZZ_TARGET_VOLUME:-transitus-fuzz-target}"
+tree_id="$(printf '%s' "$repo_root" | cksum | cut -d' ' -f1)"
+target_volume="${FUZZ_TARGET_VOLUME:-transitus-fuzz-target-$tree_id}"
+replay_timeout="${FUZZ_REPLAY_TIMEOUT:-60}"
 
 case "$command" in
     run)
@@ -51,8 +56,24 @@ case "$command" in
         inner='cargo "+$FUZZ_TOOLCHAIN" test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds'
         ;;
     replay)
-        # replay <target> <file...>: runs the target once on each file (a saved crash or timeout)
-        inner='target="$1"; shift; cargo "+$FUZZ_TOOLCHAIN" fuzz run --fuzz-dir fuzz "$target" "$@" -- -timeout=60'
+        # replay <target> <file...>: runs the target once per file (a saved crash or timeout) and
+        # reports every file instead of stopping at the first failure
+        inner='target="${1:?replay needs a target and at least one file}"; shift
+[ "$#" -gt 0 ] || { echo "replay needs at least one file" >&2; exit 2; }
+failed=()
+for file in "$@"; do
+    if cargo "+$FUZZ_TOOLCHAIN" fuzz run --fuzz-dir fuzz "$target" "$file" -- -timeout="$FUZZ_REPLAY_TIMEOUT"; then
+        echo "PASS $file"
+    else
+        echo "FAIL $file"
+        failed+=("$file")
+    fi
+done
+if [ "${#failed[@]}" -gt 0 ]; then
+    echo "${#failed[@]} of $# files failed:" >&2
+    printf "  %s\n" "${failed[@]}" >&2
+    exit 1
+fi'
         ;;
     *)
         echo "unknown command '$command' (run, check, test, seeds, replay)" >&2
@@ -72,6 +93,7 @@ exec docker run --rm \
     -v "$target_volume:/target" \
     -e CARGO_TARGET_DIR=/target \
     -e "FUZZ_TOOLCHAIN=$toolchain" \
+    -e "FUZZ_REPLAY_TIMEOUT=$replay_timeout" \
     -e "CARGO_FUZZ_VERSION=$cargo_fuzz_version" \
     -w /src \
     "$image" \

@@ -96,7 +96,10 @@ mod tests {
         write_zip(staging.path(), &out).unwrap();
 
         let mut archive = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
-        let mut names: Vec<String> = archive.file_names().map(String::from).collect();
+        let mut names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
         names.sort();
         assert_eq!(names, ["a.txt", "sub/", "sub/b.txt"]);
         let mut text = String::new();

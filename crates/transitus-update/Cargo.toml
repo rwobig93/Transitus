@@ -49,7 +49,7 @@ tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 ureq = { version = "3.4.2", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"] }
 url = "2.5.8"
-zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 base64 = "0.22.1"

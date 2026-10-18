@@ -668,11 +668,17 @@ impl WindowModes {
     // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
-    /// tabs: then it waits for [`Message::ConfirmModeSwitch`] (see the module docs).
-    pub fn request_mode(&mut self, mode: WindowMode, settings: &mut SettingsModel) -> ModeDecision {
+    /// tabs: then it waits for [`Message::ConfirmModeSwitch`] (see the module docs). The task
+    /// takes the main window out of full screen when a switch to the session list leaves it
+    /// without a display to exit from.
+    pub fn request_mode(
+        &mut self,
+        mode: WindowMode,
+        settings: &mut SettingsModel,
+    ) -> (ModeDecision, Task<Message>) {
         self.pending_switch = None;
         if mode == self.mode {
-            return ModeDecision::Unchanged;
+            return (ModeDecision::Unchanged, Task::none());
         }
         let tabs = self
             .main_workspace
@@ -680,20 +686,28 @@ impl WindowModes {
             .map_or(0, |workspace| workspace.tabs().count());
         if tabs > 0 {
             self.pending_switch = Some(mode);
-            return ModeDecision::NeedsConfirmation { tabs };
+            return (ModeDecision::NeedsConfirmation { tabs }, Task::none());
         }
         self.apply_mode(mode, settings)
     }
 
-    fn apply_mode(&mut self, mode: WindowMode, settings: &mut SettingsModel) -> ModeDecision {
+    fn apply_mode(
+        &mut self,
+        mode: WindowMode,
+        settings: &mut SettingsModel,
+    ) -> (ModeDecision, Task<Message>) {
         if !settings.save_window_mode(mode) {
             tracing::warn!(?mode, "window mode not saved, so not switched");
-            return ModeDecision::Refused;
+            return (ModeDecision::Refused, Task::none());
         }
+        let mut task = Task::none();
         match mode {
             WindowMode::SessionList => {
                 if let Some(workspace) = self.main_workspace.take() {
                     self.retire(self.main, workspace);
+                }
+                if self.fullscreen.remove(&self.main) {
+                    task = window::set_mode(self.main, window::Mode::Windowed);
                 }
             }
             WindowMode::Central => {
@@ -710,7 +724,7 @@ impl WindowModes {
         }
         tracing::info!(?mode, "window mode switched");
         self.mode = mode;
-        ModeDecision::Switched
+        (ModeDecision::Switched, task)
     }
 
     /// Keyboard focus for the main window's terminals: none while one of its panels has focus.
@@ -783,12 +797,10 @@ impl WindowModes {
                 Task::batch([update.task, teardown])
             }
             Message::Workspace(id, message) => self.route_workspace(id, message),
-            Message::ConfirmModeSwitch => {
-                if let Some(mode) = self.pending_switch.take() {
-                    self.apply_mode(mode, settings);
-                }
-                Task::none()
-            }
+            Message::ConfirmModeSwitch => match self.pending_switch.take() {
+                Some(mode) => self.apply_mode(mode, settings).1,
+                None => Task::none(),
+            },
             Message::CancelModeSwitch => {
                 self.pending_switch = None;
                 Task::none()
@@ -1322,7 +1334,8 @@ mod tests {
 
         let decision = h
             .modes
-            .request_mode(WindowMode::SessionList, &mut h.settings);
+            .request_mode(WindowMode::SessionList, &mut h.settings)
+            .0;
         assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
         assert_eq!(h.modes.mode(), WindowMode::Central, "nothing changes yet");
         assert_eq!(h.saved_mode(), WindowMode::Central);
@@ -1335,7 +1348,7 @@ mod tests {
         assert_eq!(h.modes.live_tracker().live(), 0);
         assert_eq!(h.modes.registry().len(), 1, "no window opened or closed");
 
-        let decision = h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        let decision = h.modes.request_mode(WindowMode::Central, &mut h.settings).0;
         assert_eq!(decision, ModeDecision::Switched, "nothing to close");
         assert_eq!(h.modes.mode(), WindowMode::Central);
         assert_eq!(h.saved_mode(), WindowMode::Central);
@@ -1344,7 +1357,7 @@ mod tests {
         assert_eq!(h.modes.main_window(), main);
 
         assert_eq!(
-            h.modes.request_mode(WindowMode::Central, &mut h.settings),
+            h.modes.request_mode(WindowMode::Central, &mut h.settings).0,
             ModeDecision::Unchanged
         );
     }
@@ -1355,7 +1368,8 @@ mod tests {
 
         let decision = h
             .modes
-            .request_mode(WindowMode::SessionList, &mut h.settings);
+            .request_mode(WindowMode::SessionList, &mut h.settings)
+            .0;
 
         assert_eq!(decision, ModeDecision::Switched);
         assert_eq!(h.modes.mode(), WindowMode::SessionList);
@@ -1365,7 +1379,8 @@ mod tests {
     fn cancelling_the_switch_keeps_everything() {
         let mut h = Harness::new(WindowMode::Central);
         h.open_session("router", "s1");
-        h.modes
+        let _ = h
+            .modes
             .request_mode(WindowMode::SessionList, &mut h.settings);
         assert_eq!(h.modes.pending_switch(), Some(WindowMode::SessionList));
         drop(h.modes.confirmation_view().expect("question shown"));
@@ -1564,7 +1579,8 @@ mod tests {
         h.open_session("router", "s1");
         let decision = h
             .modes
-            .request_mode(WindowMode::SessionList, &mut h.settings);
+            .request_mode(WindowMode::SessionList, &mut h.settings)
+            .0;
         assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
 
         let view = || h.modes.confirmation_view().expect("question shown").view();
@@ -1610,7 +1626,8 @@ mod tests {
 
         let decision = h
             .modes
-            .request_mode(WindowMode::SessionList, &mut h.settings);
+            .request_mode(WindowMode::SessionList, &mut h.settings)
+            .0;
 
         assert_eq!(decision, ModeDecision::Refused);
         assert_eq!(h.modes.mode(), WindowMode::Central);
@@ -1626,11 +1643,12 @@ mod tests {
         let other = secondary_windows(&h.modes)[0];
         h.opened(other);
 
-        h.modes
+        let _ = h
+            .modes
             .request_mode(WindowMode::SessionList, &mut h.settings);
         h.send(Message::ConfirmModeSwitch);
         assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
-        h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        let _ = h.modes.request_mode(WindowMode::Central, &mut h.settings);
 
         assert_eq!(secondary_windows(&h.modes), [other]);
         assert_eq!(h.modes.find_tab(moved), Some(other));
@@ -1646,10 +1664,11 @@ mod tests {
         h.open_session("a", "s1");
         h.open_session("b", "s2");
 
-        h.modes
+        let _ = h
+            .modes
             .request_mode(WindowMode::SessionList, &mut h.settings);
         h.send(Message::ConfirmModeSwitch);
-        h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        let _ = h.modes.request_mode(WindowMode::Central, &mut h.settings);
         let main = h.modes.main_window();
         h.workspace(main, workspace::Message::RestoreAccepted);
 
@@ -2336,6 +2355,74 @@ mod tests {
         assert_eq!(heard(&stays_heard), [Entered, Left]);
         assert_eq!(heard(&joined_heard), [Joined, Left]);
         assert_eq!(heard(&moved_heard), [Entered, Left], "not its window");
+    }
+
+    #[test]
+    fn switching_to_session_list_takes_the_full_screen_main_window_back_to_windowed() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let display = RemoteDisplay::blank();
+        let id = display.id();
+        let _ = h
+            .modes
+            .open_session("desk", None, Content::RemoteDisplay(Box::new(display)));
+        h.send(Message::Workspace(
+            main,
+            workspace::Message::RemoteDisplay(remote_display::Message::toggle_fullscreen(id)),
+        ));
+        assert!(h.modes.is_fullscreen(main));
+
+        let (decision, task) = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
+        assert_eq!(task.units(), 0);
+        assert!(h.modes.is_fullscreen(main), "nothing changes yet");
+
+        let task = h.modes.update(Message::ConfirmModeSwitch, &mut h.settings);
+        assert_eq!(h.modes.mode(), WindowMode::SessionList);
+        assert!(!h.modes.is_fullscreen(main));
+        assert_eq!(task.units(), 1, "one windowed-mode request");
+
+        let (decision, task) = h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        assert_eq!(decision, ModeDecision::Switched);
+        assert_eq!(task.units(), 0);
+        assert!(!h.modes.is_fullscreen(main));
+    }
+
+    #[test]
+    fn switching_a_tabless_full_screen_main_window_to_session_list_leaves_full_screen() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.modes.fullscreen.insert(main);
+
+        let (decision, task) = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+
+        assert_eq!(decision, ModeDecision::Switched);
+        assert!(!h.modes.is_fullscreen(main));
+        assert_eq!(task.units(), 1, "one windowed-mode request");
+    }
+
+    #[test]
+    fn switching_a_windowed_main_window_to_session_list_issues_no_mode_task() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let moved = h.open_session("b", "s2").tab;
+        h.drag_out(main, moved);
+        let other = secondary_windows(&h.modes)[0];
+        h.modes.fullscreen.insert(other);
+
+        let (decision, task) = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
+        assert_eq!(task.units(), 0);
+        let task = h.modes.update(Message::ConfirmModeSwitch, &mut h.settings);
+        assert_eq!(task.units(), 0, "the main window was not full screen");
+        assert!(h.modes.is_fullscreen(other), "other windows keep theirs");
     }
 
     #[test]

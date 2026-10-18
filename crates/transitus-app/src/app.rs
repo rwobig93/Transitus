@@ -770,7 +770,9 @@ impl App {
                     tracing::debug!(?outcome, "check now requested");
                 }
                 if let Some(mode) = self.settings.take_window_mode_request() {
-                    let decision = self.windows.request_mode(mode, &mut self.settings);
+                    let (decision, leave_fullscreen) =
+                        self.windows.request_mode(mode, &mut self.settings);
+                    let leave_fullscreen = leave_fullscreen.map(Message::Windows);
                     let changed = self.after_windows_changed();
                     // The question that closes tabs takes keyboard focus; nothing else does. It
                     // is drawn in the main window, so that window comes forward first.
@@ -784,7 +786,7 @@ impl App {
                                 .chain(window_modes::focus_question());
                             Task::batch([requests, changed, ask])
                         }
-                        _ => Task::batch([requests, changed]),
+                        _ => Task::batch([requests, changed, leave_fullscreen]),
                     };
                 }
                 // The open windows take a changed title bar setting at once.

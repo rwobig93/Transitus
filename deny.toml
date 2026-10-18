@@ -21,7 +21,7 @@
 # 5-1 note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
 # with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
 # ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Keep the id in sync with
-# `fuzz/deny.toml`, which ignores the same advisory.
+# `fuzz/deny.toml`, which ignores the same advisory (as it does the zbus split-crate notices below).
 #
 # Only the platforms the product ships on are checked (scope.md: Windows and Linux; macOS is out
 # of scope). Every check (advisories, bans, licenses, sources) sees only the dependency graph of
@@ -42,11 +42,19 @@ targets = [
 # off winit's sctk-adwaita (ab_glyph -> ttf-parser) is not enough, the fontdb path stays. Drop the
 # ignore (`unused-ignored-advisory` will flag it) when the dedicated iced migration item moves to
 # a release whose cosmic-text no longer pulls ttf-parser (RUSTSEC-2026-0192 recommends skrifa).
+#
+# zbus split crates: zvariant, zvariant_derive and zbus_names were merged into zbus 6.0 and are
+# flagged unmaintained as standalone crates (no vulnerability). zbus 5 still needs them, and it is
+# pulled by iced 0.14 (iced_winit -> mundy), ashpd and keyring (secret-service). Drop these ignores
+# (`unused-ignored-advisory` will flag them) once all three move to zbus 6.
 
 [advisories]
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing, and by the RA2 VNC security type; the client signs locally and verifies server signatures, and RA2 decrypts a single server-supplied ciphertext per connection with a fresh blinded key, so no decryption oracle is offered to a network attacker" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned, D24) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
 ]
 yanked = "deny"
 unmaintained = "all"

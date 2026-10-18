@@ -1,6 +1,6 @@
 //! The SSH algorithms Transitus can offer through russh, and validation of algorithm names.
 //!
-//! Every algorithm here is one russh 0.63.3 can negotiate with the features this crate builds
+//! Every algorithm here is one russh 0.64.1 can negotiate with the features this crate builds
 //! it with (`ring` backend, `rsa`, `flate2`; no `des`, no `dsa`). The catalog is closed on
 //! purpose: a name outside it never reaches russh. Names russh cannot negotiate (3DES, DSA,
 //! `none`, sntrup, ...) are rejected with a specific reason rather than a bare "unknown".

@@ -3,7 +3,7 @@
 # patch entry once an IronRDP release depends on sspi >= 0.22 / picky 7.0.0-rc.26.
 #
 # Why: every published ironrdp-connector pins picky =7.0.0-rc.25, which pins
-# curve25519-dalek =5.0.0-rc.1; russh 0.63 (transitus-ssh) needs curve25519-dalek ^5 (5.0.0), and
+# curve25519-dalek =5.0.0-rc.1; russh 0.64 (transitus-ssh) needs curve25519-dalek ^5 (5.0.0), and
 # Cargo cannot hold both in one lock file. sspi 0.22 / picky rc.26 use the stable dalek releases.
 #
 # Changes against the published crate (everything else is the crates.io source as published):

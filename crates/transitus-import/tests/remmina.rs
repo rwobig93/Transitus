@@ -305,7 +305,7 @@ fn the_identity_file_key_is_ssh_privatekey() {
 fn glib_escapes_in_values_are_decoded() {
     let bundle = parse(
         "[remmina]\nprotocol=SSH\nname=my\\sbastion\\\\2\nserver=h.test\nssh_auth=1\n\
-         ssh_privatekey=/home/u/my\\skeys/id\\n\n",
+         ssh_privatekey=/home/u/my\\skeys/id\\\\k\n",
     )
     .expect("parse");
 
@@ -319,8 +319,49 @@ fn glib_escapes_in_values_are_decoded() {
     let EntryKind::KeyFileRef(path) = &key.kind else {
         panic!("a key file reference");
     };
-    assert_eq!(path, Path::new("/home/u/my keys/id\n"));
+    assert_eq!(path, Path::new(r"/home/u/my keys/id\k"));
     assert_eq!(key.label.as_deref(), Some(r"Remmina my bastion\2"));
+}
+
+#[test]
+fn a_control_character_in_the_name_or_group_skips_the_profile() {
+    for (lines, field) in [
+        ("name=a\\nb\nserver=h.test", "name"),
+        ("name=a\\rb\nserver=h.test", "name"),
+        ("name=ab\\n\nserver=h.test", "name"),
+        ("server=h.test\ngroup=ok/a\\tb", "group"),
+        ("server=h.test\ngroup=ok/ab\\n", "group"),
+    ] {
+        let bundle = parse(&format!("[remmina]\nprotocol=SSH\n{lines}\n")).expect("parse");
+
+        assert!(bundle.entities.sessions.is_empty(), "{lines}");
+        assert_eq!(bundle.entities.folders.len(), 0, "no folder for {lines}");
+        let reported: Vec<_> = bundle.unmapped.iter().map(|f| f.field.as_str()).collect();
+        assert_eq!(reported, [field], "{lines}");
+        assert!(
+            bundle
+                .unmapped
+                .iter()
+                .all(|f| !f.item.chars().any(char::is_control)),
+            "the report names the profile without control characters: {lines}"
+        );
+    }
+}
+
+#[test]
+fn a_control_character_in_a_key_path_or_user_name_skips_the_profile() {
+    let key = parse(&profile(
+        "SSH",
+        "server=h.test\nssh_auth=1\nssh_privatekey=/k\\nx",
+    ))
+    .expect("parse");
+    assert!(key.entities.sessions.is_empty());
+    assert!(key.credentials.is_empty());
+    assert_eq!(unmapped(&key, "p"), ["ssh_privatekey"]);
+
+    let user = parse(&profile("VNC", "server=h.test\nusername=bob\\r")).expect("parse");
+    assert!(user.entities.sessions.is_empty());
+    assert_eq!(unmapped(&user, "p"), ["username"]);
 }
 
 #[test]
@@ -550,6 +591,45 @@ fn a_keyring_placeholder_and_a_password_next_to_a_key_file_stay_unmapped() {
         bastion.contains(&"password".to_owned()),
         "the key file wins"
     );
+}
+
+#[test]
+fn a_keyboard_interactive_profile_keeps_its_stored_password() {
+    let stored = "nj4ZBPNTuNzWI/qOJXPr9hdJIrn94L9o";
+    let importer = RemminaImporter::new().with_password_decryption(secret());
+    let import = |importer: &RemminaImporter, auth: &str, password: &str| {
+        importer
+            .parse(
+                profile(
+                    "SSH",
+                    &format!("server=h.test\nssh_auth={auth}\npassword={password}"),
+                )
+                .as_bytes(),
+            )
+            .expect("parse")
+    };
+
+    let bundle = import(&importer, "5", stored);
+    let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SSH session");
+    };
+    assert_eq!(ssh.auth_method, SshAuthMethod::KeyboardInteractive);
+    let id = ssh.credential.expect("the stored password");
+    assert_eq!(password_of(&bundle, id), RDP_PASSWORD);
+    assert!(!unmapped(&bundle, "p").contains(&"password".to_owned()));
+    bundle.validate().expect("a consistent bundle");
+
+    for bundle in [
+        import(&importer, "5", "."),
+        import(&RemminaImporter::new(), "5", stored),
+    ] {
+        assert_eq!(bundle.entities.sessions[0].protocol.credential(), None);
+        assert!(unmapped(&bundle, "p").contains(&"password".to_owned()));
+    }
+    for auth in ["1", "2"] {
+        let bundle = import(&importer, auth, stored);
+        assert_eq!(bundle.entities.sessions[0].protocol.credential(), None);
+    }
 }
 
 #[test]

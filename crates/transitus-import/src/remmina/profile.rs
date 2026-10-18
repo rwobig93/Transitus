@@ -115,8 +115,17 @@ impl<'a> ProfileMapper<'a> {
 
     /// `source` is the profile's file name when it has one.
     pub(super) fn map(&self, mut file: ProfileFile, source: Option<&str>) -> Result<Mapped> {
-        let group = Self::group(file.take("group"))?;
+        let raw_group = file.take("group");
         let name = file.take("name");
+        // Decoded control characters cannot be shown or stored safely: leave the profile out.
+        let mut tainted = Vec::new();
+        if raw_group.as_deref().is_some_and(Self::has_control) {
+            tainted.push("group".to_owned());
+        }
+        if name.as_deref().is_some_and(Self::has_control) {
+            tainted.push("name".to_owned());
+        }
+        let group = Self::group(raw_group)?;
         let server = file.take("server");
         let notes = file.take("notes_text").unwrap_or_default();
         let name = name
@@ -131,6 +140,17 @@ impl<'a> ProfileMapper<'a> {
         let protocol = file
             .take("protocol")
             .ok_or_else(|| invalid("not a Remmina profile: no `protocol`"))?;
+
+        if !tainted.is_empty() {
+            return Ok(Mapped {
+                group: Vec::new(),
+                name: source.map_or_else(|| "Remmina profile".to_owned(), str::to_owned),
+                key,
+                config: None,
+                unmapped: tainted,
+                notes,
+            });
+        }
 
         let mut extra = Vec::new();
         let config = match self.config(&protocol, server, &mut file, &key, &mut extra) {
@@ -156,6 +176,10 @@ impl<'a> ProfileMapper<'a> {
             unmapped: extra,
             notes,
         })
+    }
+
+    fn has_control(text: &str) -> bool {
+        text.chars().any(char::is_control)
     }
 
     fn group(value: Option<String>) -> Result<Vec<String>> {
@@ -272,6 +296,9 @@ impl<'a> ProfileMapper<'a> {
         {
             return Err(invalid("`username` is too long").into());
         }
+        if username.as_deref().is_some_and(Self::has_control) {
+            return Err(Stop::Skip("username"));
+        }
         let view_only = file.take_flag("viewonly")?;
         let credential = self.password(file, key, extra, credentials);
         Ok(ProtocolConfig::Vnc(VncSessionConfig {
@@ -328,7 +355,13 @@ impl<'a> ProfileMapper<'a> {
                 credentials.push(entry);
                 Some(id)
             }
-            None if auth == SshAuthMethod::Password => self.password(file, key, extra, credentials),
+            None if matches!(
+                auth,
+                SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive
+            ) =>
+            {
+                self.password(file, key, extra, credentials)
+            }
             None => None,
         };
         Ok(SshSessionConfig {
@@ -344,9 +377,12 @@ impl<'a> ProfileMapper<'a> {
     }
 
     /// A key file becomes a vault reference to the path; the file is never opened.
-    fn key_file(key: &str, path: String) -> Result<VaultEntry> {
+    fn key_file(key: &str, path: String) -> Step<VaultEntry> {
         if path.len() > MAX_PATH_BYTES {
-            return Err(invalid("`ssh_privatekey` is too long"));
+            return Err(invalid("`ssh_privatekey` is too long").into());
+        }
+        if Self::has_control(&path) {
+            return Err(Stop::Skip("ssh_privatekey"));
         }
         Ok(VaultEntry {
             id: CredentialRef(IDS.id("key-file", key)),

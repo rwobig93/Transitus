@@ -761,12 +761,24 @@ pub(crate) enum ValueKind {
     Dword,
     String,
     Other,
+    /// Reading the value failed (for example access denied), so it may exist.
+    Unreadable,
 }
 
 #[cfg(any(windows, test))]
 impl ValueKind {
+    /// Maps a failed registry value read: only a genuinely absent value is `Missing`.
+    fn from_read_error(err: &std::io::Error) -> Self {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            Self::Missing
+        } else {
+            Self::Unreadable
+        }
+    }
+
     fn describe(self) -> &'static str {
         match self {
+            Self::Unreadable => "a value that could not be read",
             Self::Missing => "no value",
             Self::Dword => "REG_DWORD",
             Self::String => "REG_SZ",
@@ -787,6 +799,16 @@ fn registry_typed<T>(
 ) -> Option<T> {
     let found = source.kind(name);
     if found == ValueKind::Missing {
+        return None;
+    }
+    if found == ValueKind::Unreadable {
+        PolicyIssue::record(
+            issues,
+            "registry",
+            name,
+            String::new(),
+            "could not be read (access denied or a read error); the setting is not managed",
+        );
         return None;
     }
     if found != expected {
@@ -1247,9 +1269,29 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     )
 }
 
+/// The issues for a policy key that failed to open: a missing key is "no policy", any other
+/// failure (for example access denied) is reported so it is not mistaken for one.
+#[cfg(any(windows, test))]
+fn registry_open_issues(key_path: &str, err: &std::io::Error) -> Vec<PolicyIssue> {
+    let mut issues = Vec::new();
+    if err.kind() != std::io::ErrorKind::NotFound {
+        PolicyIssue::record(
+            &mut issues,
+            "registry",
+            key_path,
+            String::new(),
+            format!("policy key cannot be opened: {err}"),
+        );
+    }
+    issues
+}
+
 #[cfg(windows)]
 mod windows_io {
-    use super::{AdminPolicy, PolicyIssue, PolicySource, ValueKind, map_registry_policy};
+    use super::{
+        AdminPolicy, PolicyIssue, PolicySource, ValueKind, map_registry_policy,
+        registry_open_issues,
+    };
     use winreg::RegKey;
     use winreg::enums::{
         HKEY_LOCAL_MACHINE, REG_DWORD, REG_DWORD_BIG_ENDIAN, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
@@ -1258,7 +1300,13 @@ mod windows_io {
     impl PolicySource for RegKey {
         fn kind(&self, name: &str) -> ValueKind {
             match self.get_raw_value(name) {
-                Err(_) => ValueKind::Missing,
+                Err(err) => {
+                    let kind = ValueKind::from_read_error(&err);
+                    if kind == ValueKind::Unreadable {
+                        tracing::warn!(value = name, error = %err, "admin policy: registry value unreadable");
+                    }
+                    kind
+                }
                 Ok(value) => match value.vtype {
                     REG_DWORD | REG_DWORD_BIG_ENDIAN => ValueKind::Dword,
                     REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => ValueKind::String,
@@ -1282,7 +1330,7 @@ mod windows_io {
     pub fn load_from_registry(key_path: &str) -> (AdminPolicy, Vec<PolicyIssue>) {
         match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(key_path) {
             Ok(key) => map_registry_policy(&key),
-            Err(_) => (AdminPolicy::default(), Vec::new()),
+            Err(err) => (AdminPolicy::default(), registry_open_issues(key_path, &err)),
         }
     }
 }
@@ -1316,6 +1364,65 @@ mod tests {
         fn dword(&self, name: &str) -> Option<u32> {
             self.dwords.get(name).copied()
         }
+    }
+
+    #[test]
+    fn unreadable_value_is_reported_and_not_mapped() {
+        struct Denied;
+        impl PolicySource for Denied {
+            fn kind(&self, name: &str) -> ValueKind {
+                match name {
+                    "LocalApiEnabled" => ValueKind::Unreadable,
+                    "Theme" => ValueKind::String,
+                    _ => ValueKind::Missing,
+                }
+            }
+            fn string(&self, _: &str) -> Option<String> {
+                Some("Dark".to_string())
+            }
+            fn dword(&self, _: &str) -> Option<u32> {
+                Some(1)
+            }
+        }
+
+        let (policy, issues) = map_registry_policy(&Denied);
+
+        assert_eq!(policy.theme, Some(ThemeChoice::Dark));
+        assert_eq!(policy.local_api_enabled, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].source, "registry");
+        assert_eq!(issues[0].key, "LocalApiEnabled");
+        assert!(issues[0].reason.contains("could not be read"));
+    }
+
+    #[test]
+    fn value_read_errors_classify_only_not_found_as_missing() {
+        use std::io::{Error, ErrorKind};
+
+        assert_eq!(
+            ValueKind::from_read_error(&Error::from(ErrorKind::NotFound)),
+            ValueKind::Missing
+        );
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+            assert_eq!(
+                ValueKind::from_read_error(&Error::from(kind)),
+                ValueKind::Unreadable
+            );
+        }
+    }
+
+    #[test]
+    fn key_open_errors_report_everything_but_not_found() {
+        use std::io::{Error, ErrorKind};
+
+        let key = r"Software\Policies\Transitus";
+        assert!(registry_open_issues(key, &Error::from(ErrorKind::NotFound)).is_empty());
+
+        let issues = registry_open_issues(key, &Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].source, "registry");
+        assert_eq!(issues[0].key, key);
+        assert!(issues[0].reason.starts_with("policy key cannot be opened"));
     }
 
     #[test]

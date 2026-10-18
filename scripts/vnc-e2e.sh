@@ -6,6 +6,9 @@
 # (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
 # each case the CI job runs (same environment contract) and prints a pass/fail line per case,
 # then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
+# The images are built with --load so they reach the local daemon under the buildx docker-container
+# driver too. A container that is not running three seconds after start is removed and started once
+# more (the retry is logged); a second failure aborts the run.
 # The containers are removed on exit. The test output (negotiated security, encodings) is in
 # the log directory.
 #
@@ -36,20 +39,40 @@ trap cleanup EXIT
 cleanup
 
 if [ -z "${VNC_E2E_SKIP_BUILD:-}" ]; then
-    docker build -q -f ci/vnc-x11vnc.Dockerfile -t transitus-vnc-x11vnc:local ci >/dev/null
-    docker build -q -f ci/vnc-wayvnc.Dockerfile -t transitus-vnc-wayvnc:local ci >/dev/null
-    docker build -q -f ci/vnc-tigervnc.Dockerfile -t transitus-vnc-tigervnc:local ci >/dev/null
+    docker build --load -q -f ci/vnc-x11vnc.Dockerfile -t transitus-vnc-x11vnc:local ci >/dev/null
+    docker build --load -q -f ci/vnc-wayvnc.Dockerfile -t transitus-vnc-wayvnc:local ci >/dev/null
+    docker build --load -q -f ci/vnc-tigervnc.Dockerfile -t transitus-vnc-tigervnc:local ci >/dev/null
     docker pull -q "$tigervnc_image" >/dev/null
 fi
 
-docker run -d --name vnc-e2e-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
-docker run -d --name vnc-e2e-tigervnc-auth -p "127.0.0.1:$((base + 6)):5900" \
-    transitus-vnc-tigervnc:local >/dev/null
-docker run -d --name vnc-e2e-x11vnc -p "127.0.0.1:$((base + 1)):5900" \
-    -p "127.0.0.1:$((base + 2)):5901" transitus-vnc-x11vnc:local >/dev/null
-docker run -d --name vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
+# Starts a container and retries it once when it is not running shortly after start.
+start_container() {
+    local name="$1"
+    shift
+    local attempt
+    for attempt in 1 2; do
+        docker run -d --name "$name" "$@" >/dev/null || true
+        sleep 3
+        if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; then
+            return 0
+        fi
+        if [ "$attempt" -eq 1 ]; then
+            echo "retrying $name: container did not stay up" >&2
+            docker logs --tail 20 "$name" >&2 2>&1 || true
+            docker rm -f "$name" >/dev/null 2>&1 || true
+        fi
+    done
+    echo "FAIL $name: container did not stay up after a retry" >&2
+    exit 1
+}
+
+start_container vnc-e2e-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image"
+start_container vnc-e2e-tigervnc-auth -p "127.0.0.1:$((base + 6)):5900" transitus-vnc-tigervnc:local
+start_container vnc-e2e-x11vnc -p "127.0.0.1:$((base + 1)):5900" \
+    -p "127.0.0.1:$((base + 2)):5901" transitus-vnc-x11vnc:local
+start_container vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
     -p "127.0.0.1:$((base + 4)):5901" -p "127.0.0.1:$((base + 5)):5902" \
-    transitus-vnc-wayvnc:local >/dev/null
+    transitus-vnc-wayvnc:local
 
 # server security container-port host-port size (the cases of ci/vnc-interop.yml)
 cases=(

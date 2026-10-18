@@ -36,7 +36,7 @@ if [ "${RDP_E2E_NO_FUSE:-0}" = 1 ]; then
     drive_filter=(--skip only_the_shared_folder)
 fi
 
-docker build --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
+docker build --load --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
 # MSYS_NO_PATHCONV: Git Bash would turn /dev/fuse into a Windows path.
 MSYS_NO_PATHCONV=1 docker run --detach --rm --name "${container}" "${fuse[@]}" \
     --publish "127.0.0.1:${tls_port}:3389" --publish "127.0.0.1:${nla_port}:3390" \

@@ -24,7 +24,7 @@ container="transitus-rdp-scard-e2e-$$"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="$(cd "${repo_root}" && (pwd -W 2>/dev/null || pwd))"
 
-docker build --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
+docker build --load --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
 docker run --detach --rm --name "${container}" "${image}" >/dev/null
 trap 'docker rm --force "${container}" >/dev/null 2>&1 || true' EXIT
 

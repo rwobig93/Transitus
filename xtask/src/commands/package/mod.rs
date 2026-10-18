@@ -7,10 +7,10 @@
 //! to handle their own archive/installer assembly.
 //!
 //! Two checksum files come out of every run: the unified `SHA256SUMS` (local,
-//! multi-kind convenience - see [`sha256sums::write_sha256sums`]) and a
+//! multi-kind convenience - see [`sha256sums::ArtifactHashes::write_sha256sums`]) and a
 //! `SHA256SUMS.<kind>` fragment (what each `ci/package.yml` job actually
 //! uploads as its artifact, so five same-path `SHA256SUMS` uploads no longer
-//! collide - see [`sha256sums::write_kind_fragment`] and `release_manifest`,
+//! collide - see [`sha256sums::ArtifactHashes::write_kind_fragment`] and `release_manifest`,
 //! which merges the fragments back into one canonical file).
 
 mod appimage;
@@ -63,8 +63,7 @@ impl XtaskCommand for PackageCommand {
             .parent()
             .expect("every packager writes into target/package/dist/")
             .to_path_buf();
-        let sums_path = sha256sums::write_sha256sums(&dist_dir, std::slice::from_ref(&artifact))?;
-        let fragment_path = sha256sums::write_kind_fragment(
+        let (sums_path, fragment_path) = sha256sums::write_both(
             &dist_dir,
             &naming::kind_name(self.kind),
             std::slice::from_ref(&artifact),

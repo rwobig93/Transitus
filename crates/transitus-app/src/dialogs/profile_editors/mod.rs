@@ -191,6 +191,13 @@ macro_rules! profile_types {
                 }
             }
 
+            /// Whether the open profile has changes that are not saved.
+            fn is_dirty(&self) -> bool {
+                match self {
+                    $(Self::$variant(pane) => pane.shell.is_dirty(),)+
+                }
+            }
+
             /// Whether a discard or delete question is waiting.
             fn is_confirming(&self) -> bool {
                 match self {
@@ -424,6 +431,14 @@ impl ProfileEditors {
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
     }
+
+    /// How many open editors (zero or one) hold changes that are not saved.
+    pub fn dirty_count(&self) -> usize {
+        usize::from(matches!(
+            &self.dialog,
+            Some(Dialog { state: State::Ready(open), .. }) if open.is_dirty()
+        ))
+    }
 }
 
 impl Dialog {
@@ -642,6 +657,23 @@ mod tests {
         assert!(editors.is_open());
         send_color(&mut editors, ShellMessage::Discard);
         assert!(!editors.is_open());
+    }
+
+    #[test]
+    fn only_an_open_editor_with_unsaved_changes_counts_as_dirty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        assert_eq!(editors.dirty_count(), 0, "closed");
+
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        assert_eq!(editors.dirty_count(), 0, "opened and untouched");
+
+        send_color(&mut editors, ShellMessage::New);
+        assert_eq!(editors.dirty_count(), 1, "a new profile is unsaved");
+
+        let _ = editors.update(Message::Close);
+        send_color(&mut editors, ShellMessage::Discard);
+        assert_eq!(editors.dirty_count(), 0, "discarded and closed");
     }
 
     #[test]

@@ -499,6 +499,14 @@ impl SessionEditor {
         self.dialog.is_some()
     }
 
+    /// Whether the dialog holds edits that are not saved.
+    fn is_dirty(&self) -> bool {
+        matches!(
+            self.dialog.as_ref().map(|dialog| &dialog.state),
+            Some(DialogState::Ready(state)) if state.form().is_dirty()
+        )
+    }
+
     /// The saved session the dialog edits; `None` for a new session or once closed.
     fn edited(&self) -> Option<SessionId> {
         match self.dialog.as_ref()?.target {
@@ -692,6 +700,34 @@ impl SessionEditors {
     /// Whether no properties window is open.
     pub fn is_empty(&self) -> bool {
         self.editors.is_empty()
+    }
+
+    /// How many editors hold edits that are not saved.
+    pub fn dirty_count(&self) -> usize {
+        self.editors
+            .values()
+            .filter(|editor| editor.is_dirty())
+            .count()
+    }
+
+    /// Reads the stored data the editor in `window` waits for, as the task `open` returned would.
+    #[cfg(test)]
+    pub fn finish_loading(&mut self, window: window::Id) {
+        let editor = &self.editors[&window];
+        let (generation, edited) = (editor.generation, editor.edited());
+        let dir = self.data_dir.as_deref().expect("data dir");
+        let result = Arc::new(
+            EditorStore::open(dir)
+                .map_err(EditorError::from)
+                .and_then(|store| store.load_data(edited, None)),
+        );
+        self.update(window, Message::Loaded { generation, result });
+    }
+
+    /// Types `name` into the name field of the editor in `window`.
+    #[cfg(test)]
+    pub fn type_name(&mut self, window: window::Id, name: &str) {
+        self.update(window, Message::Edit(Edit::Name(name.to_owned())));
     }
 
     /// Whether `window` has an editor.

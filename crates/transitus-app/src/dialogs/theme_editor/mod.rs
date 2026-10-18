@@ -308,6 +308,11 @@ impl ThemeEditors {
         self.editor.is_some()
     }
 
+    /// How many open editors (zero or one) hold edits that are not saved.
+    pub fn dirty_count(&self) -> usize {
+        usize::from(self.editor.as_ref().is_some_and(|e| e.form.is_dirty()))
+    }
+
     /// Whether a question waits for an answer.
     #[cfg(test)]
     pub fn is_asking(&self) -> bool {

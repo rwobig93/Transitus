@@ -171,6 +171,16 @@ pub struct SessionPlacement {
     pub tab: TabId,
 }
 
+/// What closing the main window would end: the question waits on the user while either is
+/// non-zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingExit {
+    /// Sessions that are connected or connecting.
+    pub sessions: usize,
+    /// Editor windows holding changes that are not saved.
+    pub unsaved: usize,
+}
+
 /// The windows of the app and the mode that arranges them. See the module docs.
 pub struct WindowModes {
     mode: WindowMode,
@@ -186,9 +196,8 @@ pub struct WindowModes {
     config_dir: Option<PathBuf>,
     /// A switch waiting for the user's confirmation.
     pending_switch: Option<WindowMode>,
-    /// A close of the main window waiting for the user's confirmation, with the number of active
-    /// sessions it would end.
-    pending_exit: Option<usize>,
+    /// A close of the main window waiting for the user's confirmation, with what it would end.
+    pending_exit: Option<PendingExit>,
     /// Workspace events for the session integration, tagged with their window.
     events: Vec<(window::Id, workspace::Event)>,
     /// The main window closed; the app is exiting.
@@ -446,8 +455,8 @@ impl WindowModes {
         self.pending_switch
     }
 
-    /// The number of active sessions a close of the main window waits on the user for.
-    pub fn pending_exit(&self) -> Option<usize> {
+    /// What a close of the main window waits on the user for.
+    pub fn pending_exit(&self) -> Option<PendingExit> {
         self.pending_exit
     }
 
@@ -644,14 +653,15 @@ impl WindowModes {
 
     // ---- Exit ----
 
-    /// The main window was asked to close (OS close or its title bar) while `active` sessions are
-    /// connected or connecting: closes it when there are none, else waits for
-    /// [`Message::ConfirmExit`]. [`Self::close_window`] never asks.
-    pub fn request_exit(&mut self, active: usize) -> Task<Message> {
-        if active == 0 {
+    /// The main window was asked to close (OS close or its title bar) while `sessions` are
+    /// connected or connecting and `unsaved` editor windows hold unsaved changes: closes it when
+    /// there are none of either, else waits for [`Message::ConfirmExit`]. [`Self::close_window`]
+    /// never asks.
+    pub fn request_exit(&mut self, sessions: usize, unsaved: usize) -> Task<Message> {
+        if sessions == 0 && unsaved == 0 {
             return self.registry.close(self.main);
         }
-        self.pending_exit = Some(active);
+        self.pending_exit = Some(PendingExit { sessions, unsaved });
         Task::none()
     }
 
@@ -1006,11 +1016,11 @@ impl WindowModes {
 
     /// The question shown while an exit or a mode switch waits for confirmation.
     pub fn confirmation_view(&self) -> Option<Popup<'_, Message>> {
-        if let Some(sessions) = self.pending_exit {
+        if let Some(PendingExit { sessions, unsaved }) = self.pending_exit {
             return Some(Popup::confirm(
                 EXIT_POPUP,
                 strings::EXIT_CONFIRM_TITLE,
-                strings::exit_confirm(sessions),
+                strings::exit_confirm(sessions, unsaved),
                 strings::EXIT_CONFIRM_ACCEPT,
                 Message::ConfirmExit,
                 Message::CancelExit,
@@ -1394,7 +1404,7 @@ mod tests {
     fn closing_the_main_window_without_active_sessions_closes_it_at_once() {
         let mut h = Harness::new(WindowMode::Central);
 
-        let task = h.modes.request_exit(0);
+        let task = h.modes.request_exit(0, 0);
 
         assert_eq!(task.units(), 1);
         assert_eq!(h.modes.pending_exit(), None);
@@ -1406,10 +1416,16 @@ mod tests {
     fn closing_the_main_window_with_active_sessions_asks_and_cancel_keeps_the_app_open() {
         let mut h = Harness::new(WindowMode::Central);
 
-        let task = h.modes.request_exit(2);
+        let task = h.modes.request_exit(2, 0);
 
         assert_eq!(task.units(), 0, "nothing closes yet");
-        assert_eq!(h.modes.pending_exit(), Some(2));
+        assert_eq!(
+            h.modes.pending_exit(),
+            Some(PendingExit {
+                sessions: 2,
+                unsaved: 0
+            })
+        );
         assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
         drop(h.modes.confirmation_view().expect("question shown"));
 
@@ -1427,7 +1443,7 @@ mod tests {
     #[test]
     fn accepting_the_exit_question_closes_the_main_window() {
         let mut h = Harness::new(WindowMode::Central);
-        let _ = h.modes.request_exit(1);
+        let _ = h.modes.request_exit(1, 0);
 
         let task = h.modes.update(Message::ConfirmExit, &mut h.settings);
 
@@ -1436,6 +1452,55 @@ mod tests {
         assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Closing));
         h.window_event(h.modes.main_window(), window::Event::Closed);
         assert!(h.modes.is_shutting_down());
+    }
+
+    #[test]
+    fn unsaved_editor_windows_alone_make_the_main_window_ask() {
+        use iced::advanced::widget::{Id, Operation};
+
+        use crate::panels::focus_probe::Probe;
+
+        struct Texts(Vec<String>);
+
+        impl Operation for Texts {
+            fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let mut h = Harness::new(WindowMode::Central);
+
+        let task = h.modes.request_exit(0, 2);
+
+        assert_eq!(task.units(), 0, "nothing closes yet");
+        assert_eq!(
+            h.modes.pending_exit(),
+            Some(PendingExit {
+                sessions: 0,
+                unsaved: 2
+            })
+        );
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+        let mut shown = Texts(Vec::new());
+        Probe::new(h.modes.confirmation_view().expect("question shown").view()).operate(&mut shown);
+        assert!(
+            shown.0.contains(&strings::exit_confirm(0, 2)),
+            "the question names the unsaved windows: {:?}",
+            shown.0
+        );
+
+        h.send(Message::CancelExit);
+        assert_eq!(h.modes.pending_exit(), None);
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+
+        let _ = h.modes.request_exit(0, 1);
+        let task = h.modes.update(Message::ConfirmExit, &mut h.settings);
+        assert_eq!(task.units(), 1);
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Closing));
     }
 
     #[test]
@@ -1458,16 +1523,16 @@ mod tests {
         use crate::panels::focus_probe::{Probe, named};
 
         assert_eq!(
-            strings::exit_confirm(1),
+            strings::exit_confirm(1, 0),
             "1 session is still active. Closing Transitus disconnects it."
         );
         assert_eq!(
-            strings::exit_confirm(3),
+            strings::exit_confirm(3, 0),
             "3 sessions are still active. Closing Transitus disconnects them."
         );
 
         let mut h = Harness::new(WindowMode::Central);
-        let _ = h.modes.request_exit(3);
+        let _ = h.modes.request_exit(3, 0);
         let view = || h.modes.confirmation_view().expect("question shown").view();
         let mut probe = Probe::new(view());
         assert_eq!(probe.apply(focus_exit_question::<Message>()), 1);

@@ -656,6 +656,11 @@ impl SessionLock {
         self.manager.is_open()
     }
 
+    /// How many credential manager forms hold something typed that is not saved.
+    pub fn manager_dirty_count(&self) -> usize {
+        self.manager.dirty_count()
+    }
+
     /// Hands a message to the credential manager.
     pub fn manager_update(
         &mut self,

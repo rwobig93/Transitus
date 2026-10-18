@@ -734,6 +734,11 @@ impl VaultManager {
         focus
     }
 
+    /// How many open dialogs (zero or one) hold something typed that is not saved.
+    pub fn dirty_count(&self) -> usize {
+        usize::from(self.open.as_ref().is_some_and(|open| open.view.is_dirty()))
+    }
+
     /// Closes, wiping what was typed: the vault locked or the window is gone.
     pub fn discard(&mut self) {
         self.open = None;

@@ -140,6 +140,11 @@ impl BulkEditor {
         };
     }
 
+    /// Whether the window holds edits that are not saved.
+    fn is_dirty(&self) -> bool {
+        matches!(&self.state, State::Ready(state) if state.form().is_dirty())
+    }
+
     /// What Escape and Enter do now. Escape always backs out: closes (asking first when
     /// anything was changed), or answers the discard question with "keep editing". Enter saves,
     /// except that it never discards: on the question it keeps editing, and a failed window
@@ -558,6 +563,14 @@ impl BulkEditors {
     /// Whether no bulk window is open.
     pub fn is_empty(&self) -> bool {
         self.editors.is_empty()
+    }
+
+    /// How many editors hold edits that are not saved.
+    pub fn dirty_count(&self) -> usize {
+        self.editors
+            .values()
+            .filter(|editor| editor.is_dirty())
+            .count()
     }
 
     /// Whether `window` has an editor.

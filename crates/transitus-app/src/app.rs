@@ -679,11 +679,26 @@ impl App {
         .count()
     }
 
-    /// The main window was asked to close: closes it, or asks first while sessions are active
-    /// (the question is drawn in the main window, which comes forward).
+    /// How many open properties windows (session, bulk, profile, theme, credential manager) hold
+    /// changes that are not saved.
+    fn unsaved_editor_count(&self) -> usize {
+        self.session_editors.dirty_count()
+            + self.bulk_editors.dirty_count()
+            + self.profile_editors.dirty_count()
+            + self.theme_editors.dirty_count()
+            + self.session_lock.manager_dirty_count()
+    }
+
+    /// The main window was asked to close: closes it, or asks first while sessions are active or
+    /// editor windows hold unsaved changes (the question is drawn in the main window, which comes
+    /// forward).
     fn request_exit(&mut self) -> Task<Message> {
         let active = self.active_session_count();
-        let close = self.windows.request_exit(active).map(Message::Windows);
+        let unsaved = self.unsaved_editor_count();
+        let close = self
+            .windows
+            .request_exit(active, unsaved)
+            .map(Message::Windows);
         if self.windows.pending_exit().is_none() {
             return close;
         }
@@ -5987,6 +6002,97 @@ mod tests {
         assert_eq!(app.windows.pending_exit(), None);
     }
 
+    fn pending(sessions: usize, unsaved: usize) -> window_modes::PendingExit {
+        window_modes::PendingExit { sessions, unsaved }
+    }
+
+    fn open_loaded_new_session(app: &mut App) -> window::Id {
+        let before = properties_windows(app);
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        let window = properties_windows(app)
+            .into_iter()
+            .find(|window| !before.contains(window))
+            .expect("a new editor window");
+        app.session_editors.finish_loading(window);
+        window
+    }
+
+    #[test]
+    fn closing_the_main_window_over_an_unmodified_session_editor_exits_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        open_loaded_new_session(&mut app);
+        assert_eq!(app.unsaved_editor_count(), 0);
+
+        close_main(&mut app);
+
+        assert!(main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), None);
+    }
+
+    #[test]
+    fn closing_the_main_window_over_an_unsaved_session_editor_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let main = app.windows.main_window();
+        let window = open_loaded_new_session(&mut app);
+        assert_eq!(app.active_session_count(), 0);
+
+        app.session_editors.type_name(window, "draft");
+        assert_eq!(app.unsaved_editor_count(), 1);
+        close_main(&mut app);
+
+        assert!(!main_closing(&app));
+        assert_eq!(app.windows.pending_exit(), Some(pending(0, 1)));
+        assert!(app.modal_open(), "the question blocks the window");
+        drop(app.view(main));
+
+        let _ = app.update(Message::Windows(window_modes::Message::CancelExit));
+        app.session_editors.type_name(window, "");
+        assert_eq!(app.unsaved_editor_count(), 0, "typed back to the start");
+        close_main(&mut app);
+        assert!(main_closing(&app), "the cause of the question is gone");
+    }
+
+    #[test]
+    fn every_kind_of_unsaved_editor_window_is_counted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let first = open_loaded_new_session(&mut app);
+        let second = open_loaded_new_session(&mut app);
+        app.session_editors.type_name(first, "one");
+        app.session_editors.type_name(second, "two");
+        assert_eq!(app.unsaved_editor_count(), 2);
+
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        assert_eq!(
+            app.unsaved_editor_count(),
+            2,
+            "a fresh theme editor is clean"
+        );
+        let _ = app.update(theme_message(theme_editor::Edit::Name(
+            "Changed".to_owned(),
+        )));
+        assert_eq!(app.unsaved_editor_count(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unsaved_editors_and_active_sessions_are_asked_about_together() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        app.session_editors.set_data_dir(dir.path());
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let window = open_loaded_new_session(&mut app);
+        app.session_editors.type_name(window, "draft");
+
+        close_main(&mut app);
+
+        assert_eq!(app.windows.pending_exit(), Some(pending(1, 1)));
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmExit));
+        assert!(main_closing(&app));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_the_main_window_with_an_active_session_asks_first() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6001,7 +6107,7 @@ mod tests {
         // The OS close button and the title bar's Close ask alike; Cancel keeps everything.
         close_main(&mut app);
         assert!(!main_closing(&app));
-        assert_eq!(app.windows.pending_exit(), Some(2));
+        assert_eq!(app.windows.pending_exit(), Some(pending(2, 0)));
         assert!(app.modal_open(), "the question blocks the window");
         drop(app.view(main));
         let _ = app.update(Message::Windows(window_modes::Message::CancelExit));
@@ -6015,7 +6121,7 @@ mod tests {
             title_bar::Message::Close,
         )));
         assert!(!main_closing(&app), "one session is still active");
-        assert_eq!(app.windows.pending_exit(), Some(1));
+        assert_eq!(app.windows.pending_exit(), Some(pending(1, 0)));
 
         let _ = app.update(Message::Windows(window_modes::Message::ConfirmExit));
         assert!(main_closing(&app));

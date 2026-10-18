@@ -480,3 +480,23 @@ fn escape_cancels_and_enter_saves() {
         "none of that closed or discarded anything"
     );
 }
+
+#[test]
+fn only_an_edited_editor_counts_as_holding_unsaved_changes() {
+    let fx = Fixture::new();
+    let mut editors = ThemeEditors::default();
+    assert_eq!(editors.dirty_count(), 0, "no editor");
+
+    let _ = editors.show(new_theme(), true);
+    assert_eq!(editors.dirty_count(), 0, "a fresh editor is clean");
+
+    edit(&mut editors, &fx, Edit::Name("Changed".to_owned()));
+    assert_eq!(editors.dirty_count(), 1);
+
+    edit(
+        &mut editors,
+        &fx,
+        Edit::Name(strings::THEME_NEW_NAME.to_owned()),
+    );
+    assert_eq!(editors.dirty_count(), 0, "typed back to where it started");
+}

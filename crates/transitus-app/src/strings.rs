@@ -2271,16 +2271,29 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
 pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
 
-// --- Closing the application with active sessions ---
+// --- Closing the application with active sessions or unsaved editors ---
 pub const EXIT_CONFIRM_TITLE: &str = "Close Transitus";
 pub const EXIT_CONFIRM_ACCEPT: &str = "Close application";
 
-/// Asks before closing the main window ends `sessions` connected or connecting sessions.
-pub fn exit_confirm(sessions: usize) -> String {
-    if sessions == 1 {
-        "1 session is still active. Closing Transitus disconnects it.".to_owned()
-    } else {
-        format!("{sessions} sessions are still active. Closing Transitus disconnects them.")
+/// Asks before closing the main window ends `sessions` connected or connecting sessions and
+/// loses the changes of `unsaved` editor windows; names the parts that are not zero.
+pub fn exit_confirm(sessions: usize, unsaved: usize) -> String {
+    let active = match sessions {
+        1 => "1 session is still active".to_owned(),
+        n => format!("{n} sessions are still active"),
+    };
+    let editors = match unsaved {
+        1 => "1 properties window has unsaved changes".to_owned(),
+        n => format!("{n} properties windows have unsaved changes"),
+    };
+    let disconnects = if sessions == 1 { "it" } else { "them" };
+    match (sessions > 0, unsaved > 0) {
+        (true, true) => format!(
+            "{active} and {editors}. Closing Transitus disconnects {disconnects} and discards \
+             the changes."
+        ),
+        (false, true) => format!("{editors}. Closing Transitus discards the changes."),
+        _ => format!("{active}. Closing Transitus disconnects {disconnects}."),
     }
 }
 
@@ -4835,6 +4848,36 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_exit_question_names_the_sessions_and_the_unsaved_editors_that_are_not_zero() {
+        assert_eq!(
+            exit_confirm(1, 0),
+            "1 session is still active. Closing Transitus disconnects it."
+        );
+        assert_eq!(
+            exit_confirm(3, 0),
+            "3 sessions are still active. Closing Transitus disconnects them."
+        );
+        assert_eq!(
+            exit_confirm(0, 1),
+            "1 properties window has unsaved changes. Closing Transitus discards the changes."
+        );
+        assert_eq!(
+            exit_confirm(0, 2),
+            "2 properties windows have unsaved changes. Closing Transitus discards the changes."
+        );
+        assert_eq!(
+            exit_confirm(1, 1),
+            "1 session is still active and 1 properties window has unsaved changes. Closing \
+             Transitus disconnects it and discards the changes."
+        );
+        assert_eq!(
+            exit_confirm(2, 3),
+            "2 sessions are still active and 3 properties windows have unsaved changes. Closing \
+             Transitus disconnects them and discards the changes."
+        );
+    }
 
     #[test]
     fn the_idle_lock_label_uses_the_largest_whole_unit() {

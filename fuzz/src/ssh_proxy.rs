@@ -285,5 +285,9 @@ fn check_socks4_request(payload: &[u8]) {
     let named = host.parse::<std::net::Ipv4Addr>().is_err();
     assert!(tail.ends_with(&[0]));
     assert_eq!(nuls, if named { 2 } else { 1 }, "{request:?}");
+    // 0.0.0.1-0.0.0.255 would read as a SOCKS4a name trigger, so a literal never carries it.
+    if !named {
+        assert!(request[4..7] != [0, 0, 0] || request[7] == 0, "{request:?}");
+    }
     assert!(user.len() <= MAX_HOST_LEN);
 }

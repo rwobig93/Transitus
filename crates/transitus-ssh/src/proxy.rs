@@ -789,7 +789,14 @@ pub fn socks4_connect_request(
     request.extend_from_slice(&port.to_be_bytes());
     let name = match target_host(host, port)? {
         TargetHost::V4(addr) => {
-            request.extend_from_slice(&addr.octets());
+            let octets = addr.octets();
+            // A SOCKS4a proxy reads 0.0.0.x (x != 0) as "a host name follows".
+            if octets[..3] == [0, 0, 0] && octets[3] != 0 {
+                return Err(ProxyError::InvalidTarget(
+                    "SOCKS4 cannot address 0.0.0.x targets".into(),
+                ));
+            }
+            request.extend_from_slice(&octets);
             None
         }
         TargetHost::V6(_) => {
@@ -1356,6 +1363,28 @@ mod tests {
         );
         assert!(socks4_connect_request(false, "host.lan", 22, "").is_err());
         assert!(socks4_connect_request(true, "::1", 22, "").is_err());
+        for socks4a in [false, true] {
+            for host in ["0.0.0.1", "0.0.0.5", "0.0.0.255"] {
+                assert!(
+                    matches!(
+                        socks4_connect_request(socks4a, host, 22, ""),
+                        Err(ProxyError::InvalidTarget(_))
+                    ),
+                    "{host} socks4a={socks4a}"
+                );
+            }
+            for (host, octets) in [
+                ("0.0.0.0", [0, 0, 0, 0]),
+                ("0.0.1.5", [0, 0, 1, 5]),
+                ("10.0.0.5", [10, 0, 0, 5]),
+            ] {
+                assert_eq!(
+                    socks4_connect_request(socks4a, host, 22, "").unwrap(),
+                    [&[4, 1, 0, 22][..], &octets, &[0]].concat(),
+                    "{host} socks4a={socks4a}"
+                );
+            }
+        }
         assert!(socks4_connect_request(true, "host", 22, "a\0b").is_err());
 
         assert!(parse_socks4_reply(&[0, 90, 0, 0, 0, 0, 0, 0]).is_ok());

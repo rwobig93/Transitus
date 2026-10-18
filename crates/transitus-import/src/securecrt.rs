@@ -68,6 +68,7 @@ const MAX_TERMINAL_TYPE_LEN: usize = 32;
 const DEFAULT_ROOT_NAME: &str = "SecureCRT";
 const FOLDER_DATA_FILE: &str = "__FolderData__.ini";
 const DEFAULT_SESSION_FILE: &str = "Default.ini";
+const TEMPLATE_PREFIX: &str = "default_";
 const DEFAULT_BAUD_RATE: u32 = 38_400;
 const DEFAULT_TERMINAL_TYPE: &str = "xterm";
 /// The one multi-string value whose lines are kept: they become the session notes.
@@ -288,7 +289,30 @@ impl Collector {
         self.add_ini(folders, name, &IniFile::parse(bytes)?)
     }
 
+    /// A `Default_*` protocol template of a network kind that names no host.
+    fn is_hostless_template(name: Option<&str>, ini: &IniFile) -> bool {
+        let is_template = name.is_some_and(|name| {
+            name.get(..TEMPLATE_PREFIX.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(TEMPLATE_PREFIX))
+        });
+        let is_network = matches!(
+            ini.get("Protocol Name").map(|entry| &entry.value),
+            Some(Value::Text(protocol))
+                if Kind::from_name(protocol.trim()).is_some_and(|kind| !matches!(kind, Kind::Serial))
+        );
+        let hostless = match ini.get("Hostname").map(|entry| &entry.value) {
+            None => true,
+            Some(Value::Text(host)) => host.trim().is_empty(),
+            Some(_) => false,
+        };
+        is_template && is_network && hostless
+    }
+
     fn add_ini(&mut self, folders: &[String], name: Option<&str>, ini: &IniFile) -> Result<()> {
+        if Self::is_hostless_template(name, ini) {
+            let label = Self::label(folders, name.unwrap_or("session"));
+            return self.report(&label, ["Default_* template without Hostname".to_owned()]);
+        }
         let Some(mapped) = MappedSession::from_ini(ini)? else {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Protocol Name".to_owned()]);

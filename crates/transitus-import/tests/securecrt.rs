@@ -622,6 +622,56 @@ fn one_bad_file_fails_the_whole_folder_and_names_the_file() {
 }
 
 #[test]
+fn a_hostless_default_template_is_skipped_and_reported() {
+    let dir = scratch();
+    write(dir.path(), "Default_RDP.ini", "S:\"Protocol Name\"=RDP\n");
+    write(
+        dir.path(),
+        "Lab/default_ssh2.ini",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=\n",
+    );
+    write(
+        dir.path(),
+        "Default_Serial.ini",
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM1\n",
+    );
+    write(dir.path(), "Default_Server.ini", GOOD);
+    write(dir.path(), "real.ini", GOOD);
+
+    let bundle = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect("import");
+
+    let mut names: Vec<_> = bundle.entities.sessions.iter().map(|s| &s.name).collect();
+    names.sort();
+    assert_eq!(names, ["Default_Serial", "Default_Server", "real"]);
+    let template = "Default_* template without Hostname";
+    assert_eq!(unmapped(&bundle, "Default_RDP"), [template]);
+    assert_eq!(unmapped(&bundle, "Lab/default_ssh2"), [template]);
+}
+
+#[test]
+fn a_hostless_session_without_the_template_prefix_still_fails() {
+    let dir = scratch();
+    write(
+        dir.path(),
+        "Lab/empty-host.ini",
+        "S:\"Protocol Name\"=RDP\n",
+    );
+    write(
+        dir.path(),
+        "NotDefault_RDP.ini",
+        "S:\"Protocol Name\"=RDP\n",
+    );
+
+    let error = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect_err("fails closed");
+
+    assert!(error.to_string().contains("without `Hostname`"), "{error}");
+}
+
+#[test]
 fn an_empty_folder_imports_nothing() {
     let dir = scratch();
     write(dir.path(), "notes.txt", "not a session");

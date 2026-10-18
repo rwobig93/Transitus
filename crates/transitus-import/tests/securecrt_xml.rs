@@ -240,6 +240,39 @@ fn a_special_key_is_skipped_at_any_depth() {
 }
 
 #[test]
+fn a_hostless_default_template_is_skipped_and_reported() {
+    let text = sessions(
+        "<key name=\"Default_RDP\"><string name=\"Protocol Name\">RDP</string></key><key name=\"Lab\"><key name=\"default_ssh2\"><string name=\"Protocol Name\">SSH2</string><string name=\"Hostname\"></string></key></key><key name=\"Default_Server\"><string name=\"Protocol Name\">Telnet</string><string name=\"Hostname\">h.test</string></key>",
+    );
+
+    let bundle = parse_xml(&text).expect("parse");
+
+    let names: Vec<_> = bundle.entities.sessions.iter().map(|s| &s.name).collect();
+    assert_eq!(names, ["Default_Server"]);
+    let reported: Vec<_> = bundle
+        .unmapped
+        .iter()
+        .map(|f| (f.item.as_str(), f.field.as_str()))
+        .collect();
+    let field = "Default_* template without Hostname";
+    assert_eq!(
+        reported,
+        [("Default_RDP", field), ("Lab/default_ssh2", field)]
+    );
+}
+
+#[test]
+fn a_hostless_session_without_the_template_prefix_still_fails() {
+    let text = sessions(
+        "<key name=\"Lab\"><key name=\"empty-host\"><string name=\"Protocol Name\">RDP</string></key></key>",
+    );
+
+    let error = parse_xml(&text).expect_err("no hostname");
+
+    assert!(error.to_string().contains("Lab/empty-host"), "{error}");
+}
+
+#[test]
 fn the_ini_entry_point_does_not_read_xml() {
     assert!(SecureCrtImporter::new().parse(&export()).is_err());
 }

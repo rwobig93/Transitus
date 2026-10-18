@@ -1,5 +1,5 @@
 //! Finds what still uses a vault entry before it is deleted: saved sessions (their credential or
-//! their proxy's), the app-wide default proxy, button bars (`{vault:<id>}` in a send) and library
+//! their proxy's), the app-wide default proxy, the administrator's policy proxy, button bars (`{vault:<id>}` in a send) and library
 //! scripts (a `vault = [...]` permission in the manifest). A place that cannot be read is
 //! reported as not checked, never as unused.
 
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
-use transitus_core::settings::{self, ProxyMode};
+use transitus_core::settings::{self, AdminPolicy, PolicyIssue, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_script::api::EngineId;
 use transitus_script::host::{EngineRegistry, Manifest, Script, ScriptLibrary};
@@ -15,11 +15,15 @@ use transitus_script::host::{EngineRegistry, Manifest, Script, ScriptLibrary};
 use crate::session_lock::STORE_BACKUPS;
 use crate::strings;
 
+/// Reads the administrator's policy and the values it rejected.
+type PolicyLoader = fn() -> (AdminPolicy, Vec<PolicyIssue>);
+
 /// Where the places that can name a credential are stored.
 #[derive(Clone, Debug)]
 pub struct Sources {
     config_dir: PathBuf,
     data_dir: PathBuf,
+    policy: PolicyLoader,
 }
 
 /// What uses a credential, per place; `None` for a place that could not be checked.
@@ -27,6 +31,7 @@ pub struct Sources {
 pub struct Uses {
     pub sessions: Option<usize>,
     pub default_proxy: Option<bool>,
+    pub policy_proxy: Option<bool>,
     pub button_bars: Option<usize>,
     pub scripts: Option<usize>,
 }
@@ -36,6 +41,7 @@ impl Uses {
     pub const UNKNOWN: Self = Self {
         sessions: None,
         default_proxy: None,
+        policy_proxy: None,
         button_bars: None,
         scripts: None,
     };
@@ -54,6 +60,11 @@ impl Uses {
             Some(true) => used.push(strings::VAULT_USE_DEFAULT_PROXY.to_owned()),
             None => unchecked.push(strings::VAULT_USE_DEFAULT_PROXY_UNCHECKED),
         }
+        match self.policy_proxy {
+            Some(false) => {}
+            Some(true) => used.push(strings::VAULT_USE_POLICY_PROXY.to_owned()),
+            None => unchecked.push(strings::VAULT_USE_POLICY_PROXY_UNCHECKED),
+        }
         match self.button_bars {
             Some(0) => {}
             Some(count) => used.push(strings::vault_use_button_bars(count)),
@@ -70,9 +81,15 @@ impl Uses {
 
 impl Sources {
     pub fn new(config_dir: &Path, data_dir: &Path) -> Self {
+        Self::with_policy(config_dir, data_dir, AdminPolicy::load)
+    }
+
+    /// Like [`Self::new`], reading the administrator's policy through `policy`.
+    pub fn with_policy(config_dir: &Path, data_dir: &Path, policy: PolicyLoader) -> Self {
         Self {
             config_dir: config_dir.to_owned(),
             data_dir: data_dir.to_owned(),
+            policy,
         }
     }
 
@@ -80,6 +97,7 @@ impl Sources {
         Uses {
             sessions: self.sessions(id),
             default_proxy: self.default_proxy(id),
+            policy_proxy: self.policy_proxy(id),
             button_bars: self.button_bars(id),
             scripts: self.scripts(id),
         }
@@ -113,6 +131,17 @@ impl Sources {
             Err(LoadError::NotFound(_)) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// The administrator's proxy. A policy value that was rejected may have named the entry, so
+    /// any reported issue makes the answer unknown unless the proxy already names it.
+    fn policy_proxy(&self, id: CredentialRef) -> Option<bool> {
+        let (policy, issues) = (self.policy)();
+        let named = matches!(
+            &policy.proxy,
+            Some(ProxyMode::Custom(proxy)) if proxy.credential == Some(id)
+        );
+        (named || issues.is_empty()).then_some(named)
     }
 
     fn button_bars(&self, id: CredentialRef) -> Option<usize> {

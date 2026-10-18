@@ -7,7 +7,10 @@ use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, FolderId, ProtocolConfig, ProxyRef, Session, SessionId,
     SshSessionConfig, TerminalSettings,
 };
-use transitus_core::settings::{self, ProxyConfig, ProxyKind, ProxyMode, UserSettings};
+use transitus_core::settings::{
+    self, AdminPolicy, PolicyIssue, ProxyConfig, ProxyKind, ProxyMode, UserSettings,
+    merge_policy_files,
+};
 use transitus_core::storage::TypedStore;
 use transitus_script::host::ScriptLibrary;
 use transitus_vault::{MasterPasswordKek, Vault, VaultError};
@@ -20,6 +23,37 @@ use crate::session_lock::STORE_BACKUPS;
 /// breaks a paste must keep.
 const KEY: &str =
     "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 1\n";
+
+thread_local! {
+    static POLICY_DIR: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+}
+
+fn read_test_policy() -> (AdminPolicy, Vec<PolicyIssue>) {
+    merge_policy_files(&POLICY_DIR.with(|dir| dir.borrow().clone()))
+}
+
+/// Sources under `dir` whose administrator policy is read from `dir/policy.d`, never from the
+/// machine running the test.
+fn sources(dir: &Path) -> Sources {
+    let policy = dir.join("policy.d");
+    POLICY_DIR.with(|current| *current.borrow_mut() = policy);
+    Sources::with_policy(dir, dir, read_test_policy)
+}
+
+/// Writes `proxy` (TOML for the value of the `proxy` key) as an administrator policy file.
+fn write_policy(dir: &Path, proxy: &str) {
+    let policy = dir.join("policy.d");
+    std::fs::create_dir_all(&policy).expect("policy dir");
+    std::fs::write(
+        policy.join("proxy.toml"),
+        format!(
+            "[proxy]
+{proxy}
+"
+        ),
+    )
+    .expect("policy");
+}
 
 /// An unlocked vault in a temp dir.
 fn vault() -> (TempDir, Mutex<Vault>) {
@@ -503,7 +537,7 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
     let mut manager = opened(&vault);
     add_password(&mut manager, &vault, "bastion", "pw");
     let id = only_id(&manager);
-    let sources = Sources::new(data.path(), data.path());
+    let sources = sources(data.path());
     let store = TypedStore::<Session>::open(data.path(), STORE_BACKUPS).expect("store");
     for each in [
         session(Some(id), None),
@@ -550,6 +584,7 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
 enum Place {
     Session,
     DefaultProxy,
+    PolicyProxy,
     ButtonBar,
     /// A bar that names only the credential's username.
     ButtonBarUsername,
@@ -557,9 +592,10 @@ enum Place {
 }
 
 impl Place {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Session,
         Self::DefaultProxy,
+        Self::PolicyProxy,
         Self::ButtonBar,
         Self::ButtonBarUsername,
         Self::Script,
@@ -586,6 +622,13 @@ impl Place {
                     .save(&settings)
                     .expect("save");
             }
+            Self::PolicyProxy => write_policy(
+                dir,
+                &format!(
+                    "Custom = {{ kind = \"Http\", host = \"proxy\", port = 8080, credential = \"{}\" }}",
+                    id.0
+                ),
+            ),
             Self::ButtonBar | Self::ButtonBarUsername => {
                 let token = if matches!(self, Self::ButtonBar) {
                     "vault"
@@ -629,6 +672,7 @@ impl Place {
         let expected = Uses {
             sessions: Some(usize::from(matches!(self, Self::Session))),
             default_proxy: Some(matches!(self, Self::DefaultProxy)),
+            policy_proxy: Some(matches!(self, Self::PolicyProxy)),
             button_bars: Some(usize::from(matches!(
                 self,
                 Self::ButtonBar | Self::ButtonBarUsername
@@ -646,11 +690,12 @@ fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
         let id = CredentialRef::random();
         let other = CredentialRef::random();
         place.write(dir.path(), other);
-        let sources = Sources::new(dir.path(), dir.path());
+        let sources = sources(dir.path());
         assert!(
             Uses {
                 sessions: Some(0),
                 default_proxy: Some(false),
+                policy_proxy: Some(false),
                 button_bars: Some(0),
                 scripts: Some(0),
             } == sources.uses(id),
@@ -670,7 +715,7 @@ fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
 #[test]
 fn an_entry_nothing_uses_says_so() {
     let dir = tempfile::tempdir().expect("dir");
-    let uses = Sources::new(dir.path(), dir.path()).uses(CredentialRef::random());
+    let uses = sources(dir.path()).uses(CredentialRef::random());
     let asked = strings::vault_delete_question("x", &uses);
     assert!(asked.contains("Nothing uses it"), "{asked}");
 }
@@ -681,6 +726,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
     let broken = [
         (Place::Session, "saved sessions"),
         (Place::DefaultProxy, "the default proxy"),
+        (Place::PolicyProxy, "the administrator's proxy"),
         (Place::ButtonBar, "button bars"),
         (Place::Script, "scripts"),
     ];
@@ -697,12 +743,16 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
     }
     for (place, named) in broken {
         let dir = tempfile::tempdir().expect("dir");
-        let sources = Sources::new(dir.path(), dir.path());
+        let sources = sources(dir.path());
         match place {
             Place::Session | Place::ButtonBar | Place::ButtonBarUsername | Place::DefaultProxy => {
                 place.write(dir.path(), id);
                 corrupt(dir.path());
             }
+            Place::PolicyProxy => write_policy(
+                dir.path(),
+                r#"Custom = { kind = "Http", host = "proxy", port = 0 }"#,
+            ),
             Place::Script => {
                 let scripts = ScriptLibrary::in_data_dir(dir.path());
                 scripts.ensure().expect("folder");
@@ -725,6 +775,42 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
     for (_, named) in broken {
         assert!(asked.contains(named), "{asked}");
     }
+}
+
+#[test]
+fn the_administrators_proxy_is_listed_only_for_the_entry_it_names() {
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    Place::PolicyProxy.write(dir.path(), id);
+    let sources = sources(dir.path());
+
+    let uses = sources.uses(id);
+    assert_eq!(uses.policy_proxy, Some(true));
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(asked.contains("the administrator's proxy"), "{asked}");
+    assert!(!asked.contains("Not checked"), "{asked}");
+
+    assert_eq!(
+        sources.uses(CredentialRef::random()).policy_proxy,
+        Some(false)
+    );
+}
+
+#[test]
+fn a_rejected_policy_value_leaves_the_administrators_proxy_not_checked() {
+    let dir = tempfile::tempdir().expect("dir");
+    write_policy(
+        dir.path(),
+        r#"Custom = { kind = "Http", host = "proxy", port = 0 }"#,
+    );
+    let uses = sources(dir.path()).uses(CredentialRef::random());
+    assert_eq!(uses.policy_proxy, None);
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(
+        asked.contains("Not checked") && asked.contains("the administrator's proxy"),
+        "{asked}"
+    );
+    assert!(!asked.contains("Nothing uses it"), "{asked}");
 }
 
 #[test]

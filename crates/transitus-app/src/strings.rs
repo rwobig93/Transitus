@@ -4252,6 +4252,8 @@ pub fn vault_use_scripts(count: usize) -> String {
 pub const VAULT_USE_DEFAULT_PROXY: &str = "the default proxy";
 pub const VAULT_USE_SESSIONS_UNCHECKED: &str = "saved sessions";
 pub const VAULT_USE_DEFAULT_PROXY_UNCHECKED: &str = "the default proxy";
+pub const VAULT_USE_POLICY_PROXY: &str = "the administrator's proxy";
+pub const VAULT_USE_POLICY_PROXY_UNCHECKED: &str = "the administrator's proxy";
 pub const VAULT_USE_BUTTON_BARS_UNCHECKED: &str = "button bars";
 pub const VAULT_USE_SCRIPTS_UNCHECKED: &str = "scripts";
 

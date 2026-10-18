@@ -10,13 +10,20 @@ use common::*;
 use russh::MethodKind;
 use russh::keys::PrivateKey;
 use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
+use transitus_ssh::BoxFuture;
 use transitus_ssh::auth::{AttemptResult, AuthMethodKind, AuthOrder, AuthRegistry, PasswordSource};
 use transitus_ssh::client::SshClient;
+use transitus_ssh::credentials::{CredentialError, CredentialProvider};
+use transitus_ssh::fido::{
+    DEFAULT_APPLICATION, SK_USER_PRESENCE_REQUIRED, SkAlgorithm, SkKey, sk_public_key,
+};
 use transitus_ssh::keys::{
     self, KeyError, KeyFormat, LoadedKey, PassphrasePrompt, load_private_key,
 };
 use transitus_ssh::prompt::{NoPrompter, PromptKind};
 use transitus_ssh::signer::{KeySource, KeySpec, LocalKeySigner};
+use transitus_vault::EntryKind;
 
 async fn load(text: &str, prompter: &ScriptedPrompter) -> Result<PrivateKey, KeyError> {
     let prompt = PassphrasePrompt {
@@ -262,4 +269,136 @@ fn read_key_file_round_trips_bytes() {
         keys::read_key_file(&dir.path().join("missing")),
         Err(KeyError::Io(_))
     ));
+}
+
+fn security_key_stub() -> PrivateKey {
+    let raw_public = ed25519_key().public_key().key_data().ed25519().unwrap().0;
+    SkKey::new(
+        sk_public_key(SkAlgorithm::Ed25519, &raw_public, DEFAULT_APPLICATION).unwrap(),
+        vec![7; 16],
+        SK_USER_PRESENCE_REQUIRED,
+        "sk",
+    )
+    .unwrap()
+    .to_private_key()
+    .unwrap()
+}
+
+/// Vault stand-in returning one OpenSSH key text as an `SshKey` entry.
+struct SingleKeyVault(String);
+
+impl CredentialProvider for SingleKeyVault {
+    fn resolve(
+        &self,
+        _credential: CredentialRef,
+    ) -> BoxFuture<'_, Result<EntryKind, CredentialError>> {
+        let text = self.0.clone().into_bytes();
+        Box::pin(async move {
+            Ok(EntryKind::SshKey {
+                private_key: Secret::new(text),
+                passphrase: None,
+            })
+        })
+    }
+}
+
+#[test]
+fn is_security_key_recognises_only_openssh_sk_stubs() {
+    let sk = security_key_stub();
+    assert!(keys::is_security_key(&to_openssh(&sk, None)));
+    let encrypted = to_openssh(&sk, Some("pw"));
+    assert!(keys::is_encrypted(&encrypted).unwrap());
+    assert!(keys::is_security_key(&encrypted));
+
+    let ed25519 = ed25519_key_for_ppk();
+    assert!(!keys::is_security_key(&to_openssh(&ed25519, None)));
+    assert!(!keys::is_security_key(&to_openssh(&ed25519, Some("pw"))));
+    assert!(!keys::is_security_key(&to_openssh(&ecdsa_p256_key(), None)));
+    assert!(!keys::is_security_key(&ed25519_to_ppk(
+        &ed25519,
+        "fixture",
+        PpkEncryption::None
+    )));
+    assert!(!keys::is_security_key("not a key"));
+    assert!(!keys::is_security_key(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\ngarbage\n-----END OPENSSH PRIVATE KEY-----\n"
+    ));
+}
+
+#[tokio::test]
+async fn encrypted_security_key_files_and_vault_entries_are_skipped_without_a_passphrase_prompt() {
+    let key = ed25519_key();
+    let encrypted_sk = to_openssh(&security_key_stub(), Some("pw"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("id_ed25519_sk");
+    std::fs::write(&path, &encrypted_sk).unwrap();
+    let server = TestServer::start(Behavior {
+        methods: vec![MethodKind::PublicKey],
+        keys: vec![key.public_key().clone()],
+        ..Behavior::default()
+    })
+    .await;
+    let mut registry = AuthRegistry::standard(AuthOrder::default());
+    registry.register_signer(Arc::new(LocalKeySigner::new(
+        vec![
+            KeySpec::new(KeySource::File(path)),
+            KeySpec::new(KeySource::Vault(CredentialRef::random())),
+            KeySpec::new(KeySource::Loaded(Box::new(LoadedKey::new(key, "plain")))),
+        ],
+        Some(Arc::new(SingleKeyVault(encrypted_sk))),
+    )));
+    let prompter = ScriptedPrompter::new(Vec::new());
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let success = bounded(client.authenticate(&registry, prompter.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert_eq!(prompter.kinds(), []);
+    assert_eq!(
+        server.log_with("auth:publickey-offered:"),
+        ["auth:publickey-offered:ssh-ed25519"]
+    );
+}
+
+#[tokio::test]
+async fn encrypted_ordinary_key_file_still_prompts_once_and_loads() {
+    let key = ed25519_key();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("id_ed25519");
+    std::fs::write(&path, to_openssh(&key, Some("pw"))).unwrap();
+    let server = TestServer::start(Behavior {
+        methods: vec![MethodKind::PublicKey],
+        keys: vec![key.public_key().clone()],
+        ..Behavior::default()
+    })
+    .await;
+    let mut registry = AuthRegistry::standard(AuthOrder::default());
+    registry.register_signer(Arc::new(LocalKeySigner::new(
+        vec![KeySpec::new(KeySource::File(path))],
+        None,
+    )));
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["pw"])]);
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let success = bounded(client.authenticate(&registry, prompter.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert_eq!(
+        prompter.kinds(),
+        [PromptKind::KeyPassphrase {
+            key_label: "id_ed25519".into()
+        }]
+    );
 }

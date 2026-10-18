@@ -19,7 +19,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-use russh::keys::{Certificate, PrivateKey};
+use russh::keys::{Algorithm, Certificate, PrivateKey};
 use transitus_core::logging::Secret;
 
 use crate::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
@@ -105,6 +105,18 @@ pub fn is_encrypted(text: &str) -> Result<bool, KeyError> {
         KeyFormat::Pkcs8 => Ok(false),
         KeyFormat::Unknown => Err(KeyError::UnknownFormat),
     }
+}
+
+/// Whether `text` is an OpenSSH `sk-*` security key stub. The public key of an encrypted
+/// OpenSSH key is stored in clear, so this never decrypts and needs no passphrase.
+pub fn is_security_key(text: &str) -> bool {
+    detect_format(text) == KeyFormat::OpenSsh
+        && PrivateKey::from_openssh(text.trim()).is_ok_and(|key| {
+            matches!(
+                key.algorithm(),
+                Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
+            )
+        })
 }
 
 /// Decodes private key `text`, decrypting it with `passphrase` when encrypted.

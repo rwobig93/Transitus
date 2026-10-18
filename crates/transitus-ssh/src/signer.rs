@@ -361,6 +361,7 @@ impl LocalKeySigner {
                     } => {
                         let label = "vault key";
                         let text = keys::key_text(&private_key)?;
+                        reject_security_key(text)?;
                         let key =
                             keys::load_private_key(text, label, passphrase.as_ref(), Some(&prompt))
                                 .await?;
@@ -382,9 +383,7 @@ impl LocalKeySigner {
             loaded.key.algorithm(),
             Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
         ) {
-            return Err(SignerError::Unsupported(
-                "sk-* keys are signed by the security key signer",
-            ));
+            return Err(SignerError::Unsupported(SK_KEY_REASON));
         }
         if let Some(certificate) = &spec.certificate {
             loaded.certificate = Some(certificate.clone());
@@ -422,9 +421,20 @@ impl LocalKeySigner {
     }
 }
 
+const SK_KEY_REASON: &str = "sk-* keys are signed by the security key signer";
+
+/// Refuses an `sk-*` key before any passphrase prompt for it.
+fn reject_security_key(text: &str) -> Result<(), SignerError> {
+    if keys::is_security_key(text) {
+        return Err(SignerError::Unsupported(SK_KEY_REASON));
+    }
+    Ok(())
+}
+
 async fn load_file(path: &Path, prompt: &PassphrasePrompt<'_>) -> Result<LoadedKey, SignerError> {
     let bytes = keys::read_key_file(path)?;
     let text = keys::key_text(&bytes)?;
+    reject_security_key(text)?;
     let label = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

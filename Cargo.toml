@@ -57,3 +57,28 @@ cryoglyph = { path = "vendor/cryoglyph" }
 # Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.
 [profile.dev.package."*"]
 debug = false
+
+# 25-13: `cargo xtask package` runs as a debug build and hashes and deflates whole packages
+# (32 MiB scratch input, before: tar.gz 13.1 s, zip 13.5 s, sha256 2.5 s). The hash and
+# compression crates xtask resolves build optimised; this adds a little to the first build.
+# A bare name covers every resolved version (sha2 0.10 and 0.11, miniz_oxide 0.8 and 0.9).
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.adler2]
+opt-level = 3
+
+[profile.dev.package.zopfli]
+opt-level = 3

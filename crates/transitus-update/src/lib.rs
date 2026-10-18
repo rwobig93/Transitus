@@ -24,7 +24,7 @@ pub use manifest::{
     MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, Manifest, ManifestAsset, ManifestError,
     SIGNATURE_ASSET_NAME, SUPPORTED_SCHEMA_VERSION,
 };
-pub use proxy::{ProxyError, ProxyPlan, ProxySource};
+pub use proxy::{ProxyAuth, ProxyAuthSource, ProxyError, ProxyPlan, ProxySource};
 pub use schedule::UpdateScheduler;
 
 pub mod install;

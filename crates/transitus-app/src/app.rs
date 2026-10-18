@@ -431,7 +431,12 @@ impl App {
             return Task::none();
         }
         self.updates
-            .start(paths, self.settings.effective(), self.settings.locked())
+            .start(
+                paths,
+                self.settings.effective(),
+                self.settings.locked(),
+                self.session_lock.vault(),
+            )
             .map(Message::Updates)
     }
 

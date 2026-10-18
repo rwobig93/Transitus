@@ -198,7 +198,7 @@ Hosts that skip the proxy: loopback addresses and `localhost` always, then every
 
 Not supported: PAC and WPAD scripts (a proxy set only through `AutoConfigURL` is ignored), the GNOME and KDE proxy settings (set the environment variables instead), SOCKS4 and `https://` proxy URLs (the setting is skipped and a warning is logged), and proxy credentials, including a user name or password inside a proxy URL. At the Debug log level each connection logs which source and proxy host it used. Credentials are never logged
 
-When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, and update checks do not use proxy credentials at all. Update traffic has no PAC or WPAD support and needs outbound https to `gitlab.wobig.tech`, see [Proxy and firewall](update-check-policy.md#proxy-and-firewall)
+When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, so update checks through it are unauthenticated. Update traffic has no PAC or WPAD support and needs outbound https to `gitlab.wobig.tech`, see [Proxy and firewall](update-check-policy.md#proxy-and-firewall)
 
 ```powershell
 $key = "HKLM:\Software\Policies\Transitus"

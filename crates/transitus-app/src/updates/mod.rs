@@ -56,10 +56,11 @@ mod dialog;
 mod exit;
 #[cfg(feature = "e2e-update-hooks")]
 pub mod headless;
+mod proxy_auth;
 mod view;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::advanced::widget::Id;
@@ -69,9 +70,10 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{EffectiveSettings, LockedFields, UpdateMode};
 use transitus_update::install::MsiInstallResult;
 use transitus_update::{
-    Activity, ActivitySnapshot, InstallerHandoff, UpdateEvent, UpdateService, UpdateServiceConfig,
-    UpdateSettings, UpdateStatus, health, relaunch,
+    Activity, ActivitySnapshot, InstallerHandoff, ProxyAuthSource, UpdateEvent, UpdateService,
+    UpdateServiceConfig, UpdateSettings, UpdateStatus, health, relaunch,
 };
+use transitus_vault::Vault;
 
 pub use activity::OpenWork;
 pub use control::UpdateControl;
@@ -192,12 +194,13 @@ impl Default for Updates {
 
 impl Updates {
     /// Starts the service with the effective settings and returns the task that delivers its
-    /// events and the healthy-start timer.
+    /// events and the healthy-start timer. `vault` supplies a custom proxy's credential.
     pub fn start(
         &mut self,
         paths: &AppPaths,
         effective: &EffectiveSettings,
         locked: &LockedFields,
+        vault: Option<Arc<Mutex<Vault>>>,
     ) -> Task<Message> {
         let settings = UpdateSettings::from_effective(effective, locked);
         let mode = effective.update_mode.clone();
@@ -214,7 +217,10 @@ impl Updates {
             mode.clone(),
             transitus_core::build_info::release_version(),
             download_dir(paths),
-        );
+        )
+        .with_proxy_auth(vault.map(|vault| {
+            Arc::new(proxy_auth::VaultProxyAuth::new(vault)) as Arc<dyn ProxyAuthSource>
+        }));
         let (service, events) = launch(config, self.activity.clone());
         self.attach(service, paths.clone(), ExitSlot::process());
         self.sent = Some((settings, mode));

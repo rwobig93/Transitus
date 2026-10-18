@@ -69,7 +69,7 @@ Update traffic follows the proxy order in [deployment.md](deployment.md#proxy-co
 
 - With the proxy on `System`, the proxy comes from the environment (`ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, any case, with `NO_PROXY`) and, on Windows when none of these is set, from the current user's Internet Settings (`ProxyEnable`, `ProxyServer`, `ProxyOverride`)
 - PAC files and WPAD auto-detection are not supported. Where a proxy is only reachable through a PAC file, set a custom proxy by policy
-- Proxy credentials are not used for update traffic. A proxy that needs a user name and password for this traffic blocks it, so allow `gitlab.wobig.tech` without authentication
+- A policy proxy and the system proxy carry no credentials, so a proxy that needs a user name and password blocks update traffic through them; allow `gitlab.wobig.tech` without authentication. A user's custom proxy with a vault credential (a password entry with a user name) authenticates update traffic while the vault is unlocked and connects without it while the vault is locked
 - A SOCKS policy proxy resolves the server name at the proxy
 
 Allow outbound https (TCP 443) to `gitlab.wobig.tech`. The release API and the package downloads are both served from that origin (`/api/v4/projects/applications%2Ftransitus/...`). Transitus follows at most three redirects, so if a download is handed over to another host (for example object storage behind the release server), allow that host too

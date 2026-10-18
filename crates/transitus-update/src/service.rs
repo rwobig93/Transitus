@@ -53,6 +53,7 @@ use crate::install::{
     ApplyOutcome, ApplyTrigger, InstallError, InstallKind, InstallPlatform, InstallTarget,
     MsiExitStatus, MsiHandoff, MsiInstallRecord, MsiInstallResult, SystemPlatform, UpdateInstaller,
 };
+use crate::proxy::ProxyAuthSource;
 use crate::schedule::{
     AutoInstallGate, InstallDecision, InstallTrigger, LocalClock, SessionActivity,
     SystemLocalClock, UpdateScheduler, WallClock,
@@ -397,6 +398,8 @@ pub struct UpdateServiceConfig {
     pub download_dir: PathBuf,
     pub platform: Arc<dyn InstallPlatform>,
     pub clock: Arc<dyn ServiceClock>,
+    /// Resolves a custom proxy's credential; `None` uses such a proxy unauthenticated.
+    pub proxy_auth: Option<Arc<dyn ProxyAuthSource>>,
     startup_delay: Duration,
     #[cfg(test)]
     test_engine: Option<TestEngine>,
@@ -417,6 +420,7 @@ impl UpdateServiceConfig {
             download_dir: download_dir.into(),
             platform: Arc::new(SystemPlatform),
             clock: Arc::new(SystemServiceClock),
+            proxy_auth: None,
             startup_delay: STARTUP_CHECK_DELAY,
             #[cfg(test)]
             test_engine: None,
@@ -430,6 +434,11 @@ impl UpdateServiceConfig {
 
     pub fn with_clock(mut self, clock: Arc<dyn ServiceClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    pub fn with_proxy_auth(mut self, source: Option<Arc<dyn ProxyAuthSource>>) -> Self {
+        self.proxy_auth = source;
         self
     }
 
@@ -461,6 +470,7 @@ impl fmt::Debug for UpdateServiceConfig {
             .field("mode", &self.mode)
             .field("running", &self.running)
             .field("download_dir", &self.download_dir)
+            .field("proxy_auth", &self.proxy_auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -833,6 +843,7 @@ impl UpdateService {
             download_dir: config.download_dir.clone(),
             platform: Arc::clone(&config.platform),
             target,
+            proxy_auth: config.proxy_auth.clone(),
             #[cfg(test)]
             test: config.test_engine.clone(),
         };
@@ -1094,6 +1105,7 @@ struct EngineFactory {
     download_dir: PathBuf,
     platform: Arc<dyn InstallPlatform>,
     target: InstallTarget,
+    proxy_auth: Option<Arc<dyn ProxyAuthSource>>,
     #[cfg(test)]
     test: Option<TestEngine>,
 }
@@ -1105,7 +1117,8 @@ struct Engine {
 
 impl EngineFactory {
     fn build(&self, settings: &UpdateSettings) -> Engine {
-        let checker = UpdateChecker::new(self.running.clone(), settings.clone());
+        let checker = UpdateChecker::new(self.running.clone(), settings.clone())
+            .with_proxy_auth(self.proxy_auth.clone());
         #[cfg(test)]
         let checker = match &self.test {
             Some(test) => checker

@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
 use transitus_core::settings::{
     AdminPolicy, ProxyConfig, ProxyKind, ProxyMode, UserSettings, resolve_settings,
 };
 
 use super::*;
 use crate::manifest::MAX_RELEASE_NOTES_BYTES;
+use crate::proxy::ProxyAuth;
 use crate::test_server::{MockResponse, MockServer, RecordedRequest};
 use crate::test_sign::TestKey;
 use crate::verify::KeySlot;
@@ -833,4 +836,234 @@ fn an_unreachable_server_is_a_network_error() {
         ),
         "{result:?}"
     );
+}
+
+const PROXY_USER: &str = "proxy-user@corp";
+
+/// Stands in for the app's vault: answers for `credential` once `unlocked`.
+struct FakeProxyAuth {
+    credential: CredentialRef,
+    unlocked: AtomicBool,
+    password: &'static str,
+}
+
+impl FakeProxyAuth {
+    fn new(credential: CredentialRef, unlocked: bool, password: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            credential,
+            unlocked: AtomicBool::new(unlocked),
+            password,
+        })
+    }
+}
+
+impl ProxyAuthSource for FakeProxyAuth {
+    fn resolve(&self, credential: CredentialRef) -> Option<ProxyAuth> {
+        (credential == self.credential && self.unlocked.load(Ordering::SeqCst)).then(|| {
+            ProxyAuth::new(
+                Secret::new(PROXY_USER.to_owned()),
+                Secret::new(self.password.to_owned()),
+            )
+        })
+    }
+}
+
+fn custom_proxy(kind: ProxyKind, port: u16, credential: CredentialRef) -> ProxyPlan {
+    ProxyPlan::from_settings(
+        &ProxyMode::Custom(ProxyConfig {
+            kind,
+            host: "127.0.0.1".into(),
+            port,
+            credential: Some(credential),
+        }),
+        false,
+    )
+}
+
+/// A checker for the unresolvable `updates.invalid`: only the proxy can answer.
+fn proxied_checker(plan: ProxyPlan, auth: Option<Arc<FakeProxyAuth>>) -> UpdateChecker {
+    checker_for("http://updates.invalid", "1.0.0", settings(plan))
+        .with_proxy_auth(auth.map(|auth| auth as Arc<dyn ProxyAuthSource>))
+}
+
+/// The `Proxy-Authorization` header of every `CONNECT` the proxy saw.
+fn connect_auth(proxy: &MockServer) -> Vec<Option<String>> {
+    proxy
+        .requests()
+        .iter()
+        .filter(|request| request.method == "CONNECT")
+        .map(|request| request.header("proxy-authorization").map(str::to_owned))
+        .collect()
+}
+
+fn basic(user: &str, password: &str) -> Option<String> {
+    use base64::Engine as _;
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    Some(format!("Basic {token}"))
+}
+
+#[test]
+fn an_authenticating_http_proxy_gets_the_vault_credentials_on_every_request() {
+    let proxy = release_server(FakeRelease::new("1.2.3"));
+    let credential = CredentialRef::random();
+    // `:` and `@` in the password survive the client's unescaped proxy URI.
+    let auth = FakeProxyAuth::new(credential, true, "pa:ss@w0rd!");
+    let plan = custom_proxy(ProxyKind::Http, proxy.addr().port(), credential);
+
+    let result = proxied_checker(plan, Some(auth)).check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let sent = connect_auth(&proxy);
+    assert!(sent.len() >= 3, "release, manifest and signature: {sent:?}");
+    let expected = basic(PROXY_USER, "pa:ss@w0rd!");
+    assert!(sent.iter().all(|header| *header == expected), "{sent:?}");
+}
+
+#[test]
+fn without_a_credential_source_the_proxy_is_used_unauthenticated() {
+    let proxy = release_server(FakeRelease::new("1.2.3"));
+    let plan = custom_proxy(
+        ProxyKind::Http,
+        proxy.addr().port(),
+        CredentialRef::random(),
+    );
+
+    let result = proxied_checker(plan, None).check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let sent = connect_auth(&proxy);
+    assert!(
+        !sent.is_empty() && sent.iter().all(Option::is_none),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn credentials_unlocked_after_start_are_used_by_the_next_check() {
+    let proxy = release_server(FakeRelease::new("1.2.3"));
+    let credential = CredentialRef::random();
+    let auth = FakeProxyAuth::new(credential, false, "s3cret");
+    let plan = custom_proxy(ProxyKind::Http, proxy.addr().port(), credential);
+    let checker = proxied_checker(plan, Some(Arc::clone(&auth)));
+
+    let locked = checker.check_now();
+    let before = connect_auth(&proxy);
+    auth.unlocked.store(true, Ordering::SeqCst);
+    let unlocked = checker.check_now();
+
+    assert!(
+        matches!(locked, UpdateCheckResult::Available(_)),
+        "{locked:?}"
+    );
+    assert!(
+        matches!(unlocked, UpdateCheckResult::Available(_)),
+        "{unlocked:?}"
+    );
+    assert!(
+        !before.is_empty() && before.iter().all(Option::is_none),
+        "{before:?}"
+    );
+    let after = connect_auth(&proxy).split_off(before.len());
+    let expected = basic(PROXY_USER, "s3cret");
+    assert!(
+        !after.is_empty() && after.iter().all(|header| *header == expected),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn a_credential_that_would_change_the_proxy_address_is_left_out() {
+    let proxy = release_server(FakeRelease::new("1.2.3"));
+    let credential = CredentialRef::random();
+    // Unescaped, `/` would end the proxy URI's authority and turn the username into its host.
+    let auth = FakeProxyAuth::new(credential, true, "a/b");
+    let plan = custom_proxy(ProxyKind::Http, proxy.addr().port(), credential);
+
+    let result = proxied_checker(plan, Some(auth)).check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let sent = connect_auth(&proxy);
+    assert!(
+        !sent.is_empty() && sent.iter().all(Option::is_none),
+        "{sent:?}"
+    );
+}
+
+fn read_exactly(stream: &mut std::net::TcpStream, len: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0; len];
+    stream.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// A SOCKS5 proxy for one connection: records the RFC 1929 username and password it is offered,
+/// then refuses them, so nothing is tunnelled.
+fn socks5_credentials_once() -> (u16, std::thread::JoinHandle<Option<(String, String)>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind SOCKS mock");
+    let port = listener.local_addr().expect("SOCKS mock address").port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().ok()?;
+        let greeting = read_exactly(&mut stream, 2)?;
+        let methods = read_exactly(&mut stream, usize::from(greeting[1]))?;
+        if greeting[0] != 5 || !methods.contains(&2) {
+            return None;
+        }
+        stream.write_all(&[5, 2]).ok()?;
+        let head = read_exactly(&mut stream, 2)?;
+        let user = read_exactly(&mut stream, usize::from(head[1]))?;
+        let pass_len = read_exactly(&mut stream, 1)?;
+        let pass = read_exactly(&mut stream, usize::from(pass_len[0]))?;
+        stream.write_all(&[1, 1]).ok()?;
+        Some((String::from_utf8(user).ok()?, String::from_utf8(pass).ok()?))
+    });
+    (port, handle)
+}
+
+#[test]
+fn a_socks5_proxy_gets_the_vault_credentials_as_username_and_password() {
+    let (port, socks) = socks5_credentials_once();
+    let credential = CredentialRef::random();
+    let auth = FakeProxyAuth::new(credential, true, "s3cret@x");
+    let plan = custom_proxy(ProxyKind::Socks, port, credential);
+
+    let result = proxied_checker(plan, Some(auth)).check_now();
+    // Unblocks the mock's accept should the client never have connected.
+    drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+
+    assert!(
+        matches!(result, UpdateCheckResult::Error(_)),
+        "refused: {result:?}"
+    );
+    assert_eq!(
+        socks.join().expect("SOCKS mock"),
+        Some((PROXY_USER.to_owned(), "s3cret@x".to_owned()))
+    );
+}
+
+#[test]
+fn debug_output_never_shows_the_proxy_credentials() {
+    let credential = CredentialRef::random();
+    let auth = FakeProxyAuth::new(credential, true, "s3cret");
+    let resolved = auth.resolve(credential).expect("credentials");
+    let checker = proxied_checker(custom_proxy(ProxyKind::Http, 3128, credential), Some(auth));
+
+    for shown in [
+        format!("{resolved:?}"),
+        format!("{checker:?}"),
+        format!("{:?}", checker.settings()),
+        format!("{:?}", checker.settings().proxy),
+    ] {
+        assert!(
+            !shown.contains("s3cret") && !shown.contains(PROXY_USER),
+            "{shown}"
+        );
+    }
 }

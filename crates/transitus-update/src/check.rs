@@ -32,7 +32,7 @@ use url::Url;
 use crate::manifest::{
     MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, ManifestError, SIGNATURE_ASSET_NAME,
 };
-use crate::proxy::{ProxyError, ProxyPlan};
+use crate::proxy::{ProxyAuthSource, ProxyError, ProxyPlan};
 use crate::verify::{MAX_SIGNATURE_BYTES, TrustedKeys, VerifiedManifest, VerifyError};
 
 /// The release permalink of the official project (GitLab resolves `latest` to the newest release).
@@ -545,6 +545,7 @@ pub struct UpdateChecker {
     source: ReleaseSource,
     retry: RetryPolicy,
     keys: TrustedKeys,
+    proxy_auth: Option<Arc<dyn ProxyAuthSource>>,
 }
 
 impl UpdateChecker {
@@ -558,11 +559,18 @@ impl UpdateChecker {
             source: ReleaseSource::for_build(),
             retry: RetryPolicy::default(),
             keys: TrustedKeys::for_build(),
+            proxy_auth: None,
         }
     }
 
     pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// Where a custom proxy's credential is resolved, each time a request is prepared.
+    pub fn with_proxy_auth(mut self, source: Option<Arc<dyn ProxyAuthSource>>) -> Self {
+        self.proxy_auth = source;
         self
     }
 
@@ -844,7 +852,11 @@ impl UpdateChecker {
             // The loopback server of an e2e hooks build (15-9) is never reached through a proxy.
             builder.proxy(None)
         } else {
-            match self.settings.proxy.explicit_proxy()? {
+            match self
+                .settings
+                .proxy
+                .explicit_proxy(self.proxy_auth.as_deref())?
+            {
                 Some(proxy) => builder.proxy(Some(proxy)),
                 // Only test sources are plain http; they must not depend on the machine's proxy.
                 None if self.source.allow_http => builder.proxy(None),
@@ -930,6 +942,7 @@ impl fmt::Debug for UpdateChecker {
         f.debug_struct("UpdateChecker")
             .field("current", &self.current)
             .field("settings", &self.settings)
+            .field("proxy_auth", &self.proxy_auth.is_some())
             .finish_non_exhaustive()
     }
 }

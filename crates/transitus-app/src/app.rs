@@ -3223,7 +3223,7 @@ mod tests {
         };
         let path = app
             .theme_store
-            .save(&custom, None, &app.themes)
+            .save(&custom, None, None, &app.themes)
             .expect("save");
         app.reload_themes();
 
@@ -5001,7 +5001,7 @@ mod tests {
             ..light
         };
         app.theme_store
-            .save(&custom, None, &app.themes)
+            .save(&custom, None, None, &app.themes)
             .expect("save");
         app.reload_themes();
     }

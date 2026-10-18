@@ -68,7 +68,7 @@ fn editor(editors: &ThemeEditors) -> &ThemeEditor {
 
 /// A saved copy of `spec` in the fixture's themes folder.
 fn stored(fx: &mut Fixture, spec: &ThemeSpec) -> PathBuf {
-    let path = fx.store.save(spec, None, &fx.catalog).expect("save");
+    let path = fx.store.save(spec, None, None, &fx.catalog).expect("save");
     fx.reload();
     path
 }
@@ -142,6 +142,58 @@ fn saving_an_edit_keeps_id_and_file() {
     assert_eq!(theme.path.as_deref(), Some(hand_made.as_path()));
     assert_eq!(theme.spec().terminal.expect("table").ansi.len(), ANSI_COUNT);
     assert_eq!(loaded.custom().count(), 1);
+}
+
+/// An editor on a stored custom theme, renamed and ready to save.
+fn editing_stored(fx: &mut Fixture) -> (ThemeEditors, PathBuf) {
+    let path = stored(fx, &sample_spec("sunset", "Sunset"));
+    let spec = fx.catalog.get("sunset").expect("loaded").spec();
+    let mut editors = open(Subject::Edit {
+        spec,
+        path: path.clone(),
+    });
+    edit(&mut editors, fx, Edit::Name("Sunrise".to_owned()));
+    (editors, path)
+}
+
+#[test]
+fn saving_over_a_file_edited_by_hand_is_refused() {
+    let mut fx = Fixture::new();
+    let (mut editors, path) = editing_stored(&mut fx);
+    let by_hand = std::fs::read_to_string(&path).expect("read") + "# my note\n";
+    std::fs::write(&path, &by_hand).expect("edit by hand");
+
+    let update = editors.update(Message::Save, &fx.env());
+
+    assert_eq!(update.saved, None);
+    assert!(editors.is_open());
+    assert_eq!(
+        editor(&editors).errors,
+        vec![strings::theme_not_saved(&strings::theme_store_error(
+            &crate::theme_store::ThemeStoreError::ChangedOnDisk
+        ))]
+    );
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), by_hand);
+}
+
+#[test]
+fn saving_an_untouched_file_still_works() {
+    let mut fx = Fixture::new();
+    let (mut editors, path) = editing_stored(&mut fx);
+
+    let update = editors.update(Message::Save, &fx.env());
+
+    assert_eq!(
+        update.saved,
+        Some(Saved {
+            id: "sunset".to_owned(),
+            select: false
+        })
+    );
+    let loaded = ThemeCatalog::load(fx.dir.path());
+    let theme = loaded.get("sunset").expect("kept");
+    assert_eq!(theme.name, "Sunrise");
+    assert_eq!(theme.path.as_deref(), Some(path.as_path()));
 }
 
 #[test]

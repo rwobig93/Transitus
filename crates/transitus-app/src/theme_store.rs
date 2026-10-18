@@ -25,8 +25,26 @@ pub enum ThemeStoreError {
     IdInUse(String),
     /// The path is not a theme file inside the themes directory.
     OutsideThemesDir(PathBuf),
+    /// The file no longer holds what the editor opened.
+    ChangedOnDisk,
     Write(AtomicWriteError),
     Io(std::io::Error),
+}
+
+/// What a theme file held when an editor opened it, to notice a change made by hand meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeFileStamp(Vec<u8>);
+
+impl ThemeFileStamp {
+    /// The current contents of `path`; `None` when it cannot be read.
+    pub fn read(path: &Path) -> Option<Self> {
+        fs::read(path).ok().map(Self)
+    }
+
+    /// Whether `path` is readable and holds something else now. A missing file is not changed.
+    fn differs_from(&self, path: &Path) -> bool {
+        fs::read(path).is_ok_and(|now| now != self.0)
+    }
 }
 
 /// The user themes directory and the writes into it.
@@ -44,11 +62,13 @@ impl ThemeStore {
 
     /// Writes `spec` and returns the file. A new theme goes to `<id>.toml`; `existing` (the file
     /// of the theme being edited) is rewritten where it is. The id may not belong to another
-    /// theme of `catalog`, built-in or custom.
+    /// theme of `catalog`, built-in or custom. When `existing` is rewritten and `opened` is the
+    /// file as the editor read it, a file that has changed since is left alone.
     pub fn save(
         &self,
         spec: &ThemeSpec,
         existing: Option<&Path>,
+        opened: Option<&ThemeFileStamp>,
         catalog: &ThemeCatalog,
     ) -> Result<PathBuf, ThemeStoreError> {
         spec.validate().map_err(ThemeStoreError::Invalid)?;
@@ -71,6 +91,9 @@ impl ThemeStore {
                 target
             }
         };
+        if existing.is_some() && opened.is_some_and(|stamp| stamp.differs_from(&target)) {
+            return Err(ThemeStoreError::ChangedOnDisk);
+        }
         fs::create_dir_all(&self.dir).map_err(ThemeStoreError::Io)?;
         AtomicWriter::write(&target, spec.to_toml().as_bytes()).map_err(ThemeStoreError::Write)?;
         Ok(target)
@@ -156,7 +179,7 @@ mod tests {
         let catalog = ThemeCatalog::load(dir.path());
 
         let path = store
-            .save(&spec("sunset", "Sunset"), None, &catalog)
+            .save(&spec("sunset", "Sunset"), None, None, &catalog)
             .expect("save");
 
         assert_eq!(path, dir.path().join("themes").join("sunset.toml"));
@@ -184,7 +207,7 @@ mod tests {
         });
 
         let path = store
-            .save(&edited, Some(hand_made.as_path()), &catalog)
+            .save(&edited, Some(hand_made.as_path()), None, &catalog)
             .expect("an own id is allowed");
 
         assert_eq!(path, hand_made);
@@ -200,10 +223,10 @@ mod tests {
         let (dir, store) = setup();
         let catalog = ThemeCatalog::load(dir.path());
         let first = store
-            .save(&spec("sunset", "Sunset"), None, &catalog)
+            .save(&spec("sunset", "Sunset"), None, None, &catalog)
             .expect("save");
         let other = store
-            .save(&spec("dusk", "Dusk"), None, &catalog)
+            .save(&spec("dusk", "Dusk"), None, None, &catalog)
             .expect("save");
         let catalog = ThemeCatalog::load(dir.path());
         let before = fs::read_to_string(&first).expect("read");
@@ -216,7 +239,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    store.save(&spec, existing, &catalog),
+                    store.save(&spec, existing, None, &catalog),
                     Err(ThemeStoreError::IdInUse(_))
                 ),
                 "{} over {existing:?}",
@@ -234,7 +257,7 @@ mod tests {
         fs::write(themes.join("sunset.toml"), "not a theme").expect("write");
         let catalog = ThemeCatalog::load(dir.path());
 
-        let result = store.save(&spec("sunset", "Sunset"), None, &catalog);
+        let result = store.save(&spec("sunset", "Sunset"), None, None, &catalog);
 
         assert!(matches!(result, Err(ThemeStoreError::IdInUse(_))));
         assert_eq!(
@@ -250,7 +273,7 @@ mod tests {
         let mut bad = spec("sunset", "Sunset");
         bad.palette.text = "white".to_owned();
 
-        let result = store.save(&bad, None, &catalog);
+        let result = store.save(&bad, None, None, &catalog);
 
         assert!(matches!(
             result,
@@ -274,7 +297,7 @@ mod tests {
         assert_eq!(ThemeStore::new_id("Caf\u{e9} 1", &catalog), "caf-1");
 
         store
-            .save(&spec("dark-2", "Dark two"), None, &catalog)
+            .save(&spec("dark-2", "Dark two"), None, None, &catalog)
             .expect("save");
         catalog.reload(dir.path());
         assert_eq!(ThemeStore::new_id("Dark", &catalog), "dark-3");
@@ -282,7 +305,7 @@ mod tests {
         let long = ThemeStore::new_id(&"a".repeat(100), &catalog);
         assert_eq!(long.len(), MAX_ID_LEN);
         store
-            .save(&spec(&long, "Long"), None, &catalog)
+            .save(&spec(&long, "Long"), None, None, &catalog)
             .expect("save");
         catalog.reload(dir.path());
         let next = ThemeStore::new_id(&"a".repeat(100), &catalog);
@@ -296,7 +319,7 @@ mod tests {
         let (dir, store) = setup();
         let catalog = ThemeCatalog::load(dir.path());
         let theme = store
-            .save(&spec("sunset", "Sunset"), None, &catalog)
+            .save(&spec("sunset", "Sunset"), None, None, &catalog)
             .expect("save");
         let outside = dir.path().join("settings.toml");
         fs::write(&outside, "keep").expect("write");
@@ -327,9 +350,91 @@ mod tests {
         let outside = dir.path().join("settings.toml");
         fs::write(&outside, "keep").expect("write");
 
-        let result = store.save(&spec("sunset", "Sunset"), Some(&outside), &catalog);
+        let result = store.save(&spec("sunset", "Sunset"), Some(&outside), None, &catalog);
 
         assert!(matches!(result, Err(ThemeStoreError::OutsideThemesDir(_))));
         assert_eq!(fs::read_to_string(&outside).expect("read"), "keep");
+    }
+
+    fn stored_with_stamp(
+        store: &ThemeStore,
+        dir: &Path,
+    ) -> (PathBuf, ThemeFileStamp, ThemeCatalog) {
+        let path = store
+            .save(
+                &spec("sunset", "Sunset"),
+                None,
+                None,
+                &ThemeCatalog::load(dir),
+            )
+            .expect("save");
+        let stamp = ThemeFileStamp::read(&path).expect("stamp");
+        (path, stamp, ThemeCatalog::load(dir))
+    }
+
+    #[test]
+    fn a_file_edited_by_hand_since_it_was_opened_is_not_overwritten() {
+        let (dir, store) = setup();
+        let (path, stamp, catalog) = stored_with_stamp(&store, dir.path());
+        let by_hand = fs::read_to_string(&path).expect("read") + "# my note\n";
+        fs::write(&path, &by_hand).expect("edit");
+
+        let result = store.save(
+            &spec("sunset", "Sunrise"),
+            Some(&path),
+            Some(&stamp),
+            &catalog,
+        );
+
+        assert!(matches!(result, Err(ThemeStoreError::ChangedOnDisk)));
+        assert_eq!(fs::read_to_string(&path).expect("read"), by_hand);
+    }
+
+    #[test]
+    fn an_unchanged_file_saves_with_its_stamp() {
+        let (dir, store) = setup();
+        let (path, stamp, catalog) = stored_with_stamp(&store, dir.path());
+
+        store
+            .save(
+                &spec("sunset", "Sunrise"),
+                Some(&path),
+                Some(&stamp),
+                &catalog,
+            )
+            .expect("an unchanged file saves");
+
+        let loaded = ThemeCatalog::load(dir.path());
+        assert_eq!(loaded.get("sunset").expect("kept").name, "Sunrise");
+    }
+
+    #[test]
+    fn a_deleted_file_is_recreated_even_with_a_stamp() {
+        let (dir, store) = setup();
+        let (path, stamp, catalog) = stored_with_stamp(&store, dir.path());
+        fs::remove_file(&path).expect("remove");
+
+        store
+            .save(
+                &spec("sunset", "Sunset"),
+                Some(&path),
+                Some(&stamp),
+                &catalog,
+            )
+            .expect("a missing file is not a conflict");
+
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn without_a_stamp_nothing_is_checked() {
+        let (dir, store) = setup();
+        let (path, _, catalog) = stored_with_stamp(&store, dir.path());
+        fs::write(&path, "changed").expect("edit");
+
+        assert!(ThemeFileStamp::read(&dir.path().join("themes").join("none.toml")).is_none());
+        store
+            .save(&spec("sunset", "Sunset"), Some(&path), None, &catalog)
+            .expect("no stamp, no check");
     }
 }

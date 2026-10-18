@@ -2960,7 +2960,7 @@ mod tests {
                 name: name.to_owned(),
                 ..light.clone()
             };
-            store.save(&spec, None, &catalog).expect("save");
+            store.save(&spec, None, None, &catalog).expect("save");
             catalog.reload(dir.path());
         }
         model.set_custom_themes(catalog.custom_names());

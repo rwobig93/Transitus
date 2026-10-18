@@ -49,7 +49,7 @@ use super::popup::{self, Popup, PopupButton};
 use crate::contrast;
 use crate::strings;
 use crate::theme::{ThemeCatalog, ThemeSpec};
-use crate::theme_store::ThemeStore;
+use crate::theme_store::{ThemeFileStamp, ThemeStore};
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
 
 /// The widget id of the name field, focused when the editor opens.
@@ -158,6 +158,8 @@ pub struct ThemeEditor {
     form: ThemeForm,
     /// The file of the theme being edited.
     path: Option<PathBuf>,
+    /// That file as it was when the editor opened, to refuse overwriting a later hand edit.
+    opened: Option<ThemeFileStamp>,
     /// Whether the app can select a theme for the user (it cannot when the administrator
     /// locks the theme).
     can_use: bool,
@@ -175,10 +177,12 @@ impl ThemeEditor {
             Subject::New { base } => (ThemeForm::new(&base), None),
             Subject::Edit { spec, path } => (ThemeForm::edit(&spec), Some(path)),
         };
+        let opened = path.as_deref().and_then(ThemeFileStamp::read);
         Self {
             preview: Preview::new(&form),
             form,
             path,
+            opened,
             can_use,
             use_it: false,
             errors: Vec::new(),
@@ -225,7 +229,13 @@ impl ThemeEditor {
                 return None;
             }
         };
-        match env.store.save(&spec, self.path.as_deref(), env.catalog) {
+        let result = env.store.save(
+            &spec,
+            self.path.as_deref(),
+            self.opened.as_ref(),
+            env.catalog,
+        );
+        match result {
             Ok(_) => Some(Saved {
                 select: self.use_it && self.can_use && self.form.is_new(),
                 id: spec.id,

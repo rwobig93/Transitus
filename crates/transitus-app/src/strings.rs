@@ -607,6 +607,7 @@ pub fn theme_store_error(error: &ThemeStoreError) -> String {
                 path.display()
             )
         }
+        ThemeStoreError::ChangedOnDisk => "the theme file was changed outside Transitus after you opened it; close this editor and open the theme again to see the changes".to_owned(),
         ThemeStoreError::Write(err) => format!("the file could not be written ({err})"),
         ThemeStoreError::Io(err) => format!("the themes folder could not be changed ({err})"),
     }
@@ -4995,6 +4996,9 @@ mod tests {
         assert!(text.contains("b.toml"));
         let text = theme_store_error(&ThemeStoreError::Invalid(ThemeError::EmptyName));
         assert_eq!(text, theme_error(&ThemeError::EmptyName));
+        let text = theme_store_error(&ThemeStoreError::ChangedOnDisk);
+        assert!(text.contains("changed outside Transitus"));
+        assert!(!text.contains(char::is_control));
         assert_eq!(custom_theme_option("Sunset"), "Sunset (custom)");
     }
 

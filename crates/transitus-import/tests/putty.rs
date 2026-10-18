@@ -10,8 +10,8 @@ use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, ProxyRef, Session, SshAuthMethod, StopBits,
 };
 use transitus_import::{
-    ConflictResolution, ForwardKind, ImportBundle, ImportError, ImportPreview, ImportTarget,
-    Importer, ItemKind, ItemStatus, MAX_FIELDS_PER_SESSION, MAX_REG_EXPORT_BYTES,
+    ConflictResolution, ForwardKind, ForwardPort, ImportBundle, ImportError, ImportPreview,
+    ImportTarget, Importer, ItemKind, ItemStatus, MAX_FIELDS_PER_SESSION, MAX_REG_EXPORT_BYTES,
     MAX_SESSION_FILE_BYTES, PortForward, PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter,
     PuttySource, Resolutions, SessionName, Stores,
 };
@@ -330,13 +330,13 @@ fn port_forwards_cover_local_remote_and_dynamic() {
                 kind: ForwardKind::Local,
                 bind_address: None,
                 source_port: 8080,
-                destination: Some(("localhost".into(), 80)),
+                destination: Some(("localhost".into(), ForwardPort::Number(80))),
             },
             PortForward {
                 kind: ForwardKind::Remote,
                 bind_address: None,
                 source_port: 9000,
-                destination: Some(("intranet.example.invalid".into(), 9000)),
+                destination: Some(("intranet.example.invalid".into(), ForwardPort::Number(9000),)),
             },
             PortForward {
                 kind: ForwardKind::Dynamic,
@@ -348,7 +348,7 @@ fn port_forwards_cover_local_remote_and_dynamic() {
                 kind: ForwardKind::Local,
                 bind_address: Some("127.0.0.1".into()),
                 source_port: 2222,
-                destination: Some(("::1".into(), 22)),
+                destination: Some(("::1".into(), ForwardPort::Number(22))),
             },
             PortForward {
                 kind: ForwardKind::Dynamic,
@@ -366,7 +366,63 @@ fn port_forward_escapes_and_empty_lists_follow_putty() {
     assert_eq!(PortForward::parse_list("D1080,").unwrap().len(), 1);
     // `\` escapes the next character, even `=` and `,`.
     let escaped = PortForward::parse_list(r"L8080=a\,b:80").expect("parses");
-    assert_eq!(escaped[0].destination, Some(("a,b".into(), 80)));
+    assert_eq!(
+        escaped[0].destination,
+        Some(("a,b".into(), ForwardPort::Number(80)))
+    );
+}
+
+#[test]
+fn address_family_prefixes_and_service_names_are_well_formed_forwards() {
+    let forwards = PortForward::parse_list(
+        "4L8080=h:80,6R2222=h:22,AD1080,L[::1]:8080=h:80,L8080=host:http,AL9=h:ssh-alt_2",
+    )
+    .expect("parses");
+
+    assert_eq!(forwards.len(), 6);
+    assert_eq!(forwards[0].kind, ForwardKind::Local);
+    assert_eq!(forwards[0].source_port, 8080);
+    assert_eq!(forwards[1].kind, ForwardKind::Remote);
+    assert_eq!(forwards[1].source_port, 2222);
+    assert_eq!(forwards[2].kind, ForwardKind::Dynamic);
+    assert_eq!(forwards[2].source_port, 1080);
+    assert_eq!(forwards[3].bind_address.as_deref(), Some("::1"));
+    assert_eq!(
+        forwards[4].destination,
+        Some(("host".into(), ForwardPort::Service("http".into())))
+    );
+}
+
+#[test]
+fn a_service_name_forward_is_reported_as_unmapped_and_keeps_the_session() {
+    let file = b"Protocol=ssh\nHostName=h.example.invalid\nPortForwardings=L8080=host:http\n";
+    let bundle = PuttyImporter::session_file("s")
+        .parse(file)
+        .expect("imports");
+
+    assert_eq!(bundle.entities.sessions.len(), 1);
+    assert!(unmapped(&bundle, "s").contains("PortForwardings"));
+}
+
+#[test]
+fn one_family_prefixed_forward_does_not_fail_the_whole_registry_import() {
+    let bytes = reg_with(
+        "\"Protocol\"=\"ssh\"\n\"HostName\"=\"a.example.invalid\"\n\"PortForwardings\"=\"4L8080=h:80\"\n\n\
+         [HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\plain]\n\
+         \"Protocol\"=\"ssh\"\n\"HostName\"=\"b.example.invalid\"\n",
+    );
+    let import = PuttyImporter::reg_export().read(&bytes).expect("imports");
+
+    let mut names: Vec<_> = import
+        .bundle
+        .entities
+        .sessions
+        .iter()
+        .map(|s| &s.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["plain", "s"]);
+    assert!(unmapped(&import.bundle, "s").contains("PortForwardings"));
 }
 
 #[test]
@@ -388,6 +444,12 @@ fn malformed_port_forwards_are_rejected_not_dropped() {
         "L8080=host:80,bogus",
         "L8080=host:80\\",
         "=host:80",
+        "4X8080=h:80",
+        "L8080=host:ht tp",
+        "L8080=host:1http",
+        "L8080=host:ht.tp",
+        "L[::1]:http=host:80",
+        "L8080=http",
     ] {
         assert!(
             PortForward::parse_list(text).is_err(),
@@ -398,7 +460,7 @@ fn malformed_port_forwards_are_rejected_not_dropped() {
 
 #[test]
 fn a_bad_forward_fails_the_import_without_quoting_its_value() {
-    let file = b"Protocol=ssh\nHostName=h.example.invalid\nPortForwardings=L8080=host:secret-sentinel-port\n";
+    let file = b"Protocol=ssh\nHostName=h.example.invalid\nPortForwardings=L8080=host:secret-sentinel+port\n";
     let error = PuttyImporter::session_file("s")
         .parse(file)
         .expect_err("rejected")

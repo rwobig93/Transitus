@@ -92,7 +92,7 @@ Reads the session `.ini` files under `Config/Sessions`, in the same folders as t
 
 ### PuTTY
 
-Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/sessions` on Linux. SSH, Telnet and serial sessions go into a `PuTTY` folder, with a reference to each private key file (the path only, the key is never opened), HTTP and SOCKS5 proxies, and the keepalive interval. Sessions that Transitus cannot express without connecting around a proxy (raw and rlogin, SOCKS4, Telnet and command proxies) are left out and reported. Host keys PuTTY trusted are listed in the preview and are not imported; Transitus asks about each host the first time you connect
+Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/sessions` on Linux. SSH, Telnet and serial sessions go into a `PuTTY` folder, with a reference to each private key file (the path only, the key is never opened), HTTP and SOCKS5 proxies, and the keepalive interval. Port forwards are checked and reported as not imported. Sessions that Transitus cannot express without connecting around a proxy (raw and rlogin, SOCKS4, Telnet and command proxies) are left out and reported. Host keys PuTTY trusted are listed in the preview and are not imported; Transitus asks about each host the first time you connect
 
 ### Remmina
 

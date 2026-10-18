@@ -44,7 +44,7 @@ pub use native::NativeImporter;
 #[cfg(windows)]
 pub use putty::PuttyRegistry;
 pub use putty::{
-    ForwardKind, MAX_FIELDS_PER_SESSION, MAX_HOST_KEYS, MAX_REG_EXPORT_BYTES,
+    ForwardKind, ForwardPort, MAX_FIELDS_PER_SESSION, MAX_HOST_KEYS, MAX_REG_EXPORT_BYTES,
     MAX_SESSION_FILE_BYTES, MAX_SESSIONS, PortForward, PuttyDir, PuttyHostKey, PuttyImport,
     PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
 };

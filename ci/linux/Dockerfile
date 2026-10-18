@@ -41,6 +41,14 @@ ARG CARGO_CYCLONEDX_SHA256=9bd3e599314f50810c9d98b8b68a617ff9d3cc20873968d90b29d
 ARG LINUXDEPLOY_SHA256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
+# Python interpreter for the Python-backed script tests (python-build-standalone, CPython 3.12,
+# the interpreter the packages bundle). Keep these three in step with
+# packaging/python-runtime/manifest.toml (the Linux target); when bumping, take the checksum
+# from the release's SHA256SUMS. The build context is ci/linux, so the manifest is not readable here.
+ARG PYTHON_STANDALONE_RELEASE=20260924
+ARG PYTHON_STANDALONE_ASSET=cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+ARG PYTHON_STANDALONE_SHA256=269b2c99e4db15b242bf01832f4fea1e8f1a664f273cff519393f296e9820b41
+
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
@@ -58,11 +66,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #   task needs to actually open a window (e.g. an xvfb smoke test), add runtime (non -dev)
 #   packages then.
 # - xz-utils: cargo-cyclonedx ships as .tar.xz.
-# - file: gap discovered by 1-7 while verifying the AppImage packager end-to-end - the
-#   `appimagetool` continuous build already installed below refuses to run at all
-#   ("file command is missing but required") without the `file(1)` utility on PATH. 1-3's
-#   original list did not include it; flagging here rather than leaving AppImage packaging
-#   silently broken.
+# - file: gap discovered by 1-7 while verifying the AppImage packager end-to-end - appimagetool
+#   refused to run at all ("file command is missing but required") without the `file(1)`
+#   utility on PATH (observed with the continuous build; not re-checked for the pinned
+#   APPIMAGETOOL_TAG release, so `file` stays).
+# - desktop-file-utils: `desktop-file-validate`, to check packaging/appimage/transitus.desktop
+#   against the desktop entry specification.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -74,6 +83,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgtk-3-dev \
         xz-utils \
         file \
+        desktop-file-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust toolchain via rustup, pinned to RUST_VERSION, matching /rust-toolchain.toml.
@@ -226,6 +236,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV TRANSITUS_REQUIRE_SOFTHSM=1
+
+# --- Python interpreter for transitus-script's Python tests (python::tests and transitus-cli
+# tests/run_script.rs), which need CPython 3.11+; the Ubuntu 22.04 system python3 is 3.10.
+# Same pinned, checksum-verified prebuilt-binary pattern as the tools above. The archive root
+# is `python/`, so extracting to /opt gives /opt/python/bin/python3.
+# TRANSITUS_PYTHON points the tests at it and TRANSITUS_REQUIRE_PYTHON=1 makes a missing or
+# broken interpreter fail the tests instead of skipping them.
+RUN set -eux; \
+    curl -fL --retry 3 -o /tmp/python.tar.gz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_RELEASE}/${PYTHON_STANDALONE_ASSET}"; \
+    echo "${PYTHON_STANDALONE_SHA256}  /tmp/python.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/python.tar.gz -C /opt; \
+    rm /tmp/python.tar.gz; \
+    /opt/python/bin/python3 --version
+
+ENV TRANSITUS_PYTHON=/opt/python/bin/python3 \
+    TRANSITUS_REQUIRE_PYTHON=1
 
 # --- Appended by 5-13 (FIDO security keys): libudev-dev, for transitus-ssh's CTAP2-over-HID
 # backend. ctap-hid-fido2 3.6.0 forces hidapi's `linux-static-hidraw` feature, whose build

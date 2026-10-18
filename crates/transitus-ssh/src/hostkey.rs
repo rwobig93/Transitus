@@ -21,11 +21,12 @@
 //!    line names the host, or when policy disables TOFU; otherwise ask the prompter (bounded by
 //!    [`KnownHostsVerifier::with_prompt_timeout`], since the connect timeout is paused while a
 //!    verifier runs) and persist the key on "accept and store". If storing fails the user's
-//!    decision still stands for this connection (logged); the next connection prompts again.
+//!    decision still stands for this connection (logged, and reported as
+//!    [`SshWarning::HostKeyNotStored`]); the next connection prompts again.
 //!
 //! A source that cannot be read only blocks TOFU (step 6): a key positively listed in a
 //! readable source is still accepted, although a `@revoked` line in the unreadable source
-//! would then be missed.
+//! would then be missed; such an acceptance is reported as [`SshWarning::KnownHostsUnreadable`].
 //!
 //! Treating a different key *type* as a change is stricter than OpenSSH, which prompts; it
 //! stops an attacker from downgrading a known host to a TOFU prompt by offering another key
@@ -37,6 +38,8 @@
 //! support it, and [`HostKeyPolicy::strict_kex_required`] refuses such servers.
 //!
 //! [`SshWarning::StrictKexNotNegotiated`]: crate::events::SshWarning::StrictKexNotNegotiated
+//! [`SshWarning::HostKeyNotStored`]: crate::events::SshWarning::HostKeyNotStored
+//! [`SshWarning::KnownHostsUnreadable`]: crate::events::SshWarning::KnownHostsUnreadable
 
 use std::collections::HashMap;
 use std::fmt;
@@ -50,10 +53,10 @@ use russh::keys::{Certificate, PublicKey, PublicKeyOrCertificate};
 
 use crate::BoxFuture;
 use crate::cert::{CertificateCheck, check_host_certificate, unix_now};
-use crate::events::NegotiatedAlgorithms;
+use crate::events::{NegotiatedAlgorithms, SshWarning};
 use crate::known_hosts::{
     HostName, KnownHostsError, KnownHostsFile, KnownHostsStore, Marker, ReadOnlyKnownHosts,
-    ReplaceOutcome,
+    ReplaceOutcome, printable,
 };
 use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
 
@@ -61,6 +64,8 @@ use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdi
 pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// RSA keys below this size count as legacy.
 pub const MIN_RSA_BITS: u32 = 2048;
+/// Longest reason text carried by a host key [`SshWarning`].
+const MAX_WARNING_REASON_CHARS: usize = 600;
 
 // ---------------------------------------------------------------------------------------
 // Fingerprints and randomart
@@ -536,6 +541,10 @@ fn reject(reason: impl Into<String>) -> HostKeyDecision {
     }
 }
 
+fn warning_reason(text: &str) -> String {
+    printable(text, MAX_WARNING_REASON_CHARS)
+}
+
 /// The production [`HostKeyVerifier`]; see the module docs for the decision order. One
 /// instance can serve every connection (and every jump-host hop, 5-4) of the app.
 pub struct KnownHostsVerifier {
@@ -696,25 +705,37 @@ impl KnownHostsVerifier {
         })
     }
 
+    /// The decision plus the warnings to show for an acceptance under degraded conditions.
     async fn decide(
         &self,
         context: &HostKeyContext,
         key: &PublicKeyOrCertificate,
-    ) -> HostKeyDecision {
+    ) -> (HostKeyDecision, Vec<SshWarning>) {
         let name = match HostName::new(&context.host, context.port) {
             Ok(name) => name,
-            Err(err) => return reject(err.to_string()),
+            Err(err) => return (reject(err.to_string()), Vec::new()),
         };
         let snapshot = self.snapshot().await;
-        match key {
+        let unreadable = (!snapshot.problems.is_empty()).then(|| snapshot.problems.join("; "));
+        let mut warnings = Vec::new();
+        let decision = match key {
             PublicKeyOrCertificate::Certificate(certificate) => {
-                self.decide_certificate(&name, certificate, snapshot).await
-            }
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                self.decide_plain(&name, key.key_data(), false, snapshot)
+                self.decide_certificate(&name, certificate, snapshot, &mut warnings)
                     .await
             }
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                self.decide_plain(&name, key.key_data(), false, snapshot, &mut warnings)
+                    .await
+            }
+        };
+        if decision != HostKeyDecision::Accept {
+            return (decision, Vec::new());
         }
+        if let Some(problems) = unreadable {
+            tracing::warn!(host = %name.host(), port = name.port(), %problems, "host key accepted although known_hosts could not be read completely; a revocation listed there would be missed");
+            warnings.push(SshWarning::KnownHostsUnreadable(warning_reason(&problems)));
+        }
+        (decision, warnings)
     }
 
     async fn decide_certificate(
@@ -722,6 +743,7 @@ impl KnownHostsVerifier {
         name: &HostName,
         certificate: &Certificate,
         snapshot: Snapshot,
+        warnings: &mut Vec<SshWarning>,
     ) -> HostKeyDecision {
         for (what, key) in [
             ("certified host key", certificate.public_key()),
@@ -745,7 +767,7 @@ impl KnownHostsVerifier {
             }
             CertificateCheck::Invalid { reason } => reject(reason),
             CertificateCheck::NoTrustedAuthority => {
-                self.decide_plain(name, certificate.public_key(), true, snapshot)
+                self.decide_plain(name, certificate.public_key(), true, snapshot, warnings)
                     .await
             }
         }
@@ -757,6 +779,7 @@ impl KnownHostsVerifier {
         key: &KeyData,
         via_certificate: bool,
         snapshot: Snapshot,
+        warnings: &mut Vec<SshWarning>,
     ) -> HostKeyDecision {
         if !self.policy.allow_legacy_hostkey_algos && is_legacy_key(key) {
             return reject(format!(
@@ -770,7 +793,10 @@ impl KnownHostsVerifier {
                 reject(format!("the host key of {name} is revoked ({location})"))
             }
             Lookup::Changed(known) => self.refuse_changed(name, key, known),
-            Lookup::Unknown => self.first_seen(name, key, via_certificate, snapshot).await,
+            Lookup::Unknown => {
+                self.first_seen(name, key, via_certificate, snapshot, warnings)
+                    .await
+            }
         }
     }
 
@@ -813,6 +839,7 @@ impl KnownHostsVerifier {
         key: &KeyData,
         via_certificate: bool,
         snapshot: Snapshot,
+        warnings: &mut Vec<SshWarning>,
     ) -> HostKeyDecision {
         if let Some(refusal) = self.tofu_refusal(name, &snapshot) {
             return refusal;
@@ -857,18 +884,24 @@ impl KnownHostsVerifier {
                     store.add_host_key(&stored_name, &stored_key)
                 })
                 .await;
-                match stored {
+                let failure = match stored {
                     Ok(Ok(_)) => {
                         tracing::info!(host = %name.host(), port = name.port(), %fingerprint, "new host key trusted and stored");
+                        None
                     }
-                    // The user trusted the key, so this connection proceeds; the next one
-                    // prompts again.
                     Ok(Err(err)) => {
                         tracing::error!(host = %name.host(), port = name.port(), error = %err, "could not store the accepted host key");
+                        Some(err.to_string())
                     }
                     Err(err) => {
                         tracing::error!(host = %name.host(), port = name.port(), error = %err, "host key store task failed");
+                        Some(format!("known_hosts task failed: {err}"))
                     }
+                };
+                // The user trusted the key, so this connection proceeds; the next one prompts
+                // again.
+                if let Some(reason) = failure {
+                    warnings.push(SshWarning::HostKeyNotStored(warning_reason(&reason)));
                 }
                 HostKeyDecision::Accept
             }
@@ -915,6 +948,14 @@ impl HostKeyVerifier for KnownHostsVerifier {
         context: &'a HostKeyContext,
         key: &'a PublicKeyOrCertificate,
     ) -> BoxFuture<'a, HostKeyDecision> {
+        Box::pin(async move { self.decide(context, key).await.0 })
+    }
+
+    fn verify_noted<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, (HostKeyDecision, Vec<SshWarning>)> {
         Box::pin(self.decide(context, key))
     }
 
@@ -1217,5 +1258,126 @@ mod tests {
             }
             HostKeyDecision::Accept => panic!("accepted without a prompt"),
         }
+    }
+
+    /// Answers every TOFU prompt the same way.
+    struct Answer(HostKeyPromptResponse);
+
+    impl HostKeyPrompter for Answer {
+        fn confirm_new_host_key<'a>(
+            &'a self,
+            _request: &'a HostKeyPromptRequest,
+        ) -> BoxFuture<'a, HostKeyPromptResponse> {
+            let answer = self.0;
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn context() -> HostKeyContext {
+        HostKeyContext {
+            host: "h".into(),
+            port: 22,
+        }
+    }
+
+    fn new_host_key() -> PublicKeyOrCertificate {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        PublicKeyOrCertificate::from(key.public_key().clone())
+    }
+
+    fn key_data(key: &PublicKeyOrCertificate) -> &KeyData {
+        match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.key_data(),
+            PublicKeyOrCertificate::Certificate(_) => unreachable!("plain keys only"),
+        }
+    }
+
+    fn accept_and_store() -> Arc<dyn HostKeyPrompter> {
+        Arc::new(Answer(HostKeyPromptResponse::AcceptAndStore))
+    }
+
+    fn assert_safe_reason(reason: &str) {
+        assert!(!reason.is_empty());
+        assert!(!reason.contains(char::is_control), "{reason:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_store_of_an_accepted_key_still_accepts_with_one_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        // The store lock file is a directory, so every write fails while reads still work.
+        std::fs::create_dir(dir.path().join(".lock")).unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let verifier = KnownHostsVerifier::new(store.clone(), accept_and_store());
+        let key = new_host_key();
+
+        let (decision, warnings) = verifier.verify_noted(&context(), &key).await;
+
+        assert_eq!(decision, HostKeyDecision::Accept);
+        match warnings.as_slice() {
+            [SshWarning::HostKeyNotStored(reason)] => assert_safe_reason(reason),
+            other => panic!("expected one HostKeyNotStored, got {other:?}"),
+        }
+        assert!(!store.path().exists());
+        assert_eq!(
+            verifier.verify(&context(), &key).await,
+            HostKeyDecision::Accept
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_source_and_a_key_listed_elsewhere_accepts_with_one_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let key = new_host_key();
+        let name = HostName::new("h", 22).unwrap();
+        store.add_host_key(&name, key_data(&key)).unwrap();
+        // A directory cannot be read as a known_hosts file on any platform.
+        let unreadable = dir.path().join("unreadable");
+        std::fs::create_dir(&unreadable).unwrap();
+        let verifier = KnownHostsVerifier::new(store, accept_and_store())
+            .with_read_only(Arc::new(ReadOnlyKnownHosts::new(&unreadable)));
+
+        let (decision, warnings) = verifier.verify_noted(&context(), &key).await;
+
+        assert_eq!(decision, HostKeyDecision::Accept);
+        match warnings.as_slice() {
+            [SshWarning::KnownHostsUnreadable(reason)] => {
+                assert_safe_reason(reason);
+                assert!(
+                    reason.contains(&unreadable.display().to_string()),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected one KnownHostsUnreadable, got {other:?}"),
+        }
+
+        // An unknown host is still refused, without warnings.
+        let unknown = HostKeyContext {
+            host: "unknown".into(),
+            port: 22,
+        };
+        let (decision, warnings) = verifier.verify_noted(&unknown, &new_host_key()).await;
+        match decision {
+            HostKeyDecision::Reject { reason } => {
+                assert!(reason.contains("could not be read completely"), "{reason}")
+            }
+            HostKeyDecision::Accept => panic!("TOFU despite an unreadable source"),
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn readable_sources_and_a_stored_key_give_no_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let verifier = KnownHostsVerifier::new(store.clone(), accept_and_store());
+        let key = new_host_key();
+
+        for _ in 0..2 {
+            let (decision, warnings) = verifier.verify_noted(&context(), &key).await;
+            assert_eq!(decision, HostKeyDecision::Accept);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+        assert!(store.path().exists());
     }
 }

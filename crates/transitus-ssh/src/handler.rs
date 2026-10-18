@@ -265,13 +265,20 @@ impl russh::client::Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let decision = {
+        let (decision, warnings) = {
             // Pauses the connect timeout; the guard resumes it even if this future is dropped.
             let _paused = VerifyingGuard::new(&self.shared.verifying);
-            self.verifier.verify(&self.context, server_public_key).await
+            self.verifier
+                .verify_noted(&self.context, server_public_key)
+                .await
         };
         match decision {
-            HostKeyDecision::Accept => Ok(true),
+            HostKeyDecision::Accept => {
+                for warning in warnings {
+                    let _ = self.shared.events.send(SshEvent::Warning(warning));
+                }
+                Ok(true)
+            }
             HostKeyDecision::Reject { reason } => {
                 tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "host key rejected");
                 *lock(&self.shared.host_key_rejection) = Some(reason);

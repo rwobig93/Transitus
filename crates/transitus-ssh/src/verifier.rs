@@ -8,7 +8,7 @@
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
 
 use crate::BoxFuture;
-use crate::events::NegotiatedAlgorithms;
+use crate::events::{NegotiatedAlgorithms, SshWarning};
 
 /// Which endpoint a host key is being verified for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,13 +45,25 @@ pub enum KexVerdict {
 ///
 /// Order within one handshake: [`prepare_algorithms`](Self::prepare_algorithms) before the
 /// connection starts, then [`review_kex`](Self::review_kex) when the initial key exchange
-/// completes, then [`verify`](Self::verify). russh does not re-check the host key on rekey.
+/// completes, then [`verify_noted`](Self::verify_noted). russh does not re-check the host key on rekey.
 pub trait HostKeyVerifier: Send + Sync {
     fn verify<'a>(
         &'a self,
         context: &'a HostKeyContext,
         key: &'a PublicKeyOrCertificate,
     ) -> BoxFuture<'a, HostKeyDecision>;
+
+    /// [`verify`](Self::verify) plus warnings for the UI about a decision taken under degraded
+    /// conditions (the accepted key could not be stored, a known_hosts source was unreadable).
+    /// The connection handler calls this one; a wrapping verifier should forward it. Default:
+    /// `verify` with no warnings.
+    fn verify_noted<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, (HostKeyDecision, Vec<SshWarning>)> {
+        Box::pin(async move { (self.verify(context, key).await, Vec::new()) })
+    }
 
     /// Adjusts the algorithm preferences for a connection to `context` before the handshake
     /// (5-2: prefer host key types already known for the host, advertise certificate types

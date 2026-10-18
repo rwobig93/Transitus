@@ -3010,6 +3010,14 @@ fn ssh_warning(warning: &SshWarning) -> String {
         SshWarning::X11ChannelRejected(reason) => {
             format!("Warning: an X11 connection was refused: {reason}")
         }
+        SshWarning::HostKeyNotStored(reason) => format!(
+            "Warning: the accepted host key could not be saved ({reason}); you will be asked \
+             again next time"
+        ),
+        SshWarning::KnownHostsUnreadable(reason) => format!(
+            "Warning: known_hosts could not be read completely ({reason}); a revoked key listed \
+             there would not be noticed"
+        ),
     }
 }
 
@@ -4848,6 +4856,27 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn host_key_store_warnings_name_the_reason_on_one_line() {
+        let reason = "could not read `/home/a/.ssh/known_hosts`: Permission denied";
+        for (warning, needle) in [
+            (
+                SshWarning::HostKeyNotStored(reason.into()),
+                "asked again next time",
+            ),
+            (
+                SshWarning::KnownHostsUnreadable(reason.into()),
+                "a revoked key listed there would not be noticed",
+            ),
+        ] {
+            let text = session_warning(&SessionWarning::Ssh(warning));
+            assert!(text.starts_with("Warning: "), "{text}");
+            assert!(text.contains(reason), "{text}");
+            assert!(text.contains(needle), "{text}");
+            assert!(!text.contains(char::is_control), "{text:?}");
+        }
+    }
 
     #[test]
     fn the_exit_question_names_the_sessions_and_the_unsaved_editors_that_are_not_zero() {

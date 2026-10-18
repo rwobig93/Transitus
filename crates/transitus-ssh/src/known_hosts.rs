@@ -401,7 +401,7 @@ fn is_field_space(c: char) -> bool {
 /// Text taken from the file (or quoted by the key parser from a key blob, which can spell any
 /// byte in an algorithm name) made safe to show in a [`ParseIssue`]: control characters and
 /// bidirectional overrides become `?`, and at most `max` characters are kept.
-fn printable(text: &str, max: usize) -> String {
+pub(crate) fn printable(text: &str, max: usize) -> String {
     text.chars()
         .take(max)
         .map(|c| {

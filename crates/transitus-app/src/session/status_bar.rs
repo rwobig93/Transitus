@@ -492,6 +492,26 @@ mod tests {
     }
 
     #[test]
+    fn host_key_store_warnings_are_listed_once_each_across_reconnects() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        let not_stored = SshWarning::HostKeyNotStored("store is read-only".into());
+        let unreadable = SshWarning::KnownHostsUnreadable("`known_hosts`: denied".into());
+
+        for _ in 0..2 {
+            status.on_ssh_event(&SshEvent::Warning(not_stored.clone()));
+            status.on_ssh_event(&SshEvent::Warning(unreadable.clone()));
+        }
+
+        assert_eq!(
+            status.warnings(),
+            [Warning::Ssh(not_stored), Warning::Ssh(unreadable)]
+        );
+        for warning in status.warnings() {
+            assert!(!warning.text().is_empty());
+        }
+    }
+
+    #[test]
     fn telnet_is_always_marked_unencrypted() {
         let status = SessionStatus::new(Protocol::Telnet, "switch:23");
         assert!(matches!(

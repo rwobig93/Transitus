@@ -266,6 +266,67 @@ async fn first_seen_key_prompts_exactly_once_and_is_persisted() {
     assert_eq!(prompter.requests().len(), 1);
 }
 
+fn host_key_warnings(events: &mut tokio::sync::broadcast::Receiver<SshEvent>) -> Vec<SshWarning> {
+    drain(events)
+        .into_iter()
+        .filter_map(|event| match event {
+            SshEvent::Warning(
+                warning @ (SshWarning::HostKeyNotStored(_) | SshWarning::KnownHostsUnreadable(_)),
+            ) => Some(warning),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_store_or_an_unreadable_source_warns_but_still_connects() {
+    let host = ed25519_key();
+    let server = HostServer::start(vec![host.clone()], ServerOptions::default()).await;
+    let prompter = RecordingPrompter::new(HostKeyPromptResponse::AcceptAndStore);
+
+    // The store's lock file is a directory: reads work, every write fails.
+    let fixture = Fixture::new();
+    let store_dir = fixture.store.path().parent().unwrap();
+    std::fs::create_dir_all(store_dir.join(".lock")).unwrap();
+    let config = server.config();
+    let mut events = config.events.subscribe();
+    server
+        .connect_with(config, Arc::new(fixture.verifier(prompter.clone())))
+        .await
+        .expect("connects although the accepted key was not stored");
+    let warnings = host_key_warnings(&mut events);
+    assert!(
+        matches!(warnings.as_slice(), [SshWarning::HostKeyNotStored(_)]),
+        "{warnings:?}"
+    );
+    assert_eq!(fixture.store_text(), "");
+    assert_eq!(prompter.requests().len(), 1);
+
+    // A key listed in the store is accepted although another source is unreadable.
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .add_host_key(&server.name(), host.public_key().key_data())
+        .unwrap();
+    let unreadable = fixture.path("unreadable_known_hosts");
+    std::fs::create_dir(&unreadable).unwrap();
+    let verifier = fixture
+        .verifier(prompter.clone())
+        .with_read_only(Arc::new(ReadOnlyKnownHosts::new(&unreadable)));
+    let config = server.config();
+    let mut events = config.events.subscribe();
+    server
+        .connect_with(config, Arc::new(verifier))
+        .await
+        .expect("a positively listed key still connects");
+    let warnings = host_key_warnings(&mut events);
+    assert!(
+        matches!(warnings.as_slice(), [SshWarning::KnownHostsUnreadable(_)]),
+        "{warnings:?}"
+    );
+    assert_eq!(prompter.requests().len(), 1);
+}
+
 #[tokio::test]
 async fn declined_once_only_or_headless_prompts_do_not_persist() {
     let server = HostServer::start(vec![ed25519_key()], ServerOptions::default()).await;

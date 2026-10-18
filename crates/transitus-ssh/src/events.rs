@@ -60,6 +60,12 @@ pub enum SshWarning {
     /// A forwarded X11 connection was closed without relaying (wrong cookie, malformed setup,
     /// local server gone). The text is the reason, safe to show.
     X11ChannelRejected(String),
+    /// The user accepted a first-seen host key to be stored, but saving it failed; this
+    /// connection proceeds and the next one asks again. The text is the reason, safe to show.
+    HostKeyNotStored(String),
+    /// The host key was accepted while a known_hosts source could not be read completely, so a
+    /// `@revoked` line in it would have been missed. The text is the reason, safe to show.
+    KnownHostsUnreadable(String),
 }
 
 /// SSH session events delivered to subscribers.

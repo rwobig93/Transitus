@@ -44,7 +44,7 @@ Good to know:
    - **Conflicts** lists every item that exists here with other content. Choose **Skip**, **Rename** or **Overwrite** for each, or one choice in **Apply to all**. A choice on an item wins over **Apply to all**. Credentials offer only **Skip** and **Overwrite**, so **Apply to all: Rename** leaves them to choose one by one
    - **Not imported** lists the names of the fields Transitus has no place for, with how often each occurs
    - **PuTTY host keys** lists the host keys PuTTY trusts. They are not imported
-   - **Credentials** appears when the source holds credentials and the vault is not unlocked. **Unlock** opens the vault unlock dialog on the main window, and the preview is worked out again with the credentials once the vault unlocks. **Import without credentials** leaves them out; sessions that use them then point at credentials this vault does not have
+   - **Credentials** appears when the source holds credentials and the vault is not unlocked. **Unlock** opens the vault unlock dialog on the main window, and the preview is worked out again with the credentials once the vault unlocks. **Import without credentials** leaves them out; sessions and proxies that used them have that credential removed and are listed under not imported fields, and a button bar string that reads one is listed there too but fails when sent (the credential does not exist)
 7. Press **Import**. It is available once every conflict has a choice and no credentials wait for a decision. The window shows how many items were added, overwritten, imported as copies and skipped, and how many fields were not imported. Imported sessions show in the session tree
 8. **Import more** goes back to the source; **Close** closes the window. **Back** in the preview goes back to the source too
 
@@ -129,7 +129,7 @@ The file is refused when it is not text, has a line that does not start with a k
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| **Import** stays unavailable in the preview | A conflict has no choice yet, or credentials wait for the vault | Choose for every conflict (or **Apply to all**), then **Unlock** or **Import without credentials** |
+| **Import** stays unavailable in the preview | A conflict has no choice yet, or credentials wait for the vault | Choose for every conflict (or **Apply to all**), then **Unlock** or **Import without credentials** (the sessions that used them then have no credential) |
 | Preview says the source could not be read: decryption failed | The passphrase is wrong, or the export file was changed | Type the passphrase the file was saved with |
 | Preview says the import cannot go ahead because a script hook is not registered | A button bar in the source runs a script your library does not have | Put the script in the [script library](scripting.md) and press **Preview** again |
 | The PuTTY folder or Remmina folder is empty | The program keeps its data elsewhere on this computer | **Browse...** to the folder it uses |

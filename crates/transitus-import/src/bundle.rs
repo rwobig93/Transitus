@@ -2,9 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
-    ButtonBar, ColorProfile, Folder, HighlightProfile, KeepaliveProfile, ProxyRef, Session,
-    SessionId, SshConfigProfile, SshConfigProfileId,
+    ButtonBar, ColorProfile, CredentialRef, Folder, HighlightProfile, KeepaliveProfile, ProxyRef,
+    Session, SessionId, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, VaultEntry};
@@ -100,6 +101,49 @@ impl ImportBundle {
             }
         }
         Ok(())
+    }
+
+    /// Clears the session and proxy references to the credentials in `ids`, which an import
+    /// leaves out, and lists every cleared reference. Button strings are not rewritten: each
+    /// button that reads one of the credentials is listed and fails when it is sent.
+    pub fn without_credential_refs(&mut self, ids: &HashSet<CredentialRef>) -> Vec<UnmappedField> {
+        let mut cleared = Vec::new();
+        for session in &mut self.entities.sessions {
+            let mut count = usize::from(clear(session.protocol.credential_mut(), ids));
+            if let Some(Some(
+                ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. },
+            )) = session.protocol.proxy_mut()
+            {
+                count += usize::from(clear(credential, ids));
+            }
+            cleared.extend((0..count).map(|_| credential_field(session.name.clone())));
+        }
+        for bar in &self.entities.button_bars {
+            for button in &bar.buttons {
+                if let ButtonAction::SendString(text) = &button.action
+                    && text.credentials().iter().any(|id| ids.contains(id))
+                {
+                    cleared.push(credential_field(format!("{}: {}", bar.name, button.label)));
+                }
+            }
+        }
+        cleared
+    }
+}
+
+/// Empties `slot` when it holds one of `ids`.
+fn clear(slot: &mut Option<CredentialRef>, ids: &HashSet<CredentialRef>) -> bool {
+    let held = slot.is_some_and(|id| ids.contains(&id));
+    if held {
+        *slot = None;
+    }
+    held
+}
+
+fn credential_field(item: String) -> UnmappedField {
+    UnmappedField {
+        item,
+        field: "credential".to_owned(),
     }
 }
 

@@ -494,11 +494,14 @@ impl ImportExport {
                 host_keys,
             });
         }
-        let rest = ImportBundle {
+        let mut rest = ImportBundle {
             entities: bundle.entities.clone(),
             credentials: Vec::new(),
             unmapped: bundle.unmapped.clone(),
         };
+        let left_out = bundle.credentials.iter().map(|entry| entry.id).collect();
+        let cleared = rest.without_credential_refs(&left_out);
+        rest.unmapped.extend(cleared);
         let preview = ImportPreview::new(rest, &ImportTarget::new(&stores, &hooks))
             .map_err(ImportFailure::Check)?;
         Ok(Prepared {

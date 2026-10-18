@@ -436,6 +436,11 @@ fn credentials_wait_for_a_locked_vault_and_import_after_unlock_or_stay_out() {
     wizard.send(Import::WithoutCredentials);
     assert_eq!(wizard.wizard.waiting_credentials(), 0);
     assert!(wizard.wizard.can_import());
+    assert_eq!(
+        wizard.wizard.review().expect("preview").unmapped,
+        [("credential".to_owned(), 2)],
+        "the web session and the Ops button"
+    );
     wizard.send(Import::Import);
     let report = wizard.wizard.report().expect("done");
     assert!(
@@ -445,6 +450,12 @@ fn credentials_wait_for_a_locked_vault_and_import_after_unlock_or_stay_out() {
             .all(|item| item.kind != ItemKind::Credential)
     );
     assert_eq!(wizard.session_names(), ["jump", "web"]);
+    assert!(
+        all_sessions(&wizard.sessions)
+            .iter()
+            .all(|session| session.protocol.credential().is_none()),
+        "no session points at a credential the vault lacks"
+    );
 
     // After unlocking.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -466,7 +477,14 @@ fn credentials_wait_for_a_locked_vault_and_import_after_unlock_or_stay_out() {
             .count()
     };
     assert_eq!(new_credentials(&wizard), 2);
+    assert!(wizard.wizard.review().expect("preview").unmapped.is_empty());
     wizard.send(Import::Import);
+    assert!(
+        all_sessions(&wizard.sessions)
+            .iter()
+            .any(|session| session.protocol.credential().is_some()),
+        "the references stay when the credentials are written"
+    );
     let report = wizard.wizard.report().expect("done");
     assert_eq!(
         report

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
@@ -1522,4 +1522,67 @@ fn a_missing_selected_item_fails_the_export() {
         Exporter::new(&install.stores).bundle(&selection),
         Err(ImportError::Load(_))
     ));
+}
+
+#[test]
+fn credential_references_to_left_out_credentials_are_cleared_and_listed() {
+    let (left_out, kept) = (CredentialRef::random(), CredentialRef::random());
+    let (proxied, other) = (CredentialRef::random(), CredentialRef::random());
+    let mut direct = ssh_session("direct", None);
+    ssh_config(&mut direct).credential = Some(left_out);
+    let mut behind = ssh_session("behind", None);
+    ssh_config(&mut behind).proxy = Some(ProxyRef::socks("proxy.example", 1080, Some(proxied)));
+    let mut both = ssh_session("both", None);
+    ssh_config(&mut both).credential = Some(other);
+    ssh_config(&mut both).proxy = Some(ProxyRef::http("proxy.example", 8080, Some(left_out)));
+    let mut existing = ssh_session("existing", None);
+    ssh_config(&mut existing).credential = Some(kept);
+    let mut bundle = ImportBundle {
+        entities: Entities {
+            sessions: vec![direct, behind, both, existing],
+            button_bars: vec![bar("Ops", &format!("login {{vault:{}}}\r", left_out.0))],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let ids = HashSet::from([left_out, proxied, other]);
+    let unmapped = bundle.without_credential_refs(&ids);
+
+    let sessions = &bundle.entities.sessions;
+    for session in &sessions[..3] {
+        assert_eq!(session.protocol.credential(), None, "{}", session.name);
+        assert!(matches!(
+            session.protocol.proxy(),
+            None | Some(
+                ProxyRef::Http {
+                    credential: None,
+                    ..
+                } | ProxyRef::Socks {
+                    credential: None,
+                    ..
+                }
+            )
+        ));
+    }
+    assert_eq!(sessions[3].protocol.credential(), Some(kept));
+    let listed: Vec<(&str, &str)> = unmapped
+        .iter()
+        .map(|field| (field.item.as_str(), field.field.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("direct", "credential"),
+            ("behind", "credential"),
+            ("both", "credential"),
+            ("both", "credential"),
+            ("Ops: Send", "credential"),
+        ]
+    );
+    assert!(
+        bundle.entities.button_bars[0].buttons[0].action
+            == bar("Ops", &format!("login {{vault:{}}}\r", left_out.0)).buttons[0].action,
+        "button strings stay as they are"
+    );
 }

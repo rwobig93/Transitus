@@ -109,6 +109,20 @@ impl ProtocolConfig {
         }
     }
 
+    /// The credential slot of this protocol config.
+    pub fn credential_mut(&mut self) -> &mut Option<CredentialRef> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                &mut c.credential
+            }
+            ProtocolConfig::Telnet(c) => &mut c.credential,
+            ProtocolConfig::Serial(c) => &mut c.credential,
+            ProtocolConfig::Rdp(c) => &mut c.credential,
+            ProtocolConfig::Vnc(c) => &mut c.credential,
+            ProtocolConfig::Ftp(c) => &mut c.credential,
+        }
+    }
+
     /// The proxy referenced by this protocol config, if any. Always `None`
     /// for [`ProtocolConfig::Serial`], which has no proxy concept.
     pub fn proxy(&self) -> Option<&ProxyRef> {

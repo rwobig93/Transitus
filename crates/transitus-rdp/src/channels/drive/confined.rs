@@ -18,6 +18,7 @@
 //! inside the folder; the operations then use that path.
 
 use std::fs::Metadata;
+use std::io;
 
 use ironrdp_rdpdr::pdu::efs::NtStatus;
 
@@ -51,6 +52,35 @@ fn plain_names<S: AsRef<str>>(parts: &[S]) -> Result<(), NtStatus> {
     }
 }
 
+/// `meta` as found, `None` when nothing is there (anymore): a listed entry removed before its
+/// metadata was read is skipped, not a failure of the whole listing. Any other error stays.
+fn found(meta: io::Result<Metadata>) -> io::Result<Option<Metadata>> {
+    match meta {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_RENAME: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` once, on this thread, between the checks of the next rename and the rename.
+#[cfg(test)]
+pub(super) fn before_next_rename(hook: impl FnOnce() + 'static) {
+    BEFORE_RENAME.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
+}
+
+fn before_rename() {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_RENAME.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod fd {
     use std::fs::{File, Metadata};
@@ -60,10 +90,12 @@ mod fd {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use ironrdp_rdpdr::pdu::efs::NtStatus;
-    use rustix::fs::{AtFlags, Dir, Mode, OFlags, ResolveFlags};
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, ResolveFlags};
     use rustix::io::Errno;
 
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
+    use super::{
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+    };
 
     /// How every folder is opened: never through a link (`ENOTDIR` for a link as the last
     /// name, `ELOOP` before it), never inherited by child processes.
@@ -244,10 +276,33 @@ mod fd {
             rustix::fs::unlinkat(&self.parent, self.name()?, flags).map_err(refused)
         }
 
-        /// Moves what is here to `to`, replacing a file there; never the shared folder.
-        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
-            rustix::fs::renameat(&self.parent, self.name()?, &to.parent, to.name()?)
-                .map_err(refused)
+        /// Moves what is here to `to`, replacing a file there only when `replace`; never the
+        /// shared folder. Otherwise an existing `to` is `AlreadyExists`, refused by the kernel
+        /// in the rename itself (`RENAME_NOREPLACE`) where it can.
+        pub(crate) fn rename_to(&self, to: &Self, replace: bool) -> io::Result<()> {
+            let (name, to_name) = (self.name()?, to.name()?);
+            before_rename();
+            if replace {
+                return rustix::fs::renameat(&self.parent, name, &to.parent, to_name)
+                    .map_err(refused);
+            }
+            let flags = RenameFlags::NOREPLACE;
+            match rustix::fs::renameat_with(&self.parent, name, &to.parent, to_name, flags) {
+                // Before Linux 3.15, a file system without the flag, or hidden by a seccomp
+                // filter (a real refusal fails the plain rename the same way).
+                Err(Errno::INVAL | Errno::NOSYS | Errno::PERM) => self.rename_unless_found(to),
+                result => result.map_err(refused),
+            }
+        }
+
+        /// The rename without `RENAME_NOREPLACE`: `to` is checked first, so a file created
+        /// between the check and the rename is still replaced.
+        pub(super) fn rename_unless_found(&self, to: &Self) -> io::Result<()> {
+            let (name, to_name) = (self.name()?, to.name()?);
+            if found(own_metadata(&to.parent, to_name))?.is_some() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            rustix::fs::renameat(&self.parent, name, &to.parent, to_name).map_err(refused)
         }
 
         /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
@@ -263,10 +318,12 @@ mod fd {
                 if matches!(name, "." | "..") || !keep(name) {
                     continue;
                 }
-                entries.push(Entry {
-                    meta: own_metadata(dir.fd()?, name)?,
-                    name: name.to_owned(),
-                });
+                if let Some(meta) = found(own_metadata(dir.fd()?, name))? {
+                    entries.push(Entry {
+                        meta,
+                        name: name.to_owned(),
+                    });
+                }
             }
             Ok(entries)
         }
@@ -322,7 +379,9 @@ mod handle {
     };
 
     use super::super::windows::{self, open_at};
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
+    use super::{
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+    };
 
     /// A folder on the way: only passed through.
     const WALK: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -490,12 +549,14 @@ mod handle {
             windows::delete(&file)
         }
 
-        /// Moves what is here to `to`, replacing a file there; never the shared folder. A
-        /// link is moved itself.
-        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
+        /// Moves what is here to `to`, replacing a file there only when `replace`; never the
+        /// shared folder. Otherwise an existing `to` is `AlreadyExists`, refused by the file
+        /// system in the rename itself. A link is moved itself.
+        pub(crate) fn rename_to(&self, to: &Self, replace: bool) -> io::Result<()> {
             let (name, to_name) = (self.name()?, to.name()?);
             let file = open_at(&self.parent, name, REMOVE, FILE_OPEN, 0, true)?;
-            windows::rename(&file, &to.parent, to_name)
+            before_rename();
+            windows::rename(&file, &to.parent, to_name, replace)
         }
 
         /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
@@ -508,8 +569,9 @@ mod handle {
                 if !keep(&name) {
                     return true;
                 }
-                match own_metadata(&dir, &name) {
-                    Ok(meta) => entries.push(Entry { name, meta }),
+                match found(own_metadata(&dir, &name)) {
+                    Ok(Some(meta)) => entries.push(Entry { name, meta }),
+                    Ok(None) => {}
                     Err(err) => failed = Some(err),
                 }
                 failed.is_none()
@@ -549,7 +611,9 @@ mod path {
 
     use ironrdp_rdpdr::pdu::efs::NtStatus;
 
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
+    use super::{
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+    };
 
     /// The shared folder: every server path is resolved inside it.
     #[derive(Debug)]
@@ -686,9 +750,16 @@ mod path {
             }
         }
 
-        /// Moves what is here to `to`, replacing a file there; never the shared folder.
-        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
-            fs::rename(self.not_root()?, to.not_root()?)
+        /// Moves what is here to `to`, replacing a file there only when `replace`; never the
+        /// shared folder. Otherwise an existing `to` is `AlreadyExists`, checked just before
+        /// the rename (best effort: a file created in between is replaced).
+        pub(crate) fn rename_to(&self, to: &Self, replace: bool) -> io::Result<()> {
+            let (from, to) = (self.not_root()?, to.not_root()?);
+            before_rename();
+            if !replace && found(fs::symlink_metadata(to))?.is_some() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(from, to)
         }
 
         /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
@@ -703,10 +774,9 @@ mod path {
                 if !keep(&name) {
                     continue;
                 }
-                entries.push(Entry {
-                    meta: fs::symlink_metadata(entry.path())?,
-                    name,
-                });
+                if let Some(meta) = found(fs::symlink_metadata(entry.path()))? {
+                    entries.push(Entry { meta, name });
+                }
             }
             Ok(entries)
         }
@@ -816,7 +886,7 @@ mod tests {
 
             let renamed = root.locate(&["renamed"]).expect("target");
             let link = root.locate(&["real", "inside.txt"]).expect("link");
-            link.rename_to(&renamed).expect("rename the link");
+            link.rename_to(&renamed, true).expect("rename the link");
             renamed.remove(false).expect("remove the link");
             let decoy = fs::read(tmp.join("outside").join("inside.txt")).expect("decoy");
             assert_eq!(decoy, b"outside");
@@ -871,12 +941,83 @@ mod tests {
             let elsewhere = root.locate(&["elsewhere"]).expect("target");
             for result in [
                 top.remove(true),
-                top.rename_to(&elsewhere),
-                elsewhere.rename_to(&top),
+                top.rename_to(&elsewhere, true),
+                elsewhere.rename_to(&top, true),
             ] {
                 let err = result.expect_err("the root moved");
                 assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
             }
+        });
+    }
+
+    /// An entry removed between reading the folder and reading its metadata is left out, the
+    /// rest is still listed.
+    #[test]
+    fn an_entry_removed_while_listing_is_skipped() {
+        each_mode(|tmp, root| {
+            let dir = tmp.join("share").join("dir");
+            fs::write(dir.join("gone.txt"), b"gone").expect("gone");
+            let folder = root.locate(&["dir"]).expect("folder");
+            let listed = folder
+                .list(|name| {
+                    if name == "gone.txt" {
+                        fs::remove_file(dir.join(name)).expect("remove");
+                    }
+                    true
+                })
+                .expect("list");
+            let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["inside.txt"]);
+        });
+    }
+
+    /// Any other failure to read an entry still fails the listing. Root reads it anyway, so
+    /// there it cannot be provoked and only the listing itself is checked.
+    #[test]
+    fn an_entry_that_cannot_be_read_fails_the_listing() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        each_mode(|tmp, root| {
+            let dir = tmp.join("share").join("dir");
+            let folder = root.locate(&["dir"]).expect("folder");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o444)).expect("no search");
+            let provoked = fs::symlink_metadata(dir.join("inside.txt")).is_err();
+            let listed = folder.list(|_| true);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("restore");
+            if provoked {
+                let err = listed.expect_err("an unreadable entry was skipped");
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            } else {
+                assert_eq!(listed.expect("list").len(), 1);
+            }
+        });
+    }
+
+    /// Without `replace` a name that exists is refused, however late it appeared, and both
+    /// files stay as they were, also where the kernel lacks `RENAME_NOREPLACE`; with it the
+    /// file there is replaced.
+    #[test]
+    fn a_rename_replaces_only_when_asked() {
+        each_mode(|tmp, root| {
+            let dir = tmp.join("share").join("dir");
+            let from = root.locate(&["dir", "inside.txt"]).expect("from");
+            let to = root.locate(&["dir", "late.txt"]).expect("to");
+            assert!(matches!(to.metadata(), Ok(None)));
+            fs::write(dir.join("late.txt"), b"late").expect("late");
+            for refused in [from.rename_to(&to, false), from.rename_unless_found(&to)] {
+                let err = refused.expect_err("replaced");
+                assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(fs::read(dir.join("inside.txt")).expect("kept"), b"inside");
+                assert_eq!(fs::read(dir.join("late.txt")).expect("untouched"), b"late");
+            }
+
+            from.rename_to(&to, true).expect("replace");
+            assert_eq!(names(&dir), ["late.txt"]);
+            assert_eq!(fs::read(dir.join("late.txt")).expect("replaced"), b"inside");
+            let back = root.locate(&["dir", "back.txt"]).expect("back");
+            to.rename_unless_found(&back)
+                .expect("rename to a free name");
+            assert_eq!(names(&dir), ["back.txt"]);
         });
     }
 }
@@ -947,7 +1088,7 @@ mod windows_tests {
         file.write_all(b"new").expect("write");
         drop(file);
         folder.create_dir().expect("mkdir");
-        new.rename_to(&renamed).expect("rename");
+        new.rename_to(&renamed, true).expect("rename");
         existing.remove(false).expect("remove");
         assert!(folder.list(|_| true).expect("list").is_empty());
 
@@ -980,7 +1121,7 @@ mod windows_tests {
                 assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{kind:?}");
             }
             let renamed = root.locate(&["renamed"]).expect("target");
-            file.rename_to(&renamed).expect("rename the link");
+            file.rename_to(&renamed, true).expect("rename the link");
             let is_dir = !matches!(kind, Link::FileSymlink);
             renamed.remove(is_dir).expect("remove the link");
             assert_eq!(decoy(tmp), b"outside", "{kind:?}");
@@ -1041,11 +1182,51 @@ mod windows_tests {
         let elsewhere = root.locate(&["elsewhere"]).expect("target");
         for result in [
             top.remove(true),
-            top.rename_to(&elsewhere),
-            elsewhere.rename_to(&top),
+            top.rename_to(&elsewhere, true),
+            elsewhere.rename_to(&top, true),
         ] {
             let err = result.expect_err("the root moved");
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    /// An entry removed between reading the folder and reading its metadata is left out, the
+    /// rest is still listed.
+    #[test]
+    fn an_entry_removed_while_listing_is_skipped() {
+        let (tmp, root) = fixture();
+        let dir = tmp.path().join("share").join("dir");
+        fs::write(dir.join("gone.txt"), b"gone").expect("gone");
+        let folder = root.locate(&["dir"]).expect("folder");
+        let listed = folder
+            .list(|name| {
+                if name == "gone.txt" {
+                    fs::remove_file(dir.join(name)).expect("remove");
+                }
+                true
+            })
+            .expect("list");
+        let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["inside.txt"]);
+    }
+
+    /// Without `replace` a name that exists is refused, however late it appeared, and both
+    /// files stay as they were; with it the file there is replaced.
+    #[test]
+    fn a_rename_replaces_only_when_asked() {
+        let (tmp, root) = fixture();
+        let dir = tmp.path().join("share").join("dir");
+        let from = root.locate(&["dir", "inside.txt"]).expect("from");
+        let to = root.locate(&["dir", "late.txt"]).expect("to");
+        assert!(matches!(to.metadata(), Ok(None)));
+        fs::write(dir.join("late.txt"), b"late").expect("late");
+        let err = from.rename_to(&to, false).expect_err("replaced");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(dir.join("inside.txt")).expect("kept"), b"inside");
+        assert_eq!(fs::read(dir.join("late.txt")).expect("untouched"), b"late");
+
+        from.rename_to(&to, true).expect("replace");
+        assert_eq!(names(&dir), ["late.txt"]);
+        assert_eq!(fs::read(dir.join("late.txt")).expect("replaced"), b"inside");
     }
 }

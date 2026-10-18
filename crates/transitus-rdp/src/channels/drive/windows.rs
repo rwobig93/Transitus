@@ -144,37 +144,61 @@ pub(super) fn delete(file: &File) -> io::Result<()> {
 }
 
 /// Moves what `file` (opened with `DELETE`) is open on to `name` in the folder `dir`,
-/// replacing a file there.
-pub(super) fn rename(file: &File, dir: &File, name: &str) -> io::Result<()> {
-    let wide: Vec<u16> = name.encode_utf16().collect();
-    let name_bytes = wide.len() * 2;
-    let name_at = offset_of!(FILE_RENAME_INFORMATION, FileName);
-    let mut bytes = vec![0u8; (name_at + name_bytes).max(size_of::<FILE_RENAME_INFORMATION>())];
-    // The older class reads the first byte as its `ReplaceIfExists` BOOLEAN, then true.
-    let flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
-    bytes[..4].copy_from_slice(&flags.to_ne_bytes());
-    let root_at = offset_of!(FILE_RENAME_INFORMATION, RootDirectory);
-    let root = (dir.as_raw_handle() as usize).to_ne_bytes();
-    bytes[root_at..root_at + root.len()].copy_from_slice(&root);
-    let length_at = offset_of!(FILE_RENAME_INFORMATION, FileNameLength);
-    let length = u32::try_from(name_bytes).map_err(|_| io::ErrorKind::InvalidFilename)?;
-    bytes[length_at..length_at + 4].copy_from_slice(&length.to_ne_bytes());
-    for (at, unit) in wide.iter().enumerate() {
-        bytes[name_at + at * 2..name_at + at * 2 + 2].copy_from_slice(&unit.to_ne_bytes());
-    }
-    // The structure holds a handle: the buffer is built in bytes, then aligned.
-    let info: Vec<u64> = bytes
-        .chunks(8)
-        .map(|chunk| {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            u64::from_ne_bytes(word)
-        })
-        .collect();
+/// replacing a file there only when `replace`; otherwise the file system refuses an existing
+/// `name` in the rename itself (`AlreadyExists`).
+pub(super) fn rename(file: &File, dir: &File, name: &str, replace: bool) -> io::Result<()> {
+    let info = RenameInfo::new(dir, name, replace)?;
     with_fallback(
-        || set_info(file, FileRenameInformationEx, info.as_slice()),
-        || set_info(file, FileRenameInformation, info.as_slice()),
+        || set_info(file, FileRenameInformationEx, info.ex.as_slice()),
+        || set_info(file, FileRenameInformation, info.plain.as_slice()),
     )
+}
+
+/// The FILE_RENAME_INFORMATION of a rename, for the class that takes flags (`ex`) and for the
+/// older one (`plain`), which reads the first byte as its `ReplaceIfExists` BOOLEAN.
+struct RenameInfo {
+    ex: Vec<u64>,
+    plain: Vec<u64>,
+}
+
+impl RenameInfo {
+    fn new(dir: &File, name: &str, replace: bool) -> io::Result<Self> {
+        let mut flags = FILE_RENAME_POSIX_SEMANTICS;
+        if replace {
+            flags |= FILE_RENAME_REPLACE_IF_EXISTS;
+        }
+        Ok(Self {
+            ex: Self::buffer(dir, name, flags)?,
+            // Not the flags: the POSIX bit alone would read as TRUE there.
+            plain: Self::buffer(dir, name, u32::from(replace))?,
+        })
+    }
+
+    fn buffer(dir: &File, name: &str, flags: u32) -> io::Result<Vec<u64>> {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        let name_bytes = wide.len() * 2;
+        let name_at = offset_of!(FILE_RENAME_INFORMATION, FileName);
+        let mut bytes = vec![0u8; (name_at + name_bytes).max(size_of::<FILE_RENAME_INFORMATION>())];
+        bytes[..4].copy_from_slice(&flags.to_ne_bytes());
+        let root_at = offset_of!(FILE_RENAME_INFORMATION, RootDirectory);
+        let root = (dir.as_raw_handle() as usize).to_ne_bytes();
+        bytes[root_at..root_at + root.len()].copy_from_slice(&root);
+        let length_at = offset_of!(FILE_RENAME_INFORMATION, FileNameLength);
+        let length = u32::try_from(name_bytes).map_err(|_| io::ErrorKind::InvalidFilename)?;
+        bytes[length_at..length_at + 4].copy_from_slice(&length.to_ne_bytes());
+        for (at, unit) in wide.iter().enumerate() {
+            bytes[name_at + at * 2..name_at + at * 2 + 2].copy_from_slice(&unit.to_ne_bytes());
+        }
+        // The structure holds a handle: the buffer is built in bytes, then aligned.
+        Ok(bytes
+            .chunks(8)
+            .map(|chunk| {
+                let mut word = [0u8; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u64::from_ne_bytes(word)
+            })
+            .collect())
+    }
 }
 
 /// The POSIX-semantics call where the file system has it, else the plain one.
@@ -277,6 +301,57 @@ pub(super) fn for_each_name(dir: &File, mut each: impl FnMut(String) -> bool) ->
                 break;
             }
             at += next;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_TRAVERSE, SYNCHRONIZE,
+    };
+
+    use super::*;
+
+    /// Both rename classes replace an existing name only when asked: the older one, used where
+    /// the file system lacks the newer, reads just the first byte, where the newer one's flags
+    /// would mean "replace".
+    #[test]
+    fn both_rename_classes_replace_only_when_asked() {
+        for class in [FileRenameInformationEx, FileRenameInformation] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let (from, to) = (tmp.path().join("from.txt"), tmp.path().join("to.txt"));
+            fs::write(&from, b"from").expect("from");
+            fs::write(&to, b"to").expect("to");
+            let dir = OpenOptions::new()
+                .access_mode(FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(tmp.path())
+                .expect("dir");
+            let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+            let file = open_at(&dir, "from.txt", access, FILE_OPEN, 0, true).expect("open");
+            let rename = |replace| {
+                let info = RenameInfo::new(&dir, "to.txt", replace)?;
+                let buffer = if class == FileRenameInformationEx {
+                    info.ex
+                } else {
+                    info.plain
+                };
+                checked(set_info(&file, class, buffer.as_slice()))
+            };
+
+            let err = rename(false).expect_err("replaced");
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "class {class}");
+            assert_eq!(fs::read(&from).expect("kept"), b"from");
+            assert_eq!(fs::read(&to).expect("untouched"), b"to");
+            rename(true).expect("replace");
+            assert!(!from.exists(), "class {class}");
+            assert_eq!(fs::read(&to).expect("replaced"), b"from");
         }
     }
 }

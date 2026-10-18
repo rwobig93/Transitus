@@ -641,10 +641,14 @@ impl DriveBackend {
                 if target.is_root() {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
-                if target.metadata()?.is_some() && info.replace_if_exists == Boolean::False {
+                let replace = info.replace_if_exists != Boolean::False;
+                // The quick answer: the rename itself refuses a name that appears after it.
+                if target.metadata()?.is_some() && !replace {
                     return Err(NtStatus::OBJECT_NAME_COLLISION);
                 }
-                source.rename_to(&target).map_err(|err| io_status(&err))?;
+                source
+                    .rename_to(&target, replace)
+                    .map_err(|err| io_status(&err))?;
                 handle.parts = parts.into_iter().map(str::to_owned).collect();
                 Ok(())
             }
@@ -2126,6 +2130,26 @@ mod tests {
         );
         f.backend.close_id(root);
         assert!(f.share.join("sub").join("keep.txt").is_file());
+    }
+
+    /// A file that appears after the collision check is not replaced either: the rename itself
+    /// refuses the name, and both files stay as they were.
+    #[test]
+    fn a_rename_never_replaces_a_file_that_appears_after_the_check() {
+        let mut f = fixture();
+        let id = f.backend.open_at("\\inside.txt").expect("open");
+        let late = f.share.join("late.txt");
+        confined::before_next_rename(move || fs::write(late, b"late").expect("late"));
+        assert_eq!(
+            f.backend.set(id, rename("\\late.txt")),
+            NtStatus::OBJECT_NAME_COLLISION
+        );
+        f.backend.close_id(id);
+        assert_eq!(
+            fs::read(f.share.join("inside.txt")).expect("kept"),
+            b"inside"
+        );
+        assert_eq!(fs::read(f.share.join("late.txt")).expect("late"), b"late");
     }
 
     fn protected() -> NtStatus {

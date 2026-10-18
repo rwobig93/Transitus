@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 
-use image::{ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 const KIB: usize = 1024;
 const MIB: u64 = 1024 * 1024;
@@ -27,6 +27,8 @@ pub struct Caps {
     pub text: u64,
     /// Largest file decoded as an image.
     pub image: u64,
+    /// Largest decoded RGBA image kept in memory.
+    pub decoded: u64,
     /// Bytes of the file head the hex view shows.
     pub hex: usize,
     /// Largest image width or height decoded.
@@ -38,6 +40,7 @@ impl Default for Caps {
         Self {
             text: 10 * MIB,
             image: 50 * MIB,
+            decoded: 256 * MIB,
             hex: usize::try_from(MIB).unwrap_or(usize::MAX),
             dimension: 16_384,
         }
@@ -334,10 +337,19 @@ impl Loader {
         let mut limits = Limits::default();
         limits.max_image_width = Some(self.caps.dimension);
         limits.max_image_height = Some(self.caps.dimension);
+        limits.max_alloc = Some(self.caps.decoded);
         let mut reader = ImageReader::with_format(Cursor::new(bytes), kind.format());
         reader.limits(limits);
-        let rgba = reader
-            .decode()
+        let decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+        let (width, height) = decoder.dimensions();
+        let rgba_bytes = u64::from(width) * u64::from(height) * 4;
+        if rgba_bytes > self.caps.decoded {
+            return Err(format!(
+                "the decoded image would use more than {} bytes",
+                self.caps.decoded
+            ));
+        }
+        let rgba = DynamicImage::from_decoder(decoder)
             .map_err(|error| error.to_string())?
             .into_rgba8();
         Ok(Picture {
@@ -361,6 +373,15 @@ mod tests {
         let mut out = Vec::new();
         PngEncoder::new(&mut out)
             .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+            .expect("encode");
+        out
+    }
+
+    fn gray_png(width: u32, height: u32) -> Vec<u8> {
+        let pixels = vec![200u8; (width * height) as usize];
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&pixels, width, height, image::ExtendedColorType::L8)
             .expect("encode");
         out
     }
@@ -572,6 +593,18 @@ mod tests {
         assert_eq!(document.mode, Mode::Hex);
         assert!(matches!(document.notice, Some(Notice::ImageRejected(_))));
         assert_eq!(load(&png(8, 8), caps).mode, Mode::Image);
+    }
+
+    #[test]
+    fn an_image_whose_decoded_size_is_over_the_cap_is_rejected() {
+        let caps = Caps {
+            decoded: 64 * 1024,
+            ..Caps::default()
+        };
+        let document = load(&gray_png(200, 200), caps);
+        assert_eq!(document.mode, Mode::Hex);
+        assert!(matches!(&document.notice, Some(Notice::ImageRejected(m)) if m.contains("65536")));
+        assert_eq!(load(&png(100, 100), caps).mode, Mode::Image);
     }
 
     #[test]

@@ -49,10 +49,11 @@ use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
 use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
 use transitus_ssh::hostkey::HostKeyPolicy;
 use transitus_ssh::jump::{
-    ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, SshHop, SshHopSetup,
+    ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, ProxyHop, SshHop, SshHopSetup,
 };
 use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary};
 use transitus_ssh::prompt::AuthPrompter;
+use transitus_ssh::proxy::ProxyCredentials;
 use transitus_ssh::pty::{
     PtyRequest, SessionControl, SessionRequest, SshChannelReader, SshChannelWriter,
 };
@@ -878,6 +879,30 @@ impl ChainEnvironment for AppChainEnv {
         })();
         Box::pin(async move { setup })
     }
+
+    fn proxy_credentials<'a>(
+        &'a self,
+        hop: &'a ProxyHop,
+    ) -> BoxFuture<'a, Result<Option<ProxyCredentials>, CredentialError>> {
+        Box::pin(async move {
+            let Some(credential) = hop.credential else {
+                return Ok(None);
+            };
+            let Some(username) = hop.username.clone() else {
+                return Err(CredentialError::Vault(
+                    "the proxy credential needs a user name".into(),
+                ));
+            };
+            let provider = self.0.auth.credentials().ok_or_else(|| {
+                CredentialError::Vault(
+                    "there is no credential vault for the proxy credential".into(),
+                )
+            })?;
+            ProxyCredentials::from_vault(provider.as_ref(), credential, username)
+                .await
+                .map(Some)
+        })
+    }
 }
 
 type ClientSlot = Arc<Mutex<Option<(Arc<SshClient>, SessionControl)>>>;
@@ -1477,6 +1502,8 @@ mod tests {
         TerminalSettings, TransferMode, X11Mode, X11Settings,
     };
     use transitus_ssh::forward::ForwardPolicy;
+    use transitus_ssh::jump::JumpHop;
+    use transitus_ssh::proxy::ProxyProtocol;
     use transitus_ssh::verifier::PinnedHostKeys;
 
     use super::super::prompt::PromptHub;
@@ -2320,5 +2347,226 @@ mod tests {
         let success = dial_without_prompts(&server.host_key, vault, &target).await;
         let tried: Vec<AuthMethodKind> = success.attempts.iter().map(|a| a.method).collect();
         assert_eq!(tried, [AuthMethodKind::None, AuthMethodKind::Password]);
+    }
+
+    // ---- Proxy hop credentials ----
+
+    type RequestLog = Arc<Mutex<Vec<String>>>;
+
+    /// A TCP echo server and an HTTP CONNECT proxy that wants `Proxy-Authorization: <expected>`;
+    /// both listeners live as long as the value, and the proxy logs each CONNECT.
+    struct ProxyFixture {
+        proxy_port: u16,
+        echo_port: u16,
+        requests: RequestLog,
+        tasks: Vec<tokio::task::JoinHandle<()>>,
+    }
+
+    impl ProxyFixture {
+        async fn start(expected: &'static str) -> Self {
+            use tokio::net::TcpListener;
+
+            let echo = TcpListener::bind("127.0.0.1:0").await.expect("bind echo");
+            let proxy = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+            let (echo_port, proxy_port) = (
+                echo.local_addr().expect("echo address").port(),
+                proxy.local_addr().expect("proxy address").port(),
+            );
+            let requests = RequestLog::default();
+            let log = requests.clone();
+            let echo_task = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = echo.accept().await {
+                    tokio::spawn(async move {
+                        let (mut reader, mut writer) = socket.split();
+                        let _ = tokio::io::copy(&mut reader, &mut writer).await;
+                    });
+                }
+            });
+            let proxy_task = tokio::spawn(async move {
+                while let Ok((socket, _)) = proxy.accept().await {
+                    tokio::spawn(Self::serve(socket, expected, log.clone()));
+                }
+            });
+            Self {
+                proxy_port,
+                echo_port,
+                requests,
+                tasks: vec![echo_task, proxy_task],
+            }
+        }
+
+        async fn serve(mut client: tokio::net::TcpStream, expected: &str, log: RequestLog) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if head.len() > 8192 || !matches!(client.read(&mut byte).await, Ok(1)) {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&head).into_owned();
+            let target = text
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("CONNECT "))
+                .and_then(|line| line.strip_suffix(" HTTP/1.1"))
+                .unwrap_or_default()
+                .to_owned();
+            let auth = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Proxy-Authorization: "));
+            let allowed = auth == Some(expected);
+            log.lock()
+                .unwrap()
+                .push(format!("CONNECT {target} allowed={allowed}"));
+            if !allowed {
+                let _ = client
+                    .write_all(
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                          Proxy-Authenticate: Basic realm=\"fixture\"\r\n\
+                          Content-Length: 0\r\n\r\n",
+                    )
+                    .await;
+                let _ = client.read(&mut byte).await;
+                return;
+            }
+            let Ok(mut upstream) = tokio::net::TcpStream::connect(target.as_str()).await else {
+                return;
+            };
+            if client
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .is_ok()
+            {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn hop(&self) -> ProxyHop {
+            ProxyHop::new(ProxyProtocol::HttpConnect, "127.0.0.1", self.proxy_port)
+        }
+
+        fn chain(&self, hop: ProxyHop) -> ProxyChain {
+            ProxyChain::new(vec![JumpHop::Proxy(hop)], "127.0.0.1", self.echo_port).expect("chain")
+        }
+    }
+
+    impl Drop for ProxyFixture {
+        fn drop(&mut self) {
+            for task in &self.tasks {
+                task.abort();
+            }
+        }
+    }
+
+    /// `bob:s3cret` as the Basic credentials the fixture proxy expects.
+    const BOB_BASIC: &str = "Basic Ym9iOnMzY3JldA==";
+
+    fn proxy_env(vault: Option<Arc<Mutex<Vault>>>) -> AppChainEnv {
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.auth.vault = vault;
+        AppChainEnv(connector.shared("alice", connector.profiles(None)))
+    }
+
+    #[tokio::test]
+    async fn a_proxy_hop_with_a_vault_credential_connects_through_the_authenticating_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fixture = ProxyFixture::start(BOB_BASIC).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_password("s3cret")]);
+        let env = proxy_env(Some(vault));
+        let hop = fixture.hop().with_credential("bob", ids[0]);
+
+        let credentials = env
+            .proxy_credentials(&hop)
+            .await
+            .expect("credentials")
+            .expect("the hop has a credential");
+        assert_eq!(credentials.username(), "bob");
+
+        let connector = ChainConnector::new(Arc::new(env));
+        let mut tunnel = super::super::test_support::bounded(connector.open(&fixture.chain(hop)))
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        tunnel.write_all(b"ping").await.expect("write");
+        let mut echoed = [0u8; 4];
+        super::super::test_support::bounded(tunnel.read_exact(&mut echoed))
+            .await
+            .expect("read");
+        assert_eq!(&echoed, b"ping");
+        assert_eq!(
+            fixture.requests(),
+            [format!(
+                "CONNECT 127.0.0.1:{} allowed=true",
+                fixture.echo_port
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_credential_that_is_a_key_is_refused_as_the_wrong_kind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_key(&random_key())]);
+        let hop = ProxyHop::new(ProxyProtocol::HttpConnect, "127.0.0.1", 3128)
+            .with_credential("bob", ids[0]);
+
+        let err = proxy_env(Some(vault))
+            .proxy_credentials(&hop)
+            .await
+            .expect_err("a key is not a proxy password");
+        assert!(matches!(err, CredentialError::WrongKind { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_credential_without_a_user_name_fails_before_any_request() {
+        let fixture = ProxyFixture::start(BOB_BASIC).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(dir.path(), vec![stored_password("s3cret")]);
+        let env = proxy_env(Some(vault));
+        let mut hop = fixture.hop();
+        hop.credential = Some(ids[0]);
+
+        let err = env
+            .proxy_credentials(&hop)
+            .await
+            .expect_err("no user name to authenticate as");
+        assert!(err.to_string().contains("user name"), "{err}");
+
+        let connector = ChainConnector::new(Arc::new(env));
+        super::super::test_support::bounded(connector.open(&fixture.chain(hop)))
+            .await
+            .expect_err("the hop cannot authenticate");
+        assert!(fixture.requests().is_empty(), "nothing was sent");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_credential_without_a_vault_fails_with_a_clear_error() {
+        let hop = ProxyHop::new(ProxyProtocol::HttpConnect, "127.0.0.1", 3128)
+            .with_credential("bob", CredentialRef::random());
+
+        let err = proxy_env(None)
+            .proxy_credentials(&hop)
+            .await
+            .expect_err("no vault");
+        assert!(err.to_string().contains("no credential vault"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_hop_without_a_credential_resolves_to_none() {
+        let hop = ProxyHop::new(ProxyProtocol::Socks4, "127.0.0.1", 1080);
+        assert!(
+            proxy_env(None)
+                .proxy_credentials(&hop)
+                .await
+                .expect("no credential is not an error")
+                .is_none()
+        );
     }
 }

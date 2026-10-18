@@ -23,6 +23,7 @@ scripts\setup-windows-runner.ps1
 This installs (or repairs, if re-run):
 
 - `rustup` and the Rust channel pinned in `rust-toolchain.toml`, plus its `clippy`/`rustfmt` components
+- machine-level access to that Rust install for the runner service. `rustup` is installed per user, so its homes and `cargo\bin` directory sit in the setup user's profile and user `PATH`, which a `gitlab-runner` service running as `NT AUTHORITY\SYSTEM` (or any account other than the setup user) cannot see. When the script finds such a service (`Win32_Service` `gitlab-runner`) it sets the machine `RUSTUP_HOME` (from `rustup show home`) and `CARGO_HOME` (the parent of the `cargo.exe` directory in use) and adds that `cargo\bin` directory to the machine `PATH`. Nothing changes when the service is missing or runs as the setup user
 - the Visual Studio Build Tools C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), and adds the resolved MSVC toolset's `bin\Hostx64\x64` directory to the machine `PATH` so `cl.exe` is directly resolvable without a Developer Command Prompt
 - the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --tool-path` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
 - WiX v5 as a `dotnet` tool installed with `--tool-path` into the machine tools folder (`C:\ProgramData\transitus-ci\tools\wix`), which is added to the machine `PATH` so the runner service (running as `NT AUTHORITY\SYSTEM`) can resolve `wix`; an existing `--global` install in a user profile is left alone
@@ -39,7 +40,9 @@ To preview what the script would do without changing the host, run it with `-Wha
 scripts\setup-windows-runner.ps1 -WhatIf
 ```
 
-After the script installs anything for the first time, open a new shell (or restart the `gitlab-runner` service) so the updated `PATH` is picked up
+At the end the script prints a `PATH` summary resolved the way the service sees it (machine `PATH` plus machine `RUSTUP_HOME`/`CARGO_HOME`, not your shell's `PATH`) and warns in red when the service would not find `cargo`
+
+After the script installs anything for the first time, open a new shell and restart the `gitlab-runner` service (`Restart-Service gitlab-runner`) so the updated machine environment is picked up; the script prints this reminder whenever it changed a machine-level setting but does not restart the service itself
 
 ## 2. Verify the toolchain
 
@@ -121,6 +124,7 @@ Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\Prog
 | Symptom | Cause | Fix |
 |---|---|---|
 | `cl` not found after setup | New MSVC PATH entry not yet picked up by the current shell/service | Open a new shell, or restart the `gitlab-runner` service |
+| CI jobs fail with `The term 'cargo' is not recognized` although `cargo` works in an interactive shell | `rustup` is installed per user, so `cargo` is only on the setup user's `PATH` and the SYSTEM `gitlab-runner` service cannot see it | Re-run the setup script elevated (it sets the machine `RUSTUP_HOME`, `CARGO_HOME` and `PATH`), then restart the `gitlab-runner` service |
 | `wix` not found after setup, or `package:windows` fails with "failed to spawn `wix`" | The machine tools folder `...\transitus-ci\tools\wix` is not yet on the current shell's or service's `PATH`, or WiX was only installed with `--global` in a user profile, which the SYSTEM service cannot see | Re-run the setup script, then open a new shell and restart the `gitlab-runner` service; the script adds the folder to the machine `PATH` permanently |
 | `package:windows` fails with `error WIX0144: The extension 'WixToolset.UI.wixext/5.0.2'` (or `WixToolset.Util.wixext/5.0.2`) `could not be found` | The runner was set up before the installer needed that extension | Re-run the setup script; it adds the missing extensions to `%CommonProgramFiles%\WixToolset\extensions`, no service restart needed |
 | `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |

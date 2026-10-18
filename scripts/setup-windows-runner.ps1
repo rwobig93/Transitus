@@ -4,8 +4,10 @@ Idempotently provisions a Windows shell-executor GitLab Runner host for Transitu
 
 .DESCRIPTION
 Installs (or repairs) the Rust toolchain pinned by rust-toolchain.toml, the Visual Studio
-Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension, git-cliff and cargo-about, then reports what landed on
-PATH. Every step checks current state before acting, so re-running this script on an
+Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension, git-cliff and cargo-about, then reports what the gitlab-runner service sees on
+PATH. When that service runs as another account than the current user (SYSTEM by default), the
+per-user rustup install is exposed to it through machine-level RUSTUP_HOME, CARGO_HOME and PATH.
+Every step checks current state before acting, so re-running this script on an
 already provisioned host is a no-op except for version drift (in which case the drifted
 tool is brought back to the pinned version).
 
@@ -116,6 +118,7 @@ try {
 
 	$results = [ordered]@{
 		Rustup       = $setup.EnsureRustup()
+		RunnerRust   = $setup.EnsureRunnerRustAccess()
 		VsBuildTools = $setup.EnsureVsBuildTools()
 		DotNetSdk    = $setup.EnsureDotNetSdk()
 		Wix          = $setup.EnsureWix()
@@ -126,6 +129,7 @@ try {
 	}
 
 	$setup.ReportPath()
+	$setup.ReportServiceRestart()
 
 	$failed = $results.GetEnumerator() | Where-Object { -not $_.Value }
 	if ($failed) {
@@ -189,6 +193,9 @@ class RustToolchain {
 }
 
 class PathEnvironment {
+	# Count of machine-scope changes actually written (not WhatIf); drives the service restart reminder.
+	static [int]$MachineChanges = 0
+
 	static [bool] EnsureOnPath([string]$Directory, [System.EnvironmentVariableTarget]$Scope, [bool]$DryRun) {
 		try {
 			$current = [Environment]::GetEnvironmentVariable("Path", $Scope)
@@ -206,12 +213,54 @@ class PathEnvironment {
 			$updated = if ($current) { "$current;$Directory" } else { $Directory }
 			[Environment]::SetEnvironmentVariable("Path", $updated, $Scope)
 			$env:Path = "$env:Path;$Directory"
+			if ($Scope -eq [System.EnvironmentVariableTarget]::Machine) {
+				[PathEnvironment]::MachineChanges += 1
+			}
 			[Logger]::Logger.LogDisplay("Added $Directory to $Scope PATH", "Green")
 			return $true
 		} catch {
 			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
 			return $false
 		}
+	}
+
+	static [bool] EnsureVariable([string]$Name, [string]$Value, [System.EnvironmentVariableTarget]$Scope, [bool]$DryRun) {
+		try {
+			$current = [Environment]::GetEnvironmentVariable($Name, $Scope)
+			if ($current -eq $Value) {
+				[Logger]::Logger.LogPause("$Name already set to $Value at $Scope scope")
+				return $true
+			}
+
+			if ($DryRun) {
+				[Logger]::Logger.LogDisplay("[WhatIf] Would set $Scope $Name to $Value (currently: $(if ($current) { $current } else { "unset" }))", "DarkGray")
+				return $true
+			}
+
+			[Environment]::SetEnvironmentVariable($Name, $Value, $Scope)
+			if ($Scope -eq [System.EnvironmentVariableTarget]::Machine) {
+				[PathEnvironment]::MachineChanges += 1
+			}
+			[Logger]::Logger.LogDisplay("Set $Scope $Name to $Value", "Green")
+			return $true
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
+	}
+
+	# Resolves an executable the way a process with the given PATH directories would (PATHEXT aware).
+	static [string] FindExecutable([string]$Name, [string[]]$Directories) {
+		$extensions = @("") + @($env:PATHEXT -split ";" | Where-Object { $_ -ne "" })
+		foreach ($directory in $Directories) {
+			foreach ($extension in $extensions) {
+				$candidate = Join-Path $directory "$Name$extension"
+				if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+					return $candidate
+				}
+			}
+		}
+		return ""
 	}
 }
 
@@ -443,6 +492,96 @@ class WindowsRunnerSetup {
 			}
 
 			return $true
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
+	}
+
+	# The gitlab-runner service and the account it runs as. RunsAsCurrentUser is true when that
+	# account is the user running this script (then the user PATH and profile homes already apply).
+	[object] GetRunnerService() {
+		# Importing the CIM module under -WhatIf would echo its alias creation, so read the service with WhatIf off.
+		$WhatIfPreference = $false
+		$service = Get-CimInstance -ClassName Win32_Service -Filter "Name='gitlab-runner'" -ErrorAction SilentlyContinue
+		if (-not $service) {
+			return [pscustomobject]@{ Exists = $false; Account = ""; RunsAsCurrentUser = $false }
+		}
+
+		$account = "$($service.StartName)"
+		$normalized = if ($account.StartsWith(".\")) { "$env:COMPUTERNAME\$($account.Substring(2))" } else { $account }
+		$currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+		return [pscustomobject]@{
+			Exists            = $true
+			Account           = $account
+			RunsAsCurrentUser = ($normalized -ieq $currentUser)
+		}
+	}
+
+	# CARGO_HOME of the install this script sees: the parent of the directory cargo (or rustup) runs from.
+	[string] ResolveCargoHome() {
+		foreach ($tool in @("cargo", "rustup")) {
+			$resolved = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+			if ($resolved) {
+				return Split-Path -Parent (Split-Path -Parent $resolved.Source)
+			}
+		}
+
+		if ($env:CARGO_HOME) {
+			return $env:CARGO_HOME
+		}
+		return Join-Path $env:USERPROFILE ".cargo"
+	}
+
+	# RUSTUP_HOME as rustup itself reports it (honours a RUSTUP_HOME override), with the profile default as fallback.
+	[string] ResolveRustupHome() {
+		if (Get-Command "rustup" -CommandType Application -ErrorAction SilentlyContinue) {
+			$reported = (rustup show home 2>$null | Select-Object -First 1)
+			if ($LASTEXITCODE -eq 0 -and $reported -and (Test-Path -LiteralPath "$reported".Trim() -PathType Container)) {
+				return "$reported".Trim()
+			}
+		}
+
+		if ($env:RUSTUP_HOME) {
+			return $env:RUSTUP_HOME
+		}
+		return Join-Path $env:USERPROFILE ".rustup"
+	}
+
+	# rustup is installed per user (winget), so its homes and bin directory sit in the setup user's
+	# profile and user PATH, which a service running as another account (SYSTEM by default) cannot
+	# see. When the gitlab-runner service runs as someone else, point machine-level RUSTUP_HOME and
+	# CARGO_HOME at this install and put its cargo bin directory on the machine PATH.
+	[bool] EnsureRunnerRustAccess() {
+		try {
+			$service = $this.GetRunnerService()
+			if (-not $service.Exists) {
+				[Logger]::Logger.LogPause("gitlab-runner service not found; leaving machine-level Rust environment unchanged (re-run after installing the runner)")
+				return $true
+			}
+			if ($service.RunsAsCurrentUser) {
+				[Logger]::Logger.LogPause("gitlab-runner service runs as the current user ($($service.Account)); user PATH and Rust homes already apply")
+				return $true
+			}
+
+			[Logger]::Logger.LogLoading("gitlab-runner service runs as $($service.Account); making the Rust toolchain visible through the machine environment")
+			$cargoHome = $this.ResolveCargoHome()
+			$cargoBin = Join-Path $cargoHome "bin"
+			if (-not (Test-Path -LiteralPath (Join-Path $cargoBin "cargo.exe") -PathType Leaf)) {
+				if ($this.DryRun) {
+					[Logger]::Logger.LogDisplay("[WhatIf] cargo.exe not found in $cargoBin yet; the machine Rust environment would be set once rustup is installed", "DarkGray")
+					return $true
+				}
+				[Logger]::Logger.LogDisplay("cargo.exe not found in $cargoBin; cannot expose the Rust toolchain to the gitlab-runner service", "Red")
+				return $false
+			}
+			$rustupHome = $this.ResolveRustupHome()
+
+			$machine = [System.EnvironmentVariableTarget]::Machine
+			$ok = [PathEnvironment]::EnsureVariable("RUSTUP_HOME", $rustupHome, $machine, $this.DryRun)
+			$ok = [PathEnvironment]::EnsureVariable("CARGO_HOME", $cargoHome, $machine, $this.DryRun) -and $ok
+			$ok = [PathEnvironment]::EnsureOnPath($cargoBin, $machine, $this.DryRun) -and $ok
+			return $ok
 		} catch {
 			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
 			return $false
@@ -822,16 +961,63 @@ class WindowsRunnerSetup {
 		return "$($action.Execute)|$($action.Arguments)|$($trigger.DaysOfWeek)|$startTime|$user|$(@($Task.Triggers).Count)"
 	}
 
+	# Resolves tools the way the gitlab-runner service would: the machine PATH (plus the user PATH
+	# when the service runs as the current user) and the machine RUSTUP_HOME / CARGO_HOME, not this
+	# shell's PATH. WhatIf runs show the host as it is now, before any pending machine change.
 	[void] ReportPath() {
-		[Logger]::Logger.LogDisplay("PATH resolution summary:", "Cyan")
+		$service = $this.GetRunnerService()
+		$scopes = @([System.EnvironmentVariableTarget]::Machine)
+		if ($service.RunsAsCurrentUser) {
+			$scopes += [System.EnvironmentVariableTarget]::User
+		}
+
+		$directories = @()
+		foreach ($scope in $scopes) {
+			$directories += [Environment]::GetEnvironmentVariable("Path", $scope) -split ";" | Where-Object { $_ -ne "" } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }
+		}
+
+		$serviceDescription = if ($service.Exists) { "gitlab-runner service, account $($service.Account)" } else { "gitlab-runner service not installed; machine environment shown" }
+		[Logger]::Logger.LogDisplay("PATH resolution summary as seen by the runner ($serviceDescription):", "Cyan")
 		foreach ($tool in @("rustup", "cargo", "rustc", "cl", "wix", "git-cliff", "cargo-about")) {
-			$resolved = Get-Command $tool -ErrorAction SilentlyContinue
+			$resolved = [PathEnvironment]::FindExecutable($tool, $directories)
 			if ($resolved) {
-				[Logger]::Logger.LogDisplay("  $tool -> $($resolved.Source)", "Green")
+				[Logger]::Logger.LogDisplay("  $tool -> $resolved", "Green")
 			} else {
-				[Logger]::Logger.LogDisplay("  $tool -> not found on PATH (open a new shell if just installed)", "Red")
+				[Logger]::Logger.LogDisplay("  $tool -> not found on the machine PATH (open a new shell if just installed)", "Red")
 			}
 		}
+
+		$variables = @{}
+		foreach ($name in @("RUSTUP_HOME", "CARGO_HOME")) {
+			$value = $null
+			foreach ($scope in $scopes) {
+				if (-not $value) {
+					$value = [Environment]::GetEnvironmentVariable($name, $scope)
+				}
+			}
+			$variables[$name] = $value
+			if ($value -and (Test-Path -LiteralPath $value -PathType Container)) {
+				[Logger]::Logger.LogDisplay("  $name = $value", "Green")
+			} elseif ($value) {
+				[Logger]::Logger.LogDisplay("  $name = $value (directory does not exist)", "Red")
+			} elseif ($service.RunsAsCurrentUser) {
+				[Logger]::Logger.LogPause("  $name not set (profile default applies to the current user)")
+			} elseif (-not $service.Exists) {
+				[Logger]::Logger.LogPause("  $name not set at machine scope")
+			} else {
+				[Logger]::Logger.LogDisplay("  $name not set at machine scope (the service would look in its own profile)", "Red")
+			}
+		}
+
+		$cargoMissing = -not [PathEnvironment]::FindExecutable("cargo", $directories)
+		$homesMissing = -not $service.RunsAsCurrentUser -and (-not $variables["RUSTUP_HOME"] -or -not $variables["CARGO_HOME"])
+		if (($cargoMissing -or $homesMissing) -and -not $service.Exists) {
+			[Logger]::Logger.LogPause("No gitlab-runner service to check; once it is installed, re-run this script so the Rust toolchain is exposed to it")
+		} elseif ($cargoMissing -or $homesMissing) {
+			$reason = if ($cargoMissing) { "cargo is not on the machine PATH" } else { "RUSTUP_HOME / CARGO_HOME are not set at machine scope" }
+			[Logger]::Logger.LogDisplay("WARNING: the gitlab-runner service would NOT find a working Rust toolchain ($reason); CI jobs fail with 'The term cargo is not recognized'. Re-run this script elevated, then restart the service.", "Red")
+		}
+
 		foreach ($extensionId in [WindowsRunnerSetup]::WixExtensionIds) {
 			$extension = Join-Path $env:CommonProgramFiles "WixToolset\extensions\$extensionId\$($this.WixVersion)\wixext5\$extensionId.dll"
 			if (Test-Path $extension) {
@@ -839,6 +1025,13 @@ class WindowsRunnerSetup {
 			} else {
 				[Logger]::Logger.LogDisplay("  $extensionId -> not found at $extension", "Red")
 			}
+		}
+	}
+
+	# A running service keeps the environment it started with, so machine-level changes need a restart.
+	[void] ReportServiceRestart() {
+		if ([PathEnvironment]::MachineChanges -gt 0 -and $this.GetRunnerService().Exists) {
+			[Logger]::Logger.LogDisplay("Machine-level environment changed: restart the gitlab-runner service so it picks it up (Restart-Service gitlab-runner)", "Cyan")
 		}
 	}
 }

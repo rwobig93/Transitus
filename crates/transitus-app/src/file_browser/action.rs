@@ -275,17 +275,18 @@ impl TransferAction {
     }
 }
 
-/// The first `name (n)`, from `(2)` up, that no item of the action keeps (`claimed`) and that
-/// `exists` says is free. A name whose look failed counts as taken, so a rename never lands on
+/// The first `name (n)`, from `(2)` up, that no item of the action keeps (`claimed`, compared
+/// ignoring case) and that `exists` says is free. A name whose look failed counts as taken, so a rename never lands on
 /// something it did not see. `None` when all the numbers up to the limit are taken.
 pub async fn free_name<F, Fut>(name: &str, claimed: &[String], mut exists: F) -> Option<String>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = bool>,
 {
+    let claimed: Vec<String> = claimed.iter().map(|taken| taken.to_lowercase()).collect();
     for n in 2..=LAST_NUMBER {
         let candidate = numbered_name(name, n);
-        if !claimed.contains(&candidate) && !exists(candidate.clone()).await {
+        if !claimed.contains(&candidate.to_lowercase()) && !exists(candidate.clone()).await {
             return Some(candidate);
         }
     }
@@ -492,6 +493,17 @@ mod tests {
         .await;
 
         assert_eq!(found.as_deref(), Some("a (5).txt"));
+    }
+
+    #[tokio::test]
+    async fn the_free_name_search_compares_claimed_names_ignoring_case() {
+        let claimed = vec!["a (2).txt".to_owned()];
+        let found = free_name("A.txt", &claimed, |_| async { false }).await;
+        assert_eq!(found.as_deref(), Some("A (3).txt"));
+
+        let claimed = vec!["ä (2).txt".to_owned()];
+        let found = free_name("Ä.txt", &claimed, |_| async { false }).await;
+        assert_eq!(found.as_deref(), Some("Ä (3).txt"));
     }
 
     #[tokio::test]

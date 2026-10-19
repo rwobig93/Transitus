@@ -1637,8 +1637,8 @@ fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_di
 #[test]
 fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_again() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let kek =
-        transitus_vault::MasterPasswordKek::new(Secret::new("vault pass".to_owned())).expect("kek");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned()))
+        .expect("kek");
     let mut vault = Vault::create(dir.path(), &kek).expect("vault");
     let entry = transitus_vault::VaultEntry::new(EntryKind::Password(Secret::new("pw".into())));
     vault.put_entry(&entry).expect("store the password");

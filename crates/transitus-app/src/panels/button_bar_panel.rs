@@ -1767,7 +1767,8 @@ mod tests {
     fn the_vault_source_reads_one_password_and_fails_closed_when_locked() {
         use transitus_vault::{MasterPasswordKek, VaultEntry};
         let dir = tempfile::tempdir().expect("tempdir");
-        let kek = MasterPasswordKek::new(Secret::new("correct horse".to_owned())).expect("kek");
+        let kek =
+            MasterPasswordKek::for_tests(Secret::new("correct horse".to_owned())).expect("kek");
         let mut vault = Vault::create(dir.path(), &kek).expect("create vault");
         let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())))
             .with_username(USERNAME)

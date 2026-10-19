@@ -105,11 +105,16 @@ pub(crate) fn sftp_queue(fs: &MemoryFs) -> TransferQueue {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with_scope("one").await
+    }
+
+    /// A browser whose widget ids carry `scope`, so several can share one view.
+    async fn with_scope(scope: &str) -> Self {
         let fs = MemoryFs::new();
         fs.add_dir("/srv");
         let dir = tempfile::tempdir().unwrap();
         let queue = sftp_queue(&fs);
-        let (panel, effects) = FileBrowser::start(spec("one", &fs, &queue, dir.path()));
+        let (panel, effects) = FileBrowser::start(spec(scope, &fs, &queue, dir.path()));
         let mut rig = Self {
             browser: panel,
             fs,
@@ -2836,6 +2841,70 @@ async fn creating_over_an_existing_name_reports_and_changes_nothing() {
 
     assert_eq!(rig.fs.paths(), before);
     assert_eq!(rig.fs.contents("/srv/file").unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn a_dangling_link_holds_its_name_against_a_new_folder_and_a_rename() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_symlink("/srv/dangling", "/nowhere");
+    rig.fs.add_file("/srv/a.txt", b"a");
+    rig.open_remote("/srv").await;
+    let before = rig.fs.paths();
+
+    rig.name_it(Message::NewFolderStart(Side::Remote), "dangling")
+        .await;
+    assert_eq!(
+        rig.browser.notice(),
+        Some("Cannot create the folder: dangling already exists")
+    );
+
+    rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+        .await;
+    rig.name_it(Message::RenameStart(Side::Remote), "dangling")
+        .await;
+    assert_eq!(
+        rig.browser.notice(),
+        Some("Cannot rename: dangling already exists")
+    );
+
+    assert_eq!(rig.fs.paths(), before);
+    assert_eq!(rig.fs.contents("/srv/a.txt").unwrap(), b"a");
+}
+
+#[tokio::test]
+async fn escape_cancels_only_the_name_row_of_the_browser_with_focus() {
+    let mut first = Rig::with_scope("first").await;
+    let mut second = Rig::with_scope("second").await;
+    for rig in [&mut first, &mut second] {
+        rig.open_remote("/srv").await;
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        assert!(rig.browser.edit.is_some());
+    }
+    let side_by_side = || {
+        iced::widget::row![
+            first.browser.view().map(|message| (0, message)),
+            second.browser.view().map(|message| (1, message)),
+        ]
+        .into()
+    };
+    let mut ui = Ui::new(side_by_side());
+    ui.focus(second.browser.edit_input_id(Side::Remote));
+
+    let sent = ui.send(&tap(Named::Escape), None);
+    drop(ui);
+
+    assert!(
+        matches!(sent.as_slice(), [(1, Message::EditCancel)]),
+        "{sent:?}"
+    );
+    for (_, message) in sent {
+        second.send(message).await;
+    }
+    assert!(second.browser.edit.is_none());
+    assert!(
+        first.browser.edit.is_some(),
+        "the other browser keeps its row"
+    );
 }
 
 #[tokio::test]

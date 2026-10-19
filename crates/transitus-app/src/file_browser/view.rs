@@ -518,10 +518,12 @@ impl FileBrowser {
             ]
             .spacing(GAP)
             .align_y(Alignment::Center);
-            // Escape works from inside the text input too, which would only unfocus itself.
+            // Escape works from inside the text input too, which would only unfocus itself. It
+            // only counts while this row has focus: another browser may be on screen.
             let mut rows = column![
                 ModalKeys::new("sftp-name")
                     .cancel(Message::EditCancel)
+                    .cancel_when_focused()
                     .wrap(name_row.into())
             ]
             .spacing(GAP);

@@ -38,7 +38,7 @@ use std::slice;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::operation::{Outcome, focusable};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::key::Named;
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse, window};
@@ -147,6 +147,7 @@ pub struct ModalKeys<M> {
     cancel: Option<M>,
     default: Option<M>,
     tabs: bool,
+    cancel_when_focused: bool,
 }
 
 impl<M> ModalKeys<M> {
@@ -158,6 +159,7 @@ impl<M> ModalKeys<M> {
             cancel: None,
             default: None,
             tabs: false,
+            cancel_when_focused: false,
         }
     }
 
@@ -188,6 +190,16 @@ impl<M> ModalKeys<M> {
     #[must_use]
     pub fn with_tab_traversal(mut self) -> Self {
         self.tabs = true;
+        self
+    }
+
+    /// Escape cancels only while a widget inside the wrapped content has focus, for content that
+    /// shares the window with others of its kind (a file browser's name row: with two browsers
+    /// open only the one being typed in may take the key). Clicking elsewhere ends it, and the
+    /// row's own Cancel button is then the way out.
+    #[must_use]
+    pub fn cancel_when_focused(mut self) -> Self {
+        self.cancel_when_focused = true;
         self
     }
 
@@ -225,6 +237,38 @@ struct Keyed<'a, M, R> {
 struct KeyedState {
     scope: &'static str,
     gate: KeyGate,
+}
+
+/// Finds out whether any focusable widget it visits has focus.
+#[derive(Default)]
+struct FocusProbe {
+    found: bool,
+}
+
+impl FocusProbe {
+    /// Whether a focusable widget inside `content` has focus.
+    fn inside<M, R: iced::advanced::Renderer>(
+        content: &mut Element<'_, M, Theme, R>,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &R,
+    ) -> bool {
+        let mut probe = Self::default();
+        content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut probe);
+        probe.found
+    }
+}
+
+impl Operation for FocusProbe {
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn focusable::Focusable) {
+        self.found |= state.is_focused();
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
 }
 
 impl<M, R> Keyed<'_, M, R>
@@ -329,6 +373,8 @@ where
         // Escape first: it has to work from inside a text field, which would otherwise take it.
         if let (Event::Keyboard(key), Some(cancel), false) =
             (event, &self.keys.cancel, shell.is_event_captured())
+            && (!self.keys.cancel_when_focused
+                || FocusProbe::inside(&mut self.content, tree, layout, renderer))
         {
             let gate = &mut tree.state.downcast_mut::<KeyedState>().gate;
             match gate.escape(key) {
@@ -700,6 +746,7 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {
         Cancel,
+        Other,
         Default,
         Accept,
         Input(String),
@@ -875,6 +922,51 @@ mod tests {
         let sent = ui.send(&[press(Named::Escape, false)], None);
 
         assert_eq!(sent, [Msg::Cancel]);
+    }
+
+    #[test]
+    fn cancel_when_focused_needs_focus_inside_the_content() {
+        let scoped = || keys().cancel_when_focused();
+        let mut unscoped = Ui::new(dialog(keys(), true));
+        assert_eq!(
+            unscoped.send(&[press(Named::Escape, false)], None),
+            [Msg::Cancel],
+            "without the option focus does not matter"
+        );
+        let mut ui = Ui::new(dialog(scoped(), true));
+
+        assert!(
+            ui.send(&[press(Named::Escape, false)], None).is_empty(),
+            "nothing focused: not for this dialog"
+        );
+
+        ui.focus("name");
+        assert_eq!(ui.send(&[press(Named::Escape, false)], None), [Msg::Cancel]);
+
+        ui.focus("accept");
+        assert_eq!(ui.send(&[press(Named::Escape, false)], None), [Msg::Cancel]);
+    }
+
+    #[test]
+    fn cancel_when_focused_leaves_escape_to_the_dialog_that_has_focus() {
+        let other = ModalKeys::new("other")
+            .cancel(Msg::Other)
+            .cancel_when_focused();
+        let both = iced::widget::row![
+            keys().cancel_when_focused().wrap(input("first", true)),
+            other.wrap(input("second", true)),
+        ]
+        .into();
+        let mut ui = Ui::new(both);
+        ui.focus("second");
+
+        let sent = ui.send(&[press(Named::Escape, false)], None);
+
+        assert_eq!(
+            sent,
+            [Msg::Other],
+            "the first dialog in tree order did not take it"
+        );
     }
 
     #[test]

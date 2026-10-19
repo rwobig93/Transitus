@@ -8,7 +8,7 @@ use transitus_ssh::sftp::{
     DeleteLimits, PlanSkip, RemoteFs, plan_delete, plan_download, plan_download_to, plan_upload,
     plan_upload_to,
 };
-use transitus_ssh::transfer::paths::{display_safe, remote_join};
+use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
 
 use super::browser::{Listing, Side};
 use super::local_fs::{LocalDeletePlan, LocalFs, io_message};
@@ -298,12 +298,22 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
 }
 
 /// Fails with "already exists" when something is at `path`: SFTP v3 only answers a bare failure
-/// then, and a rename must never replace what is there.
+/// then, and a rename must never replace what is there. `stat` follows links, so a link to a
+/// missing target reads as free: the folder's listing is checked for the name too.
 async fn ensure_free(remote: &dyn RemoteFs, path: &str, name: &str) -> Result<(), String> {
+    let taken = || Err(strings::sftp_already_exists(&display_safe(name)));
     match remote.stat(path).await {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(strings::sftp_already_exists(&display_safe(name))),
-        Err(err) => Err(display_safe(&err.to_string())),
+        Ok(None) => {}
+        Ok(Some(_)) => return taken(),
+        Err(err) => return Err(display_safe(&err.to_string())),
+    }
+    // A listing that fails is left to the server's own answer to the change.
+    let Some(parent) = remote_parent(path) else {
+        return Ok(());
+    };
+    match remote.list(&parent).await {
+        Ok(entries) if entries.iter().any(|entry| entry.name == name) => taken(),
+        _ => Ok(()),
     }
 }
 

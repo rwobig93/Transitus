@@ -2714,16 +2714,17 @@ mod tests {
     }
 
     /// Cost claims in the module docs: indexing and a broad filter scale linearly with the
-    /// session count. Compares 1 250 and 10 000 sessions in 100 folders (8x the sessions, so a
-    /// linear implementation lands near 8x and a quadratic one near 64x) using the best of
+    /// session count. Compares 625 and 10 000 sessions in 100 folders (16x the sessions, so a
+    /// linear implementation lands near 16x and a quadratic one near 256x) using the best of
     /// five runs per size, so the check holds on a loaded machine. Measured on the development
     /// machine (Windows, debug build; run with `--nocapture`): indexing 10 000 sessions about
     /// 105 ms, the selective filter (20 rows) 12-17 ms, the broad filter (all 10 100 rows)
     /// 44-49 ms.
     #[test]
     fn a_ten_thousand_session_tree_filters_in_linear_time() {
-        /// Between the linear ratio (8) and the quadratic ratio (64).
-        const RATIO_LIMIT: f64 = 32.0;
+        /// Linear (or n log n) work gives about 16-22x and quadratic about 256x; 80 leaves 5x
+        /// headroom over linear and stays 3x below quadratic.
+        const RATIO_LIMIT: f64 = 80.0;
 
         fn fixture(count: usize) -> (Vec<Folder>, Vec<Session>) {
             let folders: Vec<Folder> = (0..100)
@@ -2766,7 +2767,7 @@ mod tests {
         let ratio = |large: Duration, small: Duration| {
             large.as_secs_f64() / small.max(Duration::from_millis(1)).as_secs_f64()
         };
-        let (small_indexed, small_broad) = best_of_five(1_250);
+        let (small_indexed, small_broad) = best_of_five(625);
         let (large_indexed, large_broad) = best_of_five(10_000);
         let index_ratio = ratio(large_indexed, small_indexed);
         let broad_ratio = ratio(large_broad, small_broad);
@@ -2786,7 +2787,7 @@ mod tests {
 
         assert!(
             index_ratio < RATIO_LIMIT && broad_ratio < RATIO_LIMIT,
-            "8x the sessions cost far more than 8x the time: indexing {index_ratio:.1}x, broad filter {broad_ratio:.1}x"
+            "16x the sessions cost far more than 16x the time: indexing {index_ratio:.1}x, broad filter {broad_ratio:.1}x"
         );
     }
 

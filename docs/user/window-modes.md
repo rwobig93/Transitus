@@ -60,7 +60,7 @@ By default Transitus draws the title bar of the main window, the extra windows a
 | Resize | Drag any edge or corner of the window |
 | Open the window menu | Right-click an empty part of the title bar (Windows and Wayland) |
 
-Closing a session properties window with unsaved changes asks first, as the desktop's close button does. The buttons are also reached with **Tab** and pressed with **Enter** or **Space**
+Closing a session properties window with unsaved changes asks first, as the desktop's close button does. The buttons are also reached with **Tab** and pressed with **Enter** or **Space**. A focused terminal sends Tab to the host, so Tab does not reach the buttons from there: right-click an empty part of the title bar for the window menu instead
 
 To use the desktop's own title bar instead, open **Settings** and under **Title bar** pick **System**. Open windows switch at once
 

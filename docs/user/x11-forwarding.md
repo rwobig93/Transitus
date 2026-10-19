@@ -43,6 +43,8 @@ Untrusted mode needs the X SECURITY extension in your X server. Some servers do 
 
 In both modes the remote host only ever receives a random substitute for your X authentication cookie. Transitus swaps in the real one locally, so your real cookie never leaves your machine
 
+In untrusted mode the cookie your X server issues has no expiry, so a long session does not break. Transitus keeps it in memory only and revokes it when the session ends. If Transitus crashes, that cookie stays valid, with no process holding it, until the X server restarts
+
 ### Trusted mode
 
 Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control

@@ -62,9 +62,16 @@ impl<M: Clone + Send + 'static> Panels<M> {
         match plan.slot {
             Slot::Left => {
                 let docked = (!plan.docked.is_empty()).then(|| self.docked_area(plan, wrap));
-                row(strip.into_iter().chain(docked))
-                    .height(Length::Fill)
-                    .into()
+                let left = row(strip.into_iter().chain(docked)).height(Length::Fill);
+                // Always wrapped, so opening the drawer keeps the widget state of the panels.
+                let area = mouse_area(left);
+                // The pointer reaching the left slot from the bottom strip leaves the drawer the
+                // pointer opened from a tab, as reaching the workspace behind it does.
+                if self.dock.drawer().is_some() {
+                    area.on_enter(wrap(Message::OverlayLeft)).into()
+                } else {
+                    area.into()
+                }
             }
             Slot::Bottom => column(strip).width(Length::Fill).into(),
         }
@@ -977,6 +984,61 @@ mod tests {
         assert_eq!(debug(vec![strip.send_at(&[moved], at)]), ["[OverlayLeft]"]);
     }
 
+    /// A collapsed `tree` edge tab on the left, and bottom drawer tabs `log` and `cmd` that open
+    /// when the pointer reaches them.
+    fn hover_drawer_panels() -> Panels<Message> {
+        let mut panels = collapsed_panels();
+        panels.register(Blank("cmd"), Slot::Bottom).expect("bottom");
+        panels.set_open_on(Slot::Bottom, super::super::state::OpenOn::Hover);
+        panels
+    }
+
+    /// The messages the left strip sends when the pointer reaches its first tab.
+    fn left_strip_enter(panels: &Panels<Message>) -> Vec<String> {
+        let mut strip = Probe::new(slots_of(panels).left.take().expect("strip"));
+        let (moved, at) = pointer(13.0, 13.0);
+        debug(vec![strip.send_at(&[moved], at)])
+    }
+
+    #[test]
+    fn the_pointer_reaching_the_left_strip_leaves_a_hover_opened_drawer() {
+        let mut panels = hover_drawer_panels();
+        assert_eq!(
+            left_strip_enter(&panels),
+            ["[]"],
+            "no drawer, nothing to leave"
+        );
+
+        let _ = panels.update(Message::TabHovered(PanelId::new("log")));
+        assert_eq!(
+            left_strip_enter(&panels),
+            ["[OverlayLeft]"],
+            "a collapsed tab has no hover of its own"
+        );
+
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), None, "the drawer closed");
+    }
+
+    #[test]
+    fn the_pointer_reaching_the_left_strip_keeps_a_focused_drawer_and_the_left_overlay() {
+        let mut panels = hover_drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(
+            panels.dock().drawer(),
+            Some(&PanelId::new("log")),
+            "focused"
+        );
+
+        let panels = open_overlay_panels();
+        assert_eq!(
+            left_strip_enter(&panels),
+            ["[TabHovered(PanelId(\"tree\"))]"],
+            "an open left overlay is not left by its own strip"
+        );
+    }
+
     #[test]
     fn the_drawer_floats_above_the_strip_and_the_backdrop_covers_the_rest_of_the_workspace() {
         let mut panels = drawer_panels();
@@ -1022,6 +1084,31 @@ mod tests {
         assert!(
             debug(vec![outside]).concat().contains("DismissOverlay"),
             "a press on the workspace behind it dismisses the drawer"
+        );
+    }
+
+    #[test]
+    fn a_drawer_taller_than_the_workspace_is_laid_out_inside_it() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        while panels.dock().plan(Slot::Bottom).size < Slot::Bottom.max_size() {
+            let _ = panels.update(Message::ResizeDivider(super::super::Heading::Up));
+        }
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+        // The workspace is 300 - toolbar - status - strip high: far below the 480 drawer.
+        let mut window = Probe::sized(layout::view(slots), iced::Size::new(900.0, 300.0));
+
+        let (moved, at) = pointer(450.0, layout::TOOLBAR_HEIGHT + 2.0);
+        assert_eq!(
+            debug(vec![window.send_at(&[moved, press()], at)]),
+            ["[ResizeStarted(Bottom), PanelPressed(PanelId(\"log\"))]"],
+            "the drawer's top divider sits at the top of the workspace"
+        );
+        let (moved, at) = pointer(450.0, layout::TOOLBAR_HEIGHT / 2.0);
+        assert!(
+            window.send_at(&[moved, press()], at).is_empty(),
+            "the toolbar is not covered"
         );
     }
 

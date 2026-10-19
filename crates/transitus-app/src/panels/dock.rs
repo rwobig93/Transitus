@@ -471,7 +471,20 @@ impl Dock {
     /// bottom panel opens it as the overlay; any other overlay closes. A pinned panel that is
     /// not docked is expanded first.
     pub fn set_focus(&mut self, target: Option<&PanelId>) {
+        self.move_focus(target, false);
+    }
+
+    /// [`set_focus`](Self::set_focus) for a press in a docked panel while the overlay must stay:
+    /// focus moves to `target` and the overlay is left as it was. Only a docked `target` keeps
+    /// it; any other target takes over as in `set_focus`.
+    pub fn set_focus_keeping_overlay(&mut self, target: Option<&PanelId>) {
+        self.move_focus(target, true);
+    }
+
+    fn move_focus(&mut self, target: Option<&PanelId>, keep_overlay: bool) {
         let target = target.filter(|id| self.is_registered(id));
+        let kept = (keep_overlay && target.is_some_and(|id| self.is_docked(id)))
+            .then(|| (self.overlay.clone(), self.hover_opened));
         self.overlay = None;
         self.hover_opened = false;
         if let Some(id) = target
@@ -482,8 +495,17 @@ impl Dock {
                 _ => self.overlay = Some(id.clone()),
             }
         }
+        if let Some((overlay, hover_opened)) = kept {
+            self.overlay = overlay;
+            self.hover_opened = hover_opened;
+        }
         self.focus = target.cloned();
         self.normalize();
+    }
+
+    /// Whether `id` is on screen: docked or the overlay.
+    pub fn is_visible(&self, id: &PanelId) -> bool {
+        self.is_docked(id) || self.overlay.as_ref() == Some(id)
     }
 
     /// Cycles focus through the docked panels and the auto-hidden ones (the bottom panels among
@@ -610,7 +632,7 @@ impl Dock {
             self.last_drawer = Some(id.clone());
         }
         if let Some(id) = self.focus.clone()
-            && !(self.is_docked(&id) || self.overlay.as_ref() == Some(&id))
+            && !self.is_visible(&id)
         {
             self.focus = None;
         }
@@ -1122,6 +1144,57 @@ mod tests {
         dock.set_focus(Some(&id("tree")));
         assert_eq!(dock.drawer(), None, "focus moving on closes it");
         assert_eq!(dock.focus(), Some(&id("tree")));
+    }
+
+    #[test]
+    fn focusing_a_docked_panel_can_leave_the_overlay_open_and_keeps_how_it_was_opened() {
+        let mut dock = drawer_dock();
+        dock.hover_open(&id("cmd"));
+
+        dock.set_focus_keeping_overlay(Some(&id("tree")));
+
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "the drawer stays");
+        assert_eq!(dock.focus(), Some(&id("tree")), "focus still moves");
+        dock.hover_close();
+        assert_eq!(dock.drawer(), None, "still the pointer's drawer");
+
+        dock.open_drawer(&id("cmd"));
+        dock.set_focus_keeping_overlay(Some(&id("tree")));
+        dock.hover_close();
+        assert_eq!(dock.drawer(), Some(&id("cmd")), "a drawer opened by code");
+
+        dock.set_focus(Some(&id("tree")));
+        assert_eq!(dock.drawer(), None, "plain set_focus closes it");
+    }
+
+    #[test]
+    fn keeping_the_overlay_is_for_a_docked_target_only() {
+        let mut dock = drawer_dock();
+        dock.open_drawer(&id("cmd"));
+
+        dock.set_focus_keeping_overlay(Some(&id("bars")));
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("bars")),
+            "another drawer takes over"
+        );
+
+        dock.set_focus_keeping_overlay(None);
+        assert_eq!(dock.drawer(), None, "the workspace closes it");
+    }
+
+    #[test]
+    fn a_panel_is_visible_when_docked_or_the_overlay() {
+        let mut dock = drawer_dock();
+        assert!(dock.is_visible(&id("tree")));
+        assert!(!dock.is_visible(&id("cmd")));
+
+        dock.open_drawer(&id("cmd"));
+        assert!(dock.is_visible(&id("cmd")));
+        assert!(!dock.is_visible(&id("bars")));
+
+        dock.toggle_collapsed(&id("tree"));
+        assert!(!dock.is_visible(&id("tree")));
     }
 
     #[test]

@@ -7509,6 +7509,8 @@ mod tests {
             .host_mut::<CommandPanel>(&id)
             .expect("registered")
             .open(dir.path(), &dir.path().join("data"));
+        // A question is only drawn for a panel that is on screen.
+        let _ = app.panels.open_drawer(&id);
         for host in ["one", "two"] {
             let _ = app.session_tree_action(session_tree::Action::QuickConnect(
                 session_tree::QuickConnect {

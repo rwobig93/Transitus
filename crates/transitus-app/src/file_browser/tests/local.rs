@@ -177,6 +177,29 @@ async fn a_local_delete_asks_with_the_counts_and_removes_only_after_the_answer()
 }
 
 #[tokio::test]
+async fn hiding_the_browser_drops_a_delete_question_and_keeps_a_removal_under_way() {
+    let mut rig = LocalRig::new().await;
+    rig.local.add_file(work("t/a.txt"));
+    rig.select("t").await;
+    let before = rig.local.paths();
+
+    rig.send(Message::DeleteStart(Side::Local)).await;
+    assert!(rig.browser.popup().is_some());
+    rig.browser.set_visible(false);
+
+    assert!(rig.browser.delete.is_none(), "the question is cancelled");
+    assert!(rig.browser.popup().is_none());
+    assert!(!rig.browser.is_busy());
+    assert_eq!(rig.local.paths(), before, "nothing was removed");
+
+    rig.send(Message::DeleteStart(Side::Local)).await;
+    rig.browser.delete.as_mut().expect("asking").phase = DeletePhase::Deleting;
+    rig.browser.set_visible(false);
+
+    assert!(rig.browser.delete.is_some(), "a removal carries on hidden");
+}
+
+#[tokio::test]
 async fn cancel_keeps_local_files_and_a_failure_says_the_rest_is_on_this_computer() {
     let mut rig = LocalRig::new().await;
     rig.local.add_file(work("t/a"));

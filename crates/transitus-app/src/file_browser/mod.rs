@@ -543,9 +543,19 @@ impl FileBrowser {
 
     /// Tells the browser whether it is on screen: a hidden one stops its timer (see
     /// [`wants_tick`](Self::wants_tick)); jobs that ended meanwhile are noticed on the first tick
-    /// after it is shown again.
+    /// after it is shown again. Hiding also drops a delete that is still being planned or
+    /// waits for its answer, as the question means nothing without the rows it names; a removal
+    /// that is under way carries on.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        if !visible
+            && self
+                .delete
+                .as_ref()
+                .is_some_and(|ask| ask.phase != DeletePhase::Deleting)
+        {
+            self.cancel_delete();
+        }
     }
 
     /// Whether the user is in the middle of something a host should not hide or close the

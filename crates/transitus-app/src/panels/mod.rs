@@ -435,18 +435,27 @@ impl<M: Send + 'static> Panels<M> {
         host.downcast_mut()
     }
 
-    /// Draws the first popup a panel is asking for centred over `base`, which it dims and makes
-    /// inert; `base` itself when no panel asks anything.
+    /// Draws the first popup a shown panel is asking for centred over `base`, which it dims and
+    /// makes inert; `base` itself when no panel asks anything. The question of a hidden panel
+    /// is not drawn: nothing on screen says what it is about.
     pub fn overlay_popup<'a>(&'a self, base: Element<'a, M>) -> Element<'a, M> {
-        match self.hosts.iter().find_map(|host| host.popup()) {
+        match self.popups().next() {
             Some(popup) => crate::dialogs::modal(base, popup),
             None => base,
         }
     }
 
-    /// Whether a panel is asking a question in a popup, which makes the window modal.
+    /// Whether a shown panel is asking a question in a popup, which makes the window modal.
     pub fn has_popup(&self) -> bool {
-        self.hosts.iter().any(|host| host.popup().is_some())
+        self.popups().next().is_some()
+    }
+
+    /// The popups of the panels that are docked or open as the overlay.
+    fn popups(&self) -> impl Iterator<Item = Element<'_, M>> {
+        self.hosts
+            .iter()
+            .filter(|host| self.dock.is_visible(&host.id()))
+            .filter_map(|host| host.popup())
     }
 
     /// Shows or hides the titles beside the icons of the left edge tabs and saves the
@@ -546,12 +555,15 @@ impl<M: Send + 'static> Panels<M> {
     /// Whether leaving the overlay must not close it: a resize drag is running or the overlay
     /// panel asks to stay open.
     fn overlay_keeps_open(&self) -> bool {
-        self.dock.resizing().is_some()
-            || self
-                .dock
-                .overlay()
-                .and_then(|id| self.hosts.iter().find(|host| host.id() == *id))
-                .is_some_and(|host| host.keeps_open())
+        self.dock.resizing().is_some() || self.overlay_panel_keeps_open()
+    }
+
+    /// Whether the overlay panel asks to stay open.
+    fn overlay_panel_keeps_open(&self) -> bool {
+        self.dock
+            .overlay()
+            .and_then(|id| self.hosts.iter().find(|host| host.id() == *id))
+            .is_some_and(|host| host.keeps_open())
     }
 
     /// Tells every panel that owns its pin button the dock's pinned state.
@@ -646,11 +658,16 @@ impl<M: Send + 'static> Panels<M> {
     }
 
     /// Focuses `id` for the pointer or an edit and has the next `sync` leave the cursor alone.
+    /// A docked `id` does not close an overlay whose panel [keeps it open](PanelHost::keeps_open).
     fn claim_focus(&mut self, id: &PanelId) {
         if self.dock.focus() != Some(id) {
             self.claimed_focus = Some(id.clone());
         }
-        self.dock.set_focus(Some(id));
+        if self.overlay_panel_keeps_open() {
+            self.dock.set_focus_keeping_overlay(Some(id));
+        } else {
+            self.dock.set_focus(Some(id));
+        }
     }
 
     /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
@@ -1510,7 +1527,7 @@ mod tests {
             "T"
         }
         fn slots(&self) -> &[Slot] {
-            &[Slot::Left]
+            &Slot::ALL
         }
         fn view(&self) -> Element<'_, ()> {
             space::horizontal().into()
@@ -1595,6 +1612,64 @@ mod tests {
         let _ = panels.update(Message::ResizeEnded);
         let _ = panels.update(Message::OverlayLeft);
         assert_eq!(panels.dock().overlay(), None);
+    }
+
+    /// A docked `docs` panel and a busy-able bottom panel `tree`, which is open as the drawer.
+    fn drawer_over_docs(busy: bool) -> Panels<()> {
+        let mut panels = Panels::default();
+        panels
+            .register(Stub::new("docs", &Slot::ALL), Slot::Left)
+            .expect("register");
+        panels
+            .register(Busy { busy }, Slot::Bottom)
+            .expect("register");
+        let _ = panels.open_drawer(&id("tree"));
+        panels
+    }
+
+    #[test]
+    fn a_press_in_a_docked_panel_leaves_a_drawer_that_keeps_itself_open() {
+        let mut panels = drawer_over_docs(true);
+
+        let _ = panels.update(Message::PanelPressed(id("docs")));
+
+        assert_eq!(panels.dock().drawer(), Some(&id("tree")));
+        assert_eq!(
+            panels.dock().focus(),
+            Some(&id("docs")),
+            "the press focuses"
+        );
+    }
+
+    #[test]
+    fn a_press_in_a_docked_panel_still_closes_a_drawer_that_does_not_keep_itself_open() {
+        let mut panels = drawer_over_docs(false);
+
+        let _ = panels.update(Message::PanelPressed(id("docs")));
+
+        assert_eq!(panels.dock().drawer(), None);
+        assert_eq!(panels.dock().focus(), Some(&id("docs")));
+    }
+
+    #[test]
+    fn a_kept_drawer_opened_by_the_pointer_closes_once_it_is_idle_and_the_pointer_leaves() {
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(Stub::new("docs", &Slot::ALL), Slot::Left)
+            .expect("register");
+        panels
+            .register(Busy { busy: true }, Slot::Bottom)
+            .expect("register");
+        panels.dock.set_open_on(Slot::Bottom, OpenOn::Hover);
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        let _ = panels.update(Message::PanelPressed(id("docs")));
+        let _ = panels.update(Message::OverlayLeft);
+        assert_eq!(panels.dock().drawer(), Some(&id("tree")), "busy");
+
+        panels.host_mut::<Busy>(&id("tree")).expect("busy").busy = false;
+        let _ = panels.update(Message::OverlayLeft);
+
+        assert_eq!(panels.dock().drawer(), None);
     }
 
     #[test]
@@ -2066,6 +2141,35 @@ mod tests {
             2,
             "only Cancel and Yes are reachable, the base button is not"
         );
+    }
+
+    #[test]
+    fn the_question_of_a_hidden_panel_is_not_drawn_and_does_not_block_the_window() {
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(Asker { asking: true }, Slot::Left)
+            .expect("register");
+        assert!(panels.has_popup(), "docked");
+
+        let _ = panels.update(Message::ToggleCollapsed(id("asker")));
+
+        assert!(!panels.has_popup(), "collapsed to its tab");
+        let base = || -> Element<'static, ()> {
+            iced::widget::column![
+                crate::widgets::key_button::key_button(iced::widget::text("Base")).on_press(())
+            ]
+            .into()
+        };
+        assert_eq!(
+            crate::dialogs::keys::harness::Ui::new(panels.overlay_popup(base()))
+                .focusables()
+                .len(),
+            1,
+            "the base is as it was"
+        );
+
+        let _ = panels.update(Message::ToggleCollapsed(id("asker")));
+        assert!(panels.has_popup(), "docked again");
     }
 
     #[test]

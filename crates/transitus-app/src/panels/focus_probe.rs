@@ -55,8 +55,13 @@ fn renderer() -> iced::Renderer {
 
 impl<'a, M: 'a> Probe<'a, M> {
     pub fn new(view: Element<'a, M, Theme, iced::Renderer>) -> Self {
+        Self::sized(view, WINDOW)
+    }
+
+    /// A probe of `view` in a window of `size`, for layout in a small window.
+    pub fn sized(view: Element<'a, M, Theme, iced::Renderer>, size: Size) -> Self {
         let mut renderer = renderer();
-        let ui = UserInterface::build(view, WINDOW, Cache::default(), &mut renderer);
+        let ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
         Self { ui, renderer }
     }
 

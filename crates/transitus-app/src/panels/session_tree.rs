@@ -507,12 +507,11 @@ impl SessionTree {
         }
     }
 
-    /// The saved sessions as the session editor's jump host picker lists them, or `None` when
-    /// the panel does not hold a current copy of the store: still loading, failed, or hidden
-    /// and so not applying the watcher's changes.
+    /// The saved sessions as the session editor's jump host picker lists them, or `None` while
+    /// the store is still loading, failed or never opened. A hidden panel keeps applying the
+    /// watcher's changes (see `subscription`), so it provides the index too.
     pub fn session_index(&self) -> Option<Vec<SessionInfo>> {
-        (matches!(self.load, LoadState::Ready { .. }) && self.visible)
-            .then(|| self.model.session_index())
+        matches!(self.load, LoadState::Ready { .. }).then(|| self.model.session_index())
     }
 
     /// The saved sessions matching the connect bar's `text`, best first and at most `limit`
@@ -3274,12 +3273,17 @@ mod tests {
     }
 
     #[test]
-    fn the_session_index_follows_the_store_and_is_withheld_when_the_copy_may_be_stale() {
+    fn the_session_index_follows_the_store_also_while_hidden() {
         let (lab, core, a, _) = lab_fixture();
         assert!(
             SessionTree::new().session_index().is_none(),
             "no store is open"
         );
+        for state in [LoadState::Loading, LoadState::Failed("x".into())] {
+            let mut tree = SessionTree::new();
+            tree.load = state;
+            assert!(tree.session_index().is_none(), "not loaded");
+        }
         let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
         let index = h.tree.session_index().expect("loaded and shown");
         assert_eq!(index.len(), 1);
@@ -3291,10 +3295,11 @@ mod tests {
         assert!(h.tick_until(|h| h.tree.session_index().is_some_and(|i| i.len() == 2)));
 
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
-        assert!(
-            h.tree.session_index().is_none(),
-            "a hidden panel is not polling"
-        );
+        assert!(h.tree.session_index().is_some_and(|i| i.len() == 2));
+
+        let hidden = session("hidden-added", core.id, "10.9.9.8", &[]);
+        h.outside().save_session(&hidden).expect("outside save");
+        assert!(h.tick_until(|h| h.tree.session_index().is_some_and(|i| i.len() == 3)));
     }
 
     #[test]

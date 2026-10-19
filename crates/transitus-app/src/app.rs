@@ -528,7 +528,15 @@ impl App {
     /// Routes `message` ([`App::route`]), then re-derives who owns the keyboard: any message
     /// may open or close a modal dialog (see the module docs).
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let vault = self.session_lock.state();
+        let profiles_focused = self.is_profiles_focus(&message);
         let task = self.route(message);
+        if profiles_focused {
+            self.refresh_profile_editor_offers();
+        }
+        if self.session_lock.state() != vault {
+            self.refresh_editor_credentials();
+        }
         self.refresh_tab_status();
         self.refresh_update_activity();
         if self.settings_window().is_some() {
@@ -2681,11 +2689,8 @@ impl App {
             message,
             profile_editors::Message::Open(_) | profile_editors::Message::Show
         );
-        if opening {
-            self.profile_editors
-                .set_scripts(self.automation.script_names());
-            self.profile_editors
-                .set_credentials(self.session_lock.credential_names());
+        if opening || matches!(message, profile_editors::Message::Switch(_)) {
+            self.refresh_profile_editor_offers();
         }
         let window = self.profiles_window();
         let message = match message {
@@ -2950,8 +2955,33 @@ impl App {
         }
     }
 
-    /// Gives every open session editor the vault's credentials again (they changed).
+    /// Whether `message` says the profile editors' window gained keyboard focus.
+    fn is_profiles_focus(&self, message: &Message) -> bool {
+        matches!(
+            message,
+            Message::Windows(window_modes::Message::Window(windows::Message::Event(
+                window,
+                window::Event::Focused
+            ))) if Some(*window) == self.profiles_window()
+        )
+    }
+
+    /// Gives the open profile editors the script library and the vault's credentials as they are
+    /// now, so a button bar editor does not offer what it saw when it opened.
+    fn refresh_profile_editor_offers(&mut self) {
+        self.profile_editors
+            .refresh_scripts(self.automation.script_names());
+        self.profile_editors
+            .refresh_credentials(self.session_lock.credential_names());
+    }
+
+    /// Gives every open session editor and the open profile editors the vault's credentials
+    /// again (they changed).
     fn refresh_editor_credentials(&mut self) {
+        if self.profile_editors.is_open() {
+            self.profile_editors
+                .refresh_credentials(self.session_lock.credential_names());
+        }
         if !self.session_editors.is_empty() {
             self.session_editors
                 .set_credentials(&self.session_lock.credential_names());
@@ -4528,6 +4558,76 @@ mod tests {
         assert!(
             app.profile_editors.is_asking(),
             "unsaved changes ask before the tab switches"
+        );
+    }
+
+    /// An app whose unlocked vault holds a credential labelled `label`, with the button bar
+    /// editor open on a new bar; returns the app and the credential's id.
+    fn app_with_bar_editor_over_vault(
+        dir: &tempfile::TempDir,
+        label: &str,
+    ) -> (App, transitus_core::model::CredentialRef) {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use transitus_vault::{EntryKind, VaultEntry};
+
+        let mut app = app_with_unlocked_vault(dir);
+        app.profile_editors.set_data_dir(dir.path());
+        let entry = VaultEntry::new(EntryKind::Password(transitus_core::logging::Secret::new(
+            "hunter2".to_owned(),
+        )))
+        .with_label(label)
+        .expect("label");
+        let vault = app.session_lock.vault().expect("vault");
+        vault
+            .lock()
+            .expect("vault lock")
+            .put_entry(&entry)
+            .expect("put");
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::ButtonBar,
+        )));
+        let _ = app.update(Message::ProfileEditors(
+            profile_editors::Message::ButtonBar(ShellMessage::New),
+        ));
+        (app, entry.id)
+    }
+
+    #[test]
+    fn locking_the_vault_updates_the_credentials_of_an_open_button_bar_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, id) = app_with_bar_editor_over_vault(&dir, "prod");
+        assert_eq!(
+            app.profile_editors.button_bar_credentials().expect("open"),
+            ["prod"]
+        );
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+
+        assert_eq!(
+            app.profile_editors.button_bar_credentials().expect("open"),
+            [strings::credential_label(id)],
+            "a locked vault shows short ids"
+        );
+    }
+
+    #[test]
+    fn focusing_the_profiles_window_gives_the_open_editor_the_current_credentials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, id) = app_with_bar_editor_over_vault(&dir, "prod");
+        // Locked behind the editor's back, as an idle lock would.
+        app.session_lock.lock();
+        assert_eq!(
+            app.profile_editors.button_bar_credentials().expect("open"),
+            ["prod"],
+            "nothing told the editor yet"
+        );
+
+        let window = profiles_windows(&app)[0];
+        focus_window(&mut app, window);
+
+        assert_eq!(
+            app.profile_editors.button_bar_credentials().expect("open"),
+            [strings::credential_label(id)]
         );
     }
 

@@ -392,16 +392,17 @@ impl Automation {
     }
 
     /// The names of the library scripts a button bar can run, as its script hooks name them;
-    /// none while the library cannot be read.
-    pub fn script_names(&self) -> Vec<String> {
+    /// `None` while the library or the script host is missing or the library cannot be listed,
+    /// so a caller can tell that from a library with no scripts (`Some` of an empty list).
+    pub fn script_names(&self) -> Option<Arc<[String]>> {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
-            return Vec::new();
+            return None;
         };
         match library.list(scripts.registry()) {
-            Ok(list) => list.into_iter().map(|script| script.name).collect(),
+            Ok(list) => Some(list.into_iter().map(|script| script.name).collect()),
             Err(err) => {
                 tracing::warn!(error = %err, "the script library could not be listed");
-                Vec::new()
+                None
             }
         }
     }

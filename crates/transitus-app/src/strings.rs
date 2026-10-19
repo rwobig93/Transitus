@@ -3331,6 +3331,8 @@ pub const BAR_PLACEHOLDER_LABEL: &str = "Label";
 pub const BAR_PLACEHOLDER_TEXT: &str = "Text to send, e.g. show version\\r";
 pub const BAR_CHOOSE_SCRIPT: &str = "Choose a script";
 pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
+pub const BAR_SCRIPTS_UNAVAILABLE: &str =
+    "The script library cannot be read, so scripts cannot be listed";
 pub const BAR_SYNTAX_HINT: &str = "In the text: \\r \\n \\t \\\\ for control characters and a backslash, {host} {user} {prompt:Label} {vault:id} {delay:500ms} {key:ctrl-c} for variables, pauses and keys";
 
 pub fn bar_button_count(count: usize, limit: usize) -> String {
@@ -3380,6 +3382,9 @@ pub fn bar_button_problem(problem: &ButtonProblem) -> String {
         ButtonProblem::NoScript => "Choose the script to run".to_owned(),
         ButtonProblem::ScriptMissing(name) => {
             format!("The script `{name}` is not in the script library")
+        }
+        ButtonProblem::ScriptUnverified(name) => {
+            format!("The script `{name}` could not be checked: the script library cannot be read")
         }
     }
 }

@@ -22,8 +22,10 @@
 //! false; the window's close button sends [`Message::Close`], which asks first when the open
 //! profile has unsaved changes. Saving needs no message elsewhere: the stores are the hand-off.
 //! Just before it sends `Message::Open`, the app gives the editors the names of the script
-//! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against,
-//! and the vault's credential names ([`ProfileEditors::set_credentials`]) it offers in a picker.
+//! library ([`ProfileEditors::refresh_scripts`]), which the button bar editor checks hooks
+//! against, and the vault's credential names ([`ProfileEditors::refresh_credentials`]) it offers
+//! in a picker; it repeats both while the editors are open (when their window gains focus, and
+//! on a vault state change for the credentials).
 //!
 //! # Keyboard
 //!
@@ -136,15 +138,29 @@ macro_rules! profile_types {
             fn new(
                 ty: ProfileType,
                 data_dir: &Path,
-                scripts: &Arc<[String]>,
+                scripts: &Option<Arc<[String]>>,
                 credentials: &Arc<[CredentialName]>,
             ) -> io::Result<Self> {
                 match ty {
                     $(ProfileType::$variant => {
-                        let mut pane = Pane::open(data_dir, Arc::clone(scripts))?;
+                        let mut pane = Pane::open(data_dir, scripts.clone())?;
                         pane.shell.set_credentials(Arc::clone(credentials));
                         Ok(Self::$variant(Box::new(pane)))
                     })+
+                }
+            }
+
+            /// Hands the open editor the library's scripts again.
+            fn set_scripts(&mut self, scripts: &Option<Arc<[String]>>) {
+                match self {
+                    $(Self::$variant(pane) => pane.shell.set_scripts(scripts.clone()),)+
+                }
+            }
+
+            /// Hands the open editor the vault's credentials again.
+            fn set_credentials(&mut self, credentials: &Arc<[CredentialName]>) {
+                match self {
+                    $(Self::$variant(pane) => pane.shell.set_credentials(Arc::clone(credentials)),)+
                 }
             }
 
@@ -248,9 +264,10 @@ struct Dialog {
 #[derive(Default)]
 pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
-    /// The names of the library scripts a button can run, as of the last [`Self::set_scripts`].
-    scripts: Arc<[String]>,
-    /// The vault's credentials a button can name, as of the last [`Self::set_credentials`].
+    /// The names of the library scripts a button can run, as of the last
+    /// [`Self::refresh_scripts`]; `None` while the library cannot be read.
+    scripts: Option<Arc<[String]>>,
+    /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
 }
@@ -261,16 +278,45 @@ impl ProfileEditors {
         self.data_dir = Some(data_dir.to_owned());
     }
 
-    /// Sets the names of the library scripts a button bar may run, for the types opened from now
-    /// on; the app calls it just before it opens the dialog.
-    pub fn set_scripts(&mut self, names: Vec<String>) {
-        self.scripts = names.into();
+    /// Sets the names of the library scripts a button bar may run (`None` while the library
+    /// cannot be read) for the open editor and the types opened from now on; the app calls it
+    /// just before it opens the dialog and whenever the library may have changed.
+    pub fn refresh_scripts(&mut self, names: Option<Arc<[String]>>) {
+        if let Some(Dialog {
+            state: State::Ready(open),
+            ..
+        }) = self.dialog.as_mut()
+        {
+            open.set_scripts(&names);
+        }
+        self.scripts = names;
     }
 
-    /// Sets the vault credentials (names only) a button bar may pick, for the types opened from
-    /// now on; the app calls it just before it opens the dialog.
-    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+    /// Sets the vault credentials (names only) a button bar may pick, for the open editor and
+    /// the types opened from now on; the app calls it just before it opens the dialog and
+    /// whenever the vault's credentials or state change.
+    pub fn refresh_credentials(&mut self, credentials: Vec<CredentialName>) {
         self.credentials = credentials.into();
+        if let Some(Dialog {
+            state: State::Ready(open),
+            ..
+        }) = self.dialog.as_mut()
+        {
+            open.set_credentials(&self.credentials);
+        }
+    }
+
+    /// The names the open button bar editor's credential picker shows; `None` unless that
+    /// editor is open.
+    #[cfg(test)]
+    pub(crate) fn button_bar_credentials(&self) -> Option<Vec<String>> {
+        match &self.dialog {
+            Some(Dialog {
+                state: State::Ready(Open::ButtonBar(pane)),
+                ..
+            }) => Some(pane.shell.editor()?.credential_names()),
+            _ => None,
+        }
     }
 
     fn open_type(&self, ty: ProfileType) -> State {
@@ -773,14 +819,60 @@ mod tests {
     fn the_scripts_given_before_opening_decide_which_hooks_a_bar_may_run() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut editors = dialog(&dir);
+        editors.refresh_scripts(Some(Arc::default()));
         let _ = editors.update(Message::Open(ProfileType::ButtonBar));
         save_script_bar(&mut editors);
         assert_eq!(stored_bars(&dir), 0, "the library had no such script");
 
-        editors.set_scripts(vec!["backup.lua".to_owned()]);
+        editors.refresh_scripts(Some(vec!["backup.lua".to_owned()].into()));
         let _ = editors.update(Message::Open(ProfileType::ButtonBar));
         save_script_bar(&mut editors);
         assert_eq!(stored_bars(&dir), 1);
+    }
+
+    #[test]
+    fn a_library_refreshed_while_the_editor_is_open_applies_without_reopening() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        editors.refresh_scripts(Some(Arc::default()));
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 0, "the library had no such script");
+
+        editors.refresh_scripts(Some(vec!["backup.lua".to_owned()].into()));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
+
+        assert_eq!(stored_bars(&dir), 1, "the same open editor now saves");
+    }
+
+    #[test]
+    fn an_unreadable_library_does_not_block_saving_a_script_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        editors.refresh_scripts(None);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+
+        save_script_bar(&mut editors);
+
+        assert_eq!(stored_bars(&dir), 1, "saved with a warning");
+    }
+
+    #[test]
+    fn refreshed_credentials_reach_the_open_button_bar_editor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let id = transitus_core::model::CredentialRef::random();
+        editors.refresh_credentials(vec![CredentialName::new(id, None)]);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        assert_eq!(
+            editors.button_bar_credentials().expect("open"),
+            [strings::credential_label(id)]
+        );
+
+        editors.refresh_credentials(vec![CredentialName::new(id, Some("prod".to_owned()))]);
+
+        assert_eq!(editors.button_bar_credentials().expect("open"), ["prod"]);
     }
 
     #[test]

@@ -708,17 +708,43 @@ fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
         events,
     };
     let mut automation = Automation::default();
-    assert!(automation.script_names().is_empty(), "no library yet");
+    assert!(automation.script_names().is_none(), "no library yet");
 
     automation.library = Some(library);
     automation.scripts = Some(scripts);
 
-    let names = automation.script_names();
-    assert_eq!(names, ["backup.lua", "network/audit.lua"]);
-    for name in &names {
+    let names = automation.script_names().expect("the library lists");
+    assert_eq!(*names, ["backup.lua", "network/audit.lua"]);
+    for name in names.iter() {
         assert!(hooks.is_registered(&ScriptHookId(name.clone())), "{name}");
     }
     assert!(!hooks.is_registered(&ScriptHookId("notes.txt".to_owned())));
+}
+
+#[test]
+fn an_empty_library_lists_no_scripts_where_a_missing_one_lists_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (events, _rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events, None)),
+    )
+    .expect("api");
+    let library = ScriptLibrary::in_data_dir(dir.path());
+    library.ensure().expect("library");
+    let mut automation = Automation {
+        library: Some(library),
+        ..Automation::default()
+    };
+    assert!(automation.script_names().is_none(), "no script host yet");
+
+    automation.scripts = Some(Arc::new(ScriptHost::new(
+        Arc::new(api),
+        EngineRegistry::builtin(),
+    )));
+
+    assert_eq!(automation.script_names().as_deref(), Some(&[][..]));
 }
 
 #[test]

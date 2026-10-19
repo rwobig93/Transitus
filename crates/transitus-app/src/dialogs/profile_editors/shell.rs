@@ -81,12 +81,14 @@ pub trait ProfileEditor: Sized {
     /// Called after `saved` was written: the draft is now what is stored.
     fn mark_saved(&mut self, saved: &Self::Profile);
 
-    /// Tells the editor which library scripts a profile can run; called after every `open`.
+    /// Tells the editor which library scripts a profile can run (`None` while the library
+    /// cannot be read); called after every `open` and whenever the library may have changed.
     /// Editors whose profiles run none ignore it.
-    fn set_scripts(&mut self, _scripts: Arc<[String]>) {}
+    fn set_scripts(&mut self, _scripts: Option<Arc<[String]>>) {}
 
-    /// Tells the editor which vault credentials it can offer by name; called after every `open`.
-    /// Editors whose profiles use none ignore it.
+    /// Tells the editor which vault credentials it can offer by name; called after every `open`
+    /// and whenever the vault's state may have changed. Editors whose profiles use none ignore
+    /// it.
     fn set_credentials(&mut self, _credentials: Arc<[CredentialName]>) {}
 
     /// The control to focus after the last edit moved or removed the one that had focus; taken
@@ -110,8 +112,8 @@ pub struct Pane<E: ProfileEditor> {
 
 impl<E: ProfileEditor> Pane<E> {
     /// Opens the stores under `data_root` and reads the list; `scripts` are the library scripts
-    /// a profile can run.
-    pub fn open(data_root: &Path, scripts: Arc<[String]>) -> io::Result<Self> {
+    /// a profile can run (`None` while the library cannot be read).
+    pub fn open(data_root: &Path, scripts: Option<Arc<[String]>>) -> io::Result<Self> {
         let env = Env::open(data_root)?;
         let mut shell = Shell::open(&env);
         shell.set_scripts(scripts);
@@ -249,8 +251,9 @@ pub struct Shell<E: ProfileEditor> {
     current: Option<Current<E>>,
     confirm: Option<Confirm<IdOf<E>>>,
     notice: Option<Notice>,
-    /// The library scripts handed to every editor the shell opens.
-    scripts: Arc<[String]>,
+    /// The library scripts handed to every editor the shell opens; `None` while the library
+    /// cannot be read.
+    scripts: Option<Arc<[String]>>,
     /// The vault credentials handed to every editor the shell opens.
     credentials: Arc<[CredentialName]>,
 }
@@ -264,20 +267,26 @@ impl<E: ProfileEditor> Shell<E> {
             current: None,
             confirm: None,
             notice: None,
-            scripts: Arc::default(),
+            scripts: Some(Arc::default()),
             credentials: Arc::default(),
         };
         shell.refresh(env);
         shell
     }
 
-    /// Sets the library scripts the editors opened from now on offer.
-    pub fn set_scripts(&mut self, scripts: Arc<[String]>) {
+    /// Sets the library scripts the open editor and the ones opened from now on offer.
+    pub fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
+        if let Some(current) = self.current.as_mut() {
+            current.editor.set_scripts(scripts.clone());
+        }
         self.scripts = scripts;
     }
 
-    /// Sets the vault credentials the editors opened from now on offer.
+    /// Sets the vault credentials the open editor and the ones opened from now on offer.
     pub fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
+        if let Some(current) = self.current.as_mut() {
+            current.editor.set_credentials(Arc::clone(&credentials));
+        }
         self.credentials = credentials;
     }
 
@@ -595,14 +604,14 @@ impl<E: ProfileEditor> Shell<E> {
 /// What a shell hands every editor it opens, besides the profile.
 #[derive(Clone, Copy)]
 struct Offers<'a> {
-    scripts: &'a Arc<[String]>,
+    scripts: &'a Option<Arc<[String]>>,
     credentials: &'a Arc<[CredentialName]>,
 }
 
 impl<E: ProfileEditor> Current<E> {
     fn new(profile: E::Profile, is_new: bool, offers: Offers<'_>) -> Self {
         let mut editor = E::open(&profile);
-        editor.set_scripts(Arc::clone(offers.scripts));
+        editor.set_scripts(offers.scripts.clone());
         editor.set_credentials(Arc::clone(offers.credentials));
         Self {
             name: profile.name().to_owned(),

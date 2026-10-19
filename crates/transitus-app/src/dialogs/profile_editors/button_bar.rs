@@ -104,6 +104,15 @@ pub enum ButtonProblem {
     NoScript,
     /// The hook names no script of the library.
     ScriptMissing(String),
+    /// The library cannot be read, so the hook is not checked; a warning, the save goes on.
+    ScriptUnverified(String),
+}
+
+impl ButtonProblem {
+    /// Whether the problem stops a save (a warning does not).
+    pub fn blocks(&self) -> bool {
+        !matches!(self, Self::ScriptUnverified(_))
+    }
 }
 
 /// One change made in the button list.
@@ -240,7 +249,9 @@ impl ButtonDraft {
         Id::from(format!("bar-button-{}-{}", self.uid, part.name()))
     }
 
-    fn problems(&self, scripts: &[String]) -> Vec<ButtonProblem> {
+    /// What is wrong with the button, warnings included (see [`ButtonProblem::blocks`]); `scripts`
+    /// is `None` while the library cannot be read.
+    fn problems(&self, scripts: Option<&[String]>) -> Vec<ButtonProblem> {
         let mut problems = Vec::new();
         if self.label.trim().is_empty() {
             problems.push(ButtonProblem::LabelEmpty);
@@ -259,12 +270,13 @@ impl ButtonDraft {
                     problems.push(ButtonProblem::Escape(error.clone()));
                 }
             }
-            Kind::Script => match &self.hook {
-                None => problems.push(ButtonProblem::NoScript),
-                Some(hook) if !scripts.contains(hook) => {
+            Kind::Script => match (&self.hook, scripts) {
+                (None, _) => problems.push(ButtonProblem::NoScript),
+                (Some(hook), None) => problems.push(ButtonProblem::ScriptUnverified(hook.clone())),
+                (Some(hook), Some(scripts)) if !scripts.contains(hook) => {
                     problems.push(ButtonProblem::ScriptMissing(hook.clone()));
                 }
-                Some(_) => {}
+                (Some(_), Some(_)) => {}
             },
         }
         problems
@@ -340,8 +352,9 @@ fn visible(text: &str) -> String {
 pub struct ButtonBarEditor {
     saved: Vec<ButtonDraft>,
     buttons: Vec<ButtonDraft>,
-    /// The names of the library scripts a button can run.
-    scripts: Arc<[String]>,
+    /// The names of the library scripts a button can run; `None` while the library cannot be
+    /// read, which leaves hooks unchecked.
+    scripts: Option<Arc<[String]>>,
     /// The vault's credentials the picker offers, by name only.
     credentials: Arc<[CredentialChoice]>,
     next_uid: u64,
@@ -360,11 +373,25 @@ impl ButtonBarEditor {
             .collect()
     }
 
+    /// The scripts the pickers list and hooks are checked against.
+    fn script_names(&self) -> Option<&[String]> {
+        self.scripts.as_deref()
+    }
+
+    /// The names the credential picker shows.
+    #[cfg(test)]
+    pub(super) fn credential_names(&self) -> Vec<String> {
+        self.credentials
+            .iter()
+            .map(|choice| choice.name.clone())
+            .collect()
+    }
+
     #[cfg(test)]
     fn problems(&self, index: usize) -> Vec<ButtonProblem> {
         self.buttons
             .get(index)
-            .map(|draft| draft.problems(&self.scripts))
+            .map(|draft| draft.problems(self.script_names()))
             .unwrap_or_default()
     }
 
@@ -385,7 +412,7 @@ impl ProfileEditor for ButtonBarEditor {
         let mut editor = Self {
             saved: Vec::new(),
             buttons: Vec::new(),
-            scripts: Arc::default(),
+            scripts: Some(Arc::default()),
             credentials: Arc::default(),
             next_uid: 0,
             focus: None,
@@ -395,7 +422,7 @@ impl ProfileEditor for ButtonBarEditor {
         editor
     }
 
-    fn set_scripts(&mut self, scripts: Arc<[String]>) {
+    fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
         self.scripts = scripts;
     }
 
@@ -503,12 +530,13 @@ impl ProfileEditor for ButtonBarEditor {
         }
         let mut buttons = Vec::with_capacity(self.buttons.len());
         for (index, draft) in self.buttons.iter().enumerate() {
-            let found = draft.problems(&self.scripts);
+            let found = draft.problems(self.script_names());
             match draft.button() {
-                Some(button) if found.is_empty() => buttons.push(button),
+                Some(button) if !found.iter().any(ButtonProblem::blocks) => buttons.push(button),
                 _ => problems.extend(
                     found
                         .iter()
+                        .filter(|problem| problem.blocks())
                         .map(|problem| strings::bar_save_problem(index + 1, &draft.label, problem)),
                 ),
             }
@@ -619,9 +647,11 @@ impl ButtonBarEditor {
                 .font(MONO_FONT)
                 .width(Length::Fill)
                 .into(),
-            Kind::Script => key_select(&*self.scripts, draft.hook.as_ref(), move |name: String| {
-                Edit::Hook(index, name)
-            })
+            Kind::Script => key_select(
+                self.script_names().unwrap_or_default(),
+                draft.hook.as_ref(),
+                move |name: String| Edit::Hook(index, name),
+            )
             .placeholder(strings::BAR_CHOOSE_SCRIPT)
             .id(draft.id(Part::Text))
             .width(Length::Fill)
@@ -658,15 +688,23 @@ impl ButtonBarEditor {
         if draft.kind == Kind::Send {
             cell = cell.push(self.credential_row(index, draft));
         }
-        if draft.kind == Kind::Script && self.scripts.is_empty() {
-            cell = cell.push(text(strings::BAR_NO_SCRIPTS).size(12).style(secondary_text));
+        if draft.kind == Kind::Script {
+            let hint = match self.script_names() {
+                None => Some(strings::BAR_SCRIPTS_UNAVAILABLE),
+                Some([]) => Some(strings::BAR_NO_SCRIPTS),
+                Some(_) => None,
+            };
+            if let Some(hint) = hint {
+                cell = cell.push(text(hint).size(12).style(secondary_text));
+            }
         }
-        for problem in draft.problems(&self.scripts) {
-            cell = cell.push(
-                text(strings::bar_button_problem(&problem))
-                    .size(12)
-                    .style(text::danger),
-            );
+        for problem in draft.problems(self.script_names()) {
+            let line = text(strings::bar_button_problem(&problem)).size(12);
+            cell = cell.push(if problem.blocks() {
+                line.style(text::danger)
+            } else {
+                line.style(text::warning)
+            });
         }
         if let Some(preview) = draft.preview(&self.credentials) {
             cell = cell.push(
@@ -699,7 +737,7 @@ mod tests {
     /// An editor over `bar` that sees `names` in the script library.
     fn editor_over(bar: &ButtonBar, names: &[&str]) -> ButtonBarEditor {
         let mut editor = ButtonBarEditor::open(bar);
-        editor.set_scripts(library(names));
+        editor.set_scripts(Some(library(names)));
         editor
     }
 
@@ -898,6 +936,81 @@ mod tests {
         editor.edit(Edit::Kind(1, Kind::Send));
         editor.edit(Edit::Text(1, "echo\\r".to_owned()));
         assert!(editor.build(&bar).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_library_leaves_hooks_unverified_and_the_save_goes_on() {
+        let bar = sample();
+        let mut editor = ButtonBarEditor::open(&bar);
+        editor.set_scripts(None);
+
+        assert_eq!(
+            editor.problems(1),
+            [ButtonProblem::ScriptUnverified("backup.lua".to_owned())]
+        );
+        assert!(!editor.problems(1)[0].blocks());
+        let shown = strings::bar_button_problem(&editor.problems(1)[0]);
+        assert!(
+            shown.contains("backup.lua") && shown.contains("cannot be read"),
+            "{shown}"
+        );
+        assert_eq!(editor.build(&bar).expect("saves with the warning"), bar);
+        drop(editor.view());
+
+        editor.edit(Edit::Hook(1, "other.lua".to_owned()));
+        assert!(editor.build(&bar).is_ok(), "any hook saves while unchecked");
+        editor.set_scripts(Some(library(&["backup.lua"])));
+        assert_eq!(
+            editor.problems(1),
+            [ButtonProblem::ScriptMissing("other.lua".to_owned())],
+            "a readable library without it still blocks"
+        );
+        assert!(editor.build(&bar).is_err());
+    }
+
+    #[test]
+    fn a_listed_hook_has_no_problem_and_an_empty_readable_library_blocks_it() {
+        let bar = sample();
+        let mut editor = editor_over(&bar, &[]);
+        assert_eq!(
+            editor.problems(1),
+            [ButtonProblem::ScriptMissing("backup.lua".to_owned())]
+        );
+
+        editor.set_scripts(Some(library(&["backup.lua"])));
+        assert!(editor.problems(1).is_empty());
+    }
+
+    #[test]
+    fn a_refreshed_library_clears_a_missing_hook_without_reopening() {
+        let bar = sample();
+        let mut editor = editor_over(&bar, &[]);
+        assert_eq!(problems_of(&editor).len(), 1);
+
+        editor.set_scripts(Some(library(&["backup.lua"])));
+
+        assert!(editor.problems(1).is_empty());
+        assert!(!editor.is_dirty(), "a refresh is not an edit");
+        assert_eq!(editor.build(&bar).expect("build"), bar);
+    }
+
+    #[test]
+    fn refreshed_credentials_turn_ids_into_names_and_keep_each_buttons_pick() {
+        let prod = credential("prod");
+        let locked = CredentialName::new(prod.id, None);
+        let mut editor = picking(std::slice::from_ref(&locked));
+        assert_eq!(
+            editor.credentials[0].name,
+            strings::credential_label(prod.id),
+            "a locked vault shows ids"
+        );
+
+        editor.set_credentials(vec![prod.clone()].into());
+
+        assert_eq!(editor.credentials[0].name, "prod");
+        assert_eq!(editor.buttons[0].pick, Some(prod.id), "the pick stays");
+        editor.edit(Edit::InsertPassword(0));
+        assert_eq!(editor.buttons[0].text, format!("{{vault:{}}}", prod.id.0));
     }
 
     #[test]
@@ -1454,7 +1567,7 @@ mod tests {
         impl Fixture {
             /// Saves a bar with `name` and `edits`, in a dialog that sees `scripts`.
             fn create_with(&mut self, name: &str, scripts: &[&str], edits: Vec<Msg>) {
-                self.shell.set_scripts(library(scripts));
+                self.shell.set_scripts(Some(library(scripts)));
                 self.send(ShellMessage::New);
                 self.send(ShellMessage::Name(name.to_owned()));
                 for edit in edits {
@@ -1589,7 +1702,7 @@ mod tests {
                 .save(&original)
                 .expect("save");
             f.shell = Shell::open(&f.env);
-            f.shell.set_scripts(library(&LIBRARY));
+            f.shell.set_scripts(Some(library(&LIBRARY)));
             f.send(ShellMessage::Select(original.id));
 
             f.send(ShellMessage::Duplicate);

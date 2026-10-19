@@ -77,6 +77,16 @@ impl FtpError {
         matches!(self, Self::Login(_))
     }
 
+    /// Whether a failed new sign-in means the server is gone for this session: it cannot be
+    /// reached, or it refuses the credentials (the session cannot recover without new ones).
+    /// Certificate and TLS errors are not included: the server answered.
+    pub(crate) fn is_connection_lost(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect { .. } | Self::Io(_) | Self::Timeout(_) | Self::Closed | Self::Login(_)
+        )
+    }
+
     /// Whether the control connection is still in a known state after this error; if not it is
     /// closed instead of reused.
     pub(crate) fn keeps_connection(&self) -> bool {

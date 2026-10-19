@@ -9,14 +9,19 @@
 //! new one signs in with the same credentials and the same certificate trust. Idle connections
 //! are kept alive with `NOOP` ([`FtpFs::keepalive`], [`FtpFs::start_keepalive`]).
 //!
+//! One dropped connection is invisible (the next use signs in a new one). The session is lost
+//! ([`FtpFs::lost`]) only when such a new sign-in fails because the server cannot be reached or
+//! refuses the credentials.
+//!
 //! Resume maps onto FTP like this: a download continues with `REST n` + `RETR`, an upload with
 //! `APPE` when the temporary file holds exactly the bytes already sent (else `REST n` + `STOR`
 //! where the server offers `REST STREAM`).
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::sftp::{
@@ -56,6 +61,8 @@ struct Inner {
     idle: Mutex<Vec<Idle>>,
     permits: Arc<Semaphore>,
     start_dir: String,
+    /// Why the session is lost, once a new sign-in proved the server gone.
+    lost: watch::Sender<Option<String>>,
 }
 
 impl Inner {
@@ -75,6 +82,24 @@ impl Inner {
             }
             other => other,
         }
+    }
+
+    /// [`open_client`](Self::open_client) that records the session as lost when the failure
+    /// says the server cannot be reached.
+    async fn redial(&self) -> Result<FtpClient, FtpError> {
+        let opened = self.open_client().await;
+        if let Err(err) = &opened
+            && err.is_connection_lost()
+        {
+            self.lost.send_if_modified(|lost| {
+                let first = lost.is_none();
+                if first {
+                    *lost = Some(err.to_string());
+                }
+                first
+            });
+        }
+        opened
     }
 
     fn idle(&self) -> MutexGuard<'_, Vec<Idle>> {
@@ -212,6 +237,7 @@ impl FtpFs {
             idle: Mutex::default(),
             permits: Arc::new(Semaphore::new(max)),
             start_dir: "/".to_owned(),
+            lost: watch::Sender::new(None),
         };
         let first = inner.open_client().await?;
         inner.start_dir = first.start_dir().to_owned();
@@ -249,8 +275,26 @@ impl FtpFs {
         (!self.is_encrypted()).then_some(UNENCRYPTED_WARNING)
     }
 
-    /// Sends `NOOP` on every idle connection and closes the ones that do not answer. A
-    /// connection being checked counts against the connection limit like one in use.
+    /// Resolves with the reason once a new connection finds the server unreachable (or refusing
+    /// the sign-in), never for one connection that merely dropped. Never resolves when the
+    /// session is dropped first.
+    pub fn lost(&self) -> impl Future<Output = String> + Send + 'static {
+        let mut lost = self.inner.lost.subscribe();
+        async move {
+            let reason = lost
+                .wait_for(Option::is_some)
+                .await
+                .map(|reason| reason.clone());
+            match reason {
+                Ok(reason) => reason.unwrap_or_default(),
+                Err(_) => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Sends `NOOP` on every idle connection and replaces the ones that do not answer with a
+    /// new sign-in; when that fails too, the session is [lost](Self::lost). A connection being
+    /// checked counts against the connection limit like one in use.
     pub async fn keepalive(&self) {
         let count = self.inner.idle().len();
         for _ in 0..count {
@@ -262,6 +306,8 @@ impl FtpFs {
             };
             if idle.client.noop().await.is_ok() {
                 self.inner.put_idle(idle.client);
+            } else if let Ok(client) = self.inner.redial().await {
+                self.inner.put_idle(client);
             }
         }
     }
@@ -306,7 +352,7 @@ impl FtpFs {
                 return Ok(self.leased(idle.client, permit));
             }
         }
-        let client = self.inner.open_client().await?;
+        let client = self.inner.redial().await?;
         Ok(self.leased(client, permit))
     }
 

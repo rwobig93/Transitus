@@ -1,7 +1,8 @@
 //! A small scripted FTP server for the integration tests: plain, explicit TLS (`AUTH TLS`) or
 //! implicit TLS with a generated certificate, passive (`EPSV`/`PASV`) and active (`PORT`) data
 //! connections, `PROT P` data TLS, `MLSD`/`MLST` (switchable off to force the `LIST` path) and
-//! a one-shot fault that drops the next data connection part-way. Files live in a
+//! a one-shot fault that drops the next data connection part-way, `stop`/`drop_sessions` to
+//! close the control connections (`stop` also refuses new ones). Files live in a
 //! [`MemoryFs`]; every command is logged (passwords as `PASS ***`).
 //!
 //! Every listener stays bound until its connection is accepted, so no test depends on an
@@ -11,6 +12,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -132,18 +134,27 @@ struct Shared {
     options: Options,
     log: Mutex<Vec<String>>,
     fault: Mutex<Option<CutAfter>>,
+    sessions: Mutex<Vec<JoinHandle<()>>>,
+    refuse_logins: AtomicBool,
 }
 
 pub struct FtpServer {
     pub addr: SocketAddr,
     pub fs: MemoryFs,
     shared: Arc<Shared>,
-    task: JoinHandle<()>,
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Drop for FtpServer {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = self
+            .task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            task.abort();
+        }
     }
 }
 
@@ -157,21 +168,31 @@ impl FtpServer {
             options,
             log: Mutex::default(),
             fault: Mutex::default(),
+            sessions: Mutex::default(),
+            refuse_logins: AtomicBool::new(false),
         });
         let accepting = shared.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let shared = accepting.clone();
-                tokio::spawn(async move {
-                    let _ = Session::run(shared, stream).await;
+                let session = tokio::spawn({
+                    let shared = shared.clone();
+                    async move {
+                        let _ = Session::run(shared, stream).await;
+                    }
                 });
+                shared
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(session);
             }
         });
         Self {
             addr,
             fs,
             shared,
-            task,
+            task: Mutex::new(Some(task)),
         }
     }
 
@@ -189,6 +210,42 @@ impl FtpServer {
             .iter()
             .filter(|line| line.split(' ').next() == Some(verb))
             .count()
+    }
+
+    /// Answers every later sign-in with `530`.
+    pub fn refuse_logins(&self) {
+        self.shared.refuse_logins.store(true, Ordering::Relaxed);
+    }
+
+    /// Closes every established control connection; new ones are still accepted.
+    pub async fn drop_sessions(&self) {
+        let sessions = std::mem::take(
+            &mut *self
+                .shared
+                .sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for session in sessions {
+            session.abort();
+            // Resolves once the session is dropped, so its socket is closed.
+            let _ = session.await;
+        }
+    }
+
+    /// Makes the server vanish: established control connections close and new dials are
+    /// refused (the listener is dropped with the accept task).
+    pub async fn stop(&self) {
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.drop_sessions().await;
     }
 
     pub fn cut_next_transfer(&self, cut: CutAfter) {
@@ -352,7 +409,10 @@ impl Session {
                 self.reply("331 password please").await
             }
             "PASS" => {
-                if self.user.as_deref() == Some(USER) && arg == PASSWORD {
+                if self.user.as_deref() == Some(USER)
+                    && arg == PASSWORD
+                    && !self.shared.refuse_logins.load(Ordering::Relaxed)
+                {
                     self.logged_in = true;
                     self.reply("230 logged in").await
                 } else {

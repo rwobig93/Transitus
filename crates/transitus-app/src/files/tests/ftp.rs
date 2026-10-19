@@ -112,6 +112,13 @@ impl Rig {
         );
     }
 
+    /// Delivers the connection reports that are already waiting.
+    fn deliver(&mut self) {
+        while let Ok(message) = self.hub.try_recv() {
+            drop(self.files.update(message, &mut self.h.windows));
+        }
+    }
+
     /// The reason `tab` is down, once it is.
     async fn down_reason(&mut self, tab: TabId) -> String {
         self.until(tab, |status| matches!(status, Status::Down(Some(_))))
@@ -193,6 +200,12 @@ async fn a_download_cut_off_mid_way_resumes_from_its_part() {
     assert!(std::fs::read(rig.local.path().join("big.bin")).unwrap() == data);
     let rest = format!("REST {}", job.bytes_done);
     assert!(server.log().contains(&rest), "{:?}", server.log());
+    rig.deliver();
+    assert_eq!(
+        rig.tab(tab).map(FilesTab::status),
+        Some(&Status::Connected),
+        "a failed data connection is not a lost session"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,4 +358,37 @@ async fn a_quick_ftp_connect_requires_tls_and_never_sends_the_password_in_clear(
     assert_eq!(server.count("AUTH"), 1);
     assert_eq!(server.count("USER"), 0);
     assert_eq!(server.count("PASS"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
+    let server = FtpServer::start(Options::plain()).await;
+    server.fs.add_file("/hello.txt", b"hello over ftp");
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    rig.load(tab).await;
+
+    server.stop().await;
+    // The first refresh finds the pooled connection dead, which alone loses nothing; the
+    // second needs a new connection and the server is not there.
+    rig.send(tab, Browser::Refresh(Side::Remote)).await;
+    rig.deliver();
+    assert_eq!(rig.tab(tab).map(FilesTab::status), Some(&Status::Connected));
+    rig.send(tab, Browser::Refresh(Side::Remote)).await;
+    let reason = rig.down_reason(tab).await;
+    assert!(reason.contains("cannot connect"), "{reason}");
+    let files = rig.tab(tab).expect("tab");
+    assert!(files.status_words().contains(&reason));
+
+    // Reconnect is offered (the status line shows it for every down tab) and tries again.
+    rig.reconnect(tab);
+    assert_eq!(
+        rig.tab(tab).map(FilesTab::status),
+        Some(&Status::Connecting)
+    );
+    assert!(
+        rig.down_reason(tab).await.contains("cannot connect"),
+        "the server is still gone"
+    );
 }

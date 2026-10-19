@@ -16,9 +16,11 @@
 //! - Connections go direct or through the session's proxy or jump chain; SSH hops without a
 //!   user name of their own log in as the local user, like RDP.
 //!
-//! The pool opens connections as it needs them, so a server that goes away shows as failing
-//! operations rather than a lost connection, and a failed transfer resumes over a new
-//! connection. Disconnect, a reconnect or closing the tab signs out the idle connections.
+//! The pool opens connections as it needs them, so one dropped connection is invisible and a
+//! failed transfer resumes over a new connection. A server that a new connection cannot reach
+//! (found by the keepalive or the next operation) or that refuses the credentials on it ends
+//! the connection (`FtpFs::lost`): the tab goes down with the reason and offers a reconnect.
+//! Disconnect, a reconnect or closing the tab signs out the idle connections.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -226,6 +228,7 @@ impl Inner {
         let fs = self.sign_in().await?;
         let queue = queue.unwrap_or_else(TransferQueue::current);
         fs.register_transfers(&queue);
+        let lost = fs.lost();
         let warnings = fs
             .security_warning()
             .map(|warning| warning.message.to_owned())
@@ -238,7 +241,7 @@ impl Inner {
                 protocol: TransferProtocol::Ftp,
             },
             warnings,
-            ended: Box::pin(std::future::pending()),
+            ended: Box::pin(async move { clean_remote_text(&lost.await, MAX_REASON_CHARS) }),
             connection: Box::new(FtpConnection {
                 _keepalive: fs.start_keepalive(KEEPALIVE_INTERVAL),
                 fs,

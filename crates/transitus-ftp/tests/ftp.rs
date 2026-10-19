@@ -6,6 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use common::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, USER, bounded, noise};
 use transitus_core::logging::Secret;
@@ -630,4 +631,55 @@ async fn a_stalled_data_connection_fails_the_transfer() {
         stalled.map_err(|err| err.kind()),
         Err(std::io::ErrorKind::TimedOut)
     );
+}
+
+/// Whether `fs.lost()` has already resolved; the state is set before `keepalive` or a lease
+/// returns, so no waiting is involved.
+async fn is_lost(fs: &FtpFs) -> Option<String> {
+    tokio::time::timeout(Duration::ZERO, fs.lost()).await.ok()
+}
+
+#[tokio::test]
+async fn a_server_that_vanishes_is_lost_after_a_keepalive() {
+    let (server, fs) = start(&Options::plain()).await;
+    assert_eq!(is_lost(&fs).await, None);
+    server.stop().await;
+    bounded(fs.keepalive()).await;
+    let reason = bounded(fs.lost()).await;
+    assert!(reason.contains("cannot connect"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_server_that_vanishes_is_lost_on_the_next_operation() {
+    let (server, fs) = start(&Options::plain()).await;
+    server.stop().await;
+    // The pooled connection is found dead first, the sign-in after it fails.
+    assert!(bounded(fs.list("/srv")).await.is_err());
+    assert_eq!(
+        is_lost(&fs).await,
+        None,
+        "a failed operation alone is not a lost session"
+    );
+    assert!(bounded(fs.list("/srv")).await.is_err());
+    assert!(is_lost(&fs).await.is_some_and(|reason| !reason.is_empty()));
+}
+
+#[tokio::test]
+async fn a_dropped_idle_connection_is_replaced_without_losing_the_session() {
+    let (server, fs) = start(&Options::plain()).await;
+    server.drop_sessions().await;
+    bounded(fs.keepalive()).await;
+    assert_eq!(server.count("USER"), 2, "a new connection replaced it");
+    assert_eq!(is_lost(&fs).await, None);
+    bounded(fs.list("/srv")).await.expect("lists again");
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_after_a_drop_is_a_lost_session() {
+    let (server, fs) = start(&Options::plain()).await;
+    server.refuse_logins();
+    server.drop_sessions().await;
+    bounded(fs.keepalive()).await;
+    let reason = bounded(fs.lost()).await;
+    assert!(reason.contains("sign-in failed"), "{reason}");
 }

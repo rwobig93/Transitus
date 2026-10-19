@@ -363,6 +363,7 @@ mod windows {
         if !launch.elevate() {
             // Not waited for: the app exits so msiexec can replace its files. Dropping the
             // `Child` only closes its handle.
+            // msiexec is a GUI program and creates no console, so no window flag is needed.
             let child = Command::new(msiexec()?).raw_arg(&arguments).spawn()?;
             return Ok(Some(child.id()));
         }

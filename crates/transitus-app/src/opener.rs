@@ -13,7 +13,7 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use transitus_ssh::BoxFuture;
 use transitus_update::{ReleaseSource, UpdateInfo};
@@ -119,18 +119,48 @@ fn is_plain_https(url: &str) -> bool {
         && url.chars().all(|c| c.is_ascii_graphic() && c != '"')
 }
 
+/// Keeps a child from getting a console of its own. The app is a Windows GUI program, so a console
+/// child it starts would otherwise open a visible console window.
+///
+/// Audit of the app's and the updater's Windows spawn sites: `rundll32`, `explorer` and `msiexec`
+/// are GUI programs and create no console; the program the user picks in "Open with"
+/// ([`FileOpener::run_with`]) may be a console program, so every launch here sets the flag.
+pub trait HideConsole {
+    /// Starts the child without a console window; a no-op outside Windows.
+    fn hide_console(&mut self) -> &mut Self;
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+impl HideConsole for Command {
+    fn hide_console(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(CREATE_NO_WINDOW);
+        }
+        self
+    }
+}
+
 /// Opens with the desktop's handler: `rundll32 url.dll,FileProtocolHandler` and `explorer` on
 /// Windows, `open` on macOS, `xdg-open` elsewhere.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemOpener;
 
 impl SystemOpener {
-    fn spawn(mut command: Command) -> io::Result<()> {
-        let mut child = command
+    fn start(mut command: Command) -> io::Result<Child> {
+        command
+            .hide_console()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+    }
+
+    fn spawn(command: Command) -> io::Result<()> {
+        let mut child = Self::start(command)?;
         // Reap the helper so it does not linger as a zombie.
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -472,5 +502,23 @@ mod tests {
             .open_folder(Path::new("definitely/not/a/folder"))
             .expect_err("missing");
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_console_flag_is_create_no_window() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_console_program_starts_and_exits_with_the_console_hidden() {
+        let mut command = Command::new(system32("cmd.exe"));
+        command.args(["/c", "exit", "0"]);
+        let status = SystemOpener::start(command)
+            .expect("start")
+            .wait()
+            .expect("wait");
+        assert!(status.success());
     }
 }

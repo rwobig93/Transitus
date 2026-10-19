@@ -56,6 +56,7 @@ use transitus_term::scrollback::Scrollback;
 use super::clipboard::{ClipboardKind, PromptId, PromptKey, PromptKeys, PromptOutcome};
 use super::ime::{ImeEvent, ImeKind, ImeTrace, TraceKind};
 use super::{Kind, Message, Terminal};
+use crate::opener::HideConsole;
 use crate::reserved_keys::Reserved;
 
 const ESC: u8 = 0x1b;
@@ -1129,6 +1130,7 @@ impl LinkOpener for SystemOpener {
         let mut command = Command::new("xdg-open");
         let mut child = command
             .arg(uri)
+            .hide_console()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

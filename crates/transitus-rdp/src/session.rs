@@ -722,6 +722,11 @@ impl RdpDriver {
                             Err(_) if is_short_deactivate_all(&payload) => {
                                 Ok(vec![ActiveStageOutput::DeactivateAll])
                             }
+                            // Remove once ironrdp-session handles the Monitor Layout PDU itself.
+                            Err(_) if is_monitor_layout(&payload) => {
+                                tracing::debug!("monitor layout PDU ignored");
+                                Ok(Vec::new())
+                            }
                             // A clipboard or drive fault costs that message, not the session.
                             Err(err) if optional.is_some() => {
                                 tracing::warn!(channel = ?optional, error = %err, "RDP channel message dropped");
@@ -895,6 +900,24 @@ fn is_slow_path_update(frame: &[u8]) -> bool {
         Ok(ShareControlHeader {
             share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
                 share_data_pdu: ShareDataPdu::Update(_) | ShareDataPdu::Pointer(_),
+                ..
+            }),
+            ..
+        })
+    )
+}
+
+/// Whether `frame` is a Monitor Layout PDU (Share Data on the IO channel), which ironrdp-session
+/// rejects as an unhandled PDU.
+fn is_monitor_layout(frame: &[u8]) -> bool {
+    let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else {
+        return false;
+    };
+    matches!(
+        indication.decode_user_data::<ShareControlHeader>(),
+        Ok(ShareControlHeader {
+            share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                share_data_pdu: ShareDataPdu::MonitorLayout(_),
                 ..
             }),
             ..
@@ -1617,6 +1640,26 @@ mod tests {
             &[1, 0, 0xEA, 0x03]
         )));
         assert!(!is_slow_path_update(&[3, 0, 0, 4]));
+    }
+
+    #[test]
+    fn only_a_monitor_layout_pdu_is_recognised_as_one() {
+        const MONITOR_LAYOUT: u8 = 0x37;
+        // A monitor count of 1 followed by one 20-byte monitor definition.
+        let mut one = 1_u32.to_le_bytes().to_vec();
+        one.extend([0; 20]);
+        assert!(is_monitor_layout(&share_data(
+            MONITOR_LAYOUT,
+            &[0, 0, 0, 0]
+        )));
+        assert!(is_monitor_layout(&share_data(MONITOR_LAYOUT, &one)));
+        assert!(!is_monitor_layout(&share_data(0x02, &[1, 0, 0, 0])));
+        assert!(!is_monitor_layout(&share_data(0x1F, &[1, 0, 0xEA, 0x03])));
+        assert!(!is_monitor_layout(&[3, 0, 0, 4]));
+        assert!(!is_slow_path_update(&share_data(
+            MONITOR_LAYOUT,
+            &[0, 0, 0, 0]
+        )));
     }
 
     #[tokio::test]

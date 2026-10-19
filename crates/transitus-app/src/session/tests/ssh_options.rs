@@ -12,8 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, InlineAlgorithms, PortForwardSpec, ProtocolConfig, ProxyRef, Session, SessionId,
-    SshAuthMethod, SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
+    CredentialRef, InlineAlgorithms, InlineCompression, PortForwardSpec, ProtocolConfig, ProxyRef,
+    Session, SessionId, SshAuthMethod, SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_serial::fake::FakeBackend;
@@ -580,7 +580,7 @@ async fn trusted_x11_questions_of_two_tabs_are_separate() {
 fn custom(profile: &AlgorithmProfile) -> InlineAlgorithms {
     let stored = profile.to_core();
     InlineAlgorithms {
-        compression: stored.compression_enabled(),
+        compression: InlineCompression::of_names(&stored.compression),
         kex: stored.kex,
         host_key_algorithms: stored.host_key_algorithms,
         ciphers: stored.ciphers,

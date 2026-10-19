@@ -798,8 +798,9 @@ impl<'de> Deserialize<'de> for FtpSessionConfig {
 mod tests {
     use super::*;
     use crate::model::{
-        ColorProfileId, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec,
-        SessionLogging, SmartCardKeyChoice, TabTitle, TabTitleMode, X11Mode, X11Settings,
+        ColorProfileId, HighlightProfileId, InlineAlgorithms, InlineCompression,
+        KeepaliveProfileId, PortForwardSpec, SessionLogging, SmartCardKeyChoice, TabTitle,
+        TabTitleMode, X11Mode, X11Settings,
     };
 
     fn sample_session() -> Session {
@@ -976,7 +977,7 @@ mod tests {
                 host_key_algorithms: vec!["ssh-ed25519".into()],
                 ciphers: vec!["aes256-gcm@openssh.com".into()],
                 macs: vec!["hmac-sha2-256-etm@openssh.com".into()],
-                compression: true,
+                compression: InlineCompression::Both,
                 allow_legacy: false,
             }),
             delegate_credentials: true,

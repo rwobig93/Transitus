@@ -1,4 +1,4 @@
-use transitus_core::model::InlineAlgorithms;
+use transitus_core::model::{InlineAlgorithms, InlineCompression};
 
 use crate::error::Result;
 
@@ -205,7 +205,11 @@ impl AlgorithmChoice {
                 host_key_algorithms: take(AlgorithmKind::HostKey),
                 ciphers: take(AlgorithmKind::Cipher),
                 macs: take(AlgorithmKind::Mac),
-                compression,
+                compression: if compression {
+                    InlineCompression::Both
+                } else {
+                    InlineCompression::None
+                },
                 allow_legacy: false,
             })
         } else {
@@ -295,7 +299,8 @@ mod tests {
         assert_eq!(inline.ciphers, ["aes128-ctr"]);
         assert_eq!(inline.kex, AlgorithmKind::Kex.defaults());
         assert_eq!(inline.macs, AlgorithmKind::Mac.defaults());
-        assert!(inline.compression && !inline.allow_legacy);
+        assert_eq!(inline.compression, InlineCompression::Both);
+        assert!(!inline.allow_legacy);
         let compression_only = AlgorithmChoice::default()
             .inline(true)
             .expect("compression");

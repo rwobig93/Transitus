@@ -11,19 +11,23 @@
 //! Saving writes only the override: the other SSH options of the stored config stay as they are.
 
 use iced::Element;
-use iced::widget::{column, text, text_editor};
-use transitus_core::model::{InlineAlgorithms, SshConfigProfile, SshSessionOptions};
+use iced::widget::{column, row, text, text_editor};
+use transitus_core::model::{
+    InlineAlgorithms, InlineCompression, SshConfigProfile, SshSessionOptions,
+};
 use transitus_ssh::algorithms::{AlgorithmCatalog, AlgorithmKind, ProfileIssue};
 use transitus_ssh::profile::AlgorithmProfile;
 
 use super::Message;
-use super::fields::{FieldView, ROW_GAP, check_block, framed};
+use super::fields::{
+    Choice, FieldView, LABEL_WIDTH, ROW_GAP, check_block, choice_list, framed, note,
+};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::strings;
 use crate::style;
 
-/// The lists the group edits, in display order; compression is a switch.
+/// The lists the group edits, in display order; compression is a three-way choice.
 const LISTS: [AlgorithmKind; 4] = [
     AlgorithmKind::Kex,
     AlgorithmKind::HostKey,
@@ -88,7 +92,7 @@ pub enum AlgorithmsEdit {
     },
     /// An action in the text area of one list.
     List(AlgorithmKind, text_editor::Action),
-    Compression(bool),
+    Compression(InlineCompression),
     AllowLegacy(bool),
 }
 
@@ -102,7 +106,7 @@ pub struct AlgorithmsForm {
     host_key: NameList,
     cipher: NameList,
     mac: NameList,
-    compression: bool,
+    compression: InlineCompression,
     allow_legacy: bool,
 }
 
@@ -128,14 +132,14 @@ impl AlgorithmsForm {
         }
     }
 
-    /// The set a profile stands for: its lists, with compression on when it offers any.
+    /// The set a profile stands for: its lists, with the compression state its list maps to.
     pub fn preset(profile: &SshConfigProfile) -> InlineAlgorithms {
         InlineAlgorithms {
             kex: profile.kex.clone(),
             host_key_algorithms: profile.host_key_algorithms.clone(),
             ciphers: profile.ciphers.clone(),
             macs: profile.macs.clone(),
-            compression: profile.compression_enabled(),
+            compression: InlineCompression::of_names(&profile.compression),
             allow_legacy: profile.allow_legacy,
         }
     }
@@ -181,7 +185,7 @@ impl AlgorithmsForm {
                     list.0.perform(action);
                 }
             }
-            AlgorithmsEdit::Compression(on) => self.compression = on,
+            AlgorithmsEdit::Compression(state) => self.compression = state,
             AlgorithmsEdit::AllowLegacy(on) => self.allow_legacy = on,
         }
     }
@@ -285,12 +289,7 @@ pub fn view<'a>(
     }
     let (compression, allow_legacy) = (form.compression, form.allow_legacy);
     content = content
-        .push(check_block(
-            strings::SSH_COMPRESSION,
-            &[strings::SSH_COMPRESSION_NOTE],
-            compression,
-            |on| message(AlgorithmsEdit::Compression(on)),
-        ))
+        .push(compression_view(compression))
         .push(check_block(
             strings::SSH_ALLOW_LEGACY,
             &[strings::SSH_ALLOW_LEGACY_NOTE],
@@ -304,6 +303,32 @@ pub fn view<'a>(
     content.into()
 }
 
+/// The compression choice with the note of the chosen state.
+fn compression_view<'a>(current: InlineCompression) -> Element<'a, Message> {
+    let options = [
+        InlineCompression::None,
+        InlineCompression::Zlib,
+        InlineCompression::Both,
+    ]
+    .map(|value| Choice {
+        value,
+        label: strings::ssh_compression_label(value).to_owned(),
+    })
+    .to_vec();
+    framed(
+        column![
+            row![
+                text(strings::SSH_COMPRESSION).width(LABEL_WIDTH),
+                choice_list(options, Some(&current), |state| message(
+                    AlgorithmsEdit::Compression(state)
+                )),
+            ]
+            .spacing(style::SPACE_MD),
+            note(strings::ssh_compression_note(current)),
+        ]
+        .spacing(2),
+    )
+}
 fn list_view<'a>(
     kind: AlgorithmKind,
     list: &'a NameList,
@@ -348,7 +373,7 @@ mod tests {
             host_key_algorithms: vec!["ssh-ed25519".into()],
             ciphers: vec!["aes256-gcm@openssh.com".into()],
             macs: vec!["hmac-sha2-256-etm@openssh.com".into()],
-            compression: true,
+            compression: InlineCompression::Both,
             allow_legacy: false,
         }
     }
@@ -455,10 +480,52 @@ mod tests {
 
         assert_eq!(set.kex, profile.kex);
         assert_eq!(set.ciphers, profile.ciphers);
-        assert!(set.compression && set.allow_legacy);
-        assert!(
-            !AlgorithmsForm::preset(&<SshConfigProfile as ProfileKind>::blank("Lab".to_owned()))
-                .compression
+        assert!(set.allow_legacy);
+        assert_eq!(set.compression, InlineCompression::Both);
+    }
+
+    #[test]
+    fn a_profiles_compression_list_picks_the_preset_state() {
+        let preset = |names: &[&str]| {
+            let mut profile = <SshConfigProfile as ProfileKind>::blank("Lab".to_owned());
+            profile.compression = names.iter().map(|name| (*name).to_owned()).collect();
+            AlgorithmsForm::preset(&profile).compression
+        };
+        assert_eq!(
+            preset(&["zlib@openssh.com", "zlib", "none"]),
+            InlineCompression::Both
+        );
+        assert_eq!(preset(&["none", "zlib"]), InlineCompression::Zlib);
+        assert_eq!(preset(&["none"]), InlineCompression::None);
+    }
+
+    #[test]
+    fn the_compression_choice_is_written_and_survives_the_group_switch() {
+        let mut form = AlgorithmsForm::from_options(&options(inline()));
+        for state in [
+            InlineCompression::Zlib,
+            InlineCompression::None,
+            InlineCompression::Both,
+        ] {
+            form.edit(AlgorithmsEdit::Compression(state));
+            assert_eq!(
+                saved(&form).algorithm_override.expect("on").compression,
+                state
+            );
+        }
+
+        form.edit(AlgorithmsEdit::Compression(InlineCompression::Zlib));
+        form.edit(AlgorithmsEdit::Custom {
+            on: false,
+            start: inline(),
+        });
+        form.edit(AlgorithmsEdit::Custom {
+            on: true,
+            start: inline(),
+        });
+        assert_eq!(
+            saved(&form).algorithm_override.expect("on").compression,
+            InlineCompression::Zlib
         );
     }
 

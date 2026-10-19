@@ -238,11 +238,14 @@ export interface InlineAlgorithms {
 	/** Explicit opt-in for legacy algorithms, as on a profile. */
 	allow_legacy?: boolean;
 	ciphers?: string[];
-	compression?: boolean;
+	compression?: InlineCompression;
 	host_key_algorithms?: string[];
 	kex?: string[];
 	macs?: string[];
 }
+
+/** `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only. */
+export type InlineCompression = boolean | "zlib";
 
 export interface InvokeButtonRequest {
 	bar: ButtonBarId;

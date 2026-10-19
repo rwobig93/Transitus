@@ -237,10 +237,13 @@
 ---@class InlineAlgorithms
 ---@field allow_legacy? boolean # Explicit opt-in for legacy algorithms, as on a profile.
 ---@field ciphers? string[]
----@field compression? boolean
+---@field compression? InlineCompression
 ---@field host_key_algorithms? string[]
 ---@field kex? string[]
 ---@field macs? string[]
+
+--- `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only.
+---@alias InlineCompression boolean|"zlib"
 
 ---@class InvokeButtonRequest
 ---@field bar ButtonBarId

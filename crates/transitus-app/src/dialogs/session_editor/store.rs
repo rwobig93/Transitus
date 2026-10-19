@@ -583,7 +583,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::SshConfigProfile;
+    use transitus_core::model::{InlineCompression, SshConfigProfile};
 
     use super::test_support::*;
     use super::*;
@@ -851,10 +851,10 @@ mod tests {
 
         let started = context.start_algorithms(Some(chosen.id));
         assert_eq!(started.ciphers, ["aes256-gcm@openssh.com"]);
-        assert!(started.compression);
+        assert_eq!(started.compression, InlineCompression::Both);
         let started = context.start_algorithms(None);
         assert_eq!(started.ciphers, ["aes128-ctr"]);
-        assert!(!started.compression);
+        assert_eq!(started.compression, InlineCompression::None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::credential_ref::CredentialRef;
 
@@ -385,6 +385,92 @@ impl std::fmt::Display for SmartCardKeyId {
     }
 }
 
+/// Which compression algorithms a session's own algorithm set offers.
+///
+/// Stored as the flag older builds wrote (`false` is [`None`](Self::None), `true` is
+/// [`Both`](Self::Both)) or the string `"zlib"`. A file holding `"zlib"` cannot be read by a
+/// build that only knows the flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InlineCompression {
+    /// No compression.
+    #[default]
+    None,
+    /// Plain `zlib`.
+    Zlib,
+    /// `zlib@openssh.com` (after authentication) first, then `zlib`.
+    Both,
+}
+
+impl InlineCompression {
+    /// The ordered russh compression names; `none` always stays as the fallback.
+    pub fn names(self) -> Vec<String> {
+        let names: &[&str] = match self {
+            Self::None => &["none"],
+            Self::Zlib => &["zlib", "none"],
+            Self::Both => &["zlib@openssh.com", "zlib", "none"],
+        };
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// The state a stored compression list stands for.
+    pub fn of_names(names: &[String]) -> Self {
+        let has = |wanted: &str| names.iter().any(|name| name == wanted);
+        if has("zlib@openssh.com") {
+            Self::Both
+        } else if has("zlib") {
+            Self::Zlib
+        } else {
+            Self::None
+        }
+    }
+}
+
+impl Serialize for InlineCompression {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_bool(false),
+            Self::Both => serializer.serialize_bool(true),
+            Self::Zlib => serializer.serialize_str("zlib"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for InlineCompression {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Flag(bool),
+            Name(String),
+        }
+        match Stored::deserialize(deserializer)? {
+            Stored::Flag(false) => Ok(Self::None),
+            Stored::Flag(true) => Ok(Self::Both),
+            Stored::Name(name) if name == "zlib" => Ok(Self::Zlib),
+            Stored::Name(name) => Err(serde::de::Error::custom(format!(
+                "unknown compression `{name}`, expected a boolean or \"zlib\""
+            ))),
+        }
+    }
+}
+
+#[cfg(feature = "jsonschema")]
+impl schemars::JsonSchema for InlineCompression {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "InlineCompression".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "`false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `\"zlib\"` offers `zlib` only.",
+            "anyOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["zlib"] }
+            ]
+        })
+    }
+}
+
 /// Algorithm preferences stored on a session, shaped like
 /// [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the
 /// negotiation preference.
@@ -400,7 +486,7 @@ pub struct InlineAlgorithms {
     #[serde(default)]
     pub macs: Vec<String>,
     #[serde(default)]
-    pub compression: bool,
+    pub compression: InlineCompression,
     /// Explicit opt-in for legacy algorithms, as on a profile.
     #[serde(default)]
     pub allow_legacy: bool,
@@ -713,5 +799,59 @@ mod tests {
             remote,
             PortForwardSpec::Remote { ref remote_bind_addr, .. } if remote_bind_addr == "localhost"
         ));
+    }
+
+    fn stored(line: &str) -> Result<InlineAlgorithms, toml::de::Error> {
+        toml::from_str(line)
+    }
+
+    #[test]
+    fn the_flag_older_builds_wrote_loads_and_saves_unchanged() {
+        for (text, state) in [
+            ("compression = true\n", InlineCompression::Both),
+            ("compression = false\n", InlineCompression::None),
+        ] {
+            let loaded = stored(&format!("{text}allow_legacy = false\n")).expect("flag");
+            assert_eq!(loaded.compression, state);
+            let saved = toml::to_string(&loaded).expect("save");
+            assert!(saved.contains(text), "{saved}");
+            assert_eq!(stored(&saved).expect("reload"), loaded);
+        }
+    }
+
+    #[test]
+    fn zlib_round_trips_as_a_string_and_a_missing_key_is_none() {
+        let zlib = stored("compression = \"zlib\"\n").expect("zlib");
+        assert_eq!(zlib.compression, InlineCompression::Zlib);
+        let saved = toml::to_string(&zlib).expect("save");
+        assert!(saved.contains("compression = \"zlib\""), "{saved}");
+        assert_eq!(stored(&saved).expect("reload"), zlib);
+        assert_eq!(
+            stored("").expect("empty").compression,
+            InlineCompression::None
+        );
+        assert!(stored("compression = \"lz4\"\n").is_err());
+    }
+
+    #[test]
+    fn each_state_lists_its_names_and_maps_back() {
+        let list = |state: InlineCompression| state.names();
+        assert_eq!(list(InlineCompression::None), ["none"]);
+        assert_eq!(list(InlineCompression::Zlib), ["zlib", "none"]);
+        assert_eq!(
+            list(InlineCompression::Both),
+            ["zlib@openssh.com", "zlib", "none"]
+        );
+        for state in [
+            InlineCompression::None,
+            InlineCompression::Zlib,
+            InlineCompression::Both,
+        ] {
+            assert_eq!(InlineCompression::of_names(&state.names()), state);
+        }
+        assert_eq!(
+            InlineCompression::of_names(&["zlib@openssh.com".to_owned()]),
+            InlineCompression::Both
+        );
     }
 }

@@ -977,8 +977,8 @@
           "type": "array"
         },
         "compression": {
-          "default": false,
-          "type": "boolean"
+          "$ref": "#/$defs/InlineCompression",
+          "default": false
         },
         "host_key_algorithms": {
           "default": [],
@@ -1003,6 +1003,20 @@
         }
       },
       "type": "object"
+    },
+    "InlineCompression": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "zlib"
+          ],
+          "type": "string"
+        }
+      ],
+      "description": "`false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `\"zlib\"` offers `zlib` only."
     },
     "InvokeButtonRequest": {
       "additionalProperties": false,

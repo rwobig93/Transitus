@@ -263,10 +263,13 @@ class InlineAlgorithms(TypedDict):
 	allow_legacy: NotRequired[bool]
 	"""Explicit opt-in for legacy algorithms, as on a profile."""
 	ciphers: NotRequired[list[str]]
-	compression: NotRequired[bool]
+	compression: NotRequired[InlineCompression]
 	host_key_algorithms: NotRequired[list[str]]
 	kex: NotRequired[list[str]]
 	macs: NotRequired[list[str]]
+
+# `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only.
+InlineCompression: TypeAlias = bool | Literal["zlib"]
 
 class InvokeButtonRequest(TypedDict):
 	bar: ButtonBarId

@@ -29,7 +29,8 @@
 //! is reported instead of imported, since the opt-in is the user's to make in the editor.
 //! Algorithm lists keep only names Transitus offers and are never switched to legacy ones: a
 //! legacy name (`ssh-rsa`, CBC ciphers, SHA-1) is dropped and the keyword reported. `+`, `-`
-//! and `^` edit the Modern profile's list. Compression enables the zlib algorithms.
+//! and `^` edit the Modern profile's list. `Compression yes` offers both zlib names
+//! (`zlib@openssh.com` first) and `no` none.
 //!
 //! `Match` blocks are not evaluated: they and the directives under them are skipped and
 //! reported. [`Importer::parse`] reads one buffer and reports every `Include`;

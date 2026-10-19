@@ -1520,8 +1520,8 @@ impl Connector for SystemConnector {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig, SshSessionOptions,
-        TerminalSettings, TransferMode, X11Mode, X11Settings,
+        FolderId, InlineCompression, ProtocolConfig, Session, SessionId, SshSessionConfig,
+        SshSessionOptions, TerminalSettings, TransferMode, X11Mode, X11Settings,
     };
     use transitus_core::storage::TypedStore;
     use transitus_ssh::forward::ForwardPolicy;
@@ -1592,7 +1592,7 @@ mod tests {
     fn custom(profile: &AlgorithmProfile) -> InlineAlgorithms {
         let stored = profile.to_core();
         InlineAlgorithms {
-            compression: stored.compression_enabled(),
+            compression: InlineCompression::of_names(&stored.compression),
             kex: stored.kex,
             host_key_algorithms: stored.host_key_algorithms,
             ciphers: stored.ciphers,

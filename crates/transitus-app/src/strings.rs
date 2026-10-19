@@ -16,8 +16,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, DataBits, FlowControl, ForwardingFeature, Parity, PortForwardSpec,
-    ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
+    CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
+    PortForwardSpec, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -2482,8 +2482,6 @@ pub const SSH_REMOVE: &str = "Remove";
 pub const SSH_ADD_PLACEHOLDER: &str = "Add an algorithm";
 pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm";
 pub const SSH_COMPRESSION: &str = "Compression";
-pub const SSH_COMPRESSION_NOTE: &str =
-    "Offers zlib compression to the server; uncompressed stays acceptable";
 pub const SSH_COMPRESSION_LIST_NOTE: &str =
     "Compression is offered in list order; none means no compression and is usually listed last";
 pub const SSH_ALLOW_LEGACY: &str = "Allow legacy algorithms";
@@ -2726,6 +2724,27 @@ pub const fn keepalive_problem(problem: KeepaliveProblem) -> &'static str {
         }
         KeepaliveProblem::CustomInterval => "The custom repeat interval must be 1 to 86400 seconds",
         KeepaliveProblem::CustomIdle => "The custom idle time must be 0 to 86400 seconds",
+    }
+}
+
+pub const fn ssh_compression_label(state: InlineCompression) -> &'static str {
+    match state {
+        InlineCompression::None => "None",
+        InlineCompression::Zlib => "Zlib",
+        InlineCompression::Both => "Both",
+    }
+}
+
+/// What a state of the session's compression choice offers to the server.
+pub const fn ssh_compression_note(state: InlineCompression) -> &'static str {
+    match state {
+        InlineCompression::None => "The connection is not compressed",
+        InlineCompression::Zlib => {
+            "Offers zlib compression from the start; uncompressed stays acceptable. A build that only knows the old on/off switch cannot read a session saved with this choice"
+        }
+        InlineCompression::Both => {
+            "Offers zlib@openssh.com (compression after login) first, then zlib; uncompressed stays acceptable"
+        }
     }
 }
 

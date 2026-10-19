@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    CredentialRef, PortForwardSpec, ProtocolConfig, ProxyRef, Session, SshAuthMethod,
-    SshSessionConfig, X11Mode,
+    CredentialRef, InlineCompression, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
+    SshAuthMethod, SshSessionConfig, X11Mode,
 };
 use transitus_import::{ImportBundle, ImportError, Importer, SshConfigImporter};
 use transitus_vault::EntryKind;
@@ -388,6 +388,22 @@ fn agent_x11_and_delegation_map_to_flags() {
 }
 
 #[test]
+fn compression_yes_offers_both_zlib_names_and_no_none() {
+    let bundle =
+        parse("Host a\n  Compression yes\nHost b\n  Compression no\n  Ciphers aes256-ctr\n");
+    let offered = |name: &str| {
+        ssh(&bundle, name)
+            .options
+            .algorithm_override
+            .as_ref()
+            .expect("an override")
+            .compression
+    };
+    assert_eq!(offered("a"), InlineCompression::Both);
+    assert_eq!(offered("b"), InlineCompression::None);
+}
+
+#[test]
 fn algorithm_lists_keep_modern_names_and_never_enable_legacy() {
     let bundle = realistic();
     let switch = ssh(&bundle, "switch-1");
@@ -402,7 +418,8 @@ fn algorithm_lists_keep_modern_names_and_never_enable_legacy() {
         ["ssh-ed25519"],
         "ssh-rsa is dropped"
     );
-    assert!(inline.compression && !inline.allow_legacy);
+    assert_eq!(inline.compression, InlineCompression::Both);
+    assert!(!inline.allow_legacy);
     assert!(inline.kex.contains(&"curve25519-sha256".to_owned()));
     assert!(!inline.kex.iter().any(|name| name.contains("sha1")));
     assert_eq!(

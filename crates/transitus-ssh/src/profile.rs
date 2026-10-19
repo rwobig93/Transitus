@@ -581,7 +581,7 @@ impl TryFrom<&InlineAlgorithms> for AlgorithmProfile {
             host_key_algorithms: inline.host_key_algorithms.clone(),
             ciphers: inline.ciphers.clone(),
             macs: inline.macs.clone(),
-            compression: StoredProfile::compression_for(inline.compression),
+            compression: inline.compression.names(),
             allow_legacy: inline.allow_legacy,
             schema_version: StoredProfile::SCHEMA_VERSION,
         })
@@ -604,6 +604,7 @@ impl ProfileValidator<StoredProfile> for AlgorithmValidator {
 #[cfg(test)]
 mod tests {
     use russh::kex;
+    use transitus_core::model::InlineCompression;
     use transitus_core::profiles::ProfileKind;
 
     use super::*;
@@ -612,7 +613,7 @@ mod tests {
     fn inline_of(profile: &AlgorithmProfile) -> InlineAlgorithms {
         let stored = profile.to_core();
         InlineAlgorithms {
-            compression: stored.compression_enabled(),
+            compression: InlineCompression::of_names(&stored.compression),
             kex: stored.kex,
             host_key_algorithms: stored.host_key_algorithms,
             ciphers: stored.ciphers,
@@ -625,13 +626,41 @@ mod tests {
     fn an_inline_override_becomes_a_validated_profile() {
         let modern = AlgorithmProfile::modern();
         let mut inline = inline_of(&modern);
-        inline.compression = true;
+        inline.compression = InlineCompression::Both;
         let profile = AlgorithmProfile::try_from(&inline).expect("valid");
         assert_eq!(profile.id, INLINE_PROFILE_ID);
         assert!(!AlgorithmProfile::is_builtin(profile.id));
         assert_eq!(profile.kex, modern.kex);
         assert_eq!(profile.cipher, modern.cipher);
         assert_eq!(profile.compression[0], CompressionAlgo::ZlibOpenssh);
+    }
+
+    #[test]
+    fn each_inline_compression_state_offers_its_russh_list() {
+        let modern = AlgorithmProfile::modern();
+        let offered = |state: InlineCompression| {
+            let mut inline = inline_of(&modern);
+            inline.compression = state;
+            AlgorithmProfile::try_from(&inline)
+                .expect("valid")
+                .compression
+        };
+        assert_eq!(
+            offered(InlineCompression::None),
+            [CompressionAlgo::Uncompressed]
+        );
+        assert_eq!(
+            offered(InlineCompression::Zlib),
+            [CompressionAlgo::Zlib, CompressionAlgo::Uncompressed]
+        );
+        assert_eq!(
+            offered(InlineCompression::Both),
+            [
+                CompressionAlgo::ZlibOpenssh,
+                CompressionAlgo::Zlib,
+                CompressionAlgo::Uncompressed
+            ]
+        );
     }
 
     #[test]

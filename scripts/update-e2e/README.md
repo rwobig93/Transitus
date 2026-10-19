@@ -19,6 +19,12 @@ Audience: developers and maintainers checking that the self-updater works from o
 | zip | Windows (Git Bash) | the tarball flow with `transitus.exe` |
 | MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled; `-MsiInstallDir <path>` installs the old MSI with `APPLICATIONFOLDER=<path>` and asserts the new version runs from there, the default folder was never created and the uninstall removes the folder and the remembered `HKCU\Software\Transitus` value |
 
+`ShortcutCase` (MSI installer choices, `run.ps1 -Msi` only) runs per user after the main MSI case. The main case installs with `SC_DESKTOP=1 SC_STARTMENU=0 START_AT_SIGNIN=1` and checks that the real update keeps those choices. `ShortcutCase` asserts:
+
+- the defaults: after installing the old MSI, the Start menu shortcut is on, the desktop shortcut and the sign-in Run value are off, and `LaunchAfterInstall` is remembered as `1`
+- the update: msiexec runs with the updater's arguments plus `SC_DESKTOP=1 SC_STARTMENU=0`, and the command-line properties win over the remembered `StartMenuShortcut` and `DesktopShortcut` values (Start menu off, desktop on)
+- the uninstall: both shortcuts, the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Transitus` value and the remembered `HKCU\Software\Transitus` values (`StartMenuShortcut`, `DesktopShortcut`, `StartAtSignIn`, `LaunchAfterInstall`) are gone
+
 Negative cases run on the portable archive (tarball on Linux, zip on Windows), each asserting the old version still runs and its files are unchanged:
 
 - `tamper-asset`: a package that does not match the signed hash is refused
@@ -52,7 +58,7 @@ The logs are the command log (`commands.log`: every app run with exit code, stdo
 
 - Only e2e hooks builds take part: they talk to `127.0.0.1` only (never through a proxy) and trust only the one test key of the run, replacing the release keys (`crates/transitus-update/src/e2e.rs`). The server writes only the public key, to the run's temp folder, never to the repository or `packaging/keys/`
 - Every run lives in one temp folder (and, for the deb, a container) that is removed at exit, also on failure; servers are stopped in a trap
-- The MSI case installs per user into the profile of the account that runs it, refuses to start when any Transitus MSI is installed, uninstalls in a `finally` block and never installs per machine. Do not run it on a machine whose own Transitus you care about; the app under test runs with `APPDATA`/`LOCALAPPDATA` in the temp folder, so the account's settings are not read
+- The MSI case installs per user into the profile of the account that runs it, refuses to start when any Transitus MSI is installed, uninstalls in a `finally` block and never installs per machine. The choices case (`ShortcutCase`) also refuses to start while any Transitus MSI is installed and uninstalls in a `finally` block after its own install. Do not run it on a machine whose own Transitus you care about; the app under test runs with `APPDATA`/`LOCALAPPDATA` in the temp folder, so the account's settings are not read
 - `xtask package --e2e-update-hooks` is refused on tag pipelines, so these packages can never become a release
 
 ## When to run it

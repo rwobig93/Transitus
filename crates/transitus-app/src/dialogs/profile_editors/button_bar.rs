@@ -19,7 +19,7 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
-use transitus_core::button_bar::{ButtonAction, EscapedString, ParseError, ScriptHookId, Segment};
+use transitus_core::button_bar::{ButtonAction, EscapedString, Positioned, ScriptHookId, Segment};
 use transitus_core::model::{Button, ButtonBar, CredentialRef};
 use transitus_core::variables::Variable;
 
@@ -99,7 +99,7 @@ pub enum ButtonProblem {
     LabelTooLong,
     LabelControl,
     TextTooLong,
-    Escape(ParseError),
+    Escape(Positioned),
     NoScript,
     /// The hook names no script of the library.
     ScriptMissing(String),
@@ -168,7 +168,7 @@ struct ButtonDraft {
     kind: Kind,
     text: String,
     /// `text` parsed, kept so typing parses once and the view and the save only read it.
-    parsed: Result<EscapedString, ParseError>,
+    parsed: Result<EscapedString, Positioned>,
     hook: Option<String>,
     /// The credential picked for the insert buttons: a helper of the editor, never saved.
     pick: Option<CredentialRef>,
@@ -181,7 +181,7 @@ impl ButtonDraft {
             label: String::new(),
             kind: Kind::Send,
             text: String::new(),
-            parsed: EscapedString::parse(""),
+            parsed: EscapedString::parse_positioned(""),
             hook: None,
             pick: None,
         }
@@ -221,7 +221,7 @@ impl ButtonDraft {
     }
 
     fn set_text(&mut self, text: String) {
-        self.parsed = EscapedString::parse(&text);
+        self.parsed = EscapedString::parse_positioned(&text);
         self.text = text;
     }
 
@@ -683,6 +683,7 @@ impl ButtonBarEditor {
 mod tests {
     use super::super::kind::ProfileKind;
     use super::*;
+    use transitus_core::button_bar::ParseError;
 
     const LIBRARY: [&str; 2] = ["backup.lua", "network/audit.py"];
 
@@ -801,10 +802,14 @@ mod tests {
 
         assert_eq!(
             editor.problems(0),
-            [ButtonProblem::Escape(ParseError::UnknownEscape('q'))]
+            [ButtonProblem::Escape(Positioned {
+                offset: 5,
+                error: ParseError::UnknownEscape('q')
+            })]
         );
         let shown = strings::bar_button_problem(&editor.problems(0)[0]);
         assert!(shown.contains("unknown escape `\\q`"), "{shown}");
+        assert!(shown.contains("at position 5"), "{shown}");
         let blocked = problems_of(&editor);
         assert_eq!(blocked.len(), 1);
         assert!(

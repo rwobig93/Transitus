@@ -215,6 +215,24 @@ pub enum ParseError {
     Variable(#[from] VariableError),
 }
 
+impl ParseError {
+    fn at(self, offset: usize) -> Positioned {
+        Positioned {
+            offset,
+            error: self,
+        }
+    }
+}
+
+/// A [`ParseError`] with where it starts: the one-based character index of the offending escape,
+/// token or brace (the opening `{` for a token, also an unclosed one).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{error} at position {offset}")]
+pub struct Positioned {
+    pub offset: usize,
+    pub error: ParseError,
+}
+
 /// A button's string in its parsed form. Serialized as the source text, so files and exports
 /// stay readable; deserializing parses it again and rejects an invalid string.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,42 +244,53 @@ pub struct EscapedString {
 
 impl EscapedString {
     pub fn parse(source: &str) -> Result<Self, ParseError> {
+        Self::parse_positioned(source).map_err(|positioned| positioned.error)
+    }
+
+    /// Like [`parse`](Self::parse), with the position of the problem in the error.
+    pub fn parse_positioned(source: &str) -> Result<Self, Positioned> {
         Ok(Self {
             source: source.to_owned(),
             segments: Self::parse_segments(source)?,
         })
     }
 
-    fn parse_segments(source: &str) -> Result<Vec<Segment>, ParseError> {
+    fn parse_segments(source: &str) -> Result<Vec<Segment>, Positioned> {
         let mut segments = Vec::new();
         let mut text = String::new();
-        let mut chars = source.chars();
-        while let Some(c) = chars.next() {
+        // One-based character offsets, so a multi-byte character counts once.
+        let mut chars = source.chars().zip(1..);
+        while let Some((c, at)) = chars.next() {
             match c {
-                '\\' => text.push(match chars.next().ok_or(ParseError::TrailingBackslash)? {
-                    'r' => '\r',
-                    'n' => '\n',
-                    't' => '\t',
-                    'e' => '\x1b',
-                    '0' => '\0',
-                    escaped @ ('\\' | '{' | '}') => escaped,
-                    other => return Err(ParseError::UnknownEscape(other)),
+                '\\' => text.push(match chars.next().map(|(escaped, _)| escaped) {
+                    None => return Err(ParseError::TrailingBackslash.at(at)),
+                    Some('r') => '\r',
+                    Some('n') => '\n',
+                    Some('t') => '\t',
+                    Some('e') => '\x1b',
+                    Some('0') => '\0',
+                    Some(escaped @ ('\\' | '{' | '}')) => escaped,
+                    Some(other) => return Err(ParseError::UnknownEscape(other).at(at)),
                 }),
                 '{' => {
                     let mut token = String::new();
                     loop {
-                        match chars.next().ok_or(ParseError::UnclosedToken)? {
-                            '}' => break,
-                            '\\' => token.push(chars.next().ok_or(ParseError::UnclosedToken)?),
-                            other => token.push(other),
+                        match chars.next() {
+                            None => return Err(ParseError::UnclosedToken.at(at)),
+                            Some(('}', _)) => break,
+                            Some(('\\', _)) => match chars.next() {
+                                Some((escaped, _)) => token.push(escaped),
+                                None => return Err(ParseError::UnclosedToken.at(at)),
+                            },
+                            Some((other, _)) => token.push(other),
                         }
                     }
                     if !text.is_empty() {
                         segments.push(Segment::Text(std::mem::take(&mut text)));
                     }
-                    segments.push(Self::parse_token(&token)?);
+                    segments.push(Self::parse_token(&token).map_err(|error| error.at(at))?);
                 }
-                '}' => return Err(ParseError::UnexpectedBrace),
+                '}' => return Err(ParseError::UnexpectedBrace.at(at)),
                 other => text.push(other),
             }
         }
@@ -637,6 +666,44 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn parse_errors_carry_the_one_based_character_offset() {
+        let cases = [
+            ("bad \\q", 5, ParseError::UnknownEscape('q')),
+            ("bad \\", 5, ParseError::TrailingBackslash),
+            ("bad {host", 5, ParseError::UnclosedToken),
+            ("bad {host\\", 5, ParseError::UnclosedToken),
+            ("bad }", 5, ParseError::UnexpectedBrace),
+            ("{key:hyper}", 1, ParseError::UnknownKey("hyper".into())),
+            ("{delay:soon}", 1, ParseError::BadDelay("soon".into())),
+            (
+                "ab{hostname}",
+                3,
+                ParseError::Variable(VariableError::Unknown("hostname".into())),
+            ),
+            // Two bytes each, so a byte offset would read 7 rather than 5.
+            ("\u{e9}\u{e9}\u{e9} \\q", 5, ParseError::UnknownEscape('q')),
+            (
+                "\u{e9}{key:hyper}",
+                2,
+                ParseError::UnknownKey("hyper".into()),
+            ),
+        ];
+        for (text, offset, error) in cases {
+            assert_eq!(
+                EscapedString::parse_positioned(text).expect_err(text),
+                Positioned { offset, error },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_positioned_error_reads_with_its_position() {
+        let error = EscapedString::parse_positioned("bad \\q").expect_err("invalid");
+        assert_eq!(error.to_string(), "unknown escape `\\q` at position 5");
     }
 
     #[test]

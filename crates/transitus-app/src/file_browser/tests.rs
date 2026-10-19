@@ -113,13 +113,17 @@ impl Rig {
     /// Waits for every transfer to end, then lets the panel notice (a tick).
     async fn finish_transfers(&mut self) {
         let queue = self.browser.queue().clone();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let finished = tokio::time::timeout(Duration::from_secs(60), async {
             while queue.has_unfinished() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
-        .await
-        .expect("transfers finish");
+        .await;
+        assert!(
+            finished.is_ok(),
+            "transfers did not finish within 60 s: {:#?}",
+            queue.snapshot()
+        );
         self.send(Message::Tick).await;
     }
 

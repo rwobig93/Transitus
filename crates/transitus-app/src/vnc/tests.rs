@@ -214,7 +214,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
 
     // The VNC password is a vault credential, referenced by the session.
     let dir = tempfile::tempdir().expect("tempdir");
-    let kek = MasterPasswordKek::new(Secret::new("vault pass".to_owned())).expect("kek");
+    let kek = MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned())).expect("kek");
     let mut vault = Vault::create(dir.path(), &kek).expect("vault");
     let entry = VaultEntry::new(EntryKind::Password(Secret::new(VNC_PASSWORD.to_owned())));
     vault.put_entry(&entry).expect("store the password");
@@ -889,7 +889,7 @@ struct Data {
 impl Data {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let kek = MasterPasswordKek::new(Secret::new("vault pass".to_owned())).expect("kek");
+        let kek = MasterPasswordKek::for_tests(Secret::new("vault pass".to_owned())).expect("kek");
         let mut vault = Vault::create(dir.path(), &kek).expect("vault");
         let entry = VaultEntry::new(EntryKind::Password(Secret::new(VNC_PASSWORD.to_owned())));
         vault.put_entry(&entry).expect("store the password");

@@ -964,7 +964,8 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     );
     assert!(!h.sessions.send(tab, b"x"), "nothing to send to");
     wait_until(|| tasks.active() == 0).await;
-    // The tab and the session entry remain.
+    // The tab and the session entry remain once the pump tasks have dropped their guards.
+    wait_until(|| h.windows.live_tracker().live() == 2).await;
     assert_eq!(h.windows.live_tracker().live(), 2);
 
     bar(&mut h, tab, BarAction::Reconnect);

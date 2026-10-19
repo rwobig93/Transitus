@@ -22,6 +22,7 @@ use crate::style;
 use crate::theme::{Derived, TabStatus, secondary_text};
 use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
+use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon, named_icon_button, tip};
@@ -474,7 +475,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
 
     for (index, tab) in tile.tabs().iter().enumerate() {
         let active = index == tile.active_index();
-        let hovered = ctx.hover_slot == Some(index);
+        let drop_slot = ctx.hover_slot == Some(index);
         let close = named_icon_button(
             strings::TAB_CLOSE_GLYPH,
             strings::TAB_CLOSE_HINT,
@@ -508,9 +509,9 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .push(stripe)
             .push(container(face.push(close)).padding([3, 8]))
             .height(Length::Shrink);
-        let body = container(row)
-            .id(TabScroll::tab_id(tab.id()))
-            .style(move |theme: &Theme| tab_style(theme, active, hovered, status));
+        let body = hover_row(container(row).id(TabScroll::tab_id(tab.id()))).style(
+            move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status),
+        );
 
         let mut area = mouse_area(with_menu(tab.id(), underlined(body, active), ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
@@ -636,10 +637,17 @@ fn stripe_style(theme: &Theme, status: TabStatus) -> container::Style {
     }
 }
 
-/// The shared tab look with a border in the status color; a drop slot under a dragged tab takes
-/// the hover fill and a ring that replaces the border.
-fn tab_style(theme: &Theme, active: bool, drop_slot: bool, status: TabStatus) -> container::Style {
-    let mut tab = style::tab(theme, active, drop_slot);
+/// The shared tab look with a border in the status color; an inactive tab under the pointer or
+/// as a drop slot takes the hover fill, and a drop slot under a dragged tab also takes a ring
+/// that replaces the border.
+fn tab_style(
+    theme: &Theme,
+    active: bool,
+    drop_slot: bool,
+    pointer: bool,
+    status: TabStatus,
+) -> container::Style {
+    let mut tab = style::tab(theme, active, drop_slot || pointer);
     if drop_slot {
         tab.border.color = theme.extended_palette().primary.strong.color;
         tab.border.width = DROP_RING_WIDTH;
@@ -661,11 +669,12 @@ mod tests {
     fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let fill =
-                |active| match tab_style(&theme, active, false, TabStatus::Neutral).background {
-                    Some(iced::Background::Color(color)) => color,
-                    other => panic!("tab fill is a color, got {other:?}"),
-                };
+            let fill = |active| match tab_style(&theme, active, false, false, TabStatus::Neutral)
+                .background
+            {
+                Some(iced::Background::Color(color)) => color,
+                other => panic!("tab fill is a color, got {other:?}"),
+            };
 
             let ratio = fill(true).relative_contrast(fill(false));
 
@@ -1103,11 +1112,12 @@ mod tests {
                     other => panic!("the stripe is a color, got {other:?}"),
                 };
                 assert_eq!(stripe, Derived::tab_status(&theme, status));
-                let ring = tab_style(&theme, false, true, status).border;
+                let ring = tab_style(&theme, false, true, false, status).border;
                 assert_eq!(ring.width, DROP_RING_WIDTH);
                 assert_eq!(ring.color, theme.extended_palette().primary.strong.color);
-                for active in [false, true] {
-                    let tab = tab_style(&theme, active, false, status);
+                // Plain inactive, plain active and an inactive tab under the pointer.
+                for (active, pointer) in [(false, false), (true, false), (false, true)] {
+                    let tab = tab_style(&theme, active, false, pointer, status);
                     assert_eq!(tab.border.color, stripe, "{status:?} border");
                     assert_eq!(tab.border.width, STATUS_BORDER_WIDTH);
                     let Some(iced::Background::Color(fill)) = tab.background else {
@@ -1117,14 +1127,74 @@ mod tests {
                     let id = &app_theme.id;
                     assert!(
                         text.relative_contrast(fill) >= floors.text,
-                        "{id}: text on the tab with {status:?}"
+                        "{id}: text on the tab with {status:?} (pointer {pointer})"
                     );
                     assert!(
                         stripe.relative_contrast(fill) >= floors.selection,
-                        "{id}: {status:?} stripe on the tab"
+                        "{id}: {status:?} stripe on the tab (pointer {pointer})"
                     );
                 }
             }
+        }
+    }
+
+    /// The tab background at `x` of a rendered three tab bar (the middle tab active) with the
+    /// pointer at `pointer`.
+    fn bar_pixel(theme: &Theme, x: u32, pointer: Option<Point>) -> [u8; 3] {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.set_active_index(1);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+            closable: false,
+        };
+        crate::panels::row_cues::paint::render_with_pointer(
+            tab_bar(pane, &tile, &ctx),
+            theme,
+            BAR_SIZE,
+            1.0,
+            theme.palette().background,
+            pointer,
+        )
+        .rgb(x, BAR_FILL_Y)
+    }
+
+    const BAR_SIZE: Size<u32> = Size::new(300, 40);
+    const BAR_FILL_Y: u32 = 4;
+    const BAR_FIRST_X: u32 = 60;
+    const BAR_SECOND_X: u32 = 110;
+    const BAR_THIRD_X: u32 = 160;
+
+    #[test]
+    fn an_inactive_tab_under_the_pointer_takes_the_hover_fill_and_the_active_tab_does_not() {
+        use crate::panels::row_cues::paint::rgb8;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let inactive = rgb8(Derived::tab_fill(&theme, false).color);
+            let active = rgb8(Derived::tab_fill(&theme, true).color);
+            let hover = rgb8(Derived::hover_fill(&theme));
+            let (first, second) = (BAR_FIRST_X, BAR_SECOND_X);
+            let over_first = Some(Point::new(first as f32, 20.0));
+
+            assert_eq!(bar_pixel(&theme, first, None), inactive, "{id}: at rest");
+            assert_eq!(bar_pixel(&theme, second, None), active, "{id}: active");
+            assert_eq!(bar_pixel(&theme, first, over_first), hover, "{id}: hovered");
+            assert_eq!(
+                bar_pixel(&theme, BAR_THIRD_X, over_first),
+                inactive,
+                "{id}: a neighbour"
+            );
+            assert_eq!(
+                bar_pixel(&theme, second, Some(Point::new(second as f32, 20.0))),
+                active,
+                "{id}: the active tab under the pointer"
+            );
         }
     }
 

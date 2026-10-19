@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -125,13 +126,34 @@ impl Api {
             }
             Request::ListVault(_) => {
                 let ids = live(cancel, host.vault_entries()).await?;
-                to_json(
-                    ids.into_iter()
-                        .map(|id| VaultRef { id })
-                        .collect::<Vec<_>>(),
-                )
+                to_json(ids.into_iter().map(VaultRef::bare).collect::<Vec<_>>())
             }
         }
+    }
+
+    /// `vault.list` for a caller holding a grant: the same entries as the plain request, with the
+    /// stored user name added for the ids `grant` allows while the vault is unlocked. Not
+    /// reachable through [`Request`], which never returns a user name.
+    pub async fn list_vault(
+        &self,
+        grant: &dyn SecretGrant,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
+        let ids = live(cancel, self.host.vault_entries()).await?;
+        let allowed: Vec<_> = ids.iter().copied().filter(|id| grant.allows(*id)).collect();
+        let mut names = if allowed.is_empty() {
+            HashMap::new()
+        } else {
+            live(cancel, self.host.vault_usernames(allowed)).await?
+        };
+        to_json(
+            ids.into_iter()
+                .map(|id| VaultRef {
+                    id,
+                    username: grant.allows(id).then(|| names.remove(&id)).flatten(),
+                })
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// A vault entry's password, for callers holding a capability for it. Not reachable through

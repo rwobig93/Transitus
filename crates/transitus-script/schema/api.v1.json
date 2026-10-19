@@ -2612,10 +2612,17 @@
       "type": "string"
     },
     "VaultRef": {
-      "description": "A vault entry by id only. It has no secret field: reading a secret is a separate,\ncapability-gated call that no request reaches.",
+      "description": "A vault entry by id, with the stored user name for the entries a script's manifest lists. It\nhas no secret field: reading a secret is a separate, capability-gated call that no request\nreaches.",
       "properties": {
         "id": {
           "$ref": "#/$defs/VaultId"
+        },
+        "username": {
+          "description": "Set only for ids in the run's manifest `vault` list while the vault is unlocked.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -3174,7 +3181,7 @@
       }
     },
     {
-      "description": "Vault entries by id; secrets are never returned.",
+      "description": "Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.",
       "name": "vault.list",
       "params": {
         "$ref": "#/$defs/NoParams"

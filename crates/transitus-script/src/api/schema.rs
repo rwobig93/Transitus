@@ -90,7 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vault_ref_schema_has_no_field_but_its_id() {
+    fn the_vault_ref_schema_has_only_an_id_and_an_optional_user_name() {
         let schema = ApiSchema::generate();
 
         let vault_ref = &schema.document()["$defs"]["VaultRef"];
@@ -99,7 +99,8 @@ mod tests {
             .expect("properties")
             .keys()
             .collect();
-        assert_eq!(fields, ["id"]);
+        assert_eq!(fields, ["id", "username"]);
+        assert_eq!(vault_ref["required"], json!(["id"]));
     }
 
     #[test]

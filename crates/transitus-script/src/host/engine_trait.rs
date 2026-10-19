@@ -139,7 +139,11 @@ impl<'a> RunContext<'a> {
         }
         let request = Request::from_json(method, params)?;
         self.capabilities.check_request(&request)?;
-        self.bounded(self.api.call(request, self.budget.cancel_token()))
+        let cancel = self.budget.cancel_token();
+        if matches!(request, Request::ListVault(_)) {
+            return self.bounded(self.api.list_vault(self.capabilities, cancel));
+        }
+        self.bounded(self.api.call(request, cancel))
     }
 
     /// A vault secret, if the run's capabilities list `id`.

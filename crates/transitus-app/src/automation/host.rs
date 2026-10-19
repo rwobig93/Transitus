@@ -510,6 +510,23 @@ impl Host for GuiHost {
         Box::pin(async move { entries })
     }
 
+    fn vault_usernames(
+        &self,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
+        let summaries = self
+            .vault()
+            .ok()
+            .and_then(|vault| vault.list_summaries().ok())
+            .unwrap_or_default();
+        let names = summaries
+            .into_iter()
+            .filter(|summary| ids.contains(&summary.id))
+            .filter_map(|summary| Some((summary.id, summary.username?)))
+            .collect();
+        Box::pin(async move { Ok(names) })
+    }
+
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         let password = self.vault().and_then(|vault| match vault.get_entry(id) {
             Ok(loaded) => match &loaded.into_value().kind {

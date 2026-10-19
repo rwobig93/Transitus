@@ -988,3 +988,34 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
         .expect("scripts panel");
     assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING; 2]);
 }
+
+#[tokio::test]
+async fn the_gui_host_names_the_asked_entries_only_while_the_vault_is_unlocked() {
+    use transitus_core::logging::Secret;
+    use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let mut stored = |user: &str| {
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+            .with_username(user)
+            .expect("username");
+        vault.put_entry(&entry).expect("entry");
+        entry.id
+    };
+    let (asked, other) = (stored("svc"), stored("root"));
+    let vault = Arc::new(Mutex::new(vault));
+    let (events, _rx) = mpsc::unbounded_channel();
+    let host = GuiHost::new(events, Some(vault.clone()));
+
+    let unlocked = host.vault_usernames(vec![asked]).await.expect("names");
+    vault.lock().expect("lock").lock();
+    let locked = host
+        .vault_usernames(vec![asked, other])
+        .await
+        .expect("no error");
+
+    assert_eq!(unlocked, [(asked, "svc".to_owned())].into());
+    assert!(locked.is_empty());
+}

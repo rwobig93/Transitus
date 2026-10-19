@@ -2,7 +2,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::api::{CancelToken, ErrorKind, TabId};
-use crate::host::test_support::{Fixture, Lang, SECRET, lua_literal};
+use crate::host::test_support::{Fixture, Lang, SECRET, USERNAME, lua_literal};
 use crate::host::{Limits, LogStream};
 
 fn run(fixture: &Fixture, source: &str) -> Result<(), crate::api::ScriptError> {
@@ -244,6 +244,39 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
     assert!(
         lines.iter().all(|(_, text)| !text.contains(SECRET)),
         "{lines:?}"
+    );
+}
+
+#[test]
+fn vault_list_names_only_the_entries_the_manifest_lists() {
+    let fixture = Fixture::new();
+    let listed = fixture.host.credential.0;
+    let unlisted = fixture.host.unlisted.0;
+    let body = r#"
+        for _, entry in ipairs(transitus.vault.list()) do
+            print(entry.id, tostring(entry.username))
+        end
+        "#;
+    let header = "-- transitus:capabilities\n-- api = [\"vault:list\"]\n";
+    let granted = format!("{header}-- vault = [\"{listed}\"]\n{body}");
+    let ids_only = format!("{header}{body}");
+
+    let (result, log) = fixture.run_lua(&granted, Limits::default(), CancelToken::new());
+    let (plain_result, plain_log) =
+        fixture.run_lua(&ids_only, Limits::default(), CancelToken::new());
+
+    result.expect("granted");
+    plain_result.expect("ids only");
+    let texts = |log: &crate::host::MemoryLog| -> Vec<String> {
+        log.lines().into_iter().map(|(_, text)| text).collect()
+    };
+    assert_eq!(
+        texts(&log),
+        [format!("{listed}\t{USERNAME}"), format!("{unlisted}\tnil")]
+    );
+    assert_eq!(
+        texts(&plain_log),
+        [format!("{listed}\tnil"), format!("{unlisted}\tnil")]
     );
 }
 

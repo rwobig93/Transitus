@@ -805,9 +805,11 @@ class UpdateSessionRequest(TypedDict):
 VaultId: TypeAlias = str
 
 class VaultRef(TypedDict):
-	"""A vault entry by id only. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches."""
+	"""A vault entry by id, with the stored user name for the entries a script's manifest lists. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches."""
 
 	id: VaultId
+	username: NotRequired[str | None]
+	"""Set only for ids in the run's manifest `vault` list while the vault is unlocked."""
 
 # Clipboard directions a VNC session allows (deny by default, like OSC 52).
 VncClipboard: TypeAlias = Literal["Off", "ToRemote", "FromRemote", "Both"]
@@ -942,7 +944,7 @@ class TransitusButtonBars:
 
 class TransitusVault:
 	def list(self) -> builtins.list[VaultRef]:
-		"""Vault entries by id; secrets are never returned."""
+		"""Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned."""
 
 class Transitus:
 	"""The client object scripts call; one attribute per namespace."""

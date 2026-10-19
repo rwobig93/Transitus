@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -56,6 +57,13 @@ pub trait Host: Send + Sync {
 
     /// Ids of the vault's entries; nothing is decrypted.
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>>;
+
+    /// The stored user name of each of `ids` that has one. Called only with ids a grant allowed;
+    /// a locked vault or a missing entry gives no name and no error.
+    fn vault_usernames(
+        &self,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, HashMap<CredentialRef, String>>;
 
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
     /// the caller's [`SecretGrant`] allowed it.

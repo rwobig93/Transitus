@@ -1,6 +1,6 @@
 //! A fake live host and a store in a temp folder, shared by the host and engine tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -20,10 +20,15 @@ use crate::rpc::Scope;
 /// The password [`FakeHost`] returns for its one vault entry.
 pub const SECRET: &str = "hunter2-s3cret";
 
-/// Records sends; `wait_for` never matches; the vault has one entry.
+/// The user name [`FakeHost`] stores for its listed vault entry.
+pub const USERNAME: &str = "svc-admin";
+
+/// Records sends; `wait_for` never matches; the vault has two entries.
 pub struct FakeHost {
     pub sent: Mutex<Vec<(TabId, Vec<u8>)>>,
     pub credential: CredentialRef,
+    /// A second entry no script manifest lists.
+    pub unlisted: CredentialRef,
 }
 
 impl Host for FakeHost {
@@ -65,8 +70,26 @@ impl Host for FakeHost {
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
-        let id = self.credential;
-        Box::pin(async move { Ok(vec![id]) })
+        let ids = vec![self.credential, self.unlisted];
+        Box::pin(async move { Ok(ids) })
+    }
+
+    fn vault_usernames(
+        &self,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
+        let names = ids
+            .into_iter()
+            .map(|id| {
+                let name = if id == self.credential {
+                    USERNAME
+                } else {
+                    "other"
+                };
+                (id, name.to_owned())
+            })
+            .collect();
+        Box::pin(async move { Ok(names) })
     }
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
@@ -86,6 +109,7 @@ impl Fixture {
         let host = Arc::new(FakeHost {
             sent: Mutex::new(Vec::new()),
             credential: CredentialRef::random(),
+            unlisted: CredentialRef::random(),
         });
         let api = Api::open(dir.path(), LockedFields::default(), host.clone()).expect("api");
         Self {

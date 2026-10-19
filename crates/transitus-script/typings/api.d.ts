@@ -652,9 +652,11 @@ export interface UpdateSessionRequest {
 /** Id of a vault entry; never the secret itself. */
 export type VaultId = string;
 
-/** A vault entry by id only. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches. */
+/** A vault entry by id, with the stored user name for the entries a script's manifest lists. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches. */
 export interface VaultRef {
 	id: VaultId;
+	/** Set only for ids in the run's manifest `vault` list while the vault is unlocked. */
+	username?: string | null;
 }
 
 /** Clipboard directions a VNC session allows (deny by default, like OSC 52). */
@@ -863,7 +865,7 @@ export interface Transitus {
 		invoke(params: InvokeButtonRequest): Promise<void>;
 	};
 	vault: {
-		/** Vault entries by id; secrets are never returned. */
+		/** Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned. */
 		list(): Promise<VaultRef[]>;
 		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
 		resolve(params: ResolveParams): Promise<Secret>;

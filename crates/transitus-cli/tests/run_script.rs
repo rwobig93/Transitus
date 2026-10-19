@@ -83,6 +83,13 @@ impl Host for GuiTabs {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn vault_usernames(
+        &self,
+        _ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, std::collections::HashMap<CredentialRef, String>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }

@@ -85,6 +85,13 @@ impl Host for HeadlessHost {
         Self::no_gui("the vault")
     }
 
+    fn vault_usernames(
+        &self,
+        _ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, std::collections::HashMap<CredentialRef, String>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Self::no_gui("the vault")
     }

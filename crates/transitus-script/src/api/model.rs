@@ -191,13 +191,24 @@ pub struct ProfileSummary {
     pub name: String,
 }
 
-/// A vault entry by id only. It has no secret field: reading a secret is a separate,
-/// capability-gated call that no request reaches.
+/// A vault entry by id, with the stored user name for the entries a script's manifest lists. It
+/// has no secret field: reading a secret is a separate, capability-gated call that no request
+/// reaches.
 // That call is `Api::resolve_secret`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultRef {
     #[schemars(with = "VaultIdSchema")]
     pub id: CredentialRef,
+    /// Set only for ids in the run's manifest `vault` list while the vault is unlocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+impl VaultRef {
+    /// An entry known by id only.
+    pub fn bare(id: CredentialRef) -> Self {
+        Self { id, username: None }
+    }
 }
 
 /// What an open tab shows.
@@ -415,18 +426,31 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_ref_serializes_to_its_id_and_nothing_else() {
-        let vault_ref = VaultRef {
-            id: CredentialRef::random(),
-        };
+    fn a_vault_ref_without_a_user_name_serializes_to_its_id_and_nothing_else() {
+        let vault_ref = VaultRef::bare(CredentialRef::random());
 
-        let json = serde_json::to_value(vault_ref).expect("serialize");
+        let json = serde_json::to_value(&vault_ref).expect("serialize");
         let back: VaultRef = serde_json::from_value(json.clone()).expect("deserialize");
 
         assert_eq!(back, vault_ref);
         let keys: Vec<&String> = json.as_object().expect("object").keys().collect();
         assert_eq!(keys, ["id"]);
         assert_eq!(json["id"], vault_ref.id.0.to_string());
+    }
+
+    #[test]
+    fn a_vault_ref_with_a_user_name_carries_it_and_nothing_secret() {
+        let vault_ref = VaultRef {
+            id: CredentialRef::random(),
+            username: Some("admin".into()),
+        };
+
+        let json = serde_json::to_value(&vault_ref).expect("serialize");
+        let back: VaultRef = serde_json::from_value(json.clone()).expect("deserialize");
+
+        assert_eq!(back, vault_ref);
+        let keys: Vec<&String> = json.as_object().expect("object").keys().collect();
+        assert_eq!(keys, ["id", "username"]);
     }
 
     #[test]

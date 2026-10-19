@@ -5,7 +5,7 @@ use serde_json::Value;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 
-use crate::api::{Api, ApiError, CancelToken, Request, SecretGrant};
+use crate::api::{Api, ApiError, CancelToken, NoParams, Request, SecretGrant};
 
 /// The future an [`ApiBackend`] call returns. It is driven on the run's own thread, so it need
 /// not be `Send`.
@@ -18,6 +18,16 @@ pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>>
 pub trait ApiBackend: Send + Sync {
     /// Runs one request, as [`Api::call`] does.
     fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value>;
+
+    /// `vault.list` with the user names `grant` allows, as [`Api::list_vault`] does. A backend
+    /// that cannot see the vault itself, such as another process's API, lists ids only.
+    fn list_vault<'a>(
+        &'a self,
+        _grant: &'a dyn SecretGrant,
+        cancel: &'a CancelToken,
+    ) -> BackendFuture<'a, Value> {
+        self.call(Request::ListVault(NoParams::default()), cancel)
+    }
 
     /// A vault entry's password for a caller whose `grant` allows it, as
     /// [`Api::resolve_secret`] does.
@@ -32,6 +42,14 @@ pub trait ApiBackend: Send + Sync {
 impl ApiBackend for Api {
     fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
         Box::pin(Api::call(self, request, cancel))
+    }
+
+    fn list_vault<'a>(
+        &'a self,
+        grant: &'a dyn SecretGrant,
+        cancel: &'a CancelToken,
+    ) -> BackendFuture<'a, Value> {
+        Box::pin(Api::list_vault(self, grant, cancel))
     }
 
     fn resolve_secret<'a>(

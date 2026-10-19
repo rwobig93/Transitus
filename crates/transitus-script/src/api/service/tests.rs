@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -20,6 +21,8 @@ struct FakeHost {
     sent: Mutex<Vec<(TabId, Vec<u8>)>>,
     broadcasts: Mutex<Vec<(SendTarget<TabId>, Vec<u8>)>>,
     vault: Vec<CredentialRef>,
+    usernames: HashMap<CredentialRef, String>,
+    name_lookups: Mutex<Vec<CredentialRef>>,
     secret_reads: AtomicUsize,
     validators: ProfileValidators,
 }
@@ -70,6 +73,15 @@ impl Host for FakeHost {
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
         let ids = self.vault.clone();
         Box::pin(async move { Ok(ids) })
+    }
+
+    fn vault_usernames(
+        &self,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
+        self.name_lookups.lock().expect("lock").extend(&ids);
+        let names = self.usernames.clone();
+        Box::pin(async move { Ok(names) })
     }
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
@@ -818,4 +830,95 @@ fn the_api_and_its_call_future_can_be_shared_across_threads() {
     let call = f.api.call(Request::ListTabs(Default::default()), &cancel);
 
     assert_send(&call);
+}
+
+struct Only(Vec<CredentialRef>);
+
+impl SecretGrant for Only {
+    fn allows(&self, id: CredentialRef) -> bool {
+        self.0.contains(&id)
+    }
+}
+
+fn vault_with_names() -> (CredentialRef, CredentialRef, FakeHost) {
+    let (listed, unlisted) = (CredentialRef::random(), CredentialRef::random());
+    let host = FakeHost {
+        vault: vec![listed, unlisted],
+        usernames: HashMap::from([(listed, "svc".to_owned()), (unlisted, "root".to_owned())]),
+        ..FakeHost::default()
+    };
+    (listed, unlisted, host)
+}
+
+#[tokio::test]
+async fn a_grant_adds_user_names_only_for_the_ids_it_allows() {
+    let (listed, unlisted, host) = vault_with_names();
+    let f = fixture_with(LockedFields::default(), host);
+
+    let list = f
+        .api
+        .list_vault(&Only(vec![listed]), &CancelToken::new())
+        .await
+        .expect("list");
+
+    assert_eq!(
+        list,
+        json!([
+            { "id": listed.0.to_string(), "username": "svc" },
+            { "id": unlisted.0.to_string() }
+        ])
+    );
+    assert_eq!(*f.host.name_lookups.lock().expect("lock"), [listed]);
+}
+
+#[tokio::test]
+async fn a_grant_that_allows_nothing_never_asks_the_host_for_names() {
+    let (listed, unlisted, host) = vault_with_names();
+    let f = fixture_with(LockedFields::default(), host);
+
+    let list = f
+        .api
+        .list_vault(&Only(Vec::new()), &CancelToken::new())
+        .await
+        .expect("list");
+
+    assert_eq!(
+        list,
+        json!([{ "id": listed.0.to_string() }, { "id": unlisted.0.to_string() }])
+    );
+    assert!(f.host.name_lookups.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_host_without_names_such_as_a_locked_vault_gives_ids_without_an_error() {
+    let id = CredentialRef::random();
+    let f = fixture_with(
+        LockedFields::default(),
+        FakeHost {
+            vault: vec![id],
+            ..FakeHost::default()
+        },
+    );
+
+    let list = f
+        .api
+        .list_vault(&Only(vec![id]), &CancelToken::new())
+        .await
+        .expect("list");
+
+    assert_eq!(list, json!([{ "id": id.0.to_string() }]));
+}
+
+#[tokio::test]
+async fn a_plain_vault_list_request_never_returns_a_user_name() {
+    let (listed, unlisted, host) = vault_with_names();
+    let f = fixture_with(LockedFields::default(), host);
+
+    let list = f.call("vault.list", Value::Null).await.expect("list");
+
+    assert_eq!(
+        list,
+        json!([{ "id": listed.0.to_string() }, { "id": unlisted.0.to_string() }])
+    );
+    assert!(f.host.name_lookups.lock().expect("lock").is_empty());
 }

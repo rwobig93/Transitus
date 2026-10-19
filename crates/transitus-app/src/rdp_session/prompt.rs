@@ -147,6 +147,10 @@ pub enum Outcome {
     None,
     /// The dialog was answered and the next one is now on screen: focus its first control.
     Focus,
+    /// The account dialog of an existing tab was cancelled.
+    Cancelled {
+        request: Box<AccountRequest>,
+    },
     Connect {
         request: Box<AccountRequest>,
         username: String,
@@ -246,6 +250,13 @@ impl PromptQueue {
         })
     }
 
+    /// Whether a certificate question is queued.
+    pub fn has_trust(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, Pending::Trust { .. }))
+    }
+
     /// Drops certificate questions nobody waits for any more (their session closed).
     pub fn prune(&mut self) {
         self.items.retain(|item| match item {
@@ -321,6 +332,15 @@ impl PromptQueue {
             (Pending::Trust { ask }, Message::Cancel) => {
                 ask.reply.send(TrustDecision::Reject);
                 self.items.pop_front();
+            }
+            (Pending::Account { .. }, Message::Cancel | Message::Dismiss) => {
+                if let Some(Pending::Account { request, .. }) = self.items.pop_front()
+                    && request.tab.is_some()
+                {
+                    return Outcome::Cancelled {
+                        request: Box::new(request),
+                    };
+                }
             }
             (_, Message::Cancel | Message::Dismiss) => {
                 self.items.pop_front();
@@ -1154,6 +1174,40 @@ mod tests {
         assert_eq!(ui.focused(), Some(focus_id()));
         assert_eq!(names(&ui.tap(Named::Enter)), ["Dismiss"]);
         assert_eq!(names(&ui.send(&[escape()], None)), ["Dismiss"]);
+    }
+
+    fn account_queue_for(tab: Option<TabId>) -> PromptQueue {
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab,
+                needs_password: true,
+                card_sign_in: false,
+            },
+            String::new(),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        );
+        queue
+    }
+
+    #[test]
+    fn cancelling_the_account_dialog_of_an_existing_tab_hands_the_request_back() {
+        for message in [Message::Cancel, Message::Dismiss] {
+            let mut queue = account_queue_for(Some(TabId::test(7)));
+            let Outcome::Cancelled { request } = queue.update(message) else {
+                panic!("a cancelled account dialog of a tab is reported");
+            };
+            assert_eq!(request.tab, Some(TabId::test(7)));
+            assert!(queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn cancelling_an_account_dialog_without_a_tab_reports_nothing() {
+        let mut queue = account_queue_for(None);
+        assert!(matches!(queue.update(Message::Cancel), Outcome::None));
+        assert!(queue.is_empty());
     }
 
     #[test]

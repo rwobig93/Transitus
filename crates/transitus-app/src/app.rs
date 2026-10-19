@@ -2236,14 +2236,15 @@ impl App {
         ])
     }
 
-    /// Ticks while any tab is connecting, so its spinner turns and its clock counts.
+    /// Ticks while any tab is connecting, so its spinner turns and its clock counts, and while
+    /// an RDP certificate question waits, so it goes when its session vanishes.
     fn connect_tick_subscription(&self) -> Subscription<Message> {
         let connecting = self
             .windows
             .workspaces()
             .flat_map(|(_, workspace)| workspace.tabs())
             .any(|tab| tab.connection() == workspace::ConnState::Connecting);
-        if connecting {
+        if connecting || self.rdp.has_trust_question() {
             iced::time::every(crate::widgets::connecting::TICK).map(|_| Message::ConnectTick)
         } else {
             Subscription::none()

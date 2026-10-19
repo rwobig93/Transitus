@@ -1298,6 +1298,94 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
     assert!(!rdp.has_prompt(), "the abandoned dialog is withdrawn");
 }
 
+fn sync_clocks(rdp: &mut RdpSessions) {
+    rdp.sync_connect_clocks(std::time::Instant::now(), |_| false);
+}
+
+#[test]
+fn a_certificate_question_whose_session_vanished_goes_on_the_next_periodic_update() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (ask, rx) = trust_ask(tab);
+    let _ = rdp.update(Message::Trust(ask), &mut windows);
+    assert!(rdp.has_trust_question());
+
+    sync_clocks(&mut rdp);
+    assert!(rdp.has_prompt(), "its session still waits for the answer");
+
+    drop(rx);
+    sync_clocks(&mut rdp);
+    assert!(!rdp.has_prompt(), "no RDP event was needed to withdraw it");
+    assert!(!rdp.has_trust_question());
+}
+
+/// A tab with a blank display for `target`, as a restored layout leaves it.
+fn placeholder_tab(windows: &mut WindowModes, target: &RdpTarget) -> TabId {
+    let (placement, _) = windows.open_session(
+        target.title.clone(),
+        Some(target.key.to_string()),
+        Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+    );
+    placement.tab
+}
+
+fn cancel_dialog(rdp: &mut RdpSessions, windows: &mut WindowModes) {
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), windows);
+}
+
+#[test]
+fn cancelling_the_dialog_of_a_restored_tab_leaves_the_failure_body_with_retry_and_edit() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let target = target(RdpSecurity::Nla);
+    let tab = placeholder_tab(&mut windows, &target);
+    assert!(body_of(&mut windows, tab).is_none(), "no chrome yet");
+
+    let _ = rdp.ask_account(Ok(target.clone()), Some(tab), false);
+    assert!(rdp.has_prompt());
+    cancel_dialog(&mut rdp, &mut windows);
+
+    assert!(!rdp.has_prompt());
+    assert!(rdp.contains(tab));
+    assert_eq!(
+        rdp.state(tab),
+        Some(&ConnectionState::Disconnected(
+            DisconnectReason::ClosedByUser
+        ))
+    );
+    let shown = body_of(&mut windows, tab).expect("the tab body is attached");
+    assert_eq!(shown.body(), Body::Failure, "not the black display");
+    assert_eq!(
+        shown.actions(),
+        [TabAction::Retry, TabAction::EditCredentials]
+    );
+
+    let _ = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+    assert_eq!(
+        rdp.prompts.account_request().map(|request| request.tab),
+        Some(Some(tab)),
+        "retry asks for the account again"
+    );
+}
+
+#[test]
+fn cancelling_a_dialog_without_a_tab_creates_no_entry_and_cancelling_a_retry_keeps_the_entry() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let _ = rdp.ask_account(Ok(target(RdpSecurity::Nla)), None, false);
+    cancel_dialog(&mut rdp, &mut windows);
+    assert!(rdp.entries.is_empty());
+
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    rdp.disconnect(tab);
+    let generation = rdp.entries[&tab].generation;
+    let _ = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+    cancel_dialog(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].generation, generation, "the entry stays");
+    assert!(rdp.entries[&tab].connection.state().is_disconnected());
+}
+
 #[test]
 fn a_certificate_question_marks_only_its_own_tab_until_it_is_answered() {
     let mut rdp = RdpSessions::default();

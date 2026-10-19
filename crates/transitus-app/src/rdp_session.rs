@@ -567,6 +567,12 @@ impl RdpSessions {
         !self.prompts.is_empty()
     }
 
+    /// Whether a certificate question waits; the periodic update runs meanwhile so the question
+    /// goes when its session vanishes.
+    pub fn has_trust_question(&self) -> bool {
+        self.prompts.has_trust()
+    }
+
     /// Who the dialog on screen is for.
     pub fn dialog_owner(&self) -> Option<DialogOwner> {
         self.prompts.front_owner()
@@ -580,6 +586,7 @@ impl RdpSessions {
     /// Starts, pauses and stops the connect clocks of the tabs at `now`; a tab's is paused
     /// while `paused` says a prompt waits on it.
     pub fn sync_connect_clocks(&mut self, now: std::time::Instant, paused: impl Fn(TabId) -> bool) {
+        self.prompts.prune();
         for (tab, entry) in &mut self.entries {
             if entry.connection.sync_clock(now, paused(*tab)) {
                 entry.sync_chrome();
@@ -846,26 +853,19 @@ impl RdpSessions {
         if let Some(group) = previous.as_ref().and_then(|entry| entry.group) {
             window_task = Task::batch([window_task, windows.close_monitor_windows(group)]);
         }
-        let entry = Entry {
-            generation: previous.as_ref().map_or(0, |entry| entry.generation) + 1,
-            auth_failed: previous.as_ref().is_some_and(|entry| entry.auth_failed),
-            request: previous.and_then(|entry| entry.request),
+        let mut entry = Entry::new(
             target,
-            connection: SessionConnection::new()
-                .with_timeout(Some(transitus_rdp::RDP_CONNECT_TIMEOUT)),
-            session: None,
-            waiting: Some(credentials),
-            desktop: None,
-            reconnect: None,
-            reason: None,
-            monitors,
-            group: None,
-            keyboard_layout,
-            channels: TabChannels::default(),
-            first_frame: false,
             chrome,
-            _guard: self.tracker.as_ref().map(LiveTracker::guard),
-        };
+            keyboard_layout,
+            self.tracker.as_ref().map(LiveTracker::guard),
+        );
+        entry.waiting = Some(credentials);
+        entry.monitors = monitors;
+        if let Some(previous) = previous {
+            entry.generation = previous.generation + 1;
+            entry.auth_failed = previous.auth_failed;
+            entry.request = previous.request;
+        }
         let generation = entry.generation;
         let known_size = entry.request.is_some() || entry.monitors.is_some();
         self.entries.insert(tab, entry);
@@ -1047,6 +1047,27 @@ impl RdpSessions {
         }
     }
 
+    /// The account dialog of a tab was cancelled: a tab without an entry gets the failure body
+    /// (Retry, Edit credentials) instead of a bare display. A tab that has an entry keeps it.
+    fn show_cancelled(&mut self, request: AccountRequest, windows: &mut WindowModes) {
+        let Some(tab) = request.tab else {
+            return;
+        };
+        if self.entries.contains_key(&tab) || display(windows, tab).is_none() {
+            return;
+        }
+        let chrome = self.chrome(windows, tab);
+        let mut entry = Entry::new(
+            request.target,
+            chrome,
+            KeyboardLayoutChoice::detect().klid,
+            self.tracker.as_ref().map(LiveTracker::guard),
+        );
+        entry.connection.disconnect_by_user();
+        entry.sync_chrome();
+        self.entries.insert(tab, entry);
+    }
+
     /// Ends the tab's session and keeps the tab.
     pub fn disconnect(&mut self, tab: TabId) {
         if let Some(entry) = self.entries.get_mut(&tab) {
@@ -1198,6 +1219,14 @@ impl RdpSessions {
                 } => {
                     self.remember_monitors(&request.target.key, monitors.choice());
                     self.open(*request, username, password, monitors.setup(), windows)
+                }
+                Outcome::Cancelled { request } => {
+                    self.show_cancelled(*request, windows);
+                    if self.prompts.is_empty() {
+                        Effects::none()
+                    } else {
+                        Effects::task(focus_input())
+                    }
                 }
                 Outcome::Focus => Effects::task(focus_input()),
                 Outcome::None => Effects::none(),
@@ -1611,6 +1640,35 @@ fn holds_keyboard(windows: &mut WindowModes, tab: TabId, group: Option<MonitorGr
 }
 
 impl Entry {
+    /// A first entry for `target`: connecting, nothing started yet.
+    fn new(
+        target: RdpTarget,
+        chrome: SharedSnapshot,
+        keyboard_layout: u32,
+        guard: Option<LiveGuard>,
+    ) -> Self {
+        Self {
+            target,
+            connection: SessionConnection::new()
+                .with_timeout(Some(transitus_rdp::RDP_CONNECT_TIMEOUT)),
+            session: None,
+            generation: 1,
+            waiting: None,
+            request: None,
+            desktop: None,
+            reconnect: None,
+            reason: None,
+            monitors: None,
+            group: None,
+            keyboard_layout,
+            channels: TabChannels::default(),
+            first_frame: false,
+            auth_failed: false,
+            chrome,
+            _guard: guard,
+        }
+    }
+
     /// Remembers the size the tab's display asked for; whether it differs from the last one.
     fn note_request(&mut self, request: DisplayRequest) -> bool {
         self.request.replace(request) != Some(request)

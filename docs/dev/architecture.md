@@ -20,7 +20,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-rdp` | RDP client on IronRDP: TLS and pinned certificates, NLA, channels (clipboard, drive, smart card), multi-monitor |
 | `crates/transitus-rfb` | Own RFB (VNC) client: handshake, security types, decoders, pseudo-encodings, screen layouts |
 | `crates/transitus-script` | Automation API model, script host with Lua (Luau) and JavaScript (QuickJS) engines, out-of-process Python runner, local JSON-RPC server |
-| `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY and Remmina importers |
+| `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY, Remmina and OpenSSH config importers |
 | `crates/transitus-update` | Self-update: release feed client, signed manifest and minisign verification, resumable download, per install type install (MSI, portable, AppImage, deb download), rollback and health, `UpdateService` and its persisted state |
 | `crates/transitus-app` | The `transitus` GUI binary |
 | `crates/transitus-cli` | The `transitus-cli` binary and library: headless `run-script` |
@@ -71,6 +71,8 @@ A connection is a `Transport` (`transitus-proto`) driven by a `ConnectionLifecyc
 
 `transitus-term` parses with `vte`, keeps a grid and reflow-aware scrollback, and asks a `SecurityGate` before acting on host-initiated sequences that touch the user's machine (clipboard, title report, query replies, links). The widget in `transitus-app` draws the grid on the GPU with a glyph atlas. Highlighting is a separate overlay layer and never alters cells
 
+Two limits are accepted, not bugs. REP (`CSI n b`) repeats the last printed character only up to the end of the line, like VTE, so a larger count is clamped ([`csi.rs`](../../crates/transitus-term/src/csi.rs), `repeat_last`). A grapheme cluster is capped at 64 bytes (`MAX_CLUSTER_BYTES` in [`grid.rs`](../../crates/transitus-term/src/grid.rs)): a combining or joining character that would grow a cluster past it is consumed and not stored
+
 ### Automation
 
 The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model; the stored types (`ProtocolConfig` and everything under it, profiles) derive `JsonSchema` in `transitus-core` behind its `jsonschema` feature, which only `transitus-script` enables, so a new field or type there reaches the typings with no second description. A type serde stores in a shape the typings generator cannot read (an externally tagged enum) gets a `schema_with` function next to it
@@ -91,6 +93,7 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | `Secret<T>` and `ResolvedString` | `transitus-core` | A secret prints and serialises as `[REDACTED]`, and is wiped on drop |
 | `Vault::rotate_dek` | `transitus-vault/src/rotate.rs` (protocol in the module docs) | A new data key re-encrypts every entry and is wrapped for every slot, entry backups are purged, and the old key opens nothing in the folder afterwards. A crash at any step leaves every entry readable with any slot and a re-run finishes it; entry writes share the `vault.toml` lock and refuse a stale key (`KeyChanged`). Copies made before the rotation keep their own snapshot |
 | `Vault::list_labels` / `set_label` | `transitus-vault/src/{entry,vault}.rs` | An entry's display label is a second sealed blob (`Purpose::EntryLabel`, bound to the entry id, same DEK) in `EntryRecord.label`, omitted while unset so unlabelled records keep the schema 1 shape and old records load unchanged; builds without labels refuse a labelled record (`deny_unknown_fields`). `list_labels` decrypts label blobs only (an unreadable label is `None`); `set_label` re-seals only that blob and is refused during an unfinished rotation. Rotation re-encrypts the label with its entry. The native export carries labels in an optional section after the credentials, left out when none has a label |
+| `Vault::list_summaries` / `username` | `transitus-vault/src/vault.rs` | Listing and username lookup without decrypting a secret. `list_summaries` returns an `EntrySummary` (id, label, username) per entry and decrypts the label and username blobs only; a blob that is missing or unreadable is `None` for that field, and an entry that cannot be read at all is listed with both `None`. `username` decrypts one entry's username blob only and is `None` when there is none or it cannot be read (logged); it errors as `get_entry` does for a missing entry, an id mismatch or a changed key. Both need an unlocked vault and return the locked error otherwise |
 | Admin policy overlay | `transitus-core/src/settings/` | Policy wins over user settings and is enforced at resolution time |
 | `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
@@ -103,10 +106,11 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 
 - iced `text_input` keeps its own `String` of what is typed, and iced clones messages carrying typed text
 - russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
-- the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (reported upstream; Transitus never `Debug`-prints the connector)
+- the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (not known to be reported upstream; Transitus never `Debug`-prints the connector)
 - ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
+- the tokio `BufReader` that wraps each connection of the local API server keeps the `rpc.authenticate` line in its 8 KiB buffer until the connection is dropped and the buffer is freed, unwiped. The same user can read process memory, and the same bearer token sits in `BearerToken` and the keyring
 
-The local API's line reader is not on this list: `read_frame` grows its request buffer by copying into a larger one and wiping the old one, so the server never leaves an earlier copy of an `rpc.authenticate` line behind.
+The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-script/src/rpc/protocol.rs`, used by `read_frame`) grows by copying into a larger buffer and wiping the old one, so it never leaves an earlier copy of an `rpc.authenticate` line behind. That guarantee covers `FrameBuf` only, not the `BufReader` buffer above.
 
 ## Extension seams
 

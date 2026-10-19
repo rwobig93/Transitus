@@ -3,8 +3,10 @@
 //!
 //! # Model gaps
 //!
-//! The 2-1 model has no SSH, Telnet or RDP username and no auth order; the auth order uses
-//! safe defaults (see `transports`).
+//! The model stores no SSH, Telnet or RDP username; VNC and FTP sessions store one. An SSH
+//! session stores one preferred method ([`SshAuthMethod`]), not an order: `transports` builds
+//! the attempt order from it, or from the kind of the session's vault credential, and then
+//! tries the remaining methods in the default order.
 //!
 //! # Username precedence
 //!

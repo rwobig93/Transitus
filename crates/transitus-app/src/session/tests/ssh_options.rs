@@ -5,24 +5,28 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use transitus_core::logging::Secret;
 use transitus_core::model::{
-    InlineAlgorithms, PortForwardSpec, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
+    CredentialRef, InlineAlgorithms, PortForwardSpec, ProtocolConfig, ProxyRef, Session, SessionId,
+    SshAuthMethod, SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::events::SshWarning;
 use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, MODERN_PROFILE_ID};
+use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use super::{
-    BarAction, ConnectSpec, ConnectionState, Harness, SshServer, TabId, Warning, bar, close_tab,
-    connect, is_connected, refusal, rules, saved, states_until, system_harness,
-    system_harness_with, system_harness_x11_timeout, wait_for_screen,
+    BarAction, ConnectSpec, ConnectionState, Harness, PromptHub, SSH_PASSWORD, SshServer, TabId,
+    Warning, bar, close_tab, connect, is_connected, refusal, rules, saved, states_until,
+    system_harness, system_harness_with, system_harness_x11_timeout, system_with, wait_for_screen,
 };
 use transitus_ssh::x11::X11ForwardConfig;
 
@@ -116,6 +120,7 @@ fn dynamic(socks_auth_required: bool) -> PortForwardSpec {
         bind_port: 0,
         allow_non_loopback_bind: false,
         socks_auth_required,
+        credential: None,
     }
 }
 
@@ -268,7 +273,7 @@ async fn a_forward_that_cannot_start_is_a_warning_and_the_rest_carry_on() {
             local("127.0.0.1", taken_port, 5432),
             // Beyond loopback without the forward's own opt-in.
             local("0.0.0.0", 0, 5432),
-            // SOCKS credentials are never stored, so this one cannot start open.
+            // Asks for a SOCKS login and names no credential, so it cannot start open.
             dynamic(true),
             dynamic(false),
         ]),
@@ -785,4 +790,190 @@ async fn a_jump_hops_own_algorithm_set_is_subject_to_the_admin_policy() {
         None,
         "without a policy the hop's legacy set connects"
     );
+}
+
+// ---- SOCKS login from the vault ----
+
+const SOCKS_USER: &str = "carol";
+const SOCKS_PASSWORD: &str = "s3cret";
+
+/// An unlocked vault holding `entry`.
+fn vault_holding(entry: &VaultEntry) -> (tempfile::TempDir, Arc<Mutex<Vault>>) {
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    vault.put_entry(entry).expect("entry");
+    (dir, Arc::new(Mutex::new(vault)))
+}
+
+fn socks_login_entry() -> VaultEntry {
+    VaultEntry::new(EntryKind::Password(Secret::new(SOCKS_PASSWORD.to_owned())))
+        .with_username(SOCKS_USER)
+        .expect("username")
+}
+
+/// A harness whose connections read credentials from `vault` and answer the SSH password.
+fn vault_harness(server: &SshServer, vault: Arc<Mutex<Vault>>) -> Harness {
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut connector = system_with(verifier, hub, FakeBackend::new(), AlgorithmRules::default());
+    connector.env.auth.vault = Some(vault);
+    Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
+}
+
+fn socks_forward(credential: Option<CredentialRef>) -> PortForwardSpec {
+    PortForwardSpec::Dynamic {
+        bind_addr: "127.0.0.1".into(),
+        bind_port: 0,
+        allow_non_loopback_bind: false,
+        socks_auth_required: true,
+        credential,
+    }
+}
+
+fn socks_port(h: &Harness, tab: TabId) -> u16 {
+    forwards(h, tab)
+        .iter()
+        .find_map(|forward| match forward {
+            ForwardKind::Dynamic { bind_port, .. } => Some(*bind_port),
+            _ => None,
+        })
+        .expect("a SOCKS forward runs")
+}
+
+/// Offers the SOCKS5 login `user`/`password` on `port`; whether the proxy accepted it.
+async fn socks_login(port: u16, user: &str, password: &str) -> (TcpStream, bool) {
+    let mut tcp = bounded(TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .expect("the proxy listens");
+    tcp.write_all(&[5, 1, 2]).await.expect("greeting");
+    let mut chosen = [0u8; 2];
+    bounded(tcp.read_exact(&mut chosen)).await.expect("method");
+    assert_eq!(chosen, [5, 2], "the proxy asks for a login");
+    let mut login = vec![1, user.len() as u8];
+    login.extend_from_slice(user.as_bytes());
+    login.push(password.len() as u8);
+    login.extend_from_slice(password.as_bytes());
+    tcp.write_all(&login).await.expect("login");
+    let mut status = [0u8; 2];
+    bounded(tcp.read_exact(&mut status)).await.expect("status");
+    (tcp, status == [1, 0])
+}
+
+/// Connects through the logged in proxy connection to the echo service and checks the bytes
+/// come back.
+async fn echo_through_socks(mut tcp: TcpStream, echo: u16) {
+    let mut request = vec![5, 1, 0, 1, 127, 0, 0, 1];
+    request.extend_from_slice(&echo.to_be_bytes());
+    tcp.write_all(&request).await.expect("connect request");
+    let mut reply = [0u8; 10];
+    bounded(tcp.read_exact(&mut reply)).await.expect("reply");
+    assert_eq!(reply[1], 0, "connected");
+    tcp.write_all(b"ping").await.expect("write");
+    let mut answer = [0u8; 4];
+    bounded(tcp.read_exact(&mut answer)).await.expect("echo");
+    assert_eq!(&answer, b"ping");
+}
+
+async fn assert_login_works(h: &Harness, tab: TabId, echo: u16) {
+    let port = socks_port(h, tab);
+    let (tcp, accepted) = socks_login(port, SOCKS_USER, SOCKS_PASSWORD).await;
+    assert!(accepted, "the stored login is accepted");
+    echo_through_socks(tcp, echo).await;
+    let (_, accepted) = socks_login(port, SOCKS_USER, "wrong").await;
+    assert!(!accepted, "another password is refused");
+    let (_, accepted) = socks_login(port, "mallory", SOCKS_PASSWORD).await;
+    assert!(!accepted, "another user name is refused");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socks_forward_starts_with_its_vault_login_after_connect_and_after_a_reconnect() {
+    let server = SshServer::start().await;
+    let echo = echo_service().await;
+    let entry = socks_login_entry();
+    let (_dir, vault) = vault_holding(&entry);
+    let mut h = vault_harness(&server, vault);
+    let spec = spec_with(&server, forwarding(vec![socks_forward(Some(entry.id))]));
+
+    let tab = connected(&mut h, spec).await;
+    h.pump_until(|h| forwards(h, tab).len() == 1).await;
+    assert_login_works(&h, tab, echo.port()).await;
+    assert!(warnings(&h, tab).is_empty(), "{:?}", warnings(&h, tab));
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    h.pump_until(|h| forwards(h, tab).len() == 1).await;
+
+    assert_login_works(&h, tab, echo.port()).await;
+    assert!(warnings(&h, tab).is_empty(), "{:?}", warnings(&h, tab));
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+/// Connects a session with `socks` beside an open SOCKS forward and a local one, checks that
+/// only `socks` failed and returns its warning text.
+async fn socks_refusal(vault: Arc<Mutex<Vault>>, socks: PortForwardSpec) -> String {
+    let server = SshServer::start().await;
+    let service = echo_service().await;
+    let mut h = vault_harness(&server, vault);
+    let spec = spec_with(
+        &server,
+        forwarding(vec![
+            socks,
+            dynamic(false),
+            local("127.0.0.1", 0, service.port()),
+        ]),
+    );
+    let tab = connected(&mut h, spec).await;
+    h.pump_until(|h| {
+        forwards(h, tab).len() == 2
+            && warnings(h, tab)
+                .iter()
+                .any(|warning| matches!(warning, Warning::Forward { .. }))
+    })
+    .await;
+
+    let texts: Vec<String> = warnings(&h, tab).iter().map(Warning::text).collect();
+    assert_eq!(texts.len(), 1, "only the SOCKS forward failed: {texts:?}");
+    assert!(texts[0].contains("D 127.0.0.1:auto"), "{texts:?}");
+    assert_eq!(h.sessions.state(tab), Some(&ConnectionState::Connected));
+    round_trip(local_port(&h, tab)).await;
+    texts.into_iter().next().expect("one warning")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_vault_fails_only_the_socks_forward_without_asking() {
+    let entry = socks_login_entry();
+    let (_dir, vault) = vault_holding(&entry);
+    vault.lock().expect("vault").lock();
+
+    let text = socks_refusal(vault, socks_forward(Some(entry.id))).await;
+
+    assert!(text.contains("locked"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_that_is_not_a_password_fails_only_the_socks_forward() {
+    let entry = VaultEntry::new(EntryKind::KeyFileRef("key.pem".into()))
+        .with_username(SOCKS_USER)
+        .expect("username");
+    let (_dir, vault) = vault_holding(&entry);
+
+    let text = socks_refusal(vault, socks_forward(Some(entry.id))).await;
+
+    assert!(text.contains("not a password"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_credential_or_user_name_fails_only_the_socks_forward() {
+    let nameless = VaultEntry::new(EntryKind::Password(Secret::new(SOCKS_PASSWORD.to_owned())));
+    let (_dir, vault) = vault_holding(&nameless);
+
+    let text = socks_refusal(vault.clone(), socks_forward(Some(nameless.id))).await;
+    assert!(text.contains("no user name"), "{text}");
+
+    let text = socks_refusal(vault, socks_forward(Some(CredentialRef::random()))).await;
+    assert!(text.contains("no longer in the vault"), "{text}");
 }

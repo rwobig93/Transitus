@@ -2,6 +2,8 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
+use super::credential_ref::CredentialRef;
+
 /// Longest host name a forward endpoint may carry.
 const MAX_HOST_LEN: usize = 255;
 
@@ -87,9 +89,15 @@ pub enum PortForwardSpec {
         bind_port: u16,
         #[serde(default)]
         allow_non_loopback_bind: bool,
-        /// Clients must present SOCKS credentials, which are never stored on the session.
+        /// Clients must present a SOCKS user name and password. They are never stored on the
+        /// session: `credential` names the vault password entry they are read from when the
+        /// forward starts.
         #[serde(default)]
         socks_auth_required: bool,
+        /// The vault password entry holding the login clients must present; only used while
+        /// `socks_auth_required` is set, and without one the forward cannot start.
+        #[serde(default)]
+        credential: Option<CredentialRef>,
     },
 }
 
@@ -105,6 +113,20 @@ pub enum SpecError {
 }
 
 impl PortForwardSpec {
+    /// The vault credential a SOCKS forward reads its login from: `None` for other forwards, for
+    /// one that asks for no login (a stored reference is then ignored) and for one without a
+    /// credential.
+    pub fn socks_credential(&self) -> Option<CredentialRef> {
+        match self {
+            Self::Dynamic {
+                socks_auth_required: true,
+                credential,
+                ..
+            } => *credential,
+            _ => None,
+        }
+    }
+
     /// The local bind address of a local or dynamic forward, `None` for a remote one or an
     /// address that does not parse.
     pub fn local_bind(&self) -> Option<IpAddr> {
@@ -356,6 +378,7 @@ mod tests {
             bind_port: 0,
             allow_non_loopback_bind: true,
             socks_auth_required: false,
+            credential: None,
         };
         assert!(!dynamic("127.0.0.1").is_exposed());
         assert!(dynamic("0.0.0.0").is_exposed());
@@ -442,6 +465,7 @@ mod tests {
             bind_port: 0,
             allow_non_loopback_bind: false,
             socks_auth_required: true,
+            credential: None,
         };
         assert_eq!(dynamic.validate(), Ok(()));
     }
@@ -490,8 +514,56 @@ mod tests {
             bind_port: 1080,
             allow_non_loopback_bind: false,
             socks_auth_required: false,
+            credential: None,
         };
         assert_eq!(dynamic.validate(), Err(SpecError::Address("bind address")));
+    }
+
+    #[test]
+    fn a_dynamic_forward_saved_before_credentials_loads_without_one() {
+        let old: PortForwardSpec =
+            toml::from_str("kind = \"dynamic\"\nbind_port = 1080\nsocks_auth_required = true\n")
+                .expect("dynamic");
+        assert!(matches!(
+            old,
+            PortForwardSpec::Dynamic {
+                credential: None,
+                socks_auth_required: true,
+                ..
+            }
+        ));
+        assert_eq!(old.socks_credential(), None);
+    }
+
+    #[test]
+    fn a_dynamic_forward_keeps_its_credential_through_toml() {
+        let credential = CredentialRef::random();
+        let spec = PortForwardSpec::Dynamic {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: 1080,
+            allow_non_loopback_bind: false,
+            socks_auth_required: true,
+            credential: Some(credential),
+        };
+        let text = toml::to_string(&spec).expect("serialize");
+        let back: PortForwardSpec = toml::from_str(&text).expect("load");
+        assert_eq!(back, spec);
+        assert_eq!(back.socks_credential(), Some(credential));
+    }
+
+    #[test]
+    fn a_credential_counts_only_while_the_forward_asks_for_a_login() {
+        let credential = CredentialRef::random();
+        let dynamic = |socks_auth_required| PortForwardSpec::Dynamic {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: 0,
+            allow_non_loopback_bind: false,
+            socks_auth_required,
+            credential: Some(credential),
+        };
+        assert_eq!(dynamic(true).socks_credential(), Some(credential));
+        assert_eq!(dynamic(false).socks_credential(), None);
+        assert_eq!(local("127.0.0.1", "db", 1).socks_credential(), None);
     }
 
     #[test]

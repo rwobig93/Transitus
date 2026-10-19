@@ -22,6 +22,7 @@ use transitus_core::model::{
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
 use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
+use transitus_ssh::credentials::CredentialError;
 use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
@@ -2072,6 +2073,8 @@ pub const EDITOR_FORWARD_ALLOW_OTHERS: &str = "Allow connections from other mach
 pub const EDITOR_FORWARD_EXPOSED: &str =
     "Exposed to the network: other machines can use this forward";
 pub const EDITOR_FORWARD_SOCKS_AUTH: &str = "Require a SOCKS user name and password";
+pub const EDITOR_FORWARD_SOCKS_CREDENTIAL: &str = "SOCKS login credential";
+pub const EDITOR_FORWARD_SOCKS_CREDENTIAL_NOTE: &str = "A vault password entry with a user name; the forward does not start without one, and the vault must be unlocked when it starts";
 pub const EDITOR_AGENT_FORWARDING_CHECK: &str = "Forward the SSH agent";
 pub const EDITOR_AGENT_FORWARDING_NOTE: &str = "The server can use your agent's keys for as long as the connection is open; turn this on only for hosts you trust";
 pub const EDITOR_X11_SCREEN_PLACEHOLDER: &str = "0";
@@ -2870,6 +2873,29 @@ fn forward_listen(address: &str, port: impl Display) -> String {
         "" => format!("*:{port}"),
         address if address.contains(':') => format!("[{address}]:{port}"),
         address => format!("{address}:{port}"),
+    }
+}
+
+pub const SESSION_SOCKS_LOGIN_NO_VAULT: &str =
+    "there is no credential vault to read the SOCKS login from";
+pub const SESSION_SOCKS_LOGIN_NO_USERNAME: &str = "the SOCKS login credential has no user name";
+pub const SESSION_SOCKS_LOGIN_NOT_A_PASSWORD: &str = "the SOCKS login credential is not a password";
+pub const SESSION_SOCKS_LOGIN_LENGTH: &str =
+    "the SOCKS login user name and password must each be 1 to 255 bytes";
+
+/// Why the credential behind a SOCKS forward's login could not be read when it started.
+pub fn session_socks_login_unreadable(error: &CredentialError) -> String {
+    match error {
+        CredentialError::Locked => "the SOCKS login cannot be read while the credential vault \
+            is locked; unlock it and reconnect"
+            .to_owned(),
+        CredentialError::NotFound => {
+            "the SOCKS login credential is no longer in the vault".to_owned()
+        }
+        CredentialError::WrongKind { .. } => SESSION_SOCKS_LOGIN_NOT_A_PASSWORD.to_owned(),
+        CredentialError::Vault(_) => {
+            "the SOCKS login credential could not be read from the vault".to_owned()
+        }
     }
 }
 

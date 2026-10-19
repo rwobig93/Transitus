@@ -65,6 +65,7 @@ fn dynamic(bind_addr: &str) -> PortForwardSpec {
         bind_port: 0,
         allow_non_loopback_bind: true,
         socks_auth_required: false,
+        credential: None,
     }
 }
 

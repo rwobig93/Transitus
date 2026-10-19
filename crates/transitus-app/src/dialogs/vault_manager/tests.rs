@@ -6,8 +6,8 @@ use iced::keyboard::key::Named;
 use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
-    Button, ButtonBar, ButtonBarId, FolderId, ProtocolConfig, ProxyRef, Session, SessionId,
-    SshSessionConfig, TerminalSettings,
+    Button, ButtonBar, ButtonBarId, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
+    SessionId, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{
     self, AdminPolicy, PolicyIssue, ProxyConfig, ProxyKind, ProxyMode, UserSettings,
@@ -586,6 +586,8 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
 #[derive(Clone, Copy, Debug)]
 enum Place {
     Session,
+    /// A session whose only use is the login of a dynamic forward.
+    SocksForward,
     DefaultProxy,
     PolicyProxy,
     ButtonBar,
@@ -595,8 +597,9 @@ enum Place {
 }
 
 impl Place {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Session,
+        Self::SocksForward,
         Self::DefaultProxy,
         Self::PolicyProxy,
         Self::ButtonBar,
@@ -610,6 +613,22 @@ impl Place {
                 .expect("store")
                 .save(&session(Some(id), None))
                 .expect("save"),
+            Self::SocksForward => {
+                let mut forwarded = session(None, None);
+                if let ProtocolConfig::Ssh(ssh) = &mut forwarded.protocol {
+                    ssh.options.forwards = vec![PortForwardSpec::Dynamic {
+                        bind_addr: "127.0.0.1".to_owned(),
+                        bind_port: 1080,
+                        allow_non_loopback_bind: false,
+                        socks_auth_required: true,
+                        credential: Some(id),
+                    }];
+                }
+                TypedStore::<Session>::open(dir, STORE_BACKUPS)
+                    .expect("store")
+                    .save(&forwarded)
+                    .expect("save");
+            }
             Self::DefaultProxy => {
                 let settings = UserSettings {
                     proxy: ProxyMode::Custom(ProxyConfig {
@@ -673,7 +692,10 @@ impl Place {
     /// Whether `uses` counts this place and no other.
     fn only_counted_in(self, uses: &Uses) -> bool {
         let expected = Uses {
-            sessions: Some(usize::from(matches!(self, Self::Session))),
+            sessions: Some(usize::from(matches!(
+                self,
+                Self::Session | Self::SocksForward
+            ))),
             default_proxy: Some(matches!(self, Self::DefaultProxy)),
             policy_proxy: Some(matches!(self, Self::PolicyProxy)),
             button_bars: Some(usize::from(matches!(
@@ -748,7 +770,11 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
         let dir = tempfile::tempdir().expect("dir");
         let sources = sources(dir.path());
         match place {
-            Place::Session | Place::ButtonBar | Place::ButtonBarUsername | Place::DefaultProxy => {
+            Place::Session
+            | Place::SocksForward
+            | Place::ButtonBar
+            | Place::ButtonBarUsername
+            | Place::DefaultProxy => {
                 place.write(dir.path(), id);
                 corrupt(dir.path());
             }

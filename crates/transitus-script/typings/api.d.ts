@@ -300,7 +300,7 @@ export type PortForwardSpec =
 	/** `-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the server choose) and connect each incoming connection to `local_host:local_port`. An empty address means all interfaces, `localhost` loopback only. */
 	| { allow_non_loopback_bind?: boolean; kind: "remote"; local_host: string; local_port: number; remote_bind_addr?: string; remote_bind_port?: number }
 	/** `-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one). */
-	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: "dynamic"; socks_auth_required?: boolean };
+	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; credential?: string | null; kind: "dynamic"; socks_auth_required?: boolean };
 
 /** A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored. */
 export type Profile =

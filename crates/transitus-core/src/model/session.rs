@@ -962,6 +962,7 @@ mod tests {
                     bind_port: 1080,
                     allow_non_loopback_bind: false,
                     socks_auth_required: true,
+                    credential: Some(CredentialRef::random()),
                 },
             ],
             agent_forwarding: true,

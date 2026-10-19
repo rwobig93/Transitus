@@ -337,9 +337,11 @@ class PortForwardSpecDynamic(TypedDict):
 	allow_non_loopback_bind: NotRequired[bool]
 	bind_addr: NotRequired[str]
 	bind_port: NotRequired[int]
+	credential: NotRequired[str | None]
+	"""The vault password entry holding the login clients must present; only used while `socks_auth_required` is set, and without one the forward cannot start."""
 	kind: Literal["dynamic"]
 	socks_auth_required: NotRequired[bool]
-	"""Clients must present SOCKS credentials, which are never stored on the session."""
+	"""Clients must present a SOCKS user name and password. They are never stored on the session: `credential` names the vault password entry they are read from when the forward starts."""
 
 # A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound.
 PortForwardSpec: TypeAlias = PortForwardSpecLocal | PortForwardSpecRemote | PortForwardSpecDynamic

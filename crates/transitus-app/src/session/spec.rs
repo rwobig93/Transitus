@@ -943,6 +943,7 @@ mod tests {
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             }],
             ..SshSessionOptions::default()
         };
@@ -985,6 +986,7 @@ mod tests {
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             }],
             delegate_credentials: true,
             ..SshSessionOptions::default()

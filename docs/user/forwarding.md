@@ -10,7 +10,7 @@ Transitus forwards local, remote and dynamic (SOCKS5) ports, X11 and the SSH age
 | --- | --- | --- |
 | Local forward (`-L`) | Yes | Yes |
 | Remote forward (`-R`) | Yes | Yes |
-| Dynamic forward, SOCKS5 (`-D`) | Yes | Yes, except one that requires SOCKS credentials, see [Limits](#limits) |
+| Dynamic forward, SOCKS5 (`-D`) | Yes | Yes, one that requires a SOCKS login reads it from a vault credential, see [SOCKS login](#socks-login) |
 | X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Yes, trusted mode after a confirmation on every connection |
 | Agent forwarding | Yes | Yes |
 | Jump hosts and proxies | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) | Yes |
@@ -23,6 +23,7 @@ Open the session, choose the **SSH** tab and scroll to **Forwarding**:
 
 - **Add forward** adds a row. Pick **Local (-L)**, **Remote (-R)** or **Dynamic SOCKS (-D)**, then enter the listen address and port and, for local and remote forwards, the host and port to connect to. An empty listen port lets the system pick a free one. A session can have at most 32 forwards
 - A listen address beyond loopback (for example `0.0.0.0`) needs **Allow connections from other machines**, and the row then shows **Exposed to the network**. Two forwards cannot listen on the same address and port
+- A dynamic forward can **Require a SOCKS user name and password**; see [SOCKS login](#socks-login)
 - **Forward the SSH agent** lets the server use your agent's keys while connected; turn it on only for hosts you trust
 - **X11 forwarding** is **Off**, **Untrusted** or **Trusted**; see [X11 forwarding](x11-forwarding.md)
 
@@ -48,7 +49,15 @@ Saving is blocked while a row has a problem, and the message appears under that 
 
 X11 forwarding is untrusted by default, with a substitute cookie: see [X11 forwarding](x11-forwarding.md)
 
+## SOCKS login
+
+A dynamic forward with **Require a SOCKS user name and password** asks the programs that use it for that login. Choose the **SOCKS login credential** under the option: a vault **Password** entry with a **Username** (the list shows every entry; one of another kind fails as described below). The session stores only the entry, never the login
+
+- The login is read from the vault every time the forward starts, after connecting and after a reconnect, and nothing is asked: a reconnect needs no dialog
+- The forward does not start, and the status bar warns with the reason, when no credential is chosen, the vault is locked, the entry was deleted, is not a Password entry or has no username. Unlock the vault and reconnect to start it. The other forwards of the session start as usual
+- A forward that requires a login is never started open
+- The vault asks before deleting an entry that a forward uses, see [the credential manager](vault.md#manage-credentials)
+
 ## Limits
 
-- A dynamic forward with **Require a SOCKS user name and password** does not start: Transitus does not store SOCKS credentials and cannot ask for them yet, and it never starts such a forward open. The status bar names it in a warning
 - There is no panel to add or remove forwards while a session is connected

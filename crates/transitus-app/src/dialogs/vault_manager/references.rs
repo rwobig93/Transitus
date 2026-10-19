@@ -114,7 +114,13 @@ impl Sources {
                 }
                 Some(ProxyRef::Session(_)) | None => None,
             };
-            if session.protocol.credential() == Some(id) || proxy == Some(id) {
+            let forward = session.protocol.ssh().is_some_and(|ssh| {
+                ssh.options
+                    .forwards
+                    .iter()
+                    .any(|forward| forward.socks_credential() == Some(id))
+            });
+            if session.protocol.credential() == Some(id) || proxy == Some(id) || forward {
                 count += 1;
             }
         }

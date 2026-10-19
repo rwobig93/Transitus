@@ -1420,9 +1420,11 @@ fn ssh_view<'a>(
     ]
     .spacing(ROW_GAP);
     if terminal {
-        content = content
-            .push(transfer_row)
-            .push(ssh_forwarding::view(fields, &form.forwarding));
+        content = content.push(transfer_row).push(ssh_forwarding::view(
+            fields,
+            context,
+            &form.forwarding,
+        ));
     }
     content.into()
 }

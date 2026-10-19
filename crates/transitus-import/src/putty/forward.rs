@@ -163,6 +163,7 @@ impl PortForward {
                 bind_port: self.source_port,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             },
             _ => return None,
         };

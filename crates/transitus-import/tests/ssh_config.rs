@@ -339,6 +339,7 @@ fn forwards_map_to_loopback_forwards() {
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             },
         ]
     );

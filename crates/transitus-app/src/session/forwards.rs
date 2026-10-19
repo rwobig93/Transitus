@@ -6,18 +6,22 @@
 //! closing or being replaced drops the manager, which closes every listener and tunnelled
 //! connection, and dropping the driver (the session tab's connection going away) aborts the
 //! task. One forward failing (bad address, bound port, policy refusal, server refusal) is
-//! reported on its own and the others still start.
+//! reported on its own and the others still start. A SOCKS forward that asks for a
+//! login reads it from its vault credential at each start, never prompting.
 
-use std::sync::{Arc, Weak};
+use std::fmt;
+use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use transitus_core::model::PortForwardSpec;
+use transitus_core::model::{CredentialRef, PortForwardSpec};
 use transitus_ssh::client::SshClient;
-use transitus_ssh::forward::{
-    ForwardError, ForwardKind, ForwardManager, ForwardPolicy, PortForward,
-};
+use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
+use transitus_ssh::forward::socks::SocksCredentials;
+use transitus_ssh::forward::{ForwardKind, ForwardManager, ForwardPolicy, PortForward};
+use transitus_vault::{EntryKind, Vault};
 
+use super::spec::CredentialUsername;
 use super::transports::ClientTap;
 use crate::strings;
 use crate::workspace::LiveGuard;
@@ -35,12 +39,64 @@ pub enum ForwardEvent {
     Failed { forward: String, error: String },
 }
 
-/// The forwards a session asks for, with the policy they run under and the session's client.
+/// Reads the login a SOCKS forward asks its clients for from the vault each time the forward
+/// starts (the first connect and every reconnect). A locked vault is not unlocked here: nobody
+/// is asked, so a reconnect stays unattended and the forward just does not start.
+#[derive(Clone, Default)]
+pub struct SocksLogins(Option<Arc<Mutex<Vault>>>);
+
+impl fmt::Debug for SocksLogins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SocksLogins")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
+impl SocksLogins {
+    pub fn new(vault: Option<Arc<Mutex<Vault>>>) -> Self {
+        Self(vault)
+    }
+
+    /// The user name and password of the vault password entry `credential`, or what is wrong
+    /// with it in words for the status bar.
+    async fn read(&self, credential: CredentialRef) -> Result<SocksCredentials, String> {
+        let vault = self
+            .0
+            .clone()
+            .ok_or_else(|| strings::SESSION_SOCKS_LOGIN_NO_VAULT.to_owned())?;
+        let password = match VaultCredentials::new(vault.clone())
+            .resolve(credential)
+            .await
+        {
+            Ok(EntryKind::Password(password)) => password,
+            Ok(_) => return Err(strings::SESSION_SOCKS_LOGIN_NOT_A_PASSWORD.to_owned()),
+            Err(err) => return Err(strings::session_socks_login_unreadable(&err)),
+        };
+        let username = match CredentialUsername::read(Some(&*vault), Some(credential)) {
+            CredentialUsername::Found(name) => name,
+            CredentialUsername::Locked => {
+                return Err(strings::session_socks_login_unreadable(
+                    &CredentialError::Locked,
+                ));
+            }
+            CredentialUsername::Absent => {
+                return Err(strings::SESSION_SOCKS_LOGIN_NO_USERNAME.to_owned());
+            }
+        };
+        SocksCredentials::new(username, password)
+            .map_err(|_| strings::SESSION_SOCKS_LOGIN_LENGTH.to_owned())
+    }
+}
+
+/// The forwards a session asks for, with the policy they run under, where their SOCKS logins
+/// come from and the session's client.
 #[derive(Clone, Debug)]
 pub struct SessionForwards {
     pub tap: ClientTap,
     pub specs: Vec<PortForwardSpec>,
     pub policy: ForwardPolicy,
+    pub logins: SocksLogins,
 }
 
 impl SessionForwards {
@@ -51,6 +107,7 @@ impl SessionForwards {
         let run = Run {
             specs: self.specs,
             policy: self.policy,
+            logins: self.logins,
             events,
         };
         let task = tokio::spawn(async move {
@@ -74,6 +131,7 @@ impl Drop for ForwardDriver {
 struct Run {
     specs: Vec<PortForwardSpec>,
     policy: ForwardPolicy,
+    logins: SocksLogins,
     events: mpsc::Sender<ForwardEvent>,
 }
 
@@ -121,11 +179,7 @@ impl Run {
             }
         };
         for spec in &self.specs {
-            let added = match PortForward::from_spec(spec, None) {
-                Ok(forward) => manager.add(forward).await.map(drop),
-                Err(err) => Err(err),
-            };
-            if let Err(err) = added {
+            if let Err(err) = self.add(&manager, spec).await {
                 self.fail(spec, &err).await;
             }
         }
@@ -134,12 +188,26 @@ impl Run {
         Some(manager)
     }
 
-    async fn fail(&self, spec: &PortForwardSpec, err: &ForwardError) {
+    /// Starts `spec` on `manager`; its SOCKS login, when it asks for one, is read first.
+    async fn add(&self, manager: &ForwardManager, spec: &PortForwardSpec) -> Result<(), String> {
+        let login = match spec.socks_credential() {
+            Some(credential) => Some(Arc::new(self.logins.read(credential).await?)),
+            None => None,
+        };
+        let forward = PortForward::from_spec(spec, login).map_err(|err| err.to_string())?;
+        manager
+            .add(forward)
+            .await
+            .map(drop)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn fail(&self, spec: &PortForwardSpec, error: &str) {
         let forward = strings::session_forward_spec(spec);
-        tracing::warn!(%forward, error = %err, "port forward did not start");
+        tracing::warn!(%forward, %error, "port forward did not start");
         self.send(ForwardEvent::Failed {
             forward,
-            error: err.to_string(),
+            error: error.to_owned(),
         })
         .await;
     }

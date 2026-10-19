@@ -1242,6 +1242,7 @@ mod tests {
             bind_port: 1080,
             allow_non_loopback_bind: open,
             socks_auth_required: auth,
+            credential: None,
         }
     }
 

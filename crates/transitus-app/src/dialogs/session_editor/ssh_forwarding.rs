@@ -11,12 +11,16 @@ use std::net::IpAddr;
 
 use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
-use transitus_core::model::{PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings};
+use transitus_core::model::{
+    CredentialRef, PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings,
+};
 
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list, note};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::general::credential_options;
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use super::store::EditorContext;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -83,6 +87,9 @@ pub struct ForwardRow {
     pub target_port: String,
     pub allow_non_loopback: bool,
     pub socks_auth: bool,
+    /// The vault password entry behind the SOCKS login; kept while the option is off so turning
+    /// it back on finds it, written only while the option is on.
+    pub credential: Option<CredentialRef>,
 }
 
 impl ForwardRow {
@@ -95,6 +102,7 @@ impl ForwardRow {
             target_port: String::new(),
             allow_non_loopback: false,
             socks_auth: false,
+            credential: None,
         }
     }
 
@@ -121,6 +129,7 @@ impl ForwardRow {
                 target_port: port(*remote_port),
                 allow_non_loopback: *allow_non_loopback_bind,
                 socks_auth: false,
+                credential: None,
             },
             PortForwardSpec::Remote {
                 remote_bind_addr,
@@ -136,17 +145,20 @@ impl ForwardRow {
                 target_port: port(*local_port),
                 allow_non_loopback: *allow_non_loopback_bind,
                 socks_auth: false,
+                credential: None,
             },
             PortForwardSpec::Dynamic {
                 bind_addr,
                 bind_port,
                 allow_non_loopback_bind,
                 socks_auth_required,
+                credential,
             } => Self {
                 bind_addr: bind_addr.clone(),
                 bind_port: port(*bind_port),
                 allow_non_loopback: *allow_non_loopback_bind,
                 socks_auth: *socks_auth_required,
+                credential: *credential,
                 ..Self::new(ForwardKind::Dynamic)
             },
         }
@@ -188,6 +200,7 @@ impl ForwardRow {
                 bind_port,
                 allow_non_loopback_bind: allow,
                 socks_auth_required: self.socks_auth,
+                credential: self.credential.filter(|_| self.socks_auth),
             },
         };
         spec.validate().map_err(|error| match error {
@@ -297,6 +310,7 @@ pub enum RowEdit {
     TargetPort(String),
     AllowNonLoopback(bool),
     SocksAuth(bool),
+    SocksCredential(Option<CredentialRef>),
 }
 
 /// One edit of the Forwarding group.
@@ -364,6 +378,7 @@ impl ForwardingForm {
                         RowEdit::TargetPort(value) => row.target_port = value,
                         RowEdit::AllowNonLoopback(on) => row.allow_non_loopback = on,
                         RowEdit::SocksAuth(on) => row.socks_auth = on,
+                        RowEdit::SocksCredential(credential) => row.credential = credential,
                     }
                 }
             }
@@ -431,14 +446,18 @@ fn message(edit: ForwardingEdit) -> Message {
     Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
 }
 
-pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
+pub fn view<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    form: &ForwardingForm,
+) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
     let quiet = FieldView::new(fields.form, &[]).with_bulk(fields.bulk);
     let forwards = quiet.row(
         FieldId::Forwarding,
         strings::EDITOR_LABEL_FORWARDS,
         strings::editor_forward_summary(form.rows.len()),
-        || forwards_view(fields, form),
+        || forwards_view(fields, context, form),
     );
 
     let agent = form.agent;
@@ -461,7 +480,11 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Me
     .into()
 }
 
-fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
+fn forwards_view<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    form: &ForwardingForm,
+) -> Element<'a, Message> {
     let mut list = column![].spacing(10);
     if fields.form.field_state(FieldId::ForwardBinds) == RowState::AdminLocked {
         list = list.push(note(strings::EDITOR_FORWARD_BINDS_LOCKED));
@@ -475,7 +498,7 @@ fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'
                 _ => None,
             })
             .collect();
-        list = list.push(forward_view(index, draft, &problems));
+        list = list.push(forward_view(index, context, draft, &problems));
     }
     let add = key_button(text(strings::EDITOR_FORWARD_ADD))
         .style(style::button_secondary)
@@ -489,6 +512,7 @@ fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'
 
 fn forward_view<'a>(
     index: usize,
+    context: &EditorContext,
     draft: &ForwardRow,
     problems: &[ForwardProblem],
 ) -> Element<'a, Message> {
@@ -559,6 +583,16 @@ fn forward_view<'a>(
             draft.socks_auth,
             move |on| edit(RowEdit::SocksAuth(on)),
         ));
+        if draft.socks_auth {
+            block = block
+                .push(text(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL).size(12))
+                .push(choice_list(
+                    credential_options(context, draft.credential),
+                    Some(&draft.credential),
+                    move |value| edit(RowEdit::SocksCredential(value)),
+                ))
+                .push(note(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL_NOTE));
+        }
     }
     for problem in problems {
         block = block.push(
@@ -677,6 +711,7 @@ mod tests {
                     bind_port: 1080,
                     allow_non_loopback_bind: false,
                     socks_auth_required: true,
+                    credential: Some(CredentialRef::random()),
                 },
             ],
             agent_forwarding: true,
@@ -1193,7 +1228,7 @@ mod tests {
             .rows
             .iter()
             .map(|row| match row.kind {
-                ForwardKind::Dynamic => 3 + 1 + 1 + 1,
+                ForwardKind::Dynamic => 3 + 1 + 1 + 1 + usize::from(row.socks_auth),
                 ForwardKind::Local | ForwardKind::Remote => 3 + 2 + 1 + 1,
             })
             .sum();
@@ -1206,7 +1241,7 @@ mod tests {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
         let fields = FieldView::new(&session_form, &[]);
         let forwarding = ForwardingForm::from_options(&populated());
-        let mut ui = Ui::new(view(&fields, &forwarding));
+        let mut ui = Ui::new(view(&fields, &EditorContext::default(), &forwarding));
 
         let stops = ui.focusables().len();
         assert_eq!(stops, expected_stops(&forwarding));
@@ -1224,7 +1259,9 @@ mod tests {
         let fields = FieldView::new(&session_form, &[]);
         let forwarding = ForwardingForm::default();
 
-        let stops = Ui::new(view(&fields, &forwarding)).focusables().len();
+        let stops = Ui::new(view(&fields, &EditorContext::default(), &forwarding))
+            .focusables()
+            .len();
 
         assert_eq!(stops, 3);
         assert_eq!(stops, expected_stops(&forwarding));
@@ -1239,10 +1276,61 @@ mod tests {
             forwarding.edit(ForwardingEdit::Add);
         }
 
-        let stops = Ui::new(view(&fields, &forwarding)).focusables().len();
+        let stops = Ui::new(view(&fields, &EditorContext::default(), &forwarding))
+            .focusables()
+            .len();
 
         assert_eq!(stops, expected_stops(&forwarding));
         assert_eq!(stops, MAX_FORWARDS * 7 + 1 + 1);
+    }
+
+    fn socks_row(auth: bool, credential: Option<CredentialRef>) -> ForwardRow {
+        ForwardRow {
+            socks_auth: auth,
+            credential,
+            ..ForwardRow::new(ForwardKind::Dynamic)
+        }
+    }
+
+    #[test]
+    fn the_socks_credential_is_stored_only_while_the_login_is_required() {
+        let credential = CredentialRef::random();
+        let stored = |row: ForwardRow| match row.spec().expect("valid") {
+            PortForwardSpec::Dynamic { credential, .. } => credential,
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(stored(socks_row(true, Some(credential))), Some(credential));
+        assert_eq!(stored(socks_row(true, None)), None, "allowed without one");
+        assert_eq!(stored(socks_row(false, Some(credential))), None);
+
+        let mut form = form_with(&[socks_row(true, Some(credential))]);
+        form.edit(ForwardingEdit::Row(0, RowEdit::SocksAuth(false)));
+        form.edit(ForwardingEdit::Row(0, RowEdit::SocksAuth(true)));
+        assert_eq!(form.rows[0].credential, Some(credential), "kept while off");
+        let other = CredentialRef::random();
+        form.edit(ForwardingEdit::Row(
+            0,
+            RowEdit::SocksCredential(Some(other)),
+        ));
+        let mut saved = SshSessionOptions::default();
+        form.apply(&mut saved, &FieldPolicy::default());
+        assert_eq!(saved.forwards[0].socks_credential(), Some(other));
+    }
+
+    #[test]
+    fn the_credential_picker_shows_only_while_a_dynamic_forward_requires_a_login() {
+        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView::new(&session_form, &[]);
+        let stops = |row: ForwardRow| {
+            let form = form_with(&[row]);
+            Ui::new(view(&fields, &EditorContext::default(), &form))
+                .focusables()
+                .len()
+        };
+
+        let open = stops(socks_row(false, None));
+        assert_eq!(stops(socks_row(true, None)), open + 1);
     }
 
     #[test]

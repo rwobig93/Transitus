@@ -559,6 +559,7 @@ fn loopback_forwards_are_imported_without_the_exposed_opt_in() {
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             },
             local("127.0.0.1", 2222, "h", 22),
             local("127.0.0.1", 2223, "h", 23),

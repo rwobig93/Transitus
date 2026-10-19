@@ -67,7 +67,7 @@ use transitus_ssh::x11::{TrustedPrompt, X11Environment, X11ForwardConfig, X11For
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
-use super::forwards::SessionForwards;
+use super::forwards::{SessionForwards, SocksLogins};
 use super::prompt::{TabPrompter, TabVerifier};
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
@@ -1335,6 +1335,7 @@ impl SystemConnector {
             tap: tap.clone(),
             specs: options.forwards.clone(),
             policy: ssh.forward_policy,
+            logins: SocksLogins::new(self.env.auth.vault.clone()),
         });
         launch.ssh_client = Some(tap);
         launch.legacy = Some(legacy);
@@ -1899,6 +1900,7 @@ mod tests {
                     bind_port: 1080,
                     allow_non_loopback_bind: false,
                     socks_auth_required: false,
+                    credential: None,
                 }],
                 ..SshSessionOptions::default()
             },

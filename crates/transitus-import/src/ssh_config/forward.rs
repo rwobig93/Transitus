@@ -32,6 +32,7 @@ impl ForwardParser {
                     bind_port: Self::listen_port(&listen)?,
                     allow_non_loopback_bind: false,
                     socks_auth_required: false,
+                    credential: None,
                 }
             }
             (ForwardKind::Local, [listen, target]) => {
@@ -198,6 +199,7 @@ mod tests {
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
+                credential: None,
             })
         );
     }

@@ -1288,13 +1288,22 @@
               "minimum": 0,
               "type": "integer"
             },
+            "credential": {
+              "default": null,
+              "description": "The vault password entry holding the login clients must present; only used while\n`socks_auth_required` is set, and without one the forward cannot start.",
+              "format": "uuid",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "dynamic",
               "type": "string"
             },
             "socks_auth_required": {
               "default": false,
-              "description": "Clients must present SOCKS credentials, which are never stored on the session.",
+              "description": "Clients must present a SOCKS user name and password. They are never stored on the\nsession: `credential` names the vault password entry they are read from when the\nforward starts.",
               "type": "boolean"
             }
           },

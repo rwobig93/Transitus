@@ -78,7 +78,7 @@ If the vault cannot be opened, for example because `vault.toml` is damaged or co
 | Entry usernames | An entry can also carry a username (up to 256 characters, no control characters, spaces at the ends removed), for any kind of entry. It is encrypted like the name, in a block of its own, so listing entries or reading the username never decrypts a secret and no username is stored in plain text. A username that cannot be read is treated as none and does not affect the secret. While the vault is unlocked, the credential manager and the session dialog show it in brackets after the name. A native export carries usernames. The importers do not set usernames on the entries they create |
 | Decrypt on demand | Unlocking decrypts only the data key. An entry is decrypted when a connection needs it, never all at once |
 | Memory | Keys live in memory locked against swapping on a best-effort basis, and are wiped when the vault locks or the key is dropped. Decrypted secrets are redacted in logs and cannot be serialised |
-| Unattended slot | A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs open the vault without a prompt. It can be revoked on its own without touching your master password |
+| Unattended slot | Not available yet, planned. A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs open the vault without a prompt. It can be revoked on its own without touching your master password |
 | Data key rotation | Replaces the data key: every entry is re-encrypted under a new one, wrapped again for every slot, and all entry backups and temporary files left by an interrupted save are deleted. It needs the password or keyring for every slot, so revoke a slot whose key source is gone first. An interrupted rotation loses nothing: the vault still opens with any slot, and running the rotation again finishes it. The app has no button for it yet |
 
 ### What it does not do
@@ -99,6 +99,8 @@ The vault locks in three ways:
 | You choose **Lock vault** in the toolbar or the credential manager | At once |
 | You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Vault idle lock**: Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days, 15 minutes by default ([settings](settings.md#settings-window)). Keyboard, mouse and touch input in any Transitus window counts as use |
 | The machine suspends | The app notices a suspend because its periodic check comes much later than scheduled (more than 15 seconds). Locking the screen without suspending (Win+L on Windows, a logind lock on Linux) is not detected |
+
+Locking the screen does not lock the vault; lock it yourself or rely on the idle lock
 
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
 

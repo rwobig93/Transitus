@@ -18,7 +18,7 @@ Transitus keeps your saved connections in a folder tree and opens them as tabs a
 - **Secure by default.** Remote programs cannot read your clipboard or window title, hyperlinks and multi-line pastes ask first, unknown server identities need your confirmation, and secrets are kept out of logs. See [Sessions](docs/user/sessions.md#what-the-remote-host-may-do-to-your-terminal) for the defaults, including that clipboard write (OSC 52) is allowed unless you change it
 - **Enterprise controls.** An administrator policy can lock settings and switch features off: see the [admin pages](docs/README.md#administrators)
 
-Not yet implemented in the app: a credential vault unlock flow, export and import, applying color and highlight profiles to terminals, trusted X11 forwarding, and a button bar editor. Transitus is English only and makes no claim of accessibility-standard conformance; there is no high-contrast theme yet and buttons are not reachable by keyboard focus traversal. Details are in [Known limits](docs/README.md#known-limits)
+Transitus is English only and makes no claim of accessibility-standard conformance; buttons are not reachable by keyboard focus traversal. Details are in [Known limits](docs/README.md#known-limits)
 
 ## Quick start
 

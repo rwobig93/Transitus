@@ -1,8 +1,8 @@
 # Profiles
 
-Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour and SSH algorithm choices across sessions
+Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour, SSH algorithm choices and button bars across sessions
 
-A profile is a named, reusable set of options. Transitus has four kinds: color, highlight, keepalive and SSH algorithms. You create them in the **Profiles** window and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
+A profile is a named, reusable set of options. Transitus has five kinds: color, highlight, keepalive, SSH algorithms and button bar. You create them in the **Profiles** window and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
 
 ## Status
 
@@ -12,6 +12,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 | Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
 | Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
 | Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. See [Highlighting](highlighting.md) |
+| Button bar | Yes | Yes. A saved session shows the bar you chose for it in the **Button bars** panel, or the default bar. See [Button bars](button-bars.md#which-bar-shows) |
 
 ## Quickstart: make a keepalive profile the default
 

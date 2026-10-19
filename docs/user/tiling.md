@@ -24,7 +24,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 | Split it off | Drag it onto the edge of a tile: a new tile opens on that side |
 | Move to its own window | Drag it out of the window. See [Window modes](window-modes.md) |
 
-A tab is named after its session. Press Escape to cancel a drag
+A tab is named after its session. Press Escape to cancel a drag. A tile with more tabs than fit scrolls its tab bar with the mouse wheel or the scrollbar, and the selected tab is brought into view
 
 ![A tile with its tab bar: three session tabs, the active one underlined, above the terminal](../assets/screenshots/main-dark.png)
 
@@ -79,7 +79,7 @@ Restoring reconnects VNC tabs too, each in its own tile and position. The layout
 
 - The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste
 - Buttons in the tab bar and tile headers can be used with the mouse. Keyboard focus traversal for those buttons is not implemented. Use the shortcuts above for the keyboard
-- There is no high-contrast theme. Transitus makes no claim of conformance to an accessibility standard
+- High-contrast themes exist (see [Theme](settings.md#theme)). Transitus makes no claim of conformance to an accessibility standard
 - Screen readers cannot read the window: the GUI toolkit (iced 0.14) has no AccessKit integration, so no control exposes a name, role or state to the system. This is tracked upstream in [iced issue #552](https://github.com/iced-rs/iced/issues/552) and [PR #3111](https://github.com/iced-rs/iced/pull/3111)
 
 ## Troubleshooting

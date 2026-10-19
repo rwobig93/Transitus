@@ -181,6 +181,12 @@ impl Dock {
         self.normalize();
     }
 
+    /// Drops the saved preferences of `id`; every other flag, the focus and the overlay stay.
+    pub fn forget(&mut self, id: &PanelId) {
+        self.layout.forget(id);
+        self.normalize();
+    }
+
     /// The preferences to persist.
     pub fn layout(&self) -> &PanelLayout {
         &self.layout
@@ -1430,5 +1436,27 @@ mod tests {
         assert_eq!(dock.overlay(), Some(&id("hosts")));
         dock.hover_close();
         assert_eq!(dock.overlay(), None);
+    }
+
+    #[test]
+    fn forgetting_a_panel_drops_only_its_prefs() {
+        let mut dock = dock_with(&[
+            ("tree", Slot::Left),
+            ("list", Slot::Left),
+            ("gone", Slot::Left),
+        ]);
+        dock.set_pinned(&id("gone"), false);
+        dock.set_pinned(&id("list"), false);
+        dock.toggle_collapsed(&id("tree"));
+        dock.set_focus(Some(&id("list")));
+        assert_eq!(dock.overlay(), Some(&id("list")));
+
+        dock.forget(&id("gone"));
+
+        assert!(!dock.layout().panels.contains_key("gone"));
+        assert!(!dock.is_pinned(&id("list")));
+        assert!(dock.is_collapsed(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("list")));
+        assert_eq!(dock.overlay(), Some(&id("list")));
     }
 }

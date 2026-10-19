@@ -414,9 +414,7 @@ impl<M: Send + 'static> Panels<M> {
 
     /// Drops the saved preferences of `id`, for a per-session panel that closed for good.
     pub fn forget(&mut self, id: &PanelId) {
-        let mut layout = self.dock.layout().clone();
-        layout.forget(id);
-        self.dock.apply_layout(layout);
+        self.dock.forget(id);
         self.persist();
     }
 

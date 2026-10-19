@@ -1088,6 +1088,10 @@ mod tests {
         (glyph.to_owned(), name.to_owned())
     }
 
+    fn rename_pair() -> (String, String) {
+        pair(strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT)
+    }
+
     fn new_tab_pair() -> (String, String) {
         pair(&Icon::Plus.glyph().to_string(), strings::TAB_NEW_HINT)
     }
@@ -1103,10 +1107,12 @@ mod tests {
             [
                 pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
                 new_tab_pair(),
+                rename_pair(),
                 pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
                 new_tab_pair(),
+                rename_pair(),
             ],
-            "each tile has the close tile button (its controls are visited first) and the new tab button"
+            "each tile has the close tile button (its controls are visited first), the new tab button and the naming control"
         );
         for (glyph, name) in names {
             assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
@@ -1125,7 +1131,11 @@ mod tests {
                 .count()
         };
 
-        assert_eq!(one, [new_tab_pair()], "the new tab button stays");
+        assert_eq!(
+            one,
+            [new_tab_pair(), rename_pair()],
+            "the new tab and naming buttons stay"
+        );
         assert_eq!(closes(&two), 2);
     }
 

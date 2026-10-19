@@ -10,7 +10,7 @@
 
 use iced::widget::pane_grid::{Axis, Pane};
 use iced::widget::text::IntoFragment;
-use iced::widget::{Row, Space, button, container, mouse_area, text, tooltip};
+use iced::widget::{Row, Space, container, mouse_area, text, tooltip};
 use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, window};
 
 use super::Message;
@@ -24,6 +24,7 @@ use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
+use crate::widgets::key_button::key_button;
 use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon, named_icon_button, tip};
 use crate::widgets::selection_cue::underlined;
@@ -34,6 +35,8 @@ const TAB_TEXT_SIZE: f32 = 13.0;
 /// Icon size and square hit target of the new-tab button at the start of the bar.
 const NEW_TAB_ICON_SIZE: f32 = 18.0;
 const NEW_TAB_SIZE: f32 = 28.0;
+/// Text size of the glyph of the control that starts naming an unnamed tile.
+const TILE_RENAME_ICON_SIZE: f32 = 13.0;
 
 /// Width of the status color stripe on a tab's left edge.
 const STATUS_STRIPE_WIDTH: f32 = 4.0;
@@ -433,8 +436,8 @@ pub struct BarContext<'a> {
     pub closable: bool,
 }
 
-/// The tab bar of the tile `pane`: the new-tab button, its label (when set or being edited) and
-/// its tabs.
+/// The tab bar of the tile `pane`: the new-tab button, its label (the control that starts naming
+/// it when unset, the text field while it is edited) and its tabs.
 pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<'a, Message> {
     let mut bar = Row::new().spacing(2).align_y(Alignment::Center);
     let mut tabs = Row::new().spacing(2).align_y(Alignment::Center);
@@ -463,13 +466,25 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         );
     } else if let Some(label) = tile.label() {
         bar = bar.push(
-            button(text(label).size(13).font(iced::Font {
+            key_button(text(label).size(13).font(iced::Font {
                 weight: iced::font::Weight::Bold,
                 ..iced::Font::DEFAULT
             }))
             .padding([2, 6])
             .style(style::button_ghost)
             .on_press(Message::BeginRename(pane)),
+        );
+    } else {
+        bar = bar.push(
+            named_icon_button(
+                strings::TILE_RENAME_GLYPH,
+                strings::TILE_RENAME_HINT,
+                Some(Message::BeginRename(pane)),
+            )
+            .size(TILE_RENAME_ICON_SIZE)
+            .width(NEW_TAB_SIZE)
+            .height(NEW_TAB_SIZE)
+            .style(style::button_ghost),
         );
     }
 
@@ -741,11 +756,107 @@ mod tests {
             name: strings::TAB_CLOSE_HINT.to_owned(),
             labelled: false,
         };
+        let rename = ControlName {
+            glyph: strings::TILE_RENAME_GLYPH.to_owned(),
+            name: strings::TILE_RENAME_HINT.to_owned(),
+            labelled: false,
+        };
         assert_eq!(
             names,
-            [new_tab, close.clone(), close],
-            "the new tab button comes first, then one close button per tab"
+            [new_tab, rename, close.clone(), close],
+            "the new tab button comes first, then the naming control of the unnamed tile, then one close button per tab"
         );
+    }
+
+    fn bar_of<'a>(pane: Pane, tile: &'a Tile, renaming: Option<&'a str>) -> Element<'a, Message> {
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming,
+            menu: None,
+            closable: false,
+        };
+        tab_bar(pane, tile, &ctx)
+    }
+
+    fn rename_controls(bar: Element<'_, Message>) -> usize {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        collect::<ControlName, Message>(bar)
+            .iter()
+            .filter(|name| name.name == strings::TILE_RENAME_HINT)
+            .count()
+    }
+
+    #[test]
+    fn only_an_unnamed_tile_that_is_not_being_renamed_shows_the_naming_control() {
+        let mut tile = Tile::new();
+        let (pane, _) = tile_ids();
+
+        assert_eq!(rename_controls(bar_of(pane, &tile, None)), 1);
+        assert_eq!(rename_controls(bar_of(pane, &tile, Some(""))), 0);
+        tile.set_label("build");
+        assert_eq!(rename_controls(bar_of(pane, &tile, None)), 0);
+        assert_eq!(rename_controls(bar_of(pane, &tile, Some("build"))), 0);
+    }
+
+    #[test]
+    fn the_naming_control_is_one_focus_stop_that_begins_a_rename_by_keyboard() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::key::Named;
+
+        let tile = Tile::new();
+        let (pane, _) = tile_ids();
+        let mut probe = Probe::new(bar_of(pane, &tile, None));
+
+        let sent = probe.activate_each(Named::Enter);
+
+        assert_eq!(sent.len(), 2, "the new tab button and the naming control");
+        assert!(matches!(sent[0][..], [Message::NewTab(p)] if p == pane));
+        assert!(matches!(sent[1][..], [Message::BeginRename(p)] if p == pane));
+    }
+
+    #[test]
+    fn the_naming_control_begins_a_rename_on_a_click() {
+        use crate::panels::focus_probe::Probe;
+
+        let tile = Tile::new();
+        let (pane, _) = tile_ids();
+        let mut probe = Probe::new(bar_of(pane, &tile, None));
+        let at = iced::Point::new(
+            2.0 + NEW_TAB_SIZE + 2.0 + NEW_TAB_SIZE / 2.0,
+            NEW_TAB_SIZE / 2.0,
+        );
+        let button = iced::Event::Mouse;
+
+        let sent = probe.send_at(
+            &[
+                button(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                button(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+            ],
+            at,
+        );
+
+        assert!(matches!(sent[..], [Message::BeginRename(p)] if p == pane));
+    }
+
+    #[test]
+    fn a_named_tile_label_is_one_focus_stop_that_begins_a_rename_by_keyboard() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::key::Named;
+
+        let mut tile = Tile::new();
+        tile.set_label("build");
+        let (pane, _) = tile_ids();
+        let mut probe = Probe::new(bar_of(pane, &tile, None));
+
+        let sent = probe.activate_each(Named::Enter);
+
+        assert_eq!(sent.len(), 2, "the new tab button and the label");
+        assert!(matches!(sent[1][..], [Message::BeginRename(p)] if p == pane));
     }
 
     #[test]
@@ -776,7 +887,7 @@ mod tests {
             .filter(|name| name.name == strings::TAB_CLOSE_HINT)
             .count();
         assert_eq!(closes, 40);
-        assert_eq!(names.len(), 41, "and the new tab button");
+        assert_eq!(names.len(), 42, "and the new tab and naming buttons");
         let underlined: Vec<usize> = cues
             .iter()
             .filter(|(shape, _)| *shape == Bar)
@@ -873,7 +984,9 @@ mod tests {
         collect::<ControlName, Message>(tab_bar(pane, tile, &ctx))
             .into_iter()
             .filter(|name| {
-                name.glyph != strings::TAB_CLOSE_GLYPH && name.name != strings::TAB_NEW_HINT
+                name.glyph != strings::TAB_CLOSE_GLYPH
+                    && name.name != strings::TAB_NEW_HINT
+                    && name.name != strings::TILE_RENAME_HINT
             })
             .map(|name| (name.glyph, name.name))
             .collect()
@@ -1165,9 +1278,10 @@ mod tests {
 
     const BAR_SIZE: Size<u32> = Size::new(300, 40);
     const BAR_FILL_Y: u32 = 4;
-    const BAR_FIRST_X: u32 = 60;
-    const BAR_SECOND_X: u32 = 110;
-    const BAR_THIRD_X: u32 = 160;
+    // The x of a pixel inside each of the three tabs, after the new tab and naming buttons.
+    const BAR_FIRST_X: u32 = 90;
+    const BAR_SECOND_X: u32 = 140;
+    const BAR_THIRD_X: u32 = 190;
 
     #[test]
     fn an_inactive_tab_under_the_pointer_takes_the_hover_fill_and_the_active_tab_does_not() {

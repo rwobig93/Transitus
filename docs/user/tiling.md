@@ -59,7 +59,7 @@ Each session tab shows the state of its session as a colored stripe on its left 
 | Split one above the other | Ctrl+Shift+O, or drag a tab onto the top or bottom edge of a tile |
 | Resize | Drag the divider. Neither side can shrink below 5 percent |
 | Maximize or restore | Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
-| Name a tile | Press Ctrl+Shift+L, then type a name. Click a name already set to change it. A tile without a name shows only its tabs |
+| Name a tile | Press Ctrl+Shift+L, or click the **Aa** button in the title bar of a tile without a name, then type a name. Click a name already set to change it |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
 | Reconnect a disconnected tab | Ctrl+Shift+R, or press Enter in the tab's terminal while it shows Disconnected. Enter is not sent to the host then and works in SSH, Telnet and serial tabs only: remote desktop tabs use their **Retry** button |
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |

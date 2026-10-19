@@ -15,6 +15,7 @@
 ---@alias BroadcastGroupId string
 
 ---@class BroadcastRequest
+---@field keys? boolean # Reads `text` for `{key:NAME}` tokens as the Send to several sessions panel does, with `{{` and `}}` as literal braces; cannot be combined with `line_ending`. Off by default.
 ---@field line_ending? LineEnding # Sent after `text` to complete a line; the text goes as typed when absent.
 ---@field target BroadcastTarget
 ---@field text string

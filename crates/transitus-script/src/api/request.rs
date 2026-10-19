@@ -373,6 +373,10 @@ pub struct BroadcastRequest {
     /// Sent after `text` to complete a line; the text goes as typed when absent.
     #[serde(default)]
     pub line_ending: Option<LineEnding>,
+    /// Reads `text` for `{key:NAME}` tokens as the Send to several sessions panel does, with `{{`
+    /// and `}}` as literal braces; cannot be combined with `line_ending`. Off by default.
+    #[serde(default)]
+    pub keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

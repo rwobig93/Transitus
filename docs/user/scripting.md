@@ -46,7 +46,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
 | `transitus.profiles` | `list`, `get`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` |
-| `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md) |
+| `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` |
 | `transitus.vault` | `list` entry ids. Secrets are never returned by the API |
 

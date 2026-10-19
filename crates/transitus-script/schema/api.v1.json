@@ -46,6 +46,11 @@
     "BroadcastRequest": {
       "additionalProperties": false,
       "properties": {
+        "keys": {
+          "default": false,
+          "description": "Reads `text` for `{key:NAME}` tokens as the Send to several sessions panel does, with `{{`\nand `}}` as literal braces; cannot be combined with `line_ending`. Off by default.",
+          "type": "boolean"
+        },
         "line_ending": {
           "anyOf": [
             {

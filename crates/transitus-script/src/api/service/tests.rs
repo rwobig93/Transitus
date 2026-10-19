@@ -681,6 +681,77 @@ async fn a_broadcast_hands_6_1s_target_and_encoded_line_to_the_host() {
     );
 }
 
+async fn broadcast_bytes(params: serde_json::Value) -> Vec<u8> {
+    let f = fixture();
+    f.call("broadcast.send", params).await.expect("broadcast");
+    let sent = f.host.broadcasts.lock().expect("lock");
+    assert_eq!(sent.len(), 1);
+    sent[0].1.clone()
+}
+
+#[tokio::test]
+async fn a_broadcast_reads_key_tokens_only_when_keys_is_set() {
+    let target = json!({ "kind": "all_tabs_in_window" });
+
+    let keyed =
+        broadcast_bytes(json!({ "target": target, "text": "ls{key:enter}", "keys": true })).await;
+    let plain = broadcast_bytes(json!({ "target": target, "text": "ls{key:enter}" })).await;
+    let explicit_off =
+        broadcast_bytes(json!({ "target": target, "text": "ls{key:enter}", "keys": false })).await;
+
+    assert_eq!(keyed, b"ls\r");
+    assert_eq!(plain, b"ls{key:enter}");
+    assert_eq!(explicit_off, b"ls{key:enter}");
+}
+
+#[tokio::test]
+async fn a_doubled_brace_is_a_literal_brace_when_keys_is_set() {
+    let bytes = broadcast_bytes(json!({
+        "target": { "kind": "all_tabs_in_window" }, "text": "{{x}}", "keys": true
+    }))
+    .await;
+
+    assert_eq!(bytes, b"{x}");
+}
+
+#[tokio::test]
+async fn a_broadcast_with_keys_rejects_text_it_cannot_read() {
+    for (text, fragment) in [("{key:nope}", "nope"), ("a{oops}", "position 2")] {
+        let f = fixture();
+
+        let err = f
+            .call(
+                "broadcast.send",
+                json!({ "target": { "kind": "all_tabs_in_window" }, "text": text, "keys": true }),
+            )
+            .await
+            .expect_err("unreadable text");
+
+        assert_eq!(err.kind, ErrorKind::InvalidRequest, "{text}");
+        assert!(err.message.contains(fragment), "{text}: {}", err.message);
+        assert!(f.host.broadcasts.lock().expect("lock").is_empty(), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_cannot_combine_keys_with_a_line_ending() {
+    let f = fixture();
+
+    let err = f
+        .call(
+            "broadcast.send",
+            json!({
+                "target": { "kind": "all_tabs_in_window" }, "text": "ls",
+                "keys": true, "line_ending": "lf"
+            }),
+        )
+        .await
+        .expect_err("combined");
+
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    assert!(f.host.broadcasts.lock().expect("lock").is_empty());
+}
+
 #[tokio::test]
 async fn the_vault_lists_ids_and_a_secret_needs_a_grant() {
     struct Deny;

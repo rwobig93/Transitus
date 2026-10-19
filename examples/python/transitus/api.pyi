@@ -19,6 +19,8 @@ class ApiVersion(TypedDict):
 BroadcastGroupId: TypeAlias = str
 
 class BroadcastRequest(TypedDict):
+	keys: NotRequired[bool]
+	"""Reads `text` for `{key:NAME}` tokens as the Send to several sessions panel does, with `{{` and `}}` as literal braces; cannot be combined with `line_ending`. Off by default."""
 	line_ending: NotRequired[LineEnding | None]
 	"""Sent after `text` to complete a line; the text goes as typed when absent."""
 	target: BroadcastTarget
@@ -929,7 +931,7 @@ class TransitusTabs:
 		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout."""
 
 class TransitusBroadcast:
-	def send(self, *, line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:
+	def send(self, *, keys: bool = ..., line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:
 		"""Sends text to several tabs at once (multi-session send)."""
 
 class TransitusButtonBars:

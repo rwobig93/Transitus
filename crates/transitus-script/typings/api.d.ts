@@ -16,6 +16,8 @@ export interface ApiVersion {
 export type BroadcastGroupId = string;
 
 export interface BroadcastRequest {
+	/** Reads `text` for `{key:NAME}` tokens as the Send to several sessions panel does, with `{{` and `}}` as literal braces; cannot be combined with `line_ending`. Off by default. */
+	keys?: boolean;
 	/** Sent after `text` to complete a line; the text goes as typed when absent. */
 	line_ending?: LineEnding | null;
 	target: BroadcastTarget;

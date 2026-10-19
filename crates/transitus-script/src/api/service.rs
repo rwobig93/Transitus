@@ -106,15 +106,17 @@ impl Api {
             }
             Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
             Request::Broadcast(p) => {
-                let mode = p
-                    .line_ending
-                    .map_or(SendMode::Raw, |e| SendMode::Line(e.into()));
-                let target = p.target.to_send_target();
-                let tabs = live(
-                    cancel,
-                    host.broadcast(target, mode.encode_verbatim(&p.text)),
-                )
-                .await?;
+                let bytes = match (p.keys, p.line_ending) {
+                    (true, Some(_)) => {
+                        return Err(ApiError::invalid("keys and line_ending cannot be combined"));
+                    }
+                    (true, None) => SendMode::encode_raw(&p.text)
+                        .map_err(|error| ApiError::invalid(error.to_string()))?,
+                    (false, ending) => ending
+                        .map_or(SendMode::Raw, |e| SendMode::Line(e.into()))
+                        .encode_verbatim(&p.text),
+                };
+                let tabs = live(cancel, host.broadcast(p.target.to_send_target(), bytes)).await?;
                 to_json(BroadcastResult { tabs })
             }
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),

@@ -119,7 +119,7 @@ An AppImage cannot declare dependencies and the tarball is not installed by a pa
 
 ## Apply policy and check it
 
-The steps below turn update checks off and confirm that Transitus accepted the policy. With `UpdatesEnabled` = 0 the Updates section of the Settings screen shows only "Updates are turned off by your administrator". To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings screen
+The steps below turn update checks off and confirm that Transitus accepted the policy. With `UpdatesEnabled` = 0 the Updates section of the Settings window shows only "Updates are turned off by your administrator". To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings window
 
 ### Windows
 

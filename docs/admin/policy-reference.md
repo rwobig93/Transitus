@@ -2,7 +2,7 @@
 
 Audience: administrators who lock down or pre-configure Transitus for a managed fleet (Windows registry or Linux policy files)
 
-Admin policy is a read-only settings source that always wins over what a user chose. A setting an administrator manages shows as locked in the Settings screen, and scripts that use the local API cannot change the session fields it locks (the jump host and the RDP channel options). The source of truth for every name on this page is `crates/transitus-core/src/settings/policy.rs` (value names, accepted values) and `merge.rs` (which fields lock)
+Admin policy is a read-only settings source that always wins over what a user chose. A setting an administrator manages shows as locked in the Settings window, and scripts that use the local API cannot change the session fields it locks (the jump host or proxy, RDP clipboard, drive and smart card redirection, RDP smart card sign-in without NLA, RDP without NLA, SSH port forwarding, SSH forwards beyond loopback, SSH agent forwarding and SSH X11 forwarding). The source of truth for every name on this page is `crates/transitus-core/src/settings/policy.rs` (value names, accepted values) and `merge.rs` (which fields lock)
 
 ## Where policy lives
 
@@ -16,12 +16,12 @@ Policy applies to every install type, portable ones included. Transitus only rea
 ## How policy is applied
 
 - Precedence is policy, then the user's setting, then the built-in default. A setting present in policy is locked, whatever the user's settings file says
-- Policy is read when Transitus starts and again each time a user saves a setting in the Settings screen. Restart Transitus after changing policy to be sure all of it applies, because other parts of the app only read it at start-up
+- Policy is read when Transitus starts and again each time a user saves a setting in the Settings window. Restart Transitus after changing policy to be sure all of it applies, because other parts of the app only read it at start-up
 - Absent means unmanaged: the user stays free to choose. Several settings are allow switches (`RdpClipboard`, `ForbidChangedIdentityUpdate` and similar): only the restricting value changes behaviour, the other value leaves the choice to the user
-- An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings screen and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
+- An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings window and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
 - Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is rejected and listed as a problem like any other invalid value, so create string values as `REG_SZ` and flags as `REG_DWORD`
-- Linux: every `*.toml` file directly inside the directory is read in file name order, and a later file overrides an earlier one per top-level key (a table such as `[proxy]` is replaced as a whole, not merged). A key that is not in the table below (a typo) is reported as a problem. A file that is not valid TOML is skipped entirely with a warning in the log and no entry in the Settings screen
-- Linux trust checks: Transitus ignores the whole directory unless it is a directory owned by root (uid 0) that is not writable by group or others (mode `0755` or stricter, no `g+w` or `o+w`). Inside a trusted directory it skips each `*.toml` file that is not a regular file (a symlink counts as not regular), is not owned by root, or is writable by group or others, and still applies the other files. Every ignored directory or file is written to the log and listed under "Administrator policy problems" in the Settings screen with the reason, so a rejected file never silently counts as "no policy" (see [Linux files](#linux-files))
+- Linux: every `*.toml` file directly inside the directory is read in file name order, and a later file overrides an earlier one per top-level key (a table such as `[proxy]` is replaced as a whole, not merged). A key that is not in the table below (a typo) is reported as a problem. A file that is not valid TOML is skipped entirely with a warning in the log and no entry in the Settings window
+- Linux trust checks: Transitus ignores the whole directory unless it is a directory owned by root (uid 0) that is not writable by group or others (mode `0755` or stricter, no `g+w` or `o+w`). Inside a trusted directory it skips each `*.toml` file that is not a regular file (a symlink counts as not regular), is not owned by root, or is writable by group or others, and still applies the other files. Every ignored directory or file is written to the log and listed under "Administrator policy problems" in the Settings window with the reason, so a rejected file never silently counts as "no policy" (see [Linux files](#linux-files))
 
 ## Settings
 
@@ -63,12 +63,12 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 
 | Setting | Effect | Applied in this build |
 | --- | --- | --- |
-| Theme, window mode | Lock the choice in the Settings screen and set the value everywhere. `SystemHighContrast` switches to a high-contrast theme while the operating system's high-contrast setting is on, and behaves like `System` otherwise. A locked theme also overrides a custom theme the user picked. An unknown theme name is rejected and listed under **Administrator policy problems** | Yes |
+| Theme, window mode | Lock the choice in the Settings window and set the value everywhere. `SystemHighContrast` switches to a high-contrast theme while the operating system's high-contrast setting is on, and behaves like `System` otherwise. A locked theme also overrides a custom theme the user picked. An unknown theme name is rejected and listed under **Administrator policy problems** | Yes |
 | Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` makes it the default for new sessions | Yes |
 | OSC 52 clipboard write | `Deny` blocks a program in a terminal from writing the clipboard, `Prompt` asks every time, `Allow` writes plain text silently and still asks for binary or control-character payloads. Reading the clipboard from a terminal is always denied and is not a setting | Yes |
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
 | Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
-| Log level | Intended diagnostic log verbosity | No: the value is parsed and validated, but start-up logging uses `Info` and does not read it |
+| Log level | Sets the diagnostic log verbosity. There is no off value | Yes, applied at start-up (restart to change) |
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
@@ -78,7 +78,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
 | Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window on chosen days of the week, see below | Yes |
-| Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings screen then shows a locked "Strict escapes" row | Yes |
+| Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings window then shows a locked "Strict escapes" row | Yes |
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
@@ -156,6 +156,7 @@ local_api_enabled = false
 osc52_policy = "Deny"
 forbid_changed_identity_update = true
 rdp_clipboard = false
+escape_strict_mode = true
 
 [proxy.Custom]
 kind = "Http"

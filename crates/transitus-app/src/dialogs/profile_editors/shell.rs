@@ -15,7 +15,9 @@ use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
-use transitus_core::profiles::{DefaultChange, NameProblem, Profiles, check_name};
+use transitus_core::profiles::{
+    DefaultChange, NameProblem, ProfileValidator, Profiles, SaveError, check_name,
+};
 use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
@@ -68,6 +70,10 @@ pub trait ProfileEditor: Sized {
     /// The profile the draft describes, built on `base` (which keeps the id and name), or what
     /// stops it from being saved, as text for the user.
     fn build(&self, base: &Self::Profile) -> Result<Self::Profile, Vec<String>>;
+
+    /// The check of what a built profile holds that the store makes before it writes, the same
+    /// one the automation API applies to this kind.
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile>;
 
     /// Whether the draft differs from what was opened or last saved.
     fn is_dirty(&self) -> bool;
@@ -127,6 +133,22 @@ impl<E: ProfileEditor> Pane<E> {
     }
 }
 
+/// The problems shown, and how many profiles are stored, after a new profile of editor `E` gets
+/// `edits` and is saved.
+#[cfg(test)]
+pub(super) fn save_new_after<E: ProfileEditor>(edits: Vec<E::Edit>) -> (Vec<Problem>, usize) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut env = Env::<E::Profile>::open(dir.path()).expect("env");
+    let mut shell = Shell::<E>::open(&env);
+    shell.update(ShellMessage::New, &mut env);
+    for edit in edits {
+        shell.update(ShellMessage::Edit(edit), &mut env);
+    }
+    shell.update(ShellMessage::Save, &mut env);
+    let stored = env.store.list().expect("list").len();
+    (shell.problems().to_vec(), stored)
+}
+
 /// What a click in the shell asks for.
 #[derive(Clone, Debug)]
 pub enum ShellMessage<Id, Edit> {
@@ -174,6 +196,16 @@ pub enum Problem {
     NameTaken,
     /// From the editor, already worded.
     Editor(String),
+}
+
+impl From<NameProblem> for Problem {
+    fn from(problem: NameProblem) -> Self {
+        match problem {
+            NameProblem::Empty => Self::NameEmpty,
+            NameProblem::TooLong => Self::NameTooLong,
+            NameProblem::Taken => Self::NameTaken,
+        }
+    }
 }
 
 /// The last thing that happened, shown under the editor.
@@ -448,18 +480,20 @@ impl<E: ProfileEditor> Shell<E> {
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        let mut problems = name_problems(&current.name, current.base.id(), &self.entries);
-        let built = current.editor.build(&current.base);
-        if let Err(found) = &built {
-            problems.extend(found.iter().cloned().map(Problem::Editor));
-        }
-        current.problems = problems;
-        let Ok(mut profile) = built else { return };
-        if !current.problems.is_empty() {
-            return;
-        }
+        let mut profile = match current.editor.build(&current.base) {
+            Ok(profile) => profile,
+            Err(found) => {
+                // The name is listed with the editor's problems, as it is typed beside them.
+                current.problems = name_problems(&current.name, current.base.id(), &self.entries);
+                current
+                    .problems
+                    .extend(found.into_iter().map(Problem::Editor));
+                return;
+            }
+        };
         profile.set_name(current.name.trim().to_owned());
-        match env.store.save(&profile) {
+        current.problems.clear();
+        match env.store.save_validated(&profile, E::validator()) {
             Ok(()) => {
                 current.name = profile.name().to_owned();
                 current.editor.mark_saved(&profile);
@@ -467,8 +501,12 @@ impl<E: ProfileEditor> Shell<E> {
                 current.is_new = false;
                 self.notice = Some(Notice::Saved);
             }
-            Err(err) => {
-                self.notice = Some(Notice::Error(strings::profile_store_error(&err)));
+            Err(SaveError::Name(problem)) => current.problems = vec![problem.into()],
+            Err(SaveError::Invalid(lines)) => {
+                current.problems = lines.into_iter().map(Problem::Editor).collect();
+            }
+            Err(SaveError::Failed(reason)) => {
+                self.notice = Some(Notice::Error(strings::profile_store_error(&reason)));
             }
         }
         self.refresh(env);
@@ -578,12 +616,11 @@ impl<E: ProfileEditor> Current<E> {
 
 /// What is wrong with `name` as the name of profile `own` among `entries`.
 fn name_problems<Id: PartialEq>(name: &str, own: Id, entries: &[ProfileEntry<Id>]) -> Vec<Problem> {
-    match check_name(name, own, entries) {
-        Ok(()) => Vec::new(),
-        Err(NameProblem::Empty) => vec![Problem::NameEmpty],
-        Err(NameProblem::TooLong) => vec![Problem::NameTooLong],
-        Err(NameProblem::Taken) => vec![Problem::NameTaken],
-    }
+    check_name(name, own, entries)
+        .err()
+        .map(Problem::from)
+        .into_iter()
+        .collect()
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -800,7 +837,7 @@ mod tests {
         FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod,
         SshConfigProfile, SshSessionConfig, TerminalSettings,
     };
-    use transitus_core::profiles::ProfileStore;
+    use transitus_core::profiles::{AcceptAll, ProfileStore};
     use transitus_core::storage::TypedStore;
 
     use super::*;
@@ -809,6 +846,18 @@ mod tests {
     /// How many controls Tab reaches in `view`.
     fn tab_stops<M>(view: Element<'_, M>) -> usize {
         Ui::new(view).focusables().len()
+    }
+
+    /// A store-side rule the editor's own `build` does not know.
+    struct RejectsNinetyEight;
+
+    impl ProfileValidator<KeepaliveProfile> for RejectsNinetyEight {
+        fn validate(&self, profile: &KeepaliveProfile) -> Result<(), Vec<String>> {
+            if profile.protocol_keepalive_count_max == Some(98) {
+                return Err(vec!["98 is refused by the store".to_owned()]);
+            }
+            Ok(())
+        }
     }
 
     /// A minimal editor over keepalive profiles: one number, the probe count.
@@ -843,6 +892,10 @@ mod tests {
             let mut profile = base.clone();
             profile.protocol_keepalive_count_max = self.count;
             Ok(profile)
+        }
+
+        fn validator() -> &'static dyn ProfileValidator<KeepaliveProfile> {
+            &RejectsNinetyEight
         }
 
         fn is_dirty(&self) -> bool {
@@ -976,6 +1029,54 @@ mod tests {
             [Problem::Editor("99 is not allowed".to_owned())]
         );
         assert!(f.shell.entries().is_empty());
+    }
+
+    #[test]
+    fn the_kinds_validator_blocks_the_save_and_nothing_is_written() {
+        let mut f = fixture();
+        f.send(ShellMessage::New);
+        f.send(ShellMessage::Edit(Some(98)));
+
+        f.send(ShellMessage::Save);
+
+        assert_eq!(
+            f.shell.problems(),
+            [Problem::Editor("98 is refused by the store".to_owned())]
+        );
+        assert!(f.shell.is_new());
+        assert!(f.shell.entries().is_empty());
+
+        f.send(ShellMessage::Edit(Some(3)));
+        f.send(ShellMessage::Save);
+        assert!(f.shell.problems().is_empty());
+        assert_eq!(f.shell.entries().len(), 1);
+    }
+
+    #[test]
+    fn a_store_write_failure_shows_the_store_error_notice() {
+        let mut f = fixture();
+        let id = f.create("Office");
+        // A directory where the profile file is makes the write fail.
+        let file = TypedStore::<KeepaliveProfile>::open(f.dir.path(), 1)
+            .expect("store")
+            .dir()
+            .join(format!(
+                "{}.toml",
+                <KeepaliveProfile as StoredEntity>::id_uuid(id)
+            ));
+        std::fs::remove_file(&file).expect("remove");
+        std::fs::create_dir(&file).expect("block");
+        f.send(ShellMessage::Edit(Some(3)));
+
+        f.send(ShellMessage::Save);
+
+        assert!(
+            matches!(f.shell.notice(), Some(Notice::Error(text))
+                if text.starts_with("The profile store reported an error")),
+            "{:?}",
+            f.shell.notice()
+        );
+        assert!(f.shell.is_dirty(), "the draft is kept");
     }
 
     #[test]
@@ -1115,6 +1216,9 @@ mod tests {
         fn edit(&mut self, (): ()) {}
         fn build(&self, base: &SshConfigProfile) -> Result<SshConfigProfile, Vec<String>> {
             Ok(base.clone())
+        }
+        fn validator() -> &'static dyn ProfileValidator<SshConfigProfile> {
+            &AcceptAll
         }
         fn is_dirty(&self) -> bool {
             false

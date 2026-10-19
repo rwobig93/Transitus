@@ -11,6 +11,7 @@ use std::path::Path;
 use iced::widget::{column, container, row, text};
 use iced::{Color, Element, Length};
 use transitus_core::model::{ColorProfile, ColorProfileId, Rgb};
+use transitus_core::profiles::{AcceptAll, ProfileValidator};
 use transitus_term::gate::DenyAll;
 use transitus_term::reply::NullReply;
 
@@ -295,6 +296,10 @@ impl ProfileEditor for ColorEditor {
         profile.foreground = self.draft.foreground;
         profile.cursor = self.draft.cursor;
         Ok(profile)
+    }
+
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile> {
+        &AcceptAll
     }
 
     fn is_dirty(&self) -> bool {

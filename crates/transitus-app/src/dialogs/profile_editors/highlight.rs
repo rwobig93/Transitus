@@ -22,7 +22,9 @@ use iced::widget::text::Span;
 use iced::widget::{Column, column, container, rich_text, row, span, text, text_editor};
 use iced::{Background, Color, Element, Font, Length};
 use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+use transitus_core::profiles::ProfileValidator;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
+use transitus_term::stored_rules::HighlightValidator;
 
 use super::color_import;
 use super::shell::ProfileEditor;
@@ -402,6 +404,10 @@ impl ProfileEditor for HighlightEditor {
         Ok(profile)
     }
 
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile> {
+        &HighlightValidator
+    }
+
     fn is_dirty(&self) -> bool {
         let unchanged = self.rules.len() == self.saved.len()
             && self.rules.iter().zip(&self.saved).all(|(draft, saved)| {
@@ -620,10 +626,10 @@ fn line_spans<'a>(line: &'a SampleLine, rules: &[RuleDraft]) -> Vec<Span<'a, (),
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::Rgb;
-
     use super::super::kind::ProfileKind;
+    use super::super::shell::{Problem as ShellProblem, save_new_after};
     use super::*;
+    use transitus_core::model::Rgb;
 
     fn rule(regex: &str) -> HighlightRule {
         HighlightRule {
@@ -646,6 +652,26 @@ mod tests {
             .iter()
             .map(|h| &line.text[h.start..h.end])
             .collect()
+    }
+
+    #[test]
+    fn saving_an_invalid_regex_is_refused_like_the_api_refuses_it() {
+        let (problems, stored) = save_new_after::<HighlightEditor>(vec![
+            Edit::AddRule,
+            Edit::Pattern(0, "(bad".to_owned()),
+        ]);
+
+        assert!(
+            matches!(&problems[..], [ShellProblem::Editor(text)] if text.starts_with("Rule 1: ")),
+            "{problems:?}"
+        );
+        assert_eq!(stored, 0);
+        let mut profile = HighlightProfile::blank("p".to_owned());
+        profile.rules = vec![rule("(bad")];
+        let api = HighlightEditor::validator()
+            .validate(&profile)
+            .expect_err("refused");
+        assert!(api[0].starts_with("rule 1: "), "{api:?}");
     }
 
     #[test]

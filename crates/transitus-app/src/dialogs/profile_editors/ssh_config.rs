@@ -337,6 +337,10 @@ impl ProfileEditor for SshConfigEditor {
         Ok(profile)
     }
 
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile> {
+        &AlgorithmValidator
+    }
+
     fn is_dirty(&self) -> bool {
         self.draft != self.saved
     }
@@ -463,6 +467,7 @@ mod tests {
     use transitus_ssh::algorithms::{KexAlgo, SshAlgorithm};
 
     use super::super::kind::ProfileKind;
+    use super::super::shell::{Problem as ShellProblem, Shell, ShellMessage};
     use super::*;
 
     const GROUP1: &str = "diffie-hellman-group1-sha1";
@@ -492,6 +497,45 @@ mod tests {
                 .any(|text| text.contains("not-an-algorithm"))
         );
         assert_eq!(AlgorithmValidator.validate(&blank()), Ok(()));
+    }
+
+    #[test]
+    fn the_dialog_and_the_api_refuse_the_same_profiles() {
+        use transitus_ssh::profile::AlgorithmValidator as ApiValidator;
+
+        let mut bad = blank();
+        bad.kex.push("not-an-algorithm".to_owned());
+        let mut no_cipher = blank();
+        no_cipher.ciphers.clear();
+
+        for profile in [&bad, &no_cipher] {
+            assert!(SshConfigEditor::validator().validate(profile).is_err());
+            assert!(ApiValidator.validate(profile).is_err());
+        }
+        assert_eq!(SshConfigEditor::validator().validate(&blank()), Ok(()));
+        assert_eq!(ApiValidator.validate(&blank()), Ok(()));
+    }
+
+    #[test]
+    fn saving_a_stored_profile_with_an_unknown_algorithm_is_refused_and_not_written() {
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut env = Profiles::<SshConfigProfile>::open(dir.path()).expect("env");
+        let mut bad = blank();
+        bad.kex.push("not-an-algorithm".to_owned());
+        env.store.save(&bad).expect("stored as is");
+        let mut shell = Shell::<SshConfigEditor>::open(&env);
+        shell.update(ShellMessage::Select(bad.id), &mut env);
+        shell.update(ShellMessage::Name("Renamed".to_owned()), &mut env);
+
+        shell.update(ShellMessage::Save, &mut env);
+
+        let expected = AlgorithmValidator.validate(&bad).expect_err("refused");
+        let shown: Vec<ShellProblem> = expected.into_iter().map(ShellProblem::Editor).collect();
+        assert_eq!(shell.problems(), shown);
+        let stored = ProfileStore::<SshConfigProfile>::open(dir.path()).expect("open");
+        assert_eq!(stored.load(bad.id).expect("stored").name, bad.name);
     }
 
     #[test]

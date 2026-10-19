@@ -15,7 +15,8 @@ use iced::{Element, Length};
 use transitus_core::model::{CustomKeepalive, KeepaliveProfile, KeepaliveSequence};
 // The limits are the core validator's, which the automation API applies to the same profiles.
 use transitus_core::profiles::{
-    MAX_INTERVAL, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES, MIN_INTERVAL, valid_key,
+    KeepaliveValidator, MAX_INTERVAL, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES, MIN_INTERVAL,
+    ProfileValidator, valid_key,
 };
 
 use super::shell::ProfileEditor;
@@ -321,6 +322,10 @@ impl ProfileEditor for KeepaliveEditor {
         }
     }
 
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile> {
+        &KeepaliveValidator
+    }
+
     fn is_dirty(&self) -> bool {
         self.draft != self.saved
     }
@@ -443,10 +448,10 @@ impl ProfileEditor for KeepaliveEditor {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::profiles::MAX_KEY_CHARS;
-
     use super::super::kind::ProfileKind;
+    use super::super::shell::{Problem as ShellProblem, save_new_after};
     use super::*;
+    use transitus_core::profiles::MAX_KEY_CHARS;
 
     fn base() -> KeepaliveProfile {
         KeepaliveProfile::blank("Test".to_owned())
@@ -477,6 +482,25 @@ mod tests {
         assert_eq!(format_seconds(secs(30)), "30");
         assert_eq!(format_seconds(Duration::from_millis(1500)), "1.5");
         assert_eq!(format_seconds(Duration::from_millis(1050)), "1.05");
+    }
+
+    #[test]
+    fn saving_an_interval_out_of_range_is_refused_like_the_api_refuses_it() {
+        let (problems, stored) = save_new_after::<KeepaliveEditor>(vec![
+            Edit::Protocol(true),
+            Edit::ProtocolSeconds("0".to_owned()),
+        ]);
+
+        assert_eq!(
+            problems,
+            [ShellProblem::Editor(
+                strings::keepalive_problem(Problem::ProtocolInterval).to_owned()
+            )]
+        );
+        assert_eq!(stored, 0);
+        let mut profile = base();
+        profile.protocol_keepalive = Some(secs(0));
+        assert!(KeepaliveEditor::validator().validate(&profile).is_err());
     }
 
     #[test]

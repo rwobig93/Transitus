@@ -21,6 +21,7 @@ use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::button_bar::{ButtonAction, EscapedString, Positioned, ScriptHookId, Segment};
 use transitus_core::model::{Button, ButtonBar, CredentialRef};
+use transitus_core::profiles::{AcceptAll, ProfileValidator};
 use transitus_core::variables::Variable;
 
 use super::shell::ProfileEditor;
@@ -519,6 +520,10 @@ impl ProfileEditor for ButtonBarEditor {
             buttons,
             ..base.clone()
         })
+    }
+
+    fn validator() -> &'static dyn ProfileValidator<Self::Profile> {
+        &AcceptAll
     }
 
     fn is_dirty(&self) -> bool {

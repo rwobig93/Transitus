@@ -843,6 +843,17 @@ impl Sessions {
         HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
     }
 
+    /// Gives every open terminal the colors its profile holds now (a profile was saved, deleted
+    /// or made the default); nothing reconnects and tabs that are not terminals are skipped.
+    pub fn reapply_color_profiles(&self, windows: &mut WindowModes) {
+        let colors = ColorProfiles::new(self.data_dir.as_deref());
+        for (tab, entry) in &self.entries {
+            if let Some(terminal) = windows.terminal_mut(*tab) {
+                colors.apply(terminal, &entry.spec.terminal);
+            }
+        }
+    }
+
     /// Opens a new tab for `spec` and connects it.
     fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();

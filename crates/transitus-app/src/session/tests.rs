@@ -1358,6 +1358,149 @@ fn the_terminals_a_registry_opens_use_the_color_profile_of_their_spec() {
     );
 }
 
+/// A registry without a runtime over a data directory, to open terminal tabs and recolour them.
+struct Recolour {
+    sessions: Sessions,
+    windows: crate::window_modes::WindowModes,
+    dir: tempfile::TempDir,
+    app_theme: crate::widgets::terminal::TerminalTheme,
+}
+
+impl Recolour {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (windows, _) = crate::window_modes::WindowModes::new(
+            transitus_core::settings::WindowMode::Central,
+            policy(),
+        );
+        let mut sessions = Sessions::new(policy());
+        sessions.set_data_dir(dir.path());
+        Self {
+            sessions,
+            windows,
+            dir,
+            app_theme: crate::widgets::terminal::TerminalTheme::default(),
+        }
+    }
+
+    fn profiles(&self) -> transitus_core::profiles::Profiles<transitus_core::model::ColorProfile> {
+        transitus_core::profiles::Profiles::open(self.dir.path()).expect("open")
+    }
+
+    /// Stores a color profile whose background is grey `shade`, replacing `id` when given.
+    fn store(
+        &self,
+        id: Option<transitus_core::model::ColorProfileId>,
+        shade: u8,
+    ) -> transitus_core::model::ColorProfile {
+        use transitus_core::model::{ColorProfile, Rgb};
+        use transitus_core::profiles::ProfileKind;
+
+        let mut profile = ColorProfile::blank("grey".to_owned());
+        if let Some(id) = id {
+            profile.id = id;
+        }
+        profile.background = Rgb {
+            r: shade,
+            g: shade,
+            b: shade,
+        };
+        self.profiles().store.save(&profile).expect("save");
+        profile
+    }
+
+    fn open(&mut self, spec: ConnectSpec) -> TabId {
+        let (effective, locked, _) =
+            transitus_core::settings::load_effective(self.dir.path()).expect("settings");
+        let _ = self
+            .sessions
+            .connect_spec(spec, None, &effective, &locked, &mut self.windows);
+        self.sessions.tabs().last().expect("tab")
+    }
+
+    fn reapply(&mut self) {
+        self.sessions.reapply_color_profiles(&mut self.windows);
+    }
+
+    /// The background the tab's terminal draws.
+    fn background(&mut self, tab: TabId) -> transitus_term::osc::Rgb {
+        let theme = self
+            .windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .effective_theme(self.app_theme);
+        transitus_term::osc::Rgb::new(theme.background.r, theme.background.g, theme.background.b)
+    }
+
+    fn app_background(&self) -> transitus_term::osc::Rgb {
+        let theme = self.app_theme;
+        transitus_term::osc::Rgb::new(theme.background.r, theme.background.g, theme.background.b)
+    }
+}
+
+#[test]
+fn a_saved_color_profile_recolours_the_open_terminals_that_use_it_without_a_reconnect() {
+    let mut f = Recolour::new();
+    let profile = f.store(None, 10);
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.color_profile = Some(profile.id);
+    let tab = f.open(spec);
+    let shade = |value: u8| transitus_term::osc::Rgb::new(value, value, value);
+    assert_eq!(f.background(tab), shade(10));
+
+    f.store(Some(profile.id), 70);
+    assert_eq!(f.background(tab), shade(10), "nothing until it is asked");
+    f.reapply();
+
+    assert_eq!(f.background(tab), shade(70));
+    assert!(
+        matches!(
+            f.sessions.state(tab),
+            Some(ConnectionState::Disconnected(
+                DisconnectReason::NotStarted { .. }
+            ))
+        ),
+        "the connection was not restarted"
+    );
+}
+
+#[test]
+fn deleting_the_color_profile_hands_the_terminal_back_to_the_app_theme() {
+    let mut f = Recolour::new();
+    let profile = f.store(None, 10);
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.color_profile = Some(profile.id);
+    let tab = f.open(spec);
+    assert_ne!(f.background(tab), f.app_background());
+
+    f.profiles().delete(profile.id, None).expect("delete");
+    f.reapply();
+
+    assert_eq!(f.background(tab), f.app_background());
+}
+
+#[test]
+fn a_quick_connect_terminal_follows_the_default_color_profile_when_it_changes() {
+    let mut f = Recolour::new();
+    let tab = f.open(quick(QuickProtocol::Telnet, 23));
+    assert_eq!(f.background(tab), f.app_background());
+    let first = f.store(None, 10);
+    let second = f.store(None, 70);
+    let shade = |value: u8| transitus_term::osc::Rgb::new(value, value, value);
+
+    f.profiles().set_default(Some(first.id)).expect("default");
+    f.reapply();
+    assert_eq!(f.background(tab), shade(10));
+
+    f.profiles().set_default(Some(second.id)).expect("default");
+    f.reapply();
+    assert_eq!(f.background(tab), shade(70));
+
+    f.profiles().set_default(None).expect("clear");
+    f.reapply();
+    assert_eq!(f.background(tab), f.app_background());
+}
+
 #[test]
 fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
     use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};

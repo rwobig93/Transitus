@@ -20,7 +20,9 @@
 //! fills; their messages come back through `Message::ProfileEditors`. The app opens the window
 //! on [`Message::Open`] or [`Message::Show`] and closes it once [`ProfileEditors::is_open`] is
 //! false; the window's close button sends [`Message::Close`], which asks first when the open
-//! profile has unsaved changes. Saving needs no message elsewhere: the stores are the hand-off.
+//! profile has unsaved changes. Saving needs no message elsewhere: the stores are the hand-off,
+//! except that the app asks [`ProfileEditors::take_color_profiles_changed`] after each message to
+//! recolour the open terminals.
 //! Just before it sends `Message::Open`, the app gives the editors the names of the script
 //! library ([`ProfileEditors::refresh_scripts`]), which the button bar editor checks hooks
 //! against, and the vault's credential names ([`ProfileEditors::refresh_credentials`]) it offers
@@ -171,6 +173,13 @@ macro_rules! profile_types {
                 }
             }
 
+            /// Whether the open type's stores changed since the last call.
+            fn take_stored_change(&mut self) -> bool {
+                match self {
+                    $(Self::$variant(pane) => pane.shell.take_stored_change(),)+
+                }
+            }
+
             fn ty(&self) -> ProfileType {
                 match self {
                     $(Self::$variant(_) => ProfileType::$variant,)+
@@ -270,9 +279,18 @@ pub struct ProfileEditors {
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
+    /// A color profile was saved or deleted, or the default changed, since the last
+    /// [`Self::take_color_profiles_changed`].
+    color_profiles_changed: bool,
 }
 
 impl ProfileEditors {
+    /// Whether the color profiles changed since the last call; the app then recolours the open
+    /// terminals.
+    pub fn take_color_profiles_changed(&mut self) -> bool {
+        std::mem::take(&mut self.color_profiles_changed)
+    }
+
     /// Tells the dialog where the stores are; until then opening it shows an error.
     pub fn set_data_dir(&mut self, data_dir: &Path) {
         self.data_dir = Some(data_dir.to_owned());
@@ -450,7 +468,11 @@ impl ProfileEditors {
             *pending_switch = None;
         }
         let switch_to = *pending_switch;
-        if open.update(message) == Outcome::Leave {
+        let outcome = open.update(message);
+        if open.take_stored_change() && open.ty() == ProfileType::Color {
+            self.color_profiles_changed = true;
+        }
+        if outcome == Outcome::Leave {
             self.finish_leave(switch_to);
         }
     }
@@ -606,6 +628,42 @@ mod tests {
         let stored = store.load(listed[0].id).expect("stored");
         assert_eq!(stored.name, "Solarized");
         assert_eq!(stored.palette[1].r, 0xdc);
+    }
+
+    #[test]
+    fn only_color_profile_changes_are_reported_and_each_is_reported_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+
+        let _ = editors.update(Message::Open(ProfileType::Highlight));
+        let _ = editors.update(Message::Highlight(ShellMessage::New));
+        let _ = editors.update(Message::Highlight(ShellMessage::Save));
+        let _ = editors.update(Message::Highlight(ShellMessage::ToggleDefault));
+        let _ = editors.update(Message::Open(ProfileType::Keepalive));
+        let _ = editors.update(Message::Keepalive(ShellMessage::New));
+        let _ = editors.update(Message::Keepalive(ShellMessage::Save));
+        let _ = editors.update(Message::Keepalive(ShellMessage::ToggleDefault));
+        assert!(!editors.take_color_profiles_changed());
+
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        send_color(&mut editors, ShellMessage::New);
+        assert!(
+            !editors.take_color_profiles_changed(),
+            "a draft is not stored"
+        );
+        send_color(&mut editors, ShellMessage::Save);
+        assert!(editors.take_color_profiles_changed());
+        assert!(!editors.take_color_profiles_changed(), "reported once");
+
+        send_color(&mut editors, ShellMessage::ToggleDefault);
+        assert!(editors.take_color_profiles_changed(), "the default moved");
+        send_color(&mut editors, ShellMessage::Delete);
+        assert!(
+            !editors.take_color_profiles_changed(),
+            "asking changes nothing"
+        );
+        send_color(&mut editors, ShellMessage::ConfirmDelete);
+        assert!(editors.take_color_profiles_changed(), "the delete");
     }
 
     #[test]

@@ -256,6 +256,9 @@ pub struct Shell<E: ProfileEditor> {
     scripts: Option<Arc<[String]>>,
     /// The vault credentials handed to every editor the shell opens.
     credentials: Arc<[CredentialName]>,
+    /// A save, a delete or a change of the default reached the stores since the last
+    /// [`Self::take_stored_change`].
+    stored_change: bool,
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -269,9 +272,16 @@ impl<E: ProfileEditor> Shell<E> {
             notice: None,
             scripts: Some(Arc::default()),
             credentials: Arc::default(),
+            stored_change: false,
         };
         shell.refresh(env);
         shell
+    }
+
+    /// Whether the stores changed (a profile saved or deleted, the default set or cleared)
+    /// since the last call.
+    pub fn take_stored_change(&mut self) -> bool {
+        std::mem::take(&mut self.stored_change)
     }
 
     /// Sets the library scripts the open editor and the ones opened from now on offer.
@@ -508,6 +518,7 @@ impl<E: ProfileEditor> Shell<E> {
                 current.editor.mark_saved(&profile);
                 current.base = profile;
                 current.is_new = false;
+                self.stored_change = true;
                 self.notice = Some(Notice::Saved);
             }
             Err(SaveError::Name(problem)) => current.problems = vec![problem.into()],
@@ -535,6 +546,7 @@ impl<E: ProfileEditor> Shell<E> {
         match env.defaults.set(next) {
             Ok(()) => {
                 self.default = next;
+                self.stored_change = true;
                 self.notice = Some(notice);
             }
             Err(err) => self.notice = Some(Notice::Error(strings::profile_defaults_error(&err))),
@@ -582,6 +594,7 @@ impl<E: ProfileEditor> Shell<E> {
             Ok(outcome) => {
                 self.confirm = None;
                 self.current = None;
+                self.stored_change = true;
                 self.notice = Some(Notice::Deleted);
                 if let DefaultChange::Failed(err) = &outcome.default {
                     self.notice = Some(Notice::Error(strings::profile_defaults_error(err)));

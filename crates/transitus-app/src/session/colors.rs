@@ -3,7 +3,8 @@
 //!
 //! A session's own choice wins; a choice that no longer exists falls back to the default color
 //! profile, and with neither the terminal keeps following the app theme. A profile saved later
-//! reaches the tabs opened afterwards and a tab when it reconnects, not a connected one.
+//! reaches the tabs opened afterwards and a tab when it reconnects; the profile editors also
+//! recolour the open tabs on a save (`Sessions::reapply_color_profiles`).
 
 use std::path::Path;
 

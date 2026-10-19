@@ -2703,6 +2703,9 @@ impl App {
             .profile_editors
             .update(message)
             .map(Message::ProfileEditors);
+        if self.profile_editors.take_color_profiles_changed() {
+            self.sessions.reapply_color_profiles(&mut self.windows);
+        }
         match (opening, window) {
             (false, _) => task,
             (true, Some(window)) => Task::batch([
@@ -6091,6 +6094,64 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_a_color_profile_recolours_the_open_terminals_and_only_that_type_does() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::widgets::terminal::TerminalTheme;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        app.profile_editors.set_data_dir(dir.path());
+        let tab = quick_telnet(&mut app, 23);
+        let app_theme = TerminalTheme::default();
+        let drawn = |app: &mut App| {
+            app.windows
+                .terminal_mut(tab)
+                .expect("terminal")
+                .effective_theme(app_theme)
+        };
+        assert_eq!(drawn(&mut app), app_theme);
+        let _ = app.update(show_profiles());
+
+        // A highlight profile is not a color profile: nothing is recoloured.
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::Highlight,
+        )));
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Save,
+            ShellMessage::ToggleDefault,
+        ] {
+            let _ = app.update(Message::ProfileEditors(
+                profile_editors::Message::Highlight(message),
+            ));
+        }
+        assert_eq!(drawn(&mut app), app_theme);
+
+        // Quick connect follows the default color profile, which now exists.
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::Color,
+        )));
+        for message in [ShellMessage::New, ShellMessage::Save] {
+            let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+                message,
+            )));
+        }
+        assert_eq!(drawn(&mut app), app_theme, "saved, but not the default yet");
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+            ShellMessage::ToggleDefault,
+        )));
+        assert_ne!(drawn(&mut app), app_theme, "the new default is drawn");
+
+        // Deleting it, with no default left, hands the terminal back to the app theme.
+        for message in [ShellMessage::Delete, ShellMessage::ConfirmDelete] {
+            let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+                message,
+            )));
+        }
+        assert_eq!(drawn(&mut app), app_theme);
     }
 
     /// What the host allows: the four actions it decides. The workspace decides the bulk closes.

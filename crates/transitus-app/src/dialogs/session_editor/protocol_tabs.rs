@@ -2405,7 +2405,10 @@ mod tests {
             rdp_allow_tls_only: true,
             ..Default::default()
         };
-        let policy = FieldPolicy::from_settings(&locked);
+        let policy = FieldPolicy::from_settings(
+            &locked,
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         assert!(!policy.allows(FieldId::RdpNla));
         assert!(policy.allows(FieldId::RdpScale), "only the NLA choice");
 
@@ -2518,7 +2521,10 @@ mod tests {
             rdp_drive_redirection: true,
             ..Default::default()
         };
-        let policy = FieldPolicy::from_settings(&locked);
+        let policy = FieldPolicy::from_settings(
+            &locked,
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         assert!(!policy.allows(FieldId::RdpClipboard) && !policy.allows(FieldId::RdpDrive));
 
         let mut forms = ProtocolForms::default();
@@ -2753,7 +2759,10 @@ mod tests {
             rdp_smartcard_redirection: true,
             ..Default::default()
         };
-        let policy = FieldPolicy::from_settings(&locked);
+        let policy = FieldPolicy::from_settings(
+            &locked,
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         assert!(!policy.allows(FieldId::RdpSmartCard) && policy.allows(FieldId::RdpDrive));
         assert_eq!(saved_channels(&forms, &policy).smartcard, None);
     }
@@ -2802,7 +2811,10 @@ mod tests {
             rdp_smartcard_nla_fallback: true,
             ..Default::default()
         };
-        let policy = FieldPolicy::from_settings(&locked);
+        let policy = FieldPolicy::from_settings(
+            &locked,
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         assert!(!policy.allows(FieldId::RdpSmartCardSignIn));
         assert!(
             policy.allows(FieldId::RdpSmartCard),

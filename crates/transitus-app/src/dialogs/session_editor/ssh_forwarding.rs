@@ -1105,10 +1105,13 @@ mod tests {
     /// opted in), loopback rows stay valid, and an exposed forward is not written.
     #[test]
     fn forbidding_binds_beyond_loopback_refuses_each_exposed_row_and_saves_nothing_new() {
-        let policy = FieldPolicy::from_settings(&transitus_core::settings::LockedFields {
-            ssh_non_loopback_binds: true,
-            ..Default::default()
-        });
+        let policy = FieldPolicy::from_settings(
+            &transitus_core::settings::LockedFields {
+                ssh_non_loopback_binds: true,
+                ..Default::default()
+            },
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         let loopback = filled(ForwardKind::Local);
         let mut every_interface = filled(ForwardKind::Remote);
         every_interface.bind_addr.clear();
@@ -1163,7 +1166,10 @@ mod tests {
             ssh_x11_forwarding: true,
             ..Default::default()
         };
-        let policy = FieldPolicy::from_settings(&locked);
+        let policy = FieldPolicy::from_settings(
+            &locked,
+            transitus_term::session_log::SessionLogPolicy::unrestricted(),
+        );
         let stored = populated();
         let mut form = ForwardingForm::from_options(&stored);
         // The form itself is not the boundary: even a mutated draft writes nothing.

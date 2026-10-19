@@ -79,6 +79,7 @@ use transitus_core::settings::WindowMode;
 use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
+use transitus_term::session_log::SessionLogPolicy;
 use transitus_vault::Vault;
 
 use crate::automation::panel::ScriptsPanel;
@@ -2973,7 +2974,10 @@ impl App {
     ) {
         (
             self.session_lock.credential_names(),
-            FieldPolicy::from_settings(self.settings.locked()),
+            FieldPolicy::from_settings(
+                self.settings.locked(),
+                SessionLogPolicy::from_settings(self.settings.effective(), self.settings.locked()),
+            ),
             self.panels
                 .host::<SessionTree>(&SessionTree::panel_id())
                 .and_then(SessionTree::session_index),
@@ -5402,6 +5406,35 @@ mod tests {
 
         assert!(credentials.is_empty(), "no vault is attached");
         assert!(!policy.allows(session_editor::FieldId::Jump));
+    }
+
+    #[test]
+    fn only_a_logging_default_locked_off_locks_the_editors_logging_row() {
+        let logging_policy = |default_on: bool| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut effective = SettingsModel::load(dir.path()).effective().clone();
+            effective.session_logging_default = default_on;
+            let settings = SettingsModel::from_resolved(
+                dir.path().to_owned(),
+                effective,
+                LockedFields {
+                    session_logging_default: true,
+                    ..LockedFields::default()
+                },
+                Vec::new(),
+            );
+            let app = App::with_parts(
+                settings,
+                ThemeCatalog::builtin(),
+                None,
+                ChildWindows::default(),
+            )
+            .0;
+            app.session_editor_inputs().1
+        };
+
+        assert!(logging_policy(true).allows(session_editor::FieldId::SessionLogging));
+        assert!(!logging_policy(false).allows(session_editor::FieldId::SessionLogging));
     }
 
     #[test]

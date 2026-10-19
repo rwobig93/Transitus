@@ -15,6 +15,7 @@ use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, Termina
 use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
 use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
+use transitus_term::session_log::SessionLogPolicy;
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{
@@ -154,9 +155,10 @@ pub struct FieldPolicy {
 impl FieldPolicy {
     /// The locks that follow from the admin-managed settings. The policy manages the app-wide
     /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
-    /// it. The session logging default locks the per-session logging choice. The RDP channel
+    /// it. The per-session logging choice is locked only when the policy forces logging off; a
+    /// locked-on default is one the user may still override per session. The RDP channel
     /// switches (7-4) lock the matching channel fields.
-    pub fn from_settings(locked: &LockedFields) -> Self {
+    pub fn from_settings(locked: &LockedFields, logging: SessionLogPolicy) -> Self {
         let mut fields: Vec<FieldId> = locked_fields(locked)
             .into_iter()
             .map(|field| match field {
@@ -172,7 +174,7 @@ impl FieldPolicy {
                 LockedSessionField::SshX11Forwarding => FieldId::X11,
             })
             .collect();
-        if locked.session_logging_default {
+        if logging.is_forced_off() {
             fields.push(FieldId::SessionLogging);
         }
         Self { locked: fields }
@@ -600,14 +602,18 @@ mod tests {
 
     #[test]
     fn the_admin_proxy_lock_locks_the_jump_host() {
-        let policy = FieldPolicy::from_settings(&LockedFields {
-            proxy: true,
-            ..LockedFields::default()
-        });
+        let policy = FieldPolicy::from_settings(
+            &LockedFields {
+                proxy: true,
+                ..LockedFields::default()
+            },
+            SessionLogPolicy::unrestricted(),
+        );
 
         assert!(!policy.allows(FieldId::Jump));
         assert!(policy.allows(FieldId::Host));
-        let open = FieldPolicy::from_settings(&LockedFields::default());
+        let open =
+            FieldPolicy::from_settings(&LockedFields::default(), SessionLogPolicy::unrestricted());
         assert!(open.allows(FieldId::Jump));
     }
 

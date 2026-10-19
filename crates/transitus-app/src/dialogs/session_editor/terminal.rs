@@ -188,6 +188,7 @@ mod tests {
     use transitus_core::model::{
         FolderId, ProtocolConfig, SessionId, SshSessionConfig, TelnetSessionConfig,
     };
+    use transitus_term::session_log::SessionLogPolicy;
 
     use super::*;
     use crate::dialogs::session_editor::form::SessionForm;
@@ -342,15 +343,70 @@ mod tests {
     }
 
     #[test]
-    fn the_session_logging_default_policy_locks_the_logging_choice() {
+    fn only_a_forced_off_logging_policy_locks_the_logging_choice() {
         let locked = transitus_core::settings::LockedFields {
             session_logging_default: true,
             ..Default::default()
         };
 
-        assert!(!FieldPolicy::from_settings(&locked).allows(FieldId::SessionLogging));
-        assert!(FieldPolicy::from_settings(&locked).allows(FieldId::TerminalColor));
-        assert!(FieldPolicy::from_settings(&Default::default()).allows(FieldId::SessionLogging));
+        let default_on = FieldPolicy::from_settings(&locked, SessionLogPolicy::unrestricted());
+        assert!(default_on.allows(FieldId::SessionLogging));
+        assert!(default_on.allows(FieldId::TerminalColor));
+        let forced_off = FieldPolicy::from_settings(&locked, SessionLogPolicy::forced_off());
+        assert!(!forced_off.allows(FieldId::SessionLogging));
+        assert!(forced_off.allows(FieldId::TerminalColor));
+        let open =
+            FieldPolicy::from_settings(&Default::default(), SessionLogPolicy::unrestricted());
+        assert!(open.allows(FieldId::SessionLogging));
+    }
+
+    #[test]
+    fn a_logging_default_locked_on_still_lets_a_session_choose_and_save_its_logging() {
+        let locked = transitus_core::settings::LockedFields {
+            session_logging_default: true,
+            ..Default::default()
+        };
+        let mut stored = session(
+            terminal_protocols().remove(0),
+            TerminalSettings {
+                logging: SessionLogging::Off,
+                ..chosen()
+            },
+        );
+        let policy = FieldPolicy::from_settings(&locked, SessionLogPolicy::unrestricted());
+        let mut form = SessionForm::from_session(&stored, policy);
+
+        form.edit(Edit::Terminal(TerminalEdit::Logging(SessionLogging::On)))
+            .expect("the logging choice is editable");
+        apply(&form, &mut stored);
+
+        assert_eq!(stored.terminal.logging, SessionLogging::On);
+    }
+
+    #[test]
+    fn a_forced_off_logging_policy_refuses_the_logging_edit() {
+        let locked = transitus_core::settings::LockedFields {
+            session_logging_default: true,
+            ..Default::default()
+        };
+        let stored = session(
+            terminal_protocols().remove(0),
+            TerminalSettings {
+                logging: SessionLogging::Off,
+                ..chosen()
+            },
+        );
+        let policy = FieldPolicy::from_settings(&locked, SessionLogPolicy::forced_off());
+        let mut form = SessionForm::from_session(&stored, policy);
+
+        let refused = form.edit(Edit::Terminal(TerminalEdit::Logging(SessionLogging::On)));
+
+        assert_eq!(
+            refused,
+            Err(crate::dialogs::session_editor::form::Rejected(
+                FieldId::SessionLogging
+            ))
+        );
     }
 
     #[test]

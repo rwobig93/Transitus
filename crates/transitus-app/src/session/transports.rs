@@ -32,7 +32,7 @@ use transitus_core::model::{
     CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
     SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
 };
-use transitus_core::storage::TypedStore;
+use transitus_core::profiles::Profiles;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
 use transitus_proto::transport::{
@@ -70,7 +70,6 @@ use super::forwards::SessionForwards;
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
 use super::status_bar::Warning;
-use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
 use crate::session_lock::UnlockHub;
 
 // ---------------------------------------------------------------------------------------------
@@ -699,32 +698,23 @@ impl ProfileSet {
     /// algorithm profile. Problems are logged and leave the built-ins; an unreadable choice
     /// falls back to the default.
     pub fn load(data_dir: &Path, keepalive: Option<KeepaliveProfileId>) -> Self {
-        let defaults = FileDefaults::open(data_dir).ok();
-        let keepalive = keepalive
-            .and_then(|id| Self::keepalive_profile(data_dir, id))
-            .or_else(|| {
-                let id = defaults.as_ref()?.default_id::<KeepaliveProfile>()?;
-                Self::keepalive_profile(data_dir, id)
-            });
-        let ssh_default = defaults
-            .as_ref()
-            .and_then(DefaultProfiles::default_id::<SshConfigProfile>);
-        let stored: Vec<SshConfigProfile> = TypedStore::<SshConfigProfile>::open(data_dir, 1)
-            .ok()
-            .map(|store| {
-                store
-                    .list()
-                    .unwrap_or_default()
+        let keepalives = Profiles::<KeepaliveProfile>::open(data_dir).ok();
+        let keepalive = keepalives.as_ref().and_then(|profiles| {
+            keepalive
+                .and_then(|id| Self::keepalive_profile(profiles, id))
+                .or_else(|| Self::keepalive_profile(profiles, profiles.default_id()?))
+        });
+        let ssh = Profiles::<SshConfigProfile>::open(data_dir).ok();
+        let ssh_default = ssh.as_ref().and_then(Profiles::default_id);
+        let stored: Vec<SshConfigProfile> = ssh
+            .iter()
+            .flat_map(|profiles| {
+                let entries = profiles.store.list().unwrap_or_default();
+                entries
                     .into_iter()
-                    .filter_map(|id| {
-                        store
-                            .load(id)
-                            .ok()
-                            .map(transitus_core::storage::Loaded::into_value)
-                    })
-                    .collect()
+                    .filter_map(|entry| profiles.store.load(entry.id).ok())
             })
-            .unwrap_or_default();
+            .collect();
         let (ssh_library, rejected) = ProfileLibrary::load(stored.iter());
         for (id, err) in rejected {
             tracing::warn!(?id, error = %err, "invalid SSH algorithm profile skipped");
@@ -737,13 +727,15 @@ impl ProfileSet {
         }
     }
 
-    fn keepalive_profile(data_dir: &Path, id: KeepaliveProfileId) -> Option<KeepaliveProfile> {
-        TypedStore::<KeepaliveProfile>::open(data_dir, 1)
-            .ok()?
+    fn keepalive_profile(
+        profiles: &Profiles<KeepaliveProfile>,
+        id: KeepaliveProfileId,
+    ) -> Option<KeepaliveProfile> {
+        profiles
+            .store
             .load(id)
             .map_err(|err| tracing::warn!(error = %err, "keepalive profile unreadable"))
             .ok()
-            .map(transitus_core::storage::Loaded::into_value)
     }
 
     /// The profile a session uses (5-3), under the admin policy; no fallback on failure.
@@ -1501,6 +1493,7 @@ mod tests {
         FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig, SshSessionOptions,
         TerminalSettings, TransferMode, X11Mode, X11Settings,
     };
+    use transitus_core::storage::TypedStore;
     use transitus_ssh::forward::ForwardPolicy;
     use transitus_ssh::jump::JumpHop;
     use transitus_ssh::proxy::ProxyProtocol;
@@ -1707,8 +1700,9 @@ mod tests {
             custom: None,
             schema_version: KeepaliveProfile::SCHEMA_VERSION,
         };
-        TypedStore::<KeepaliveProfile>::open(dir, 1)
+        Profiles::<KeepaliveProfile>::open(dir)
             .expect("store")
+            .store
             .save(&profile)
             .expect("save");
         profile
@@ -1719,9 +1713,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let default = stored_keepalive(dir.path(), "default");
         let chosen = stored_keepalive(dir.path(), "chosen");
-        FileDefaults::open(dir.path())
+        Profiles::<KeepaliveProfile>::open(dir.path())
             .expect("defaults")
-            .set_default::<KeepaliveProfile>(Some(default.id))
+            .set_default(Some(default.id))
             .expect("set");
 
         assert_eq!(
@@ -1749,6 +1743,32 @@ mod tests {
             Some(chosen)
         );
         assert_eq!(ProfileSet::load(dir.path(), None).keepalive, None);
+    }
+
+    #[test]
+    fn an_unreadable_ssh_profile_file_is_skipped_and_the_others_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ssh = Profiles::<SshConfigProfile>::open(dir.path()).expect("open");
+        let mut good = AlgorithmProfile::modern().to_core();
+        good.id = SshConfigProfileId::random();
+        good.name = "good".into();
+        ssh.store.save(&good).expect("save");
+        ssh.set_default(Some(good.id)).expect("default");
+        let broken = TypedStore::<SshConfigProfile>::open(dir.path(), 1)
+            .expect("store")
+            .dir()
+            .join(format!("{}.toml", SshConfigProfileId::random().0));
+        std::fs::write(broken, "not toml at all {{{").expect("write");
+
+        let profiles = ProfileSet::load(dir.path(), None);
+
+        assert_eq!(profiles.ssh_default, Some(good.id));
+        assert!(profiles.ssh_library.get(good.id).is_some());
+        assert_eq!(
+            profiles.ssh_library.profiles().len(),
+            AlgorithmProfile::builtins().len() + 1,
+            "the built-ins and the one readable profile"
+        );
     }
 
     #[test]

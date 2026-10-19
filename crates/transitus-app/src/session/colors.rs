@@ -8,14 +8,11 @@
 use std::path::Path;
 
 use transitus_core::model::{ColorProfile, ColorProfileId, TerminalSettings};
-use transitus_core::storage::{LoadError, Loaded, TypedStore};
+use transitus_core::profiles::Profiles;
+use transitus_core::storage::LoadError;
 
-use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
 use crate::theme::Derived;
 use crate::widgets::terminal::Terminal;
-
-/// Backups kept by the store opened for reading.
-const STORE_BACKUPS: usize = 1;
 
 /// The color profiles stored under a data directory.
 pub struct ColorProfiles<'a> {
@@ -39,19 +36,16 @@ impl<'a> ColorProfiles<'a> {
                 "the session's color profile is gone, using the default"
             );
         }
-        let default = FileDefaults::open(dir)
+        let default = Profiles::<ColorProfile>::open(dir)
             .ok()?
-            .default_id::<ColorProfile>()
+            .default_id()
             .filter(|id| Some(*id) != settings.color_profile)?;
         Self::load(dir, default)
     }
 
     fn load(dir: &Path, id: ColorProfileId) -> Option<ColorProfile> {
-        match TypedStore::<ColorProfile>::open(dir, STORE_BACKUPS)
-            .ok()?
-            .load(id)
-        {
-            Ok(loaded) => Some(Loaded::into_value(loaded)),
+        match Profiles::<ColorProfile>::open(dir).ok()?.store.load(id) {
+            Ok(profile) => Some(profile),
             Err(LoadError::NotFound(_)) => None,
             Err(err) => {
                 tracing::warn!(?id, error = %err, "color profile unreadable");
@@ -104,16 +98,17 @@ mod tests {
     }
 
     fn store(dir: &Path, profile: &ColorProfile) {
-        TypedStore::<ColorProfile>::open(dir, 1)
+        Profiles::<ColorProfile>::open(dir)
             .expect("open")
+            .store
             .save(profile)
             .expect("save");
     }
 
     fn make_default(dir: &Path, id: ColorProfileId) {
-        FileDefaults::open(dir)
+        Profiles::<ColorProfile>::open(dir)
             .expect("open")
-            .set_default::<ColorProfile>(Some(id))
+            .set_default(Some(id))
             .expect("set");
     }
 

@@ -10,9 +10,8 @@ use std::path::Path;
 
 use iced::widget::{column, container, row, text};
 use iced::{Color, Element, Length};
-use transitus_core::model::{ColorProfile, Rgb};
+use transitus_core::model::{ColorProfile, ColorProfileId, Rgb};
 use transitus_term::gate::DenyAll;
-use transitus_term::osc::{ColorSlot, Rgb as TermRgb};
 use transitus_term::reply::NullReply;
 
 use super::color_import::{self, ImportError, Scheme};
@@ -20,6 +19,7 @@ use super::shell::ProfileEditor;
 use crate::dialogs::focus::inert;
 use crate::strings;
 use crate::style;
+use crate::theme::Derived;
 use crate::widgets::color_field::color_field;
 use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
@@ -107,6 +107,19 @@ impl Colors {
             Slot::Cursor => self.cursor = color,
         }
     }
+
+    /// The terminal colors these make as a profile, the way a session draws that profile.
+    fn terminal_theme(&self) -> TerminalTheme {
+        Derived::profile_terminal_theme(&ColorProfile {
+            id: ColorProfileId::random(),
+            name: String::new(),
+            palette: self.palette,
+            background: self.background,
+            foreground: self.foreground,
+            cursor: self.cursor,
+            schema_version: ColorProfile::SCHEMA_VERSION,
+        })
+    }
 }
 
 impl From<&Scheme> for Colors {
@@ -118,10 +131,6 @@ impl From<&Scheme> for Colors {
             cursor: scheme.cursor,
         }
     }
-}
-
-const fn term_rgb(color: Rgb) -> TermRgb {
-    TermRgb::new(color.r, color.g, color.b)
 }
 
 fn iced_color(color: Rgb) -> Color {
@@ -172,30 +181,17 @@ impl ColorEditor {
         self.import_status.as_ref()
     }
 
-    fn theme(&self) -> TerminalTheme {
-        TerminalTheme {
-            background: term_rgb(self.draft.background),
-            foreground: term_rgb(self.draft.foreground),
-            cursor: term_rgb(self.draft.cursor),
-            ..TerminalTheme::default()
-        }
-    }
-
-    /// Pushes the draft into the preview terminal.
+    /// Themes the preview terminal with the draft, as a session is themed with a saved profile.
     fn sync_preview(&mut self) {
-        let draft = self.draft;
-        let palette = self.preview.parser_mut().palette_mut();
-        for (n, color) in (0u8..).zip(draft.palette) {
-            palette.set_base(ColorSlot::Indexed(n), term_rgb(color));
-        }
-        palette.set_base(ColorSlot::Background, term_rgb(draft.background));
-        palette.set_base(ColorSlot::Foreground, term_rgb(draft.foreground));
-        palette.set_base(ColorSlot::Cursor, term_rgb(draft.cursor));
+        self.preview
+            .set_theme_override(Some(self.draft.terminal_theme()));
     }
 
     /// What the preview terminal resolves `slot` to.
     #[cfg(test)]
     pub fn preview_color(&self, slot: Slot) -> Rgb {
+        use transitus_term::osc::ColorSlot;
+
         let palette = self.preview.parser().palette();
         let color = match slot {
             Slot::Ansi(n) => palette.get(ColorSlot::Indexed(n)),
@@ -314,10 +310,14 @@ impl ProfileEditor for ColorEditor {
     fn view(&self) -> Element<'_, Edit> {
         // The preview is a terminal widget, which would take Tab for its (absent) host and keep
         // the keyboard: Tab traversal passes it by.
-        let preview = container(inert(self.preview.view(self.theme()).map(Edit::Preview)))
-            .height(PREVIEW_HEIGHT)
-            .width(Length::Fill)
-            .style(style::card);
+        let preview = container(inert(
+            self.preview
+                .view(TerminalTheme::default())
+                .map(Edit::Preview),
+        ))
+        .height(PREVIEW_HEIGHT)
+        .width(Length::Fill)
+        .style(style::card);
 
         let field = |slot: Slot| -> Element<'_, Edit> {
             color_field(
@@ -373,6 +373,8 @@ impl ProfileEditor for ColorEditor {
 
 #[cfg(test)]
 mod tests {
+    use transitus_term::osc::Rgb as TermRgb;
+
     use super::super::kind::ProfileKind;
     use super::*;
 
@@ -394,6 +396,26 @@ mod tests {
             assert_eq!(editor.preview_color(slot), Colors::of(&profile).get(slot));
         }
         assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn the_preview_is_themed_through_the_override_with_the_draft_colors() {
+        let mut editor = editor();
+        let app_theme = TerminalTheme::default();
+        let before = editor.preview.effective_theme(app_theme);
+
+        editor.edit(Edit::Hex(Slot::Ansi(2), "#0a0b0c".to_owned()));
+        editor.edit(Edit::Hex(Slot::Background, "#010203".to_owned()));
+
+        let themed = editor.preview.effective_theme(app_theme);
+        assert_ne!(themed, before, "an edit changes the override");
+        assert_eq!(themed, editor.draft.terminal_theme());
+        assert_eq!(themed.background, TermRgb::new(1, 2, 3));
+        assert_eq!(
+            themed.ansi.map(|ansi| ansi[2]),
+            Some(TermRgb::new(0x0a, 0x0b, 0x0c))
+        );
+        assert_eq!(editor.preview_color(Slot::Background), rgb(1, 2, 3));
     }
 
     #[test]

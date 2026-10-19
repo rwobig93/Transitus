@@ -1645,7 +1645,17 @@ impl Terminal {
 
     fn on_pointer(&mut self, input: PointerInput) {
         let abs = self.top_abs() + input.cell.row as u64;
-        if self.mouse_reporting(input.mods) {
+        let owned = self.gesture.is_some()
+            && matches!(
+                input.action,
+                MouseAction::Motion(Some(MouseButton::Left))
+                    | MouseAction::Release(MouseButton::Left)
+            );
+        if !owned && self.gesture.is_some() {
+            // Anything but the drag's own motion and release means its release was lost.
+            self.end_gesture();
+        }
+        if !owned && self.mouse_reporting(input.mods) {
             let modes = self.parser.modes();
             let report = MouseReport {
                 action: input.action,
@@ -1679,13 +1689,15 @@ impl Terminal {
                 self.set_span(selected);
             }
             MouseAction::Motion(Some(MouseButton::Left)) => self.extend_selection(point),
-            MouseAction::Release(MouseButton::Left) => {
-                let dragging = self.gesture.take();
-                if dragging.is_some() {
-                    self.selection_finished();
-                }
-            }
+            MouseAction::Release(MouseButton::Left) => self.end_gesture(),
             _ => {}
+        }
+    }
+
+    /// Ends the active selection gesture, handing a selection it made to the clipboards.
+    fn end_gesture(&mut self) {
+        if self.gesture.take().is_some() {
+            self.selection_finished();
         }
     }
 
@@ -3571,6 +3583,170 @@ mod tests {
             }
             .carries_user_input()
         );
+    }
+
+    const SHIFT: Mods = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+
+    fn scrolled_back_with_tracking() -> (Terminal, Recorder) {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        terminal.feed(b"aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee\r\nffff\r\nllll");
+        terminal.scroll_display(-2);
+        assert_ne!(terminal.top_abs(), terminal.live_abs());
+        (terminal, sink)
+    }
+
+    fn autoscroll_to_live(terminal: &mut Terminal, row: usize, col: usize) {
+        let cell = PointerCell {
+            row,
+            col,
+            boundary: col,
+        };
+        send(terminal, Kind::Autoscroll { rows: 2, cell });
+        assert_eq!(terminal.top_abs(), terminal.live_abs());
+    }
+
+    #[test]
+    fn a_shift_drag_autoscrolled_to_the_live_screen_stays_a_local_selection() {
+        let (mut terminal, sink) = scrolled_back_with_tracking();
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            1,
+            SHIFT,
+        );
+        autoscroll_to_live(&mut terminal, 0, 2);
+        click(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            1,
+            2,
+            1,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            1,
+            2,
+            1,
+        );
+        assert!(sink.take().is_empty(), "the drag never reached the host");
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("bbbb\ncccc\ndddd\nee")
+        );
+        assert!(terminal.gesture.is_none());
+    }
+
+    #[test]
+    fn a_right_release_after_a_lost_left_release_ends_the_gesture() {
+        let (mut terminal, _) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"abcdef\r\nghijkl");
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            1,
+            1,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            0,
+            3,
+            1,
+        );
+        let held = terminal.selection_text();
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Right),
+            0,
+            3,
+            1,
+        );
+        assert!(terminal.gesture.is_none());
+        click(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            1,
+            4,
+            1,
+        );
+        assert_eq!(terminal.selection_text(), held, "the old drag is over");
+    }
+
+    #[test]
+    fn a_press_ends_the_gesture_whose_release_was_lost() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"abcdef\r\nghijkl");
+        terminal.set_input_config(InputConfig {
+            copy_on_select: true,
+            ..InputConfig::default()
+        });
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            1,
+            1,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            0,
+            3,
+            1,
+        );
+        terminal.take_clipboard_writes();
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            1,
+            0,
+            1,
+        );
+        let writes: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|w| (w.kind, w.text))
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                (ClipboardKind::Standard, "bc".to_owned()),
+                (ClipboardKind::Primary, "bc".to_owned()),
+            ]
+        );
+        assert!(terminal.gesture.is_none());
+        assert_eq!(
+            sink.take(),
+            b"\x1b[<0;1;2M".to_vec(),
+            "the press is the host's"
+        );
+    }
+
+    #[test]
+    fn a_motion_without_a_button_ends_the_gesture_and_reaches_the_host() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"abcdef\r\nghijkl\x1b[?1003h\x1b[?1006h");
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            1,
+            1,
+            SHIFT,
+        );
+        assert!(terminal.gesture.is_some());
+        click(&mut terminal, MouseAction::Motion(None), 1, 2, 1);
+        assert!(terminal.gesture.is_none());
+        assert_eq!(sink.take(), b"\x1b[<35;3;2M".to_vec());
     }
 
     #[test]

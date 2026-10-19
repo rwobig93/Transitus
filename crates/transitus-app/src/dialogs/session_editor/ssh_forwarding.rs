@@ -433,10 +433,7 @@ fn message(edit: ForwardingEdit) -> Message {
 
 pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
-    let quiet = FieldView {
-        errors: &[],
-        ..*fields
-    };
+    let quiet = FieldView::new(fields.form, &[]).with_bulk(fields.bulk);
     let forwards = quiet.row(
         FieldId::Forwarding,
         strings::EDITOR_LABEL_FORWARDS,
@@ -1207,11 +1204,7 @@ mod tests {
     #[test]
     fn tab_reaches_every_control_of_the_group_in_order() {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &session_form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session_form, &[]);
         let forwarding = ForwardingForm::from_options(&populated());
         let mut ui = Ui::new(view(&fields, &forwarding));
 
@@ -1228,11 +1221,7 @@ mod tests {
     #[test]
     fn an_empty_group_offers_add_the_agent_check_and_the_x11_mode() {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &session_form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session_form, &[]);
         let forwarding = ForwardingForm::default();
 
         let stops = Ui::new(view(&fields, &forwarding)).focusables().len();
@@ -1244,11 +1233,7 @@ mod tests {
     #[test]
     fn a_full_group_offers_no_add_button() {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &session_form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session_form, &[]);
         let mut forwarding = ForwardingForm::default();
         for _ in 0..MAX_FORWARDS {
             forwarding.edit(ForwardingEdit::Add);

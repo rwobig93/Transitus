@@ -151,6 +151,18 @@ pub struct FieldView<'f> {
 }
 
 impl<'f> FieldView<'f> {
+    pub fn new(form: &'f SessionForm, errors: &'f [FormError]) -> Self {
+        Self {
+            form,
+            errors,
+            bulk: None,
+        }
+    }
+
+    pub fn with_bulk(self, bulk: Option<&'f BulkForm>) -> Self {
+        Self { bulk, ..self }
+    }
+
     /// Whether `field` is drawn: always, except in a bulk edit of sessions that do not all have
     /// it.
     pub fn applies(&self, field: FieldId) -> bool {
@@ -461,11 +473,7 @@ mod tests {
     #[test]
     fn a_row_gives_its_label_the_label_width_and_the_control_the_rest() {
         let form = form(FieldPolicy::default());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
 
         let bounds = Bounds::of(fields.row(FieldId::Name, "Name", String::new(), marker));
 
@@ -489,11 +497,7 @@ mod tests {
     #[test]
     fn a_toggle_row_puts_the_box_at_the_far_right_of_its_block() {
         let form = form(FieldPolicy::default());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
 
         let bounds = Bounds::of(fields.toggle_row(
             FieldId::AgentForwarding,
@@ -536,11 +540,7 @@ mod tests {
         let locked = form(FieldPolicy::locking([FieldId::AgentForwarding]));
         let open = form(FieldPolicy::default());
         let checkboxes = |form: &SessionForm, on_toggle: Option<fn(bool) -> Message>| {
-            let fields = FieldView {
-                form,
-                errors: &[],
-                bulk: None,
-            };
+            let fields = FieldView::new(form, &[]);
             Bounds::of(fields.toggle_row(
                 FieldId::AgentForwarding,
                 "Forward the SSH agent",
@@ -561,11 +561,7 @@ mod tests {
     #[test]
     fn stacked_rows_are_separate_blocks_with_a_gap() {
         let form = form(FieldPolicy::default());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
         let stacked = column![
             fields.row(FieldId::Name, "Name", String::new(), marker),
             fields.row(FieldId::Host, "Host", String::new(), marker),
@@ -584,11 +580,7 @@ mod tests {
     #[test]
     fn a_note_stays_inside_the_block_of_its_row() {
         let form = form(FieldPolicy::default());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
         let stacked = column![
             fields.noted_row(FieldId::Name, "Name", String::new(), &["A note"], marker),
             fields.row(FieldId::Host, "Host", String::new(), marker),
@@ -634,11 +626,7 @@ mod bulk_tests {
     }
 
     fn view_of<'a>(bulk: &'a BulkForm, errors: &'a [FormError]) -> FieldView<'a> {
-        FieldView {
-            form: bulk.scratch(),
-            errors,
-            bulk: Some(bulk),
-        }
+        FieldView::new(bulk.scratch(), errors).with_bulk(Some(bulk))
     }
 
     fn unchanged_fields(view: Element<'_, Message>) -> Vec<FieldId> {
@@ -673,11 +661,7 @@ mod bulk_tests {
     #[test]
     fn a_plain_editor_row_has_neither_the_mark_nor_a_reset() {
         let form = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
 
         let row = fields.row(FieldId::Host, "Host", String::new(), marker);
 
@@ -801,11 +785,20 @@ mod bulk_tests {
         bulk.edit(Edit::Port("2222".to_owned())).expect("port");
         assert_eq!(view_of(&bulk, &[]).placeholder(FieldId::Port, "22"), "22");
         let plain = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &plain,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&plain, &[]);
         assert_eq!(fields.placeholder(FieldId::Port, "22"), "22");
+    }
+
+    #[test]
+    fn a_new_view_is_not_a_bulk_edit_until_one_is_attached() {
+        let bulk = bulk_of(&ssh_pair());
+        let plain = SessionForm::new_session(None, FieldPolicy::default());
+
+        assert!(FieldView::new(&plain, &[]).bulk.is_none());
+        assert!(
+            FieldView::new(bulk.scratch(), &[])
+                .with_bulk(Some(&bulk))
+                .is_bulk()
+        );
     }
 }

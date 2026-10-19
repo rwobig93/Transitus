@@ -648,11 +648,7 @@ mod tests {
 
     fn stops(form: &AlgorithmsForm) -> usize {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &session_form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session_form, &[]);
         Ui::new(view(&fields, form, InlineAlgorithms::default()))
             .focusables()
             .len()
@@ -666,11 +662,7 @@ mod tests {
 
         {
             let session_form = SessionForm::new_session(None, FieldPolicy::default());
-            let fields = FieldView {
-                form: &session_form,
-                errors: &[],
-                bulk: None,
-            };
+            let fields = FieldView::new(&session_form, &[]);
             let mut ui = Ui::new(view(&fields, &form, InlineAlgorithms::default()));
             let mut seen = Vec::new();
             for _ in 0..7 {

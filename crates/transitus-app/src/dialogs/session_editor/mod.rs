@@ -862,11 +862,7 @@ fn ready_view<'a>(
     );
 
     let errors = state.errors();
-    let fields = FieldView {
-        form: state.form(),
-        errors: &errors,
-        bulk: None,
-    };
+    let fields = FieldView::new(state.form(), &errors);
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(
             &fields,

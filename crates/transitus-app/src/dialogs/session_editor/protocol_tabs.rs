@@ -1920,11 +1920,7 @@ mod tests {
         use crate::dialogs::keys::harness::Ui;
 
         let session = SessionForm::new_session(None, FieldPolicy::default());
-        let fields = FieldView {
-            form: &session,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session, &[]);
         let forms = ProtocolForms::default();
         let stops = |terminal| {
             Ui::new(ssh_view(
@@ -1947,11 +1943,7 @@ mod tests {
         use crate::dialogs::keys::harness::{Ui, natural_height};
 
         let session = SessionForm::new_session(None, policy);
-        let fields = FieldView {
-            form: &session,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session, &[]);
         let form = RdpForm {
             smartcard: Some("reader".into()),
             smartcard_sign_in: sign_in,
@@ -2010,11 +2002,7 @@ mod tests {
         use crate::dialogs::keys::harness::natural_height;
 
         let session = SessionForm::new_session(None, none());
-        let fields = FieldView {
-            form: &session,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session, &[]);
         let height = |nla| {
             let form = RdpForm {
                 nla,
@@ -2035,11 +2023,7 @@ mod tests {
         use crate::dialogs::keys::harness::natural_height;
 
         let session = SessionForm::new_session(None, none());
-        let fields = FieldView {
-            form: &session,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&session, &[]);
         let height = |smartcard: Option<&str>| {
             let form = RdpForm {
                 smartcard: smartcard.map(Into::into),
@@ -2323,11 +2307,7 @@ mod tests {
             session
                 .edit(Edit::Kind(ProtocolKind::Ssh))
                 .expect("ssh is the default");
-            let fields = FieldView {
-                form: &session,
-                errors: &[],
-                bulk: None,
-            };
+            let fields = FieldView::new(&session, &[]);
             Ui::new(ssh_view(
                 &fields,
                 &EditorContext::default(),
@@ -2355,11 +2335,7 @@ mod tests {
 
         let forms = ProtocolForms::default();
         let view_of = |session: &SessionForm| {
-            let fields = FieldView {
-                form: session,
-                errors: &[],
-                bulk: None,
-            };
+            let fields = FieldView::new(session, &[]);
             let stops = Ui::new(ssh_view(
                 &fields,
                 &EditorContext::default(),
@@ -2404,11 +2380,7 @@ mod tests {
             transitus_core::model::CredentialRef::random(),
         )))
         .expect("credential");
-        let fields = FieldView {
-            form: bulk.scratch(),
-            errors: &[],
-            bulk: Some(&bulk),
-        };
+        let fields = FieldView::new(bulk.scratch(), &[]).with_bulk(Some(&bulk));
         assert!(fields.form.general().credential.is_some());
         assert!(!credential_decides_auth(&fields));
     }

@@ -467,11 +467,7 @@ mod tests {
         use crate::dialogs::keys::harness::Ui;
 
         let errors = form.validate(&Refs(FolderId::random()));
-        let fields = FieldView {
-            form,
-            errors: &errors,
-            bulk: None,
-        };
+        let fields = FieldView::new(form, &errors);
         Ui::new(view(&fields, &EditorContext::default()))
             .focusables()
             .len()
@@ -509,11 +505,7 @@ mod tests {
                 form.edit(Edit::Kind(kind)).expect("kind");
                 form.edit(Edit::TabTitle(TabTitleEdit::Mode(mode)))
                     .expect("mode");
-                let fields = FieldView {
-                    form: &form,
-                    errors: &[],
-                    bulk: None,
-                };
+                let fields = FieldView::new(&form, &[]);
                 Ui::new(crate::dialogs::session_editor::general::view(
                     &fields,
                     &EditorContext::default(),

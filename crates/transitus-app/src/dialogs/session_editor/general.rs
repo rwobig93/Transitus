@@ -1588,11 +1588,7 @@ mod tests {
 
         let form = SessionForm::new_session(None, FieldPolicy::default());
         let ctx = context(&[], Vec::new());
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
         let ids = EditorIds::default();
         let mut ui = Ui::new(view(&fields, &ctx, "", &ids, None));
         ui.focus(ids.manage_credentials.clone());
@@ -1611,11 +1607,7 @@ mod tests {
         let mut form = SessionForm::new_session(None, FieldPolicy::default());
         form.edit(Edit::JumpKind(JumpKind::Session))
             .expect("the jump host is editable");
-        let fields = FieldView {
-            form: &form,
-            errors: &[],
-            bulk: None,
-        };
+        let fields = FieldView::new(&form, &[]);
         let height = |ctx: &EditorContext| natural_height(connect_through(&fields, ctx, ""));
 
         let added = height(&many_sessions(500)) - height(&many_sessions(10));

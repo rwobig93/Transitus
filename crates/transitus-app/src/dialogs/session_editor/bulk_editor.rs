@@ -356,11 +356,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
     .selected_id(ids.tab.clone());
 
     let errors = state.errors();
-    let fields = FieldView {
-        form: state.scratch(),
-        errors: &errors,
-        bulk: Some(state.form()),
-    };
+    let fields = FieldView::new(state.scratch(), &errors).with_bulk(Some(state.form()));
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.scratch(), state.context()),

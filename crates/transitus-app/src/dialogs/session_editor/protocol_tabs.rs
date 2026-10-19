@@ -1458,9 +1458,11 @@ fn rdp_view<'a>(
         } else {
             strings::EDITOR_RDP_NLA_STORED_OFF
         };
-        content = content.push(text(notice).style(text::danger));
+        content = content.push(framed(text(notice).style(text::danger)));
     } else if !nla && !fields.unchanged(FieldId::RdpNla) {
-        content = content.push(text(strings::EDITOR_RDP_NLA_OFF).style(text::danger));
+        content = content.push(framed(
+            text(strings::EDITOR_RDP_NLA_OFF).style(text::danger),
+        ));
     }
     content
         .push(fields.row(
@@ -1673,7 +1675,9 @@ fn rdp_smartcard_rows<'a>(
     .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
     if editable && form.smartcard.is_some() && !fields.unchanged(FieldId::RdpSmartCard) {
-        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger));
+        rows = rows.push(framed(
+            text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger),
+        ));
     }
     rows.into()
 }
@@ -1698,7 +1702,9 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
     )]
     .spacing(ROW_GAP);
     if on && !fields.unchanged(FieldId::RdpSmartCardSignIn) {
-        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger));
+        rows = rows.push(framed(
+            text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger),
+        ));
     }
     rows.into()
 }
@@ -1988,6 +1994,77 @@ mod tests {
         assert_eq!(
             locked_on_height, locked_off_height,
             "a locked row never shows the warning"
+        );
+    }
+
+    /// The height a warning adds when it sits framed under a row: the gap above it and its own
+    /// block, the text with the frame padding.
+    fn framed_warning_height(warning: &'static str) -> f32 {
+        use crate::dialogs::keys::harness::natural_height;
+
+        ROW_GAP + natural_height(framed(text(warning).style(text::danger)))
+    }
+
+    #[test]
+    fn the_nla_off_warning_is_framed_under_the_nla_row() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let session = SessionForm::new_session(None, none());
+        let fields = FieldView {
+            form: &session,
+            errors: &[],
+            bulk: None,
+        };
+        let height = |nla| {
+            let form = RdpForm {
+                nla,
+                ..RdpForm::default()
+            };
+            natural_height(rdp_view(&fields, &form, &EditorContext::default()))
+        };
+
+        let added = height(false) - height(true);
+        assert!(
+            (added - framed_warning_height(strings::EDITOR_RDP_NLA_OFF)).abs() < 0.5,
+            "the warning adds a gap and a framed block: {added}"
+        );
+    }
+
+    #[test]
+    fn the_smart_card_warning_is_framed_under_the_reader_row() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let session = SessionForm::new_session(None, none());
+        let fields = FieldView {
+            form: &session,
+            errors: &[],
+            bulk: None,
+        };
+        let height = |smartcard: Option<&str>| {
+            let form = RdpForm {
+                smartcard: smartcard.map(Into::into),
+                ..RdpForm::default()
+            };
+            natural_height(rdp_smartcard_rows(&fields, &form, &[]))
+        };
+
+        let added = height(Some("reader")) - height(None);
+        assert!(
+            (added - framed_warning_height(strings::EDITOR_RDP_SMARTCARD_WARNING)).abs() < 0.5,
+            "the warning adds a gap and a framed block: {added}"
+        );
+    }
+
+    #[test]
+    fn the_smart_card_sign_in_warning_is_framed_under_its_row() {
+        let (_, on_height) = sign_in_row_metrics(none(), true);
+        let (_, off_height) = sign_in_row_metrics(none(), false);
+
+        let added = on_height - off_height;
+        assert!(
+            (added - framed_warning_height(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING)).abs()
+                < 0.5,
+            "the warning adds a gap and a framed block: {added}"
         );
     }
 

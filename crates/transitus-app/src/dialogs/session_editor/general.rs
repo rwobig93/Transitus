@@ -30,7 +30,7 @@ use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
 
-use super::fields::{Choice, FieldView, ROW_GAP, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, choice_list, framed, note};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
@@ -813,11 +813,7 @@ fn connect_through<'a>(
                 },
             ));
             if hidden > 0 {
-                block = block.push(
-                    text(strings::editor_jump_more(hidden))
-                        .size(12)
-                        .style(crate::theme::secondary_text),
-                );
+                block = block.push(framed(note(strings::editor_jump_more(hidden))));
             }
         }
         JumpDraft::Http(draft) => block = block.push(proxy_hop::view(&below, context, draft, None)),
@@ -1606,5 +1602,27 @@ mod tests {
             .map(|message| format!("{message:?}"))
             .collect();
         assert_eq!(pressed, ["ManageCredentials"]);
+    }
+
+    #[test]
+    fn the_more_sessions_hint_is_framed_under_the_jump_list() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::JumpKind(JumpKind::Session))
+            .expect("the jump host is editable");
+        let fields = FieldView {
+            form: &form,
+            errors: &[],
+            bulk: None,
+        };
+        let height = |ctx: &EditorContext| natural_height(connect_through(&fields, ctx, ""));
+
+        let added = height(&many_sessions(500)) - height(&many_sessions(10));
+        let hint = natural_height(framed(note(strings::editor_jump_more(480))));
+        assert!(
+            (added - (ROW_GAP + hint)).abs() < 0.5,
+            "the hint adds a gap and a framed block: {added}"
+        );
     }
 }

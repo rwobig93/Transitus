@@ -480,9 +480,9 @@ impl References for EditorStore {
     }
 }
 
-/// The folders with their paths, sorted by path.
+/// The folders with their paths, sorted by name segments so a folder comes before its subtree.
 fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
-    let mut infos: Vec<FolderInfo> = folders
+    let mut keyed: Vec<(Vec<String>, FolderInfo)> = folders
         .values()
         .map(|folder| {
             let mut names = vec![folder.name.as_str()];
@@ -498,14 +498,16 @@ fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
                 }
             }
             names.reverse();
-            FolderInfo {
+            let key: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
+            let info = FolderInfo {
                 id: folder.id,
                 path: strings::folder_path(names),
-            }
+            };
+            (key, info)
         })
         .collect();
-    infos.sort_by_cached_key(|info| info.path.to_lowercase());
-    infos
+    keyed.sort_by(|(a_key, a), (b_key, b)| a_key.cmp(b_key).then(a.id.0.cmp(&b.id.0)));
+    keyed.into_iter().map(|(_, info)| info).collect()
 }
 
 #[cfg(test)]
@@ -602,6 +604,44 @@ mod tests {
             .map(|f| f.path.as_str())
             .collect();
         assert_eq!(paths, ["/Cloud", "/Lab", "/Lab/Core"]);
+    }
+
+    #[test]
+    fn a_subtree_stays_directly_after_its_parent() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", Some(lab.id));
+        let lab2 = folder("Lab 2", None);
+        let cloud = folder("Cloud", None);
+        let (_dir, store) = store_with(&[lab, core, lab2, cloud], &[]);
+
+        let data = store.load_data(None, None).expect("load");
+
+        let paths: Vec<&str> = data
+            .context
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["/Cloud", "/Lab", "/Lab/Core", "/Lab 2"]);
+    }
+
+    #[test]
+    fn folder_sort_ignores_case_in_names() {
+        let lab = folder("lab", None);
+        let core = folder("Core", Some(lab.id));
+        let zed = folder("Zed", None);
+        let mid = folder("Mid", None);
+        let (_dir, store) = store_with(&[zed, core, mid, lab], &[]);
+
+        let data = store.load_data(None, None).expect("load");
+
+        let paths: Vec<&str> = data
+            .context
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["/lab", "/lab/Core", "/Mid", "/Zed"]);
     }
 
     #[test]

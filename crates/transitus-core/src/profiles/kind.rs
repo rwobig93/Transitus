@@ -257,8 +257,8 @@ pub const MODERN: ModernAlgorithms = ModernAlgorithms {
 
 /// The SSH algorithm profile is the one profile a session references today
 /// (`SshSessionConfig::algorithm_profile`), which is what the delete guard follows. A new one
-/// starts from the built-in "Modern" lists ([`MODERN`], which a test in the app pins against the
-/// `transitus-ssh` catalog), so it validates as it is.
+/// starts from the built-in "Modern" lists ([`MODERN`], which a test in `transitus-ssh` pins
+/// against its catalog), so it validates as it is.
 impl ProfileKind for SshConfigProfile {
     type Defaults = FileDefaults;
     type Usage = SessionUsage<Self>;

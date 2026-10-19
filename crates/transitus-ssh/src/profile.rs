@@ -596,6 +596,7 @@ impl ProfileValidator<StoredProfile> for AlgorithmValidator {
 #[cfg(test)]
 mod tests {
     use russh::kex;
+    use transitus_core::profiles::ProfileKind;
 
     use super::*;
     use crate::algorithms::IssueKind;
@@ -684,6 +685,19 @@ mod tests {
             assert!(AlgorithmProfile::is_builtin(profile.id));
         }
         assert_ne!(MODERN_PROFILE_ID, LEGACY_NETWORK_GEAR_PROFILE_ID);
+    }
+
+    #[test]
+    fn a_new_profile_has_the_lists_of_the_modern_algorithm_profile() {
+        let modern = AlgorithmProfile::modern().to_core();
+        let blank = StoredProfile::blank("Test".to_owned());
+
+        assert_eq!(blank.kex, modern.kex);
+        assert_eq!(blank.host_key_algorithms, modern.host_key_algorithms);
+        assert_eq!(blank.ciphers, modern.ciphers);
+        assert_eq!(blank.macs, modern.macs);
+        assert_eq!(blank.compression, modern.compression);
+        assert_eq!(blank.allow_legacy, modern.allow_legacy);
     }
 
     #[test]

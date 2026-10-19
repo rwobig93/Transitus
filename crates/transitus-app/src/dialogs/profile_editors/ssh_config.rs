@@ -480,19 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_profile_has_the_lists_of_the_modern_algorithm_profile() {
-        let modern = AlgorithmProfile::modern().to_core();
-        let blank = blank();
-
-        assert_eq!(blank.kex, modern.kex);
-        assert_eq!(blank.host_key_algorithms, modern.host_key_algorithms);
-        assert_eq!(blank.ciphers, modern.ciphers);
-        assert_eq!(blank.macs, modern.macs);
-        assert_eq!(blank.compression, modern.compression);
-        assert_eq!(blank.allow_legacy, modern.allow_legacy);
-    }
-
-    #[test]
     fn the_validator_words_what_the_save_gate_refuses() {
         let mut profile = blank();
         profile.kex.push("not-an-algorithm".to_owned());

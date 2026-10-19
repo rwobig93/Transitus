@@ -93,27 +93,29 @@ impl<'a> ScriptRun<'a> {
             None => self.headless(python)?,
         };
         self.output.mark(&prepared.mode);
-        let (result, timed_out) = self.supervise(&prepared.host);
+        let supervised = self.supervise(&prepared.host);
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
         }
-        Ok(match result {
-            Ok(()) => Exit::Success,
-            Err(_) if timed_out => {
-                self.output.note(&format!(
-                    "the run exceeded --timeout ({} s) and was stopped",
-                    self.args.timeout
-                ));
-                Exit::TimedOut
-            }
-            Err(_) if self.cancel.is_cancelled() => {
-                self.output.note("the run was interrupted");
-                Exit::Interrupted
-            }
-            Err(_) if gui_lost => Exit::Connection,
-            Err(_) => Exit::ScriptFailed,
-        })
+        let exit = Outcome {
+            failed: supervised.result.is_err(),
+            timer_fired: supervised.timer_fired,
+            elapsed: supervised.elapsed,
+            timeout: self.args.timeout(),
+            cancelled: self.cancel.is_cancelled(),
+            gui_lost,
+        }
+        .classify();
+        match exit {
+            Exit::TimedOut => self.output.note(&format!(
+                "the run exceeded --timeout ({} s) and was stopped",
+                self.args.timeout
+            )),
+            Exit::Interrupted => self.output.note("the run was interrupted"),
+            _ => {}
+        }
+        Ok(exit)
     }
 
     /// The running Transitus to forward to, unless the run is headless.
@@ -185,9 +187,8 @@ impl<'a> ScriptRun<'a> {
         }
     }
 
-    /// Runs the script on this thread with a timer that cancels it at `--timeout`; returns
-    /// the result and whether the timer fired.
-    fn supervise(&self, host: &ScriptHost) -> (Result<(), ScriptError>, bool) {
+    /// Runs the script on this thread with a timer that cancels it at `--timeout`.
+    fn supervise(&self, host: &ScriptHost) -> Supervised {
         let cancel = self.cancel.child();
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = self.runtime.spawn({
@@ -205,13 +206,143 @@ impl<'a> ScriptRun<'a> {
             .iter()
             .map(|arg| (arg.key.clone(), arg.value.clone()))
             .collect();
+        let started = Instant::now();
         let result = host.run(RunRequest {
             path: self.args.script.clone(),
             args,
             cancel,
             log: self.output.clone(),
         });
+        let elapsed = started.elapsed();
         timer.abort();
-        (result, timed_out.load(Ordering::SeqCst))
+        Supervised {
+            result,
+            timer_fired: timed_out.load(Ordering::SeqCst),
+            elapsed,
+        }
+    }
+}
+
+/// How a supervised run ended.
+struct Supervised {
+    result: Result<(), ScriptError>,
+    /// The CLI's own timer fired; a starved timer can miss it while the run still overran.
+    timer_fired: bool,
+    /// Wall time of the script run itself.
+    elapsed: Duration,
+}
+
+/// The facts that decide a run's [`Exit`].
+struct Outcome {
+    failed: bool,
+    timer_fired: bool,
+    elapsed: Duration,
+    timeout: Duration,
+    /// Cancelled from outside (Ctrl-C).
+    cancelled: bool,
+    gui_lost: bool,
+}
+
+impl Outcome {
+    /// An outside cancel wins; then the timer or the elapsed time past `--timeout` (the engine's
+    /// own wall clock can end a run before a starved timer fires); then a lost connection.
+    fn classify(&self) -> Exit {
+        if !self.failed {
+            Exit::Success
+        } else if self.cancelled {
+            Exit::Interrupted
+        } else if self.timer_fired || self.elapsed >= self.timeout {
+            Exit::TimedOut
+        } else if self.gui_lost {
+            Exit::Connection
+        } else {
+            Exit::ScriptFailed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn failed() -> Outcome {
+        Outcome {
+            failed: true,
+            timer_fired: false,
+            elapsed: Duration::from_secs(1),
+            timeout: TIMEOUT,
+            cancelled: false,
+            gui_lost: false,
+        }
+    }
+
+    #[test]
+    fn success_stays_success_even_past_the_timeout() {
+        let outcome = Outcome {
+            failed: false,
+            timer_fired: true,
+            elapsed: TIMEOUT * 2,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::Success);
+    }
+
+    #[test]
+    fn error_past_the_timeout_without_the_timer_is_timed_out() {
+        let outcome = Outcome {
+            elapsed: TIMEOUT,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::TimedOut);
+    }
+
+    #[test]
+    fn error_before_the_timeout_is_a_script_failure() {
+        let outcome = Outcome {
+            elapsed: TIMEOUT - Duration::from_millis(1),
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::ScriptFailed);
+    }
+
+    #[test]
+    fn timer_flag_is_timed_out() {
+        let outcome = Outcome {
+            timer_fired: true,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::TimedOut);
+    }
+
+    #[test]
+    fn outside_cancel_wins_over_the_elapsed_time() {
+        let outcome = Outcome {
+            cancelled: true,
+            timer_fired: true,
+            elapsed: TIMEOUT * 2,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::Interrupted);
+    }
+
+    #[test]
+    fn lost_connection_before_the_timeout_is_a_connection_exit() {
+        let outcome = Outcome {
+            gui_lost: true,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::Connection);
+    }
+
+    #[test]
+    fn timeout_wins_over_a_lost_connection() {
+        let outcome = Outcome {
+            gui_lost: true,
+            elapsed: TIMEOUT,
+            ..failed()
+        };
+        assert_eq!(outcome.classify(), Exit::TimedOut);
     }
 }

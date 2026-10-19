@@ -25,6 +25,7 @@ use transitus_ssh::hostkey::{
 use transitus_ssh::known_hosts::{
     HostName, KnownHostsStore, Marker, ReadOnlyKnownHosts, parse_known_hosts,
 };
+use transitus_ssh::profile::AlgorithmProfile;
 use transitus_ssh::verifier::{HostKeyContext, HostKeyVerifier};
 
 // ---------------------------------------------------------------------------------------
@@ -750,6 +751,77 @@ async fn a_certificate_from_a_trusted_ca_is_accepted_without_a_tofu_entry() {
         .expect("certificate accepted");
     assert!(prompter.requests().is_empty(), "no TOFU prompt");
     assert_eq!(fixture.store_text(), before, "nothing stored per host");
+}
+
+impl HostServer {
+    /// The connect config with the Modern profile's algorithms, which offer certificates.
+    fn modern_config(&self) -> SshConnectConfig {
+        let mut config = self.config();
+        config.algorithms = AlgorithmProfile::modern().to_preferred().expect("valid");
+        config
+    }
+}
+
+#[tokio::test]
+async fn the_modern_profile_accepts_a_certificate_from_a_trusted_ca() {
+    let (ca, host) = (ed25519_key(), ed25519_key());
+    let server = HostServer::start(
+        vec![host.clone()],
+        ServerOptions {
+            certificates: vec![host_certificate(&ca, &host, "127.0.0.1")],
+            ..ServerOptions::default()
+        },
+    )
+    .await;
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .add_marker(Marker::CertAuthority, "*", ca.public_key().key_data())
+        .unwrap();
+    let before = fixture.store_text();
+    let prompter = RecordingPrompter::new(HostKeyPromptResponse::Reject);
+    let verifier = Arc::new(fixture.verifier(prompter.clone()));
+
+    server
+        .connect_with(server.modern_config(), verifier)
+        .await
+        .expect("certificate accepted under the Modern profile");
+    assert!(prompter.requests().is_empty(), "no TOFU prompt");
+    assert_eq!(fixture.store_text(), before);
+}
+
+#[tokio::test]
+async fn the_modern_profile_falls_back_to_the_plain_key_prompt_for_a_certificate_without_a_ca_line()
+{
+    let (ca, host) = (ed25519_key(), ed25519_key());
+    let server = HostServer::start(
+        vec![host.clone()],
+        ServerOptions {
+            certificates: vec![host_certificate(&ca, &host, "127.0.0.1")],
+            ..ServerOptions::default()
+        },
+    )
+    .await;
+    let fixture = Fixture::new();
+    let prompter = RecordingPrompter::new(HostKeyPromptResponse::AcceptAndStore);
+    let verifier = Arc::new(fixture.verifier(prompter.clone()));
+
+    server
+        .connect_with(server.modern_config(), verifier)
+        .await
+        .expect("connects through the prompt");
+    let requests = prompter.requests();
+    assert_eq!(requests.len(), 1, "the certified key is asked about once");
+    assert!(
+        requests[0].presented_as_certificate,
+        "the server presented its certificate"
+    );
+    assert_eq!(requests[0].fingerprint, fingerprint(&host));
+    assert_eq!(
+        fixture.store_text(),
+        format!("{}\n", host_key_line(&server.name(), &host)),
+        "the plain key is stored"
+    );
 }
 
 #[tokio::test]

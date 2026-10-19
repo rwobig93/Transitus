@@ -58,6 +58,12 @@ impl AlgorithmKind {
             },
             Self::HostKey => &Table {
                 defaults: &[
+                    "ssh-ed25519-cert-v01@openssh.com",
+                    "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+                    "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+                    "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+                    "rsa-sha2-512-cert-v01@openssh.com",
+                    "rsa-sha2-256-cert-v01@openssh.com",
                     "ssh-ed25519",
                     "ecdsa-sha2-nistp256",
                     "ecdsa-sha2-nistp384",
@@ -65,14 +71,7 @@ impl AlgorithmKind {
                     "rsa-sha2-512",
                     "rsa-sha2-256",
                 ],
-                extra: &[
-                    "ssh-ed25519-cert-v01@openssh.com",
-                    "ecdsa-sha2-nistp256-cert-v01@openssh.com",
-                    "ecdsa-sha2-nistp384-cert-v01@openssh.com",
-                    "ecdsa-sha2-nistp521-cert-v01@openssh.com",
-                    "rsa-sha2-512-cert-v01@openssh.com",
-                    "rsa-sha2-256-cert-v01@openssh.com",
-                ],
+                extra: &[],
                 legacy: &["ssh-rsa", "ssh-rsa-cert-v01@openssh.com"],
             },
             Self::Cipher => &Table {

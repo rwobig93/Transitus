@@ -156,6 +156,10 @@ async fn modern_profile_negotiates_modern_algorithms_with_a_default_server() {
     let negotiated = client.negotiated().expect("kex finished");
     assert_eq!(negotiated.kex, "mlkem768x25519-sha256");
     assert_eq!(negotiated.cipher, "chacha20-poly1305@openssh.com");
+    assert_eq!(
+        negotiated.host_key, "ssh-ed25519",
+        "the certificate offer does not break a server without certificates"
+    );
     assert!(negotiated.strict_kex);
     assert!(legacy_in_use(&negotiated).is_empty());
 }

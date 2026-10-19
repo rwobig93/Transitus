@@ -159,9 +159,9 @@ algorithm_enum! {
 
 algorithm_enum! {
     /// Host key (server authentication) algorithms. The `*Cert` variants are the OpenSSH
-    /// certificate forms; they are only useful with a host key verifier that understands
-    /// certificate authorities (`KnownHostsVerifier` does; `RejectAllHostKeys` and
-    /// `PinnedHostKeys` reject certificates).
+    /// certificate forms, which the Modern profile offers. `KnownHostsVerifier` accepts one
+    /// from a trusted `@cert-authority` line and otherwise treats the certified key as a plain
+    /// key; `RejectAllHostKeys` and `PinnedHostKeys` reject certificates.
     HostKeyAlgo, AlgorithmKind::HostKey;
     Ed25519 => "ssh-ed25519", None;
     EcdsaNistp256 => "ecdsa-sha2-nistp256", None;

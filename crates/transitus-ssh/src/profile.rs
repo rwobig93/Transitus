@@ -72,9 +72,10 @@ impl AlgorithmProfile {
     /// The default profile: post-quantum hybrid and modern KEX first, AEAD ciphers, ETM MACs,
     /// no compression, no legacy algorithms.
     ///
-    /// OpenSSH host certificate algorithms are supported by the type but not listed here:
-    /// advertising them makes a server present a certificate, which only a host key verifier
-    /// that trusts certificate authorities (`KnownHostsVerifier`) can accept.
+    /// The OpenSSH host certificate algorithms come first, as in OpenSSH's default
+    /// `HostKeyAlgorithms`, so a server with a certified host key presents it.
+    /// `KnownHostsVerifier` accepts it from a trusted `@cert-authority` line and otherwise
+    /// continues with the certified key as a plain key.
     pub fn modern() -> Self {
         use CipherAlgo::*;
         use HostKeyAlgo::*;
@@ -96,6 +97,12 @@ impl AlgorithmProfile {
                 DhG14Sha256,
             ],
             host_key: vec![
+                Ed25519Cert,
+                EcdsaNistp256Cert,
+                EcdsaNistp384Cert,
+                EcdsaNistp521Cert,
+                RsaSha512Cert,
+                RsaSha256Cert,
                 Ed25519,
                 EcdsaNistp256,
                 EcdsaNistp384,
@@ -713,6 +720,22 @@ mod tests {
     }
 
     #[test]
+    fn modern_offers_every_certificate_form_before_the_plain_keys_but_not_the_sha1_one() {
+        let modern = AlgorithmProfile::modern();
+        let (certs, plain): (Vec<&HostKeyAlgo>, Vec<&HostKeyAlgo>) =
+            modern.host_key.iter().partition(|a| a.is_certificate());
+        assert_eq!(certs.len(), plain.len());
+        assert!(
+            modern.host_key[..certs.len()]
+                .iter()
+                .all(|a| a.is_certificate())
+        );
+        assert!(!modern.host_key.contains(&HostKeyAlgo::SshRsaCert));
+        let legacy = AlgorithmProfile::legacy_network_gear();
+        assert_eq!(&legacy.host_key[..modern.host_key.len()], modern.host_key);
+    }
+
+    #[test]
     fn legacy_profile_appends_legacy_after_every_modern_option() {
         let modern = AlgorithmProfile::modern();
         let legacy = AlgorithmProfile::legacy_network_gear();
@@ -813,7 +836,22 @@ mod tests {
                 "kex-strict-s-v00@openssh.com"
             ]
         );
-        assert!(preferred.host_key_certificates.is_empty());
+        let certs: Vec<String> = preferred
+            .host_key_certificates
+            .iter()
+            .map(|a| a.to_certificate_type())
+            .collect();
+        assert_eq!(
+            certs,
+            [
+                "ssh-ed25519-cert-v01@openssh.com",
+                "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+                "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+                "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-256-cert-v01@openssh.com"
+            ]
+        );
         let keys: Vec<String> = preferred.key.iter().map(ToString::to_string).collect();
         assert_eq!(
             keys,
@@ -969,6 +1007,12 @@ mod tests {
                 "rsa-sha2-512",
                 "rsa-sha2-256",
                 "ssh-rsa",
+                "cert:ssh-ed25519",
+                "cert:ecdsa-sha2-nistp256",
+                "cert:ecdsa-sha2-nistp384",
+                "cert:ecdsa-sha2-nistp521",
+                "cert:rsa-sha2-512",
+                "cert:rsa-sha2-256",
                 "cert:ssh-rsa",
             ],
             "unchanged when the policy allows legacy host keys"
@@ -986,6 +1030,12 @@ mod tests {
                 "ecdsa-sha2-nistp521",
                 "rsa-sha2-512",
                 "rsa-sha2-256",
+                "cert:ssh-ed25519",
+                "cert:ecdsa-sha2-nistp256",
+                "cert:ecdsa-sha2-nistp384",
+                "cert:ecdsa-sha2-nistp521",
+                "cert:rsa-sha2-512",
+                "cert:rsa-sha2-256",
             ]
         );
         assert_eq!(forbidden.kex, allowed.kex, "only host keys are filtered");

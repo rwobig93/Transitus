@@ -146,7 +146,13 @@ mod tests {
     struct Recording(RecordingTransport);
 
     impl Connector for Recording {
-        fn launch(&self, _spec: &ConnectSpec, _cols: u16, _rows: u16) -> Result<Launch, String> {
+        fn launch(
+            &self,
+            _tab: TabId,
+            _spec: &ConnectSpec,
+            _cols: u16,
+            _rows: u16,
+        ) -> Result<Launch, String> {
             Ok(Launch::spawn(
                 self.0.clone(),
                 ConnectTarget::new("test"),

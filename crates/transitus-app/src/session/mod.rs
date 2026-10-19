@@ -247,9 +247,10 @@ pub struct FileOpen {
     pub tab: Option<TabId>,
 }
 
-/// Opens 5-4 chain connectors whose SSH hops log in as the given username.
+/// Opens 5-4 chain connectors whose SSH hops log in as the given username and ask their
+/// prompts for the given tab (else for the hop's host).
 pub type ChainSource =
-    Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
+    Arc<dyn Fn(&str, Option<TabId>) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
 
 /// The session registry. See the module docs.
 pub struct Sessions {
@@ -422,7 +423,9 @@ impl Sessions {
         };
         self.chains = Some(Arc::new({
             let env = env.clone();
-            move |username| SystemConnector { env: env.clone() }.chain_connector(username)
+            move |username: &str, tab| {
+                SystemConnector { env: env.clone() }.chain_connector(username, tab)
+            }
         }));
         self.connector = Some(Box::new(SystemConnector { env }));
         self.verifier = Some(verifier);
@@ -482,9 +485,10 @@ impl Sessions {
         self.entries.get(&tab).map(|entry| entry.connection.state())
     }
 
-    /// The tabs a prompt dialog waits on. A prompt that names only a host (authentication, host
-    /// key, trusted X11) goes to every tab still connecting to that host, directly or through a
-    /// jump host; one asked for a connected tab or a display protocol's tunnel marks no tab.
+    /// The tabs a prompt dialog waits on. A prompt that knows its tab (a terminal tab's SSH
+    /// connection and jump hosts, a display protocol's tunnel) marks that tab, connected or
+    /// not. One that names only a host (file-session dials) goes to every tab still connecting
+    /// to that host, directly or through a jump host.
     pub fn tabs_waiting(&self) -> HashSet<TabId> {
         let mut waiting = HashSet::new();
         for asker in self.prompts.askers() {
@@ -543,8 +547,9 @@ impl Sessions {
         }
     }
 
-    /// Who the prompt dialog on screen is for; a host prompt goes to the oldest tab still
-    /// connecting to that host.
+    /// Who the prompt dialog on screen is for: the tab that asked, else for a prompt that names
+    /// only a host the oldest tab still connecting to that host. A tab that has since closed
+    /// leaves the dialog to the main window (`WindowModes::window_for`).
     pub fn dialog_owner(&self) -> Option<DialogOwner> {
         Some(match self.prompts.front_owner()? {
             FrontOwner::Asked(Asker::Tab(tab)) => DialogOwner::Tab(tab),
@@ -615,9 +620,13 @@ impl Sessions {
 
     /// A 5-4 chain connector sharing this registry's host key verifier, prompt dialogs and
     /// credentials, for display protocols tunnelled through jump hosts (7-9). `None` until
-    /// `open_system`.
-    pub fn chain_connector(&self, username: &str) -> Option<transitus_ssh::jump::ChainConnector> {
-        self.connector.as_ref()?.chain_connector(username)
+    /// `open_system`. Its prompts are asked for `tab` when set, else for the hop's host.
+    pub fn chain_connector(
+        &self,
+        username: &str,
+        tab: Option<TabId>,
+    ) -> Option<transitus_ssh::jump::ChainConnector> {
+        self.connector.as_ref()?.chain_connector(username, tab)
     }
 
     /// The same chain connectors as [`chain_connector`](Self::chain_connector), for an owner that
@@ -671,8 +680,9 @@ impl Sessions {
         connector.dialer(spec)
     }
 
-    /// Whether a host key or authentication prompt waits on a connection to where `spec`
-    /// goes (its destination or one of its jump hosts).
+    /// Whether a host key or authentication prompt that names only a host waits on a
+    /// connection to where `spec` goes (its destination or one of its jump hosts). File
+    /// sessions dial without a tab, so a prompt asked for a tab is never theirs.
     pub fn waits_on(&self, spec: &ConnectSpec) -> bool {
         self.prompts.askers().any(|asker| match asker {
             Asker::Host { host, port } => reaches(&spec.target, host, port),
@@ -1013,7 +1023,7 @@ impl Sessions {
                 .not_started(strings::SESSION_NO_RUNTIME.to_owned());
             return Effects::none();
         }
-        let launch = match connector.launch(&entry.spec, cols, rows) {
+        let launch = match connector.launch(tab, &entry.spec, cols, rows) {
             Ok(launch) => launch,
             Err(detail) => {
                 entry.connection.not_started(detail);

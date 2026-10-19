@@ -216,8 +216,8 @@ pub struct ConnectEnv<'a> {
     /// The app-wide tab title, for sessions that follow it.
     pub tab_title: &'a TabTitle,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
-    /// the SSH hops log in with.
-    pub chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
+    /// the SSH hops log in with and the tab their prompts are asked for.
+    pub chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
 }
 
 /// The VNC session registry. See the module docs.
@@ -350,9 +350,11 @@ impl VncSessions {
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
         let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
-        let (vnc, display) = self.new_tab(target, env);
+        let (mut vnc, display) = self.new_tab(target, env, None);
         let content = Content::RemoteDisplay(Box::new(display));
         let (placement, window_task) = windows.open_session(title, Some(key), content);
+        // The tab exists only now: its jump chain asks its prompts for it.
+        vnc.bind_chains(|recipe| Self::chains(recipe, env, placement.tab));
         windows.set_tab_title_rule(placement.tab, rule);
         Self::start_tab(placement.tab, vnc, windows);
         Opened {
@@ -362,19 +364,21 @@ impl VncSessions {
         }
     }
 
-    /// The tab and display connecting `target`; a remote display tab like RDP's, the tab is its
-    /// chrome (7-14).
+    /// The tab and display connecting `target` (for `tab`, see [`recipe`](Self::recipe)); a
+    /// remote display tab like RDP's, the tab is its chrome (7-14).
     fn new_tab(
         &mut self,
         target: VncTarget,
         env: &ConnectEnv<'_>,
+        tab: Option<TabId>,
     ) -> (VncTab, remote_display::RemoteDisplay) {
-        let recipe = self.recipe(target, env);
+        let recipe = self.recipe(target, env, tab);
         VncTab::new(Arc::new(recipe), self.hub.clone())
     }
 
-    /// How to connect `target`, with the chain it needs opened through `env`.
-    fn recipe(&mut self, target: VncTarget, env: &ConnectEnv<'_>) -> Recipe {
+    /// How to connect `target`, with the chain it needs opened through `env` for `tab`; a tab
+    /// not open yet binds its chain later (`VncTab::bind_chains`).
+    fn recipe(&mut self, target: VncTarget, env: &ConnectEnv<'_>, tab: Option<TabId>) -> Recipe {
         let mut recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
@@ -383,11 +387,18 @@ impl VncSessions {
             policy: self.policy,
             target,
         };
-        if recipe.target.chain.is_some() {
-            let username = recipe.target.hop_username(recipe.stored_username());
-            recipe.chains = (env.chains)(&username);
+        if let Some(tab) = tab {
+            recipe.chains = Self::chains(&recipe, env, tab);
         }
         recipe
+    }
+
+    /// The connector of `recipe`'s jump chain, whose prompts are asked for `tab`; `None`
+    /// without a chain.
+    fn chains(recipe: &Recipe, env: &ConnectEnv<'_>, tab: TabId) -> Option<ChainConnector> {
+        recipe.target.chain.as_ref()?;
+        let username = recipe.target.hop_username(recipe.stored_username());
+        (env.chains)(&username, Some(tab))
     }
 
     /// Connects VNC tab `tab` again. A tab of a saved session reads the session again first, so
@@ -415,7 +426,7 @@ impl VncSessions {
             match Self::saved_target(id, env) {
                 Some(Ok(target)) => {
                     rule = Some(target.title_rule(env.vault.as_deref(), env.tab_title));
-                    recipe = Some(Arc::new(self.recipe(target, env)));
+                    recipe = Some(Arc::new(self.recipe(target, env, Some(tab))));
                 }
                 Some(Err(error)) => return Some(error),
                 // Without a data directory there is no store to have lost the session from.
@@ -502,7 +513,7 @@ impl VncSessions {
                 }
             };
             let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
-            let (vnc, display) = self.new_tab(target, env);
+            let (vnc, display) = self.new_tab(target, env, Some(tab));
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {
                 windows.set_tab_title_rule(tab, rule);

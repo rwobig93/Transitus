@@ -40,6 +40,7 @@ use transitus_rfb::security::{
     BoxFuture, Fingerprint, IdentityPrompter, PresentedIdentity, TrustDecision,
 };
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
+use transitus_ssh::jump::ChainConnector;
 use zeroize::Zeroizing;
 
 use super::connect::{Recipe, failure_report};
@@ -530,6 +531,13 @@ impl VncTab {
             display.set_scale_mode(scale_mode(after.scale));
         }
         self.recipe = recipe;
+    }
+
+    /// Opens the recipe's jump chain through `chains` once the tab has its id and before it
+    /// first connects, so the jump host's prompts are asked for this tab.
+    pub fn bind_chains(&mut self, chains: impl FnOnce(&Recipe) -> Option<ChainConnector>) {
+        let bound = chains(&self.recipe);
+        Arc::make_mut(&mut self.recipe).chains = bound;
     }
 
     fn handle(&self) -> Option<&SessionHandle> {

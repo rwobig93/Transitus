@@ -11,7 +11,7 @@ use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::verifier::PinnedHostKeys;
 
 use super::*;
-use crate::session::test_support::{SSH_PASSWORD, SshServer, bounded};
+use crate::session::test_support::{PasswordDesk, SSH_PASSWORD, SshServer, bounded};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
@@ -32,10 +32,15 @@ impl AuthPrompter for Password {
 
 /// The terminal sessions' real chain connector, trusting only `ssh`'s host key.
 fn chains(ssh: &SshServer) -> ChainSource {
+    chains_asking(ssh, Arc::new(Password))
+}
+
+/// [`chains`] asking the jump host's prompts through `prompter`.
+fn chains_asking(ssh: &SshServer, prompter: Arc<dyn AuthPrompter>) -> ChainSource {
     let env = SshEnv {
         data_dir: None,
         verifier: Arc::new(PinnedHostKeys::new([ssh.host_key.clone()])),
-        prompter: Arc::new(Password),
+        prompter,
         auth: AuthFactory {
             sources: AuthSources::prompts_only(),
             vault: None,
@@ -47,7 +52,9 @@ fn chains(ssh: &SshServer) -> ChainSource {
         chain_probe: ResourceProbe::new(),
         rules: Default::default(),
     };
-    Arc::new(move |username| SystemConnector { env: env.clone() }.chain_connector(username))
+    Arc::new(move |username: &str, tab| {
+        SystemConnector { env: env.clone() }.chain_connector(username, tab)
+    })
 }
 
 /// A server that greets every connection and counts them.
@@ -96,7 +103,7 @@ async fn the_dialer_reads_the_server_through_the_jump_host_and_dials_anew_to_rec
     let ssh = SshServer::start().await;
     let (port, accepted) = greeter().await;
     let dialer = through(&ssh, port)
-        .dialer(Some(&chains(&ssh)))
+        .dialer(Some(&chains(&ssh)), TabId::test(1))
         .expect("a dialer");
 
     assert_eq!(bounded(greeting(&dialer)).await.expect("first"), GREETING);
@@ -120,7 +127,7 @@ async fn a_closed_jump_host_fails_the_dial_with_an_error() {
     let ssh = SshServer::start().await;
     let (port, accepted) = greeter().await;
     let dialer = through(&ssh, port)
-        .dialer(Some(&chains(&ssh)))
+        .dialer(Some(&chains(&ssh)), TabId::test(1))
         .expect("a dialer");
     assert_eq!(bounded(greeting(&dialer)).await.expect("up"), GREETING);
 
@@ -132,6 +139,33 @@ async fn a_closed_jump_host_fails_the_dial_with_an_error() {
         1,
         "nothing reached the server directly"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_jump_hosts_prompts_are_asked_for_the_rdp_tab_and_without_one_for_the_host() {
+    let ssh = SshServer::start().await;
+    let (port, _) = greeter().await;
+    let desk = PasswordDesk::start();
+    let chains = chains_asking(&ssh, Arc::new(desk.hub.clone()));
+    let tab = TabId::test(41);
+    let target = through(&ssh, port);
+
+    let dialer = target.dialer(Some(&chains), tab).expect("a dialer");
+    assert_eq!(bounded(greeting(&dialer)).await.expect("dialed"), GREETING);
+    let asked = desk.asked();
+    assert!(!asked.is_empty(), "the jump host asked for its password");
+    assert!(asked.iter().all(|asker| *asker == Some(tab)), "{asked:?}");
+
+    // A chain opened for no tab (an FTP file session's) leaves the host to stand in.
+    let connector = chains("alice", None).expect("a connector");
+    let chain = target.chain.as_deref().expect("a chain").clone();
+    let untagged = RdpTarget::chain_dialer(connector, chain);
+    assert_eq!(
+        bounded(greeting(&untagged)).await.expect("dialed"),
+        GREETING
+    );
+    let asked = desk.asked();
+    assert_eq!(asked.last(), Some(&None), "{asked:?}");
 }
 
 /// Accepts and remembers every certificate.
@@ -166,7 +200,9 @@ async fn rdp_e2e_a_session_connects_and_draws_through_a_jump_host() {
     let mut target = through(&ssh, port);
     target.host = host.clone();
     target.security = RdpSecurity::TlsOnly;
-    let dialer = target.dialer(Some(&chains(&ssh))).expect("a dialer");
+    let dialer = target
+        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .expect("a dialer");
 
     let pins = Arc::new(MemoryPinStore::default());
     let credentials = Credentials::new(

@@ -67,10 +67,12 @@ use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
 use super::forwards::SessionForwards;
+use super::prompt::{TabPrompter, TabVerifier};
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
 use super::status_bar::Warning;
 use crate::session_lock::UnlockHub;
+use crate::workspace::TabId;
 
 // ---------------------------------------------------------------------------------------------
 // Error capture
@@ -263,13 +265,21 @@ impl Launch {
 
 /// Starts connections. Called on the UI thread inside the tokio runtime; must not block.
 pub trait Connector {
-    /// Starts connecting `spec` with an initial terminal size of `cols` x `rows`. An `Err` is
-    /// a configuration problem shown as the reason; network errors arrive through the lifecycle.
-    fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String>;
+    /// Starts connecting `spec` for terminal tab `tab` with an initial terminal size of `cols`
+    /// x `rows`; the connection's prompts are asked for `tab`. An `Err` is a configuration
+    /// problem shown as the reason; network errors arrive through the lifecycle.
+    fn launch(
+        &self,
+        tab: TabId,
+        spec: &ConnectSpec,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Launch, String>;
 
     /// A 5-4 chain connector whose SSH hops log in as `username`, with the same verifier,
     /// prompts and credentials as terminal sessions, for display protocols that tunnel (7-9).
-    fn chain_connector(&self, _username: &str) -> Option<ChainConnector> {
+    /// Its prompts are asked for `tab` when set, else for the hop's host.
+    fn chain_connector(&self, _username: &str, _tab: Option<TabId>) -> Option<ChainConnector> {
         None
     }
 
@@ -1166,11 +1176,21 @@ impl SystemConnector {
         profiles
     }
 
-    fn shared(&self, username: &str, profiles: ProfileSet) -> SshShared {
+    /// What every SSH connection of one launch shares (destination and jump hops). With a
+    /// `tab`, its prompts and host key questions are asked for that tab; the verifier behind
+    /// them stays the one shared by every connection.
+    fn shared(&self, username: &str, profiles: ProfileSet, tab: Option<TabId>) -> SshShared {
+        let (verifier, prompter): (Arc<dyn HostKeyVerifier>, Arc<dyn AuthPrompter>) = match tab {
+            Some(tab) => (
+                Arc::new(TabVerifier::new(tab, self.env.verifier.clone())),
+                Arc::new(TabPrompter::new(tab, self.env.prompter.clone())),
+            ),
+            None => (self.env.verifier.clone(), self.env.prompter.clone()),
+        };
         SshShared {
             username: username.to_owned(),
-            verifier: self.env.verifier.clone(),
-            prompter: self.env.prompter.clone(),
+            verifier,
+            prompter,
             auth: self.env.auth.clone(),
             keepalive: profiles.keepalive.clone(),
             profiles,
@@ -1195,6 +1215,7 @@ impl SystemConnector {
 
     fn launch_ssh(
         &self,
+        tab: TabId,
         ssh: &SshTarget,
         keepalive: Option<KeepaliveProfileId>,
         cols: u16,
@@ -1210,7 +1231,7 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles);
+        let shared = self.shared(&username, profiles, Some(tab));
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -1241,7 +1262,7 @@ impl SystemConnector {
             if trusted {
                 // Trusted mode is never on by itself: every connection asks the user first.
                 x11 = x11.with_trusted_prompt(TrustedPrompt::new(
-                    self.env.prompter.clone(),
+                    shared.prompter.clone(),
                     ssh.host.as_str(),
                     ssh.port,
                 ));
@@ -1336,7 +1357,7 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles);
+        let shared = self.shared(&username, profiles, None);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -1397,7 +1418,7 @@ impl SystemConnector {
                 keepalive,
             ),
             Some(chain) => {
-                let shared = self.shared(username.unwrap_or_default(), profiles);
+                let shared = self.shared(username.unwrap_or_default(), profiles, None);
                 let tunneled = TunneledTelnet {
                     inner: transport,
                     connector: self.chain_connector(shared),
@@ -1445,8 +1466,8 @@ fn serial_launch<B: PortBackend>(
 }
 
 impl Connector for SystemConnector {
-    fn chain_connector(&self, username: &str) -> Option<ChainConnector> {
-        Some(self.chain_connector(self.shared(username, self.profiles(None))))
+    fn chain_connector(&self, username: &str, tab: Option<TabId>) -> Option<ChainConnector> {
+        Some(self.chain_connector(self.shared(username, self.profiles(None), tab)))
     }
 
     fn dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
@@ -1461,13 +1482,19 @@ impl Connector for SystemConnector {
         }
     }
 
-    fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
+    fn launch(
+        &self,
+        tab: TabId,
+        spec: &ConnectSpec,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Launch, String> {
         if let Some(quiet) = self.without_unlock_prompts(spec) {
-            return quiet.launch(spec, cols, rows);
+            return quiet.launch(tab, spec, cols, rows);
         }
         let keepalive = spec.terminal.keepalive_profile;
         match &spec.target {
-            Target::Ssh(ssh) => self.launch_ssh(ssh, keepalive, cols, rows),
+            Target::Ssh(ssh) => self.launch_ssh(tab, ssh, keepalive, cols, rows),
             Target::Telnet {
                 config,
                 chain,
@@ -1831,7 +1858,7 @@ mod tests {
         connector: &SystemConnector,
         hop: &SshHop,
     ) -> Result<SshHopSetup, HopSetupError> {
-        let env = AppChainEnv(connector.shared("alice", connector.profiles(None)));
+        let env = AppChainEnv(connector.shared("alice", connector.profiles(None), None));
         env.ssh_hop(hop).await
     }
 
@@ -1959,7 +1986,7 @@ mod tests {
         DelegationLog::take();
         for delegate in [true, false] {
             let _launch = connector
-                .launch_ssh(&direct_target(delegate), None, 80, 24)
+                .launch_ssh(TabId::test(1), &direct_target(delegate), None, 80, 24)
                 .unwrap_or_else(|err| panic!("{err}"));
             assert_eq!(DelegationLog::take(), [delegate]);
         }
@@ -2520,7 +2547,7 @@ mod tests {
     fn proxy_env(vault: Option<Arc<Mutex<Vault>>>) -> AppChainEnv {
         let mut connector = connector(false, AlgorithmPolicy::default());
         connector.env.auth.vault = vault;
-        AppChainEnv(connector.shared("alice", connector.profiles(None)))
+        AppChainEnv(connector.shared("alice", connector.profiles(None), None))
     }
 
     #[tokio::test]

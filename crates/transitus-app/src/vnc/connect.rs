@@ -198,6 +198,7 @@ pub trait VncIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> VncIo for T {}
 
 /// How a tab's connections are made, kept for reconnects.
+#[derive(Clone)]
 pub struct Recipe {
     pub target: VncTarget,
     pub vault: Option<Arc<Mutex<Vault>>>,

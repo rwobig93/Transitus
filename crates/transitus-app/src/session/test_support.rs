@@ -15,11 +15,12 @@ use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, watch};
+use transitus_core::logging::Secret;
 use transitus_core::settings::{EffectiveSettings, LockedFields, WindowMode};
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
-use transitus_ssh::prompt::TrustedX11Request;
+use transitus_ssh::prompt::{PromptResponse, TrustedX11Request};
 use transitus_ssh::russh;
 use transitus_ssh::russh::keys::ssh_key::Algorithm;
 use transitus_ssh::russh::keys::{PrivateKey, PublicKey};
@@ -28,9 +29,10 @@ use transitus_ssh::russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
 use super::Sessions;
-use super::prompt::{HubEvent, Showing};
+use super::prompt::{HubEvent, PromptHub, Showing};
 use super::transports::Connector;
 use crate::window_modes::WindowModes;
+use crate::workspace::TabId;
 
 /// 5-7's in-memory SFTP server (shared with `transitus-ssh`'s tests), for the `sftp` subsystem
 /// of [`SshServer::start_with_sftp`].
@@ -256,6 +258,39 @@ impl Transport for RecordingTransport {
 pub const SSH_PASSWORD: &str = "correct horse";
 
 type Log = Arc<Mutex<Vec<String>>>;
+
+/// A prompt hub whose authentication prompts a task answers with [`SSH_PASSWORD`], recording
+/// the tab each was asked for; other questions go unanswered (refused).
+pub struct PasswordDesk {
+    pub hub: PromptHub,
+    asked: Arc<Mutex<Vec<Option<TabId>>>>,
+}
+
+impl PasswordDesk {
+    /// Starts answering; needs a tokio runtime. Answering stops once every clone of the hub
+    /// is gone.
+    pub fn start() -> Self {
+        let (hub, mut rx) = PromptHub::new();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let record = asked.clone();
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if let HubEvent::Auth { tab, reply, .. } = event {
+                    record.lock().expect("asked").push(tab);
+                    reply.send(PromptResponse::Answers(vec![Secret::new(
+                        SSH_PASSWORD.to_owned(),
+                    )]));
+                }
+            }
+        });
+        Self { hub, asked }
+    }
+
+    /// The tab of every authentication prompt answered so far, in order.
+    pub fn asked(&self) -> Vec<Option<TabId>> {
+        self.asked.lock().expect("asked").clone()
+    }
+}
 
 /// An SSH server on 127.0.0.1 accepting password [`SSH_PASSWORD`], echoing shell input and
 /// logging `pty-req`/`window-change`/`exec`. It serves `scp -t` and `scp -f` from

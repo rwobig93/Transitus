@@ -22,7 +22,13 @@ use crate::workspace::{Content, TabId};
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);
 
 impl Connector for OneTransport {
-    fn launch(&self, _spec: &ConnectSpec, _cols: u16, _rows: u16) -> Result<Launch, String> {
+    fn launch(
+        &self,
+        _tab: TabId,
+        _spec: &ConnectSpec,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<Launch, String> {
         let transport = self
             .0
             .lock()

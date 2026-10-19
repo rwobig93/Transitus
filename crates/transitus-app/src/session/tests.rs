@@ -50,6 +50,7 @@ use crate::workspace::{self, Content, TabId};
 mod credential_username;
 mod forward_policy;
 mod keepalive;
+mod prompt_origin;
 mod reconnect_properties;
 mod ssh_options;
 mod tab_title;
@@ -615,7 +616,13 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
 struct Recording(RecordingTransport);
 
 impl Connector for Recording {
-    fn launch(&self, _spec: &ConnectSpec, _cols: u16, _rows: u16) -> Result<Launch, String> {
+    fn launch(
+        &self,
+        _tab: TabId,
+        _spec: &ConnectSpec,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<Launch, String> {
         Ok(Launch::spawn(
             self.0.clone(),
             ConnectTarget::new("test"),
@@ -1263,7 +1270,7 @@ fn interim() -> Content {
 async fn a_connector_error_is_shown_as_the_reason() {
     struct Failing;
     impl Connector for Failing {
-        fn launch(&self, _: &ConnectSpec, _: u16, _: u16) -> Result<Launch, String> {
+        fn launch(&self, _: TabId, _: &ConnectSpec, _: u16, _: u16) -> Result<Launch, String> {
             Err("no such profile".into())
         }
     }

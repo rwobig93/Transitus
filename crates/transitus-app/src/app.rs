@@ -1401,7 +1401,7 @@ impl App {
             return Task::none();
         }
         let sessions = &self.sessions;
-        let chains = |username: &str| sessions.chain_connector(username);
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         if let Some(notice) = self.vnc.reconnect(tab, &env, &mut self.windows) {
             self.sessions.notify(notice);
@@ -3097,7 +3097,7 @@ impl App {
     /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
     fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
         let sessions = &self.sessions;
-        let chains = |username: &str| sessions.chain_connector(username);
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let opened = match action {
             session_tree::Action::Connect(id) => {
@@ -3129,7 +3129,7 @@ impl App {
         sessions: &'a Sessions,
         session_lock: &SessionLock,
         settings: &'a SettingsModel,
-        chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
+        chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
     ) -> crate::vnc::ConnectEnv<'a> {
         crate::vnc::ConnectEnv {
             data_dir: sessions.data_dir(),
@@ -3145,7 +3145,7 @@ impl App {
     /// Reconnects the VNC tabs of a layout just restored into `window` (7-9).
     fn vnc_restore(&mut self, window: window::Id) -> Task<Message> {
         let sessions = &self.sessions;
-        let chains = |username: &str| sessions.chain_connector(username);
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let restored = self.vnc.restore(window, &env, &mut self.windows);
         for notice in restored.notices {
@@ -6325,6 +6325,7 @@ mod tests {
     impl crate::session::transports::Connector for Linked {
         fn launch(
             &self,
+            _tab: TabId,
             _spec: &crate::session::spec::ConnectSpec,
             _cols: u16,
             _rows: u16,

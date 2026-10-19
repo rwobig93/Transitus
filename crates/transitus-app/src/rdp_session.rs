@@ -269,14 +269,14 @@ impl RdpTarget {
     }
 
     /// Opens the byte stream of every connection attempt: direct TCP, or the chain through
-    /// `chains` (the hops log in as the local user). The server is still addressed by
-    /// `host`, so certificate pins and NLA are not tied to the tunnel.
-    pub fn dialer(&self, chains: Option<&ChainSource>) -> Result<Dialer, String> {
+    /// `chains` (the hops log in as the local user and ask their prompts for `tab`). The server
+    /// is still addressed by `host`, so certificate pins and NLA are not tied to the tunnel.
+    pub fn dialer(&self, chains: Option<&ChainSource>, tab: TabId) -> Result<Dialer, String> {
         let Some(chain) = &self.chain else {
             return Ok(Dialer::tcp(self.host.clone(), self.port));
         };
         let connector = chains
-            .and_then(|chains| chains(&local_username()))
+            .and_then(|chains| chains(&local_username(), Some(tab)))
             .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
         Ok(Self::chain_dialer(connector, ProxyChain::clone(chain)))
     }
@@ -952,7 +952,7 @@ impl RdpSessions {
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
         entry.channels = channels;
-        let dialer = match target.dialer(self.chains.as_ref()) {
+        let dialer = match target.dialer(self.chains.as_ref(), tab) {
             Ok(dialer) => dialer,
             Err(notice) => {
                 entry.connection.not_started(notice);

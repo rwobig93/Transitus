@@ -185,7 +185,7 @@ impl FtpFiles {
             None => Arc::new(TcpDialer),
             Some(chain) => {
                 let connector = sessions
-                    .chain_connector(&local_username())
+                    .chain_connector(&local_username(), None)
                     .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
                 Arc::new(ChainDialer::for_chain(connector, chain))
             }

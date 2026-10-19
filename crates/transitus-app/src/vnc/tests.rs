@@ -24,9 +24,7 @@ use transitus_core::tab_title::{TabTitle, TabTitleMode};
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
 use transitus_serial::fake::FakeBackend;
-use transitus_ssh::BoxFuture;
 use transitus_ssh::jump::ChainConnector;
-use transitus_ssh::prompt::{AuthPrompter, PromptRequest, PromptResponse};
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::verifier::PinnedHostKeys;
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
@@ -37,7 +35,7 @@ use super::{ConnectEnv, Message, VncKey, VncSessions};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::rdp_session::RdpKey;
 use crate::session::spec::SessionKey;
-use crate::session::test_support::{SSH_PASSWORD, SshServer, bounded, policy};
+use crate::session::test_support::{PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
@@ -139,15 +137,6 @@ async fn serve(mut io: TcpStream, offer: Offer) -> std::io::Result<()> {
     let mut sink = [0u8; 256];
     while io.read(&mut sink).await? > 0 {}
     Ok(())
-}
-
-/// Answers SSH password prompts of the jump host.
-struct Password;
-
-impl AuthPrompter for Password {
-    fn prompt<'a>(&'a self, _request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
-        Box::pin(async { PromptResponse::Answers(vec![Secret::new(SSH_PASSWORD.to_owned())]) })
-    }
 }
 
 fn session(name: &str, protocol: ProtocolConfig) -> Session {
@@ -252,11 +241,12 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
 
     // The terminal sessions' real chain connector: pinned host key, prompted password.
+    let desk = PasswordDesk::start();
     let system = SystemConnector {
         env: SshEnv {
             data_dir: None,
             verifier: Arc::new(PinnedHostKeys::new([ssh.host_key.clone()])),
-            prompter: Arc::new(Password),
+            prompter: Arc::new(desk.hub.clone()),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
@@ -269,7 +259,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             rules: Default::default(),
         },
     };
-    let chains = |username: &str| Connector::chain_connector(&system, username);
+    let chains = |username: &str, tab| Connector::chain_connector(&system, username, tab);
     let env = ConnectEnv {
         data_dir: Some(dir.path()),
         vault: Some(Arc::new(Mutex::new(vault))),
@@ -308,6 +298,10 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         "the connection went through the jump host: {:?}",
         ssh.log()
     );
+    // The jump host asked for its password in the tab, though the tab opened after its recipe.
+    let asked = desk.asked();
+    assert!(!asked.is_empty(), "the jump host asked for its password");
+    assert!(asked.iter().all(|asker| *asker == Some(tab)), "{asked:?}");
     let Some((display, tab_content)) = windows.display_tab_mut::<VncTab>(tab) else {
         unreachable!()
     };
@@ -355,7 +349,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
     let resolved =
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -405,7 +399,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
     let resolved =
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -468,7 +462,7 @@ async fn open_focus_tab(
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
     let resolved =
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -666,7 +660,7 @@ pub(crate) async fn open_key_tab(
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
     let resolved =
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -780,7 +774,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
     let resolved =
         VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -961,7 +955,10 @@ impl Data {
             .expect("save the session");
     }
 
-    fn env<'a>(&'a self, chains: &'a dyn Fn(&str) -> Option<ChainConnector>) -> ConnectEnv<'a> {
+    fn env<'a>(
+        &'a self,
+        chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
+    ) -> ConnectEnv<'a> {
         ConnectEnv {
             data_dir: Some(self.dir.path()),
             vault: Some(self.vault.clone()),
@@ -1127,7 +1124,7 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
     let (quick_addr, _pointer) = position_server().await;
     let saved = vnc_session("desktop", saved_addr.port(), Some(data.credential));
     data.save(&saved);
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let config = tempfile::tempdir().expect("tempdir");
 
@@ -1216,7 +1213,7 @@ fn a_restored_tab_whose_session_cannot_be_connected_stays_a_placeholder_with_a_n
     );
     let (mut windows, main) = relaunched(config.path());
     let tabs = tab_ids(&windows, main);
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut vnc = VncSessions::default();
 
@@ -1289,7 +1286,7 @@ async fn a_template_titles_a_vnc_tab_when_it_opens_and_when_it_is_restored() {
             "{session} {user}@{host}:{port} {protocol} {folder}",
         ),
     );
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let config = tempfile::tempdir().expect("tempdir");
     let expected = format!("desktop bob@127.0.0.1:{port} vnc Lab");
@@ -1340,7 +1337,7 @@ async fn vnc_has_no_host_title_so_the_host_choices_show_the_name() {
     ] {
         let data = Data::new();
         let session = titled_vnc_session(&data, addr.port(), title_choice(mode, ""));
-        let no_chains = |_: &str| None;
+        let no_chains = |_: &str, _| None;
         let env = data.env(&no_chains);
         let mut windows = windows();
         let mut vnc = VncSessions::default();
@@ -1364,7 +1361,7 @@ async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_app_setting() 
     data.tab_title = title_choice(TabTitleMode::Template, "{protocol} {host}");
     let (addr, _closed) = fake_vnc_server().await;
     let session = titled_vnc_session(&data, addr.port(), TabTitle::default());
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
@@ -1403,7 +1400,7 @@ async fn reconnecting_a_saved_vnc_tab_applies_the_edited_title_choice() {
         addr.port(),
         title_choice(TabTitleMode::Template, "{host}"),
     );
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
@@ -1435,7 +1432,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
     );
     let (mut windows, main) = relaunched(config.path());
     let tabs = tab_ids(&windows, main);
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -1476,7 +1473,7 @@ async fn closing_a_restored_tab_frees_it_and_its_connection() {
         &[("desktop", VncKey::Saved(saved.id).to_string())],
     );
     let (mut windows, main) = relaunched(config.path());
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut vnc = VncSessions::default();
     let mut hub = vnc.take_hub();
@@ -1510,7 +1507,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     use crate::session::Sessions;
 
     let (addr, mut keys) = key_server().await;
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -1609,7 +1606,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     type BarMessage = crate::widgets::action_bar::Message<ExitFullscreen>;
 
     let (addr, mut keys) = key_server().await;
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
@@ -1694,7 +1691,7 @@ async fn a_vnc_tab_offers_reconnect_only_once_it_has_ended_and_reconnect_reads_t
     let (second, _second_closed) = fake_vnc_server().await;
     let mut saved = vnc_session("desktop", first.port(), Some(data.credential));
     data.save(&saved);
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
@@ -1742,7 +1739,7 @@ async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
     let (addr, _closed) = fake_vnc_server().await;
     let saved = vnc_session("desktop", addr.port(), Some(data.credential));
     data.save(&saved);
-    let no_chains = |_: &str| None;
+    let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();

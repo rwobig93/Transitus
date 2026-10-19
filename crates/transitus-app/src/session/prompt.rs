@@ -39,6 +39,7 @@
 //! changed certificate), Escape rejects, and trusting takes Tab to a trust button and a press.
 
 mod certificate;
+mod origin;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -60,6 +61,8 @@ use transitus_ssh::prompt::{
 use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
+use self::origin::PromptOrigin;
+pub use self::origin::{TabPrompter, TabVerifier};
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
@@ -118,23 +121,27 @@ impl<T> Reply<T> {
     }
 }
 
-/// What the connection tasks ask the UI.
+/// What the connection tasks ask the UI. `tab` is the tab whose connection asks, when it
+/// asked through a [`TabPrompter`] or [`TabVerifier`]; without one the host stands in.
 #[derive(Clone, Debug)]
 pub enum HubEvent {
     Auth {
         id: PromptId,
         request: Box<PromptRequest>,
+        tab: Option<TabId>,
         reply: Reply<PromptResponse>,
     },
     HostKey {
         id: PromptId,
         request: Box<HostKeyPromptRequest>,
+        tab: Option<TabId>,
         reply: Reply<HostKeyPromptResponse>,
     },
     /// May the connection to this host forward trusted X11 (`true` allows)?
     TrustedX11 {
         id: PromptId,
         request: Box<TrustedX11Request>,
+        tab: Option<TabId>,
         reply: Reply<bool>,
     },
     /// Is this FTPS server certificate trusted?
@@ -194,12 +201,18 @@ impl PromptHub {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Sends `event` (built around a fresh id and reply) and waits for the answer. `closed`
-    /// is the answer when the UI is gone or drops the prompt unanswered.
-    async fn ask<T>(&self, event: impl FnOnce(PromptId, Reply<T>) -> HubEvent, closed: T) -> T {
+    /// Sends `event` (built around a fresh id, the asking tab when the call runs in a
+    /// [`PromptOrigin`] scope, and a reply) and waits for the answer. `closed` is the answer
+    /// when the UI is gone or drops the prompt unanswered.
+    async fn ask<T>(
+        &self,
+        event: impl FnOnce(PromptId, Option<TabId>, Reply<T>) -> HubEvent,
+        closed: T,
+    ) -> T {
         let id = self.id();
         let (sender, receiver) = oneshot::channel();
-        if self.tx.send(event(id, Reply::new(sender))).is_err() {
+        let tab = PromptOrigin::current();
+        if self.tx.send(event(id, tab, Reply::new(sender))).is_err() {
             return closed;
         }
         let mut withdraw = Withdraw {
@@ -216,7 +229,7 @@ impl PromptHub {
     /// rejects it.
     pub async fn ask_certificate(&self, request: CertificateRequest) -> TrustDecision {
         self.ask(
-            |id, reply| HubEvent::Certificate {
+            |id, _, reply| HubEvent::Certificate {
                 id,
                 request: Box::new(request),
                 reply,
@@ -230,9 +243,10 @@ impl PromptHub {
 impl AuthPrompter for PromptHub {
     fn prompt<'a>(&'a self, request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
         Box::pin(self.ask(
-            |id, reply| HubEvent::Auth {
+            |id, tab, reply| HubEvent::Auth {
                 id,
                 request: Box::new(request.clone()),
+                tab,
                 reply,
             },
             PromptResponse::Cancelled,
@@ -241,9 +255,10 @@ impl AuthPrompter for PromptHub {
 
     fn confirm_trusted_x11<'a>(&'a self, request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
         Box::pin(self.ask(
-            |id, reply| HubEvent::TrustedX11 {
+            |id, tab, reply| HubEvent::TrustedX11 {
                 id,
                 request: Box::new(request.clone()),
+                tab,
                 reply,
             },
             false,
@@ -257,9 +272,10 @@ impl HostKeyPrompter for PromptHub {
         request: &'a HostKeyPromptRequest,
     ) -> BoxFuture<'a, HostKeyPromptResponse> {
         Box::pin(self.ask(
-            |id, reply| HubEvent::HostKey {
+            |id, tab, reply| HubEvent::HostKey {
                 id,
                 request: Box::new(request.clone()),
+                tab,
                 reply,
             },
             HostKeyPromptResponse::Reject,
@@ -277,11 +293,12 @@ impl HostKeyPrompter for PromptHub {
 // UI state
 // ---------------------------------------------------------------------------------------------
 
-/// One pending dialog.
+/// One pending dialog. `tab` on the connection prompts is the tab that asked, when known.
 enum Pending {
     Auth {
         id: PromptId,
         request: Box<PromptRequest>,
+        tab: Option<TabId>,
         /// Typed answers (passwords, PINs); wiped when the prompt ends (12-4).
         answers: Vec<Zeroizing<String>>,
         reply: Reply<PromptResponse>,
@@ -289,11 +306,13 @@ enum Pending {
     HostKey {
         id: PromptId,
         request: Box<HostKeyPromptRequest>,
+        tab: Option<TabId>,
         reply: Reply<HostKeyPromptResponse>,
     },
     TrustedX11 {
         id: PromptId,
         request: Box<TrustedX11Request>,
+        tab: Option<TabId>,
         reply: Reply<bool>,
     },
     Certificate {
@@ -341,14 +360,17 @@ impl Pending {
         }
     }
 
-    /// Who waits for the answer; `None` for notices and a username asked before its tab opens.
+    /// Who waits for the answer: the asking tab when the prompt knows it, else its host;
+    /// `None` for notices and a username asked before its tab opens.
     fn asker(&self) -> Option<Asker<'_>> {
-        let host = |host, port| Some(Asker::Host { host, port });
+        let from = |tab: Option<TabId>, host, port| {
+            Some(tab.map_or(Asker::Host { host, port }, Asker::Tab))
+        };
         match self {
-            Self::Auth { request, .. } => host(&request.host, None),
-            Self::HostKey { request, .. } => host(&request.host, Some(request.port)),
-            Self::TrustedX11 { request, .. } => host(&request.host, Some(request.port)),
-            Self::Certificate { request, .. } => host(&request.host, Some(request.port)),
+            Self::Auth { request, tab, .. } => from(*tab, &request.host, None),
+            Self::HostKey { request, tab, .. } => from(*tab, &request.host, Some(request.port)),
+            Self::TrustedX11 { request, tab, .. } => from(*tab, &request.host, Some(request.port)),
+            Self::Certificate { request, .. } => from(None, &request.host, Some(request.port)),
             Self::Username { tab, .. } => tab.map(Asker::Tab),
             Self::Changed { .. } | Self::Notice { .. } => None,
         }
@@ -508,7 +530,12 @@ impl PromptQueue {
     pub fn on_hub(&mut self, event: HubEvent) -> Outcome {
         let was_empty = self.first_id();
         match event {
-            HubEvent::Auth { id, request, reply } => {
+            HubEvent::Auth {
+                id,
+                request,
+                tab,
+                reply,
+            } => {
                 let answers = request
                     .fields
                     .iter()
@@ -517,15 +544,36 @@ impl PromptQueue {
                 self.push(Pending::Auth {
                     id,
                     request,
+                    tab,
                     answers,
                     reply,
                 });
             }
-            HubEvent::HostKey { id, request, reply } => {
-                self.push(Pending::HostKey { id, request, reply });
+            HubEvent::HostKey {
+                id,
+                request,
+                tab,
+                reply,
+            } => {
+                self.push(Pending::HostKey {
+                    id,
+                    request,
+                    tab,
+                    reply,
+                });
             }
-            HubEvent::TrustedX11 { id, request, reply } => {
-                self.push(Pending::TrustedX11 { id, request, reply });
+            HubEvent::TrustedX11 {
+                id,
+                request,
+                tab,
+                reply,
+            } => {
+                self.push(Pending::TrustedX11 {
+                    id,
+                    request,
+                    tab,
+                    reply,
+                });
             }
             HubEvent::Certificate { id, request, reply } => {
                 self.push(Pending::Certificate { id, request, reply });
@@ -1318,6 +1366,7 @@ mod tests {
         queue.on_hub(HubEvent::Auth {
             id: 1,
             request: Box::new(password_request()),
+            tab: None,
             reply: Reply::new(reply),
         });
         queue.update(Message::Input(0, "hunter2".into()));

@@ -282,10 +282,14 @@ fn a_chained_session_shows_its_route_and_never_dials_without_a_chain_source() {
         .expect("resolves");
 
     assert!(
-        chained.dialer(None).is_err(),
+        chained.dialer(None, TabId::test(1)).is_err(),
         "no direct fallback when the chain cannot be opened"
     );
-    assert!(target(RdpSecurity::Nla).dialer(None).is_ok());
+    assert!(
+        target(RdpSecurity::Nla)
+            .dialer(None, TabId::test(1))
+            .is_ok()
+    );
 
     let mut rdp = RdpSessions::default();
     let mut windows = windows();

@@ -108,7 +108,7 @@ pub enum Message {
     InputChanged(Typed),
     Send,
     Confirm,
-    /// Drops a send that waits for confirmation.
+    /// Drops the question that waits for confirmation.
     Cancel,
     TargetChosen(TargetChoice),
     RawToggled(bool),
@@ -297,6 +297,13 @@ struct Stores {
     groups: TypedStore<BroadcastGroup>,
 }
 
+/// What the confirmation popup asks before anything goes ahead.
+enum Question {
+    Send(Dispatch),
+    ClearHistory,
+    DeleteGroup,
+}
+
 /// The command panel. See the module docs.
 pub struct CommandPanel {
     input: String,
@@ -313,8 +320,8 @@ pub struct CommandPanel {
     recall: Recall,
     /// The next sent line stays out of the history; in memory only, cleared by that send.
     skip_record: bool,
-    /// A send waiting for the user's confirmation.
-    pending: Option<Dispatch>,
+    /// The question waiting for the user's answer.
+    pending: Option<Question>,
     notice: Option<String>,
     stores: Option<Stores>,
 }
@@ -451,7 +458,7 @@ impl CommandPanel {
     /// the app to deliver.
     pub fn update(&mut self, message: Message) -> Option<Dispatch> {
         // A question only stands until the user does anything but answer it.
-        let confirmed = match message {
+        let answered = match message {
             Message::Confirm => self.pending.take(),
             _ => {
                 self.pending = None;
@@ -464,7 +471,7 @@ impl CommandPanel {
                 self.recall.reset();
             }
             Message::Send => return self.request_send(),
-            Message::Confirm => return confirmed.map(|dispatch| self.commit(dispatch)),
+            Message::Confirm => return answered.and_then(|question| self.answer(question)),
             Message::Cancel => {}
             Message::TargetChosen(choice) => self.choose(choice),
             Message::RawToggled(raw) => self.raw = raw,
@@ -487,9 +494,9 @@ impl CommandPanel {
                 }
             }
             Message::ClearHistory => {
-                self.prefs.history.clear();
-                self.recall.reset();
-                self.save_prefs();
+                if !self.prefs.history.entries().is_empty() {
+                    self.pending = Some(Question::ClearHistory);
+                }
             }
             Message::RecordToggled(on) => {
                 self.prefs.record_history = on;
@@ -507,7 +514,11 @@ impl CommandPanel {
             }
             Message::GroupNameChanged(name) => self.group_name = name,
             Message::SaveGroup => self.save_group(),
-            Message::DeleteGroup => self.delete_group(),
+            Message::DeleteGroup => {
+                if matches!(self.choice, TargetChoice::Group(..)) {
+                    self.pending = Some(Question::DeleteGroup);
+                }
+            }
             Message::InsertKey(key) => {
                 self.input.push_str(&format!("{{key:{key}}}"));
                 self.recall.reset();
@@ -564,10 +575,24 @@ impl CommandPanel {
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
             self.notice = None;
-            self.pending = Some(dispatch);
+            self.pending = Some(Question::Send(dispatch));
             return None;
         }
         Some(self.commit(dispatch))
+    }
+
+    /// Carries out a confirmed question; only a send hands something back.
+    fn answer(&mut self, question: Question) -> Option<Dispatch> {
+        match question {
+            Question::Send(dispatch) => return Some(self.commit(dispatch)),
+            Question::ClearHistory => {
+                self.prefs.history.clear();
+                self.recall.reset();
+                self.save_prefs();
+            }
+            Question::DeleteGroup => self.delete_group(),
+        }
+        None
     }
 
     /// The send goes ahead: remember the line (unless recording is off or skipped once) and
@@ -745,7 +770,7 @@ impl CommandPanel {
         choices
     }
 
-    /// Whether a send waits for the user's answer in the confirmation popup.
+    /// Whether a question waits for the user's answer in the confirmation popup.
     pub fn is_asking(&self) -> bool {
         self.pending.is_some()
     }
@@ -755,19 +780,36 @@ impl CommandPanel {
         popup::focus(CONFIRM_POPUP)
     }
 
-    /// The confirmation of a send to many sessions: Cancel is the safe default, so a stray Enter
-    /// sends nothing.
+    /// The confirmation of the pending question: Cancel is the safe default, so a stray Enter
+    /// sends and removes nothing.
     fn confirm_popup(&self) -> Option<Popup<'_, Message>> {
-        let pending = self.pending.as_ref()?;
-        Some(
-            Popup::new(
-                CONFIRM_POPUP,
+        let (title, text, confirm) = match self.pending.as_ref()? {
+            Question::Send(pending) => (
                 strings::COMMAND_CONFIRM_TITLE,
-                Message::Cancel,
-            )
-            .text(strings::command_confirm(pending.targets.len(), pending.vnc))
-            .button(PopupButton::new(strings::COMMAND_CANCEL, Message::Cancel).safe())
-            .button(PopupButton::new(strings::COMMAND_CONFIRM, Message::Confirm)),
+                strings::command_confirm(pending.targets.len(), pending.vnc),
+                strings::COMMAND_CONFIRM,
+            ),
+            Question::ClearHistory => (
+                strings::COMMAND_CLEAR_HISTORY_TITLE,
+                strings::command_clear_history_confirm(self.prefs.history.entries().len()),
+                strings::COMMAND_CLEAR_CONFIRM,
+            ),
+            Question::DeleteGroup => {
+                let TargetChoice::Group(_, name) = &self.choice else {
+                    return None;
+                };
+                (
+                    strings::COMMAND_DELETE_GROUP_TITLE,
+                    strings::command_delete_group_confirm(name),
+                    strings::COMMAND_DELETE_CONFIRM,
+                )
+            }
+        };
+        Some(
+            Popup::new(CONFIRM_POPUP, title, Message::Cancel)
+                .text(text)
+                .button(PopupButton::new(strings::COMMAND_CANCEL, Message::Cancel).safe())
+                .button(PopupButton::new(confirm, Message::Confirm)),
         )
     }
 
@@ -1551,7 +1593,7 @@ mod tests {
         typed(&mut panel, "reboot");
 
         assert!(panel.update(Message::Send).is_none());
-        let pending = panel.pending.as_ref().expect("asks first");
+        let pending = pending_send(&panel);
         assert_eq!((pending.targets.len(), pending.vnc), (3, 1));
         assert!(strings::command_confirm(3, 1).contains(strings::VNC_TYPED_KEYS_HINT));
         assert!(!strings::command_confirm(3, 0).contains(strings::VNC_TYPED_KEYS_HINT));
@@ -1562,7 +1604,14 @@ mod tests {
         terminals.prefs.confirm_threshold = 1;
         typed(&mut terminals, "reboot");
         assert!(terminals.update(Message::Send).is_none());
-        assert_eq!(terminals.pending.as_ref().expect("asks").vnc, 0);
+        assert_eq!(pending_send(&terminals).vnc, 0);
+    }
+
+    fn pending_send(panel: &CommandPanel) -> &Dispatch {
+        match panel.pending.as_ref() {
+            Some(Question::Send(dispatch)) => dispatch,
+            _ => panic!("a send waits for its answer"),
+        }
     }
 
     #[test]
@@ -1771,10 +1820,52 @@ mod tests {
         )));
         assert_eq!(again.targets(), [new_tabs[1], new_tabs[2]]);
 
+        let reopened = || {
+            let mut panel = CommandPanel::new();
+            panel.open(&config, &data);
+            panel
+        };
+
         let _ = again.update(Message::DeleteGroup);
-        let mut third = CommandPanel::new();
-        third.open(&config, &data);
-        assert!(third.groups.is_empty(), "a deleted group stays deleted");
+        assert!(again.is_asking());
+        assert_eq!(reopened().groups.len(), 1, "asking deletes nothing");
+
+        let _ = again.update(Message::Cancel);
+        assert!(!again.is_asking());
+        assert_eq!(reopened().groups.len(), 1, "cancelling keeps the group");
+        assert!(matches!(again.choice, TargetChoice::Group(..)));
+
+        let _ = again.update(Message::DeleteGroup);
+        let _ = again.update(Message::Confirm);
+        assert!(!again.is_asking());
+        assert!(
+            reopened().groups.is_empty(),
+            "a deleted group stays deleted"
+        );
+        assert!(matches!(again.choice, TargetChoice::Current));
+    }
+
+    #[test]
+    fn deleting_a_group_needs_one_chosen_and_names_it_in_the_question() {
+        let (mut panel, tabs, _) = fake_tabs(2);
+        let _ = panel.update(Message::DeleteGroup);
+        assert!(!panel.is_asking(), "no group is chosen");
+
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let _ = panel.update(Message::DeleteGroup);
+        assert!(panel.is_asking());
+        assert!(panel.confirm_popup().is_some());
+        assert!(strings::command_delete_group_confirm("core").contains("core"));
+
+        typed(&mut panel, "x");
+        assert!(!panel.is_asking(), "anything else drops the question");
+        assert_eq!(panel.groups.len(), 1);
+        assert!(panel.update(Message::Confirm).is_none());
+        assert_eq!(
+            panel.groups.len(),
+            1,
+            "a dropped question cannot be confirmed"
+        );
     }
 
     fn saved_prefs(config: &Path) -> String {
@@ -1902,13 +1993,70 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_history_empties_the_file() {
+    fn clearing_the_history_empties_the_file_only_once_confirmed() {
         let (mut panel, _dir, config) = stored_panel();
         send_line(&mut panel, "show clock");
 
         let _ = panel.update(Message::ClearHistory);
+        assert!(panel.is_asking());
+        assert!(saved_prefs(&config).contains("show clock"));
+        assert_eq!(panel.prefs.history.entries(), ["show clock"]);
 
+        let _ = panel.update(Message::Cancel);
+        assert!(!panel.is_asking());
+        assert!(saved_prefs(&config).contains("show clock"));
+
+        let _ = panel.update(Message::ClearHistory);
+        assert!(panel.update(Message::Confirm).is_none());
+        assert!(!panel.is_asking());
         assert!(!saved_prefs(&config).contains("show clock"));
+        assert!(panel.prefs.history.entries().is_empty());
+    }
+
+    #[test]
+    fn typing_after_clear_history_drops_the_question_and_an_empty_history_asks_nothing() {
+        let (mut panel, _dir, config) = stored_panel();
+        let _ = panel.update(Message::ClearHistory);
+        assert!(!panel.is_asking(), "nothing to clear");
+
+        send_line(&mut panel, "show clock");
+        let _ = panel.update(Message::ClearHistory);
+        assert!(panel.confirm_popup().is_some());
+        typed(&mut panel, "x");
+
+        assert!(!panel.is_asking());
+        let _ = panel.update(Message::Confirm);
+        assert!(saved_prefs(&config).contains("show clock"));
+    }
+
+    #[test]
+    fn every_question_focuses_its_popup_and_defaults_to_cancel() {
+        use crate::dialogs::keys::harness::Ui;
+        use crate::panels::focus_probe::named;
+
+        let (mut panel, tabs, _) = fake_tabs(2);
+        send_line(&mut panel, "show clock");
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Group(
+            panel.groups[0].id,
+            "core".to_owned(),
+        )));
+        for question in [Message::ClearHistory, Message::DeleteGroup] {
+            let _ = panel.update(question);
+            assert!(panel.is_asking());
+            let mut probe = Probe::new(panel.confirm_popup().expect("asks").view());
+            assert_eq!(probe.apply(CommandPanel::question_focus()), 1);
+            assert_eq!(probe.focused(), Some(named(popup::focus_id(CONFIRM_POPUP))));
+            drop(probe);
+
+            let mut ui = Ui::new(panel.confirm_popup().expect("asks").view());
+            ui.focus(popup::focus_id(CONFIRM_POPUP));
+            assert!(matches!(ui.tap(Named::Enter).as_slice(), [Message::Cancel]));
+            drop(ui);
+            let _ = panel.update(Message::Cancel);
+        }
+        assert!(strings::command_clear_history_confirm(1).contains("1 remembered line "));
+        assert!(strings::command_clear_history_confirm(2).contains("2 remembered lines"));
     }
 
     #[test]

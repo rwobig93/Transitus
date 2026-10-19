@@ -3167,6 +3167,10 @@ pub const COMMAND_NO_TARGETS: &str = "No session to send to";
 pub const COMMAND_CONFIRM: &str = "Send";
 pub const COMMAND_CONFIRM_TITLE: &str = "Confirm send";
 pub const COMMAND_CANCEL: &str = "Cancel";
+pub const COMMAND_CLEAR_HISTORY_TITLE: &str = "Clear history";
+pub const COMMAND_CLEAR_CONFIRM: &str = "Clear";
+pub const COMMAND_DELETE_GROUP_TITLE: &str = "Delete group";
+pub const COMMAND_DELETE_CONFIRM: &str = "Delete";
 pub const COMMAND_GROUP_NEEDS_NAME: &str = "Give the group a name first";
 pub const COMMAND_GROUP_NEEDS_SAVED: &str =
     "Only tabs of saved sessions can be saved in a group; none of the targets is one";
@@ -3210,6 +3214,19 @@ pub fn command_confirm(targets: usize, vnc: usize) -> String {
     } else {
         format!("{question} {VNC_TYPED_KEYS_HINT}")
     }
+}
+
+/// The confirmation of emptying the saved history of `count` lines.
+pub fn command_clear_history_confirm(count: usize) -> String {
+    format!(
+        "Remove {} from the history?",
+        count_noun(count, "remembered line")
+    )
+}
+
+/// The confirmation of deleting the broadcast group `name`.
+pub fn command_delete_group_confirm(name: &str) -> String {
+    format!("Delete the group \"{name}\"?")
 }
 
 pub const VNC_TYPED_KEYS_HINT: &str = "VNC tabs receive typed keys";

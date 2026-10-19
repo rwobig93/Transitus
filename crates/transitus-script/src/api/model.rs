@@ -118,18 +118,6 @@ pub struct Folder {
     pub parent: Option<FolderId>,
 }
 
-impl Folder {
-    pub fn into_domain(self) -> domain::Folder {
-        domain::Folder {
-            id: self.id,
-            name: self.name,
-            parent: self.parent,
-            schema_version: domain::Folder::SCHEMA_VERSION,
-            order: None,
-        }
-    }
-}
-
 impl From<domain::Folder> for Folder {
     fn from(folder: domain::Folder) -> Self {
         Self {

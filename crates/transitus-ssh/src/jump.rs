@@ -274,7 +274,7 @@ pub struct ResolveOptions {
 
 impl ResolveOptions {
     /// `ProxyMode::Custom` becomes the default proxy. `ProxyMode::System` resolves to none:
-    /// system proxy discovery is not part of this crate.
+    /// the app resolves the system proxy itself (`app_wide_hop`).
     pub fn from_proxy_mode(mode: &ProxyMode) -> Self {
         Self {
             default_proxy: match mode {

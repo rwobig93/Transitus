@@ -682,8 +682,12 @@ pub fn parse_socks5_reply(buf: &[u8]) -> Result<Socks5Parse, ProxyError> {
         return Ok(Socks5Parse::Incomplete { total: 5 });
     }
     let decoded = Address::decode(&buf[3..]).map_err(|err| match err {
+        AddressError::UnsupportedType(_) => {
+            ProxyError::Malformed("unsupported SOCKS5 address type")
+        }
         AddressError::EmptyDomain => ProxyError::Malformed("empty SOCKS5 bound host name"),
-        _ => ProxyError::Malformed("unknown SOCKS5 address type"),
+        AddressError::DomainTooLong => ProxyError::Malformed("SOCKS5 bound host name too long"),
+        AddressError::InvalidDomain => ProxyError::Malformed("invalid SOCKS5 bound host name"),
     })?;
     let (address, port, consumed) = match decoded {
         Parsed::Need(total) => return Ok(Socks5Parse::Incomplete { total: 3 + total }),
@@ -1349,6 +1353,22 @@ mod tests {
         assert!(parse_socks5_reply(&[5, 0, 0, 9, 0]).is_err());
         assert!(parse_socks5_reply(&[5, 0, 0, 3, 0, 0, 0]).is_err());
         assert!(parse_socks5_reply(&[4]).is_err());
+    }
+
+    #[test]
+    fn socks5_reply_unsupported_address_type_is_named() {
+        assert!(matches!(
+            parse_socks5_reply(&[5, 0, 0, 9, 0, 0, 0, 0, 0]),
+            Err(ProxyError::Malformed("unsupported SOCKS5 address type"))
+        ));
+    }
+
+    #[test]
+    fn socks5_reply_empty_domain_is_named() {
+        assert!(matches!(
+            parse_socks5_reply(&[5, 0, 0, 3, 0, 0, 0]),
+            Err(ProxyError::Malformed("empty SOCKS5 bound host name"))
+        ));
     }
 
     #[test]

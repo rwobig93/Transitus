@@ -74,7 +74,7 @@ impl AlgorithmProfile {
     ///
     /// OpenSSH host certificate algorithms are supported by the type but not listed here:
     /// advertising them makes a server present a certificate, which only a host key verifier
-    /// that trusts certificate authorities (5-2) can accept.
+    /// that trusts certificate authorities (`KnownHostsVerifier`) can accept.
     pub fn modern() -> Self {
         use CipherAlgo::*;
         use HostKeyAlgo::*;

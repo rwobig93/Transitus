@@ -1,3 +1,5 @@
+use transitus_core::model::PortForwardSpec;
+
 use crate::error::{ImportError, Result};
 
 /// Most forwards one session may list.
@@ -39,6 +41,14 @@ impl ForwardPort {
             && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
         service.then(|| Self::Service(text.to_owned()))
     }
+}
+
+/// PuTTY's `LocalPortAcceptAll` and `RemotePortAcceptAll`: forwards without a bind address
+/// listen on every interface instead of loopback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AcceptAll {
+    pub(super) local: bool,
+    pub(super) remote: bool,
 }
 
 /// One entry of PuTTY's `PortForwardings` setting.
@@ -108,6 +118,55 @@ impl PortForward {
             source_port,
             destination,
         })
+    }
+}
+
+impl PortForward {
+    /// The stored form of this forward, or `None` when it cannot be stored without exposing
+    /// it: it listens beyond loopback (an explicit address, or `accept_all` with none), has a
+    /// service-name destination or does not validate. `allow_non_loopback_bind` is never set.
+    pub(super) fn to_spec(&self, accept_all: AcceptAll) -> Option<PortForwardSpec> {
+        let bind = self.bind_address.as_deref();
+        let accepts_all = match self.kind {
+            ForwardKind::Remote => accept_all.remote,
+            ForwardKind::Local | ForwardKind::Dynamic => accept_all.local,
+        };
+        if bind.is_none() && accepts_all {
+            return None;
+        }
+        let destination = match &self.destination {
+            Some((host, ForwardPort::Number(port))) => Some((host.clone(), *port)),
+            Some((_, ForwardPort::Service(_))) => return None,
+            None => None,
+        };
+        let local_bind = || match bind {
+            Some(host) if !host.eq_ignore_ascii_case("localhost") => host.to_owned(),
+            _ => "127.0.0.1".to_owned(),
+        };
+        let spec = match (self.kind, destination) {
+            (ForwardKind::Local, Some((remote_host, remote_port))) => PortForwardSpec::Local {
+                bind_addr: local_bind(),
+                bind_port: self.source_port,
+                remote_host,
+                remote_port,
+                allow_non_loopback_bind: false,
+            },
+            (ForwardKind::Remote, Some((local_host, local_port))) => PortForwardSpec::Remote {
+                remote_bind_addr: bind.unwrap_or("localhost").to_owned(),
+                remote_bind_port: self.source_port,
+                local_host,
+                local_port,
+                allow_non_loopback_bind: false,
+            },
+            (ForwardKind::Dynamic, None) => PortForwardSpec::Dynamic {
+                bind_addr: local_bind(),
+                bind_port: self.source_port,
+                allow_non_loopback_bind: false,
+                socks_auth_required: false,
+            },
+            _ => return None,
+        };
+        (spec.validate().is_ok() && !spec.is_exposed()).then_some(spec)
     }
 }
 

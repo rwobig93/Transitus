@@ -7,7 +7,8 @@ use tempfile::TempDir;
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, ProtocolConfig, ProxyRef, Session, SshAuthMethod, StopBits,
+    DataBits, FlowControl, Parity, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
+    SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_import::{
     ConflictResolution, ForwardKind, ForwardPort, ImportBundle, ImportError, ImportPreview,
@@ -69,7 +70,7 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
 
     let mut names: Vec<_> = bundle.entities.sessions.iter().map(|s| &s.name).collect();
     names.sort();
-    assert_eq!(names, ["console", "router", "web server"]);
+    assert_eq!(names, ["console", "router", "socks4 host", "web server"]);
     assert_eq!(bundle.entities.folders.len(), 1);
     assert_eq!(bundle.entities.folders[0].name, "PuTTY");
     assert!(
@@ -88,7 +89,12 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
     assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
     assert_eq!(
         ssh.proxy,
-        Some(ProxyRef::http("proxy.example.invalid", 3128, None))
+        Some(ProxyRef::Http {
+            host: "proxy.example.invalid".into(),
+            port: 3128,
+            credential: None,
+            username: Some("proxyuser".into()),
+        })
     );
 
     let ProtocolConfig::Telnet(telnet) = &session(bundle, "router").protocol else {
@@ -160,6 +166,39 @@ fn the_ping_interval_becomes_a_keepalive_profile() {
         profile.protocol_keepalive,
         Some(std::time::Duration::from_secs(30))
     );
+    assert_eq!(
+        session(&bundle, "web server").terminal.keepalive_profile,
+        Some(profile.id)
+    );
+}
+
+#[test]
+fn only_sessions_with_an_interval_link_a_keepalive_profile() {
+    let bundle = reg_import().bundle;
+    for name in ["router", "console", "socks4 host"] {
+        assert_eq!(
+            session(&bundle, name).terminal.keepalive_profile,
+            None,
+            "{name}"
+        );
+    }
+
+    // A serial line takes no keepalive even when PuTTY stored an interval.
+    let serial = PuttyImporter::session_file("usb")
+        .parse(b"Protocol=serial\nSerialLine=COM1\nPingIntervalSecs=30\n")
+        .expect("imports");
+    assert!(serial.entities.keepalive_profiles.is_empty());
+    assert_eq!(session(&serial, "usb").terminal.keepalive_profile, None);
+
+    // Telnet links it like SSH.
+    let telnet = PuttyImporter::session_file("t")
+        .parse(b"Protocol=telnet\nHostName=h.example.invalid\nPingInterval=1\n")
+        .expect("imports");
+    assert_eq!(telnet.entities.keepalive_profiles.len(), 1);
+    assert_eq!(
+        session(&telnet, "t").terminal.keepalive_profile,
+        Some(telnet.entities.keepalive_profiles[0].id)
+    );
 }
 
 #[test]
@@ -169,8 +208,6 @@ fn what_is_not_mapped_is_reported_by_field_name() {
     let web = unmapped(&bundle, "web server");
     for field in [
         "UserName",
-        "PortForwardings",
-        "ProxyUsername",
         "ProxyPassword",
         "Colour0",
         "Font",
@@ -184,6 +221,8 @@ fn what_is_not_mapped_is_reported_by_field_name() {
         "PortNumber",
         "PublicKeyFile",
         "ProxyHost",
+        "ProxyUsername",
+        "PortForwardings",
         "Protocol",
     ] {
         assert!(!web.contains(field), "{field} is mapped");
@@ -193,11 +232,11 @@ fn what_is_not_mapped_is_reported_by_field_name() {
 }
 
 #[test]
-fn proxy_passwords_and_user_names_are_never_carried_into_the_bundle() {
+fn proxy_passwords_are_never_carried_into_the_bundle() {
     let import = reg_import();
     let shown = format!("{import:?}");
 
-    assert!(!shown.contains(PROXY_PASSWORD) && !shown.contains("proxyuser"));
+    assert!(!shown.contains(PROXY_PASSWORD));
     assert!(unmapped(&import.bundle, "web server").contains("ProxyPassword"));
 }
 
@@ -205,24 +244,17 @@ fn proxy_passwords_and_user_names_are_never_carried_into_the_bundle() {
 fn sessions_that_cannot_be_expressed_are_left_out_and_reported() {
     let bundle = reg_import().bundle;
 
-    // Raw has no counterpart; SOCKS4 would connect around the proxy if imported without it.
-    let mut left_out: Vec<_> = bundle
-        .unmapped
-        .iter()
-        .filter(|field| field.item == "legacy raw" || field.item == "socks4 host")
-        .map(|field| (field.item.as_str(), field.field.as_str()))
-        .collect();
-    left_out.sort();
+    // Raw has no counterpart.
     assert_eq!(
-        left_out,
-        [("legacy raw", "Protocol"), ("socks4 host", "ProxyMethod")]
+        unmapped(&bundle, "legacy raw"),
+        BTreeSet::from(["Protocol".to_owned()])
     );
     assert!(
         bundle
             .entities
             .sessions
             .iter()
-            .all(|s| s.name != "legacy raw" && s.name != "socks4 host")
+            .all(|s| s.name != "legacy raw")
     );
 }
 
@@ -257,7 +289,7 @@ fn serial_settings_outside_the_model_are_reported_not_guessed() {
 
 #[test]
 fn unsupported_proxy_methods_skip_the_session() {
-    for method in [1, 4, 5, 6] {
+    for method in [4, 5, 6] {
         let file = format!(
             "Protocol=ssh\nHostName=h.example.invalid\nProxyMethod={method}\nProxyHost=p\n"
         );
@@ -422,7 +454,8 @@ fn one_family_prefixed_forward_does_not_fail_the_whole_registry_import() {
         .collect();
     names.sort();
     assert_eq!(names, ["plain", "s"]);
-    assert!(unmapped(&import.bundle, "s").contains("PortForwardings"));
+    assert!(!unmapped(&import.bundle, "s").contains("PortForwardings"));
+    assert_eq!(forwards_of(&import.bundle).len(), 1);
 }
 
 #[test]
@@ -478,6 +511,218 @@ fn too_many_forwards_are_refused() {
         .join(",");
 
     assert!(PortForward::parse_list(&many).is_err());
+}
+
+fn ssh_file(extra: &str) -> ImportBundle {
+    let file = format!("Protocol=ssh\nHostName=h.example.invalid\n{extra}");
+    PuttyImporter::session_file("s")
+        .parse(file.as_bytes())
+        .expect("imports")
+}
+
+fn forwards_of(bundle: &ImportBundle) -> &[PortForwardSpec] {
+    let ProtocolConfig::Ssh(ssh) = &session(bundle, "s").protocol else {
+        panic!("ssh session");
+    };
+    &ssh.options.forwards
+}
+
+fn local(bind_addr: &str, bind_port: u16, host: &str, port: u16) -> PortForwardSpec {
+    PortForwardSpec::Local {
+        bind_addr: bind_addr.into(),
+        bind_port,
+        remote_host: host.into(),
+        remote_port: port,
+        allow_non_loopback_bind: false,
+    }
+}
+
+#[test]
+fn loopback_forwards_are_imported_without_the_exposed_opt_in() {
+    let bundle = ssh_file(
+        "PortForwardings=L8080=db.example.invalid:80,R9000=localhost:9001,D1080,L127.0.0.1:2222=h:22,LlocalHOST:2223=h:23,L[::1]:2224=h:24,R127.0.0.1:9002=h:25\n",
+    );
+
+    assert_eq!(
+        forwards_of(&bundle),
+        [
+            local("127.0.0.1", 8080, "db.example.invalid", 80),
+            PortForwardSpec::Remote {
+                remote_bind_addr: "localhost".into(),
+                remote_bind_port: 9000,
+                local_host: "localhost".into(),
+                local_port: 9001,
+                allow_non_loopback_bind: false,
+            },
+            PortForwardSpec::Dynamic {
+                bind_addr: "127.0.0.1".into(),
+                bind_port: 1080,
+                allow_non_loopback_bind: false,
+                socks_auth_required: false,
+            },
+            local("127.0.0.1", 2222, "h", 22),
+            local("127.0.0.1", 2223, "h", 23),
+            local("::1", 2224, "h", 24),
+            PortForwardSpec::Remote {
+                remote_bind_addr: "127.0.0.1".into(),
+                remote_bind_port: 9002,
+                local_host: "h".into(),
+                local_port: 25,
+                allow_non_loopback_bind: false,
+            },
+        ]
+    );
+    assert!(forwards_of(&bundle).iter().all(|spec| !spec.is_exposed()));
+    assert!(!unmapped(&bundle, "s").contains("PortForwardings"));
+}
+
+#[test]
+fn forwards_that_listen_beyond_loopback_stay_unmapped_and_keep_the_session() {
+    for forward in [
+        "L0.0.0.0:8080=h:80",
+        "L192.168.1.5:8080=h:80",
+        "D0.0.0.0:1080",
+        "R0.0.0.0:9000=h:80",
+        "R10.0.0.1:9000=h:80",
+        "L*:8080=h:80",
+        "Llan.example.invalid:8080=h:80",
+    ] {
+        let bundle = ssh_file(&format!("PortForwardings=D1081,{forward}\n"));
+
+        assert_eq!(bundle.entities.sessions.len(), 1, "{forward}");
+        assert_eq!(forwards_of(&bundle).len(), 1, "{forward}");
+        assert!(
+            unmapped(&bundle, "s").contains("PortForwardings"),
+            "{forward}"
+        );
+    }
+}
+
+#[test]
+fn accept_all_without_a_bind_address_is_exposed_and_stays_unmapped() {
+    let list = "PortForwardings=L8080=h:80,D1080,R9000=h:90\n";
+    for (flags, kept) in [
+        ("LocalPortAcceptAll=1\n", 1),
+        ("RemotePortAcceptAll=1\n", 2),
+        ("LocalPortAcceptAll=1\nRemotePortAcceptAll=1\n", 0),
+        ("LocalPortAcceptAll=0\nRemotePortAcceptAll=0\n", 3),
+    ] {
+        let bundle = ssh_file(&format!("{flags}{list}"));
+
+        assert_eq!(forwards_of(&bundle).len(), kept, "{flags}");
+        assert_eq!(
+            unmapped(&bundle, "s"),
+            if kept < 3 {
+                BTreeSet::from(["PortForwardings".to_owned()])
+            } else {
+                BTreeSet::new()
+            },
+            "{flags}"
+        );
+    }
+
+    // An explicit loopback address wins over the flag.
+    let bundle = ssh_file("LocalPortAcceptAll=1\nPortForwardings=L127.0.0.1:8080=h:80\n");
+    assert_eq!(forwards_of(&bundle), [local("127.0.0.1", 8080, "h", 80)]);
+    assert!(unmapped(&bundle, "s").is_empty());
+}
+
+#[test]
+fn a_session_without_forwards_has_default_ssh_options() {
+    let bundle = ssh_file("");
+    let ProtocolConfig::Ssh(ssh) = &session(&bundle, "s").protocol else {
+        panic!("ssh session");
+    };
+    assert!(ssh.options.is_default());
+}
+
+fn proxy_of(bundle: &ImportBundle) -> Option<&ProxyRef> {
+    let ProtocolConfig::Ssh(ssh) = &session(bundle, "s").protocol else {
+        panic!("ssh session");
+    };
+    ssh.proxy.as_ref()
+}
+
+#[test]
+fn a_socks4_proxy_is_imported_with_its_user_id_and_no_password() {
+    let bundle = ssh_file(
+        "ProxyMethod=1\nProxyHost=socks.example.invalid\nProxyPort=1081\nProxyUsername=ident\nProxyPassword=socks4-secret-sentinel\n",
+    );
+
+    assert_eq!(
+        proxy_of(&bundle),
+        Some(&ProxyRef::Socks {
+            host: "socks.example.invalid".into(),
+            port: 1081,
+            credential: None,
+            username: Some("ident".into()),
+            version: SocksVersion::V4,
+        })
+    );
+    assert_eq!(
+        unmapped(&bundle, "s"),
+        BTreeSet::from(["ProxyPassword".to_owned()])
+    );
+    assert!(!format!("{bundle:?}").contains("socks4-secret-sentinel"));
+}
+
+#[test]
+fn socks4_resolves_names_at_the_proxy_only_when_putty_is_told_to() {
+    for (dns, version) in [
+        (Some("2"), SocksVersion::V4a),
+        (Some("1"), SocksVersion::V4),
+        (Some("0"), SocksVersion::V4),
+        (Some("nonsense"), SocksVersion::V4),
+        (None, SocksVersion::V4),
+    ] {
+        let dns_line = dns
+            .map(|dns| format!("ProxyDNS={dns}\n"))
+            .unwrap_or_default();
+        let bundle = ssh_file(&format!("ProxyMethod=1\nProxyHost=p\n{dns_line}"));
+
+        assert!(
+            matches!(proxy_of(&bundle), Some(ProxyRef::Socks { version: v, .. }) if *v == version),
+            "{dns:?}"
+        );
+        assert!(unmapped(&bundle, "s").is_empty(), "{dns:?}");
+    }
+}
+
+#[test]
+fn the_proxy_user_name_is_mapped_for_socks5_and_http() {
+    let socks = ssh_file("ProxyMethod=2\nProxyHost=p\nProxyUsername=alice\nProxyPassword=pw\n");
+    assert!(matches!(
+        proxy_of(&socks),
+        Some(ProxyRef::Socks { username: Some(name), version: SocksVersion::V5, .. }) if name == "alice"
+    ));
+    assert_eq!(
+        unmapped(&socks, "s"),
+        BTreeSet::from(["ProxyPassword".to_owned()])
+    );
+
+    let http = ssh_file("ProxyMethod=3\nProxyHost=p\nProxyUsername=bob\n");
+    assert_eq!(proxy_of(&http).and_then(ProxyRef::username), Some("bob"));
+    assert!(unmapped(&http, "s").is_empty());
+
+    // Without a proxy the credentials have no home and nothing carries them.
+    let none = ssh_file("ProxyUsername=carol\n");
+    assert_eq!(proxy_of(&none), None);
+}
+
+#[test]
+fn an_invalid_proxy_user_name_is_reported_and_keeps_the_proxy() {
+    let long = "a".repeat(256);
+    for name in [long.as_str(), "al\tice"] {
+        let bundle = ssh_file(&format!(
+            "ProxyMethod=3\nProxyHost=p\nProxyUsername={name}\n"
+        ));
+
+        assert_eq!(proxy_of(&bundle), Some(&ProxyRef::http("p", 80, None)));
+        assert_eq!(
+            unmapped(&bundle, "s"),
+            BTreeSet::from(["ProxyUsername".to_owned()])
+        );
+    }
 }
 
 // --- hostile and malformed input -----------------------------------------------------

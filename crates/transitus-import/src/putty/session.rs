@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, Folder, FolderId, KeepaliveProfile, KeepaliveProfileId,
-    Parity, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
+    Parity, PortForwardSpec, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId,
+    SocksVersion, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
@@ -14,7 +15,7 @@ use crate::error::{ImportError, Result};
 use crate::ids::IdNamespace;
 use crate::importer::UnmappedField;
 
-use super::forward::PortForward;
+use super::forward::{AcceptAll, PortForward};
 use super::records::{RawSession, SessionName};
 
 const FOLDER_NAME: &str = "PuTTY";
@@ -181,12 +182,15 @@ impl SessionMapper {
             // raw, rlogin, sshconn and supdup have no counterpart.
             _ => return Err(Stop::Skip("Protocol")),
         };
+        let mut terminal = TerminalSettings::default();
         if let Some(seconds) = Self::keepalive(fields)?
             && !matches!(protocol, ProtocolConfig::Serial(_))
         {
-            self.keepalives
+            let profile = self
+                .keepalives
                 .entry(seconds)
                 .or_insert_with(|| keepalive_profile(seconds));
+            terminal.keepalive_profile = Some(profile.id);
         }
         self.bundle.entities.sessions.push(Session {
             id: SessionId(IDS.id("session", name)),
@@ -197,7 +201,7 @@ impl SessionMapper {
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
             notes: String::new(),
-            terminal: TerminalSettings::default(),
+            terminal,
             order: None,
         });
         self.bundle.credentials.extend(credentials);
@@ -213,7 +217,7 @@ impl SessionMapper {
         let host = Self::host(fields)?;
         let port = fields.take_port("PortNumber", 22)?;
         let proxy = Self::proxy(fields, extra)?;
-        Self::forwards(fields, extra)?;
+        let forwards = Self::forwards(fields, extra)?;
         extra.unmapped_if_set(fields, "UserName");
         // Only a path: the key file itself is never opened.
         let key_file = fields.take_text("PublicKeyFile");
@@ -244,7 +248,10 @@ impl SessionMapper {
             credential,
             proxy,
             transfer_mode: TransferMode::default(),
-            ..Default::default()
+            options: SshSessionOptions {
+                forwards,
+                ..SshSessionOptions::default()
+            },
         })
     }
 
@@ -335,44 +342,77 @@ impl SessionMapper {
 
     /// PuTTY's proxy settings. A proxy Transitus cannot express skips the session: importing
     /// it without the proxy would connect directly, around the proxy the user configured.
-    /// Proxy credentials are never imported (PuTTY keeps the password in plain text, and a
-    /// proxy reference here carries no user name).
+    /// The proxy user name is imported; the password never is (PuTTY keeps it in plain text).
     fn proxy(fields: &mut Fields<'_>, extra: &mut Extra) -> Step<Option<ProxyRef>> {
         let method = fields.take_number("ProxyMethod", -1, 255)?.unwrap_or(0);
         let host = fields.take_text("ProxyHost");
         let port = fields.take_port("ProxyPort", 80)?;
-        let credentials = [
-            fields.take_text("ProxyUsername"),
-            fields.take_text("ProxyPassword"),
-        ];
-        if matches!(method, 2 | 3) {
-            for (key, value) in ["ProxyUsername", "ProxyPassword"]
-                .into_iter()
-                .zip(credentials)
-            {
-                if value.is_some() {
-                    extra.unmapped.push(key);
-                }
-            }
-        }
+        let username = fields.take_text("ProxyUsername");
+        let password = fields.take_text("ProxyPassword");
+        // "Do DNS lookup at proxy end": 0 no, 1 auto (the default), 2 yes. Only an explicit yes
+        // makes a SOCKS4 proxy resolve names (SOCKS4a).
+        let remote_dns = (method == 1)
+            .then(|| fields.take("ProxyDNS"))
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok())
+            == Some(2);
         let host = || -> Step<String> {
             let host = host.ok_or(Stop::Skip("ProxyHost"))?;
             Ok(fields.host("ProxyHost", host)?)
         };
-        Ok(match method {
-            0 | -1 => None,
-            // SOCKS5 only: a SOCKS4 proxy cannot be expressed.
-            2 => Some(ProxyRef::socks(host()?, port, None)),
-            3 => Some(ProxyRef::http(host()?, port, None)),
+        let mut proxy = match method {
+            0 | -1 => return Ok(None),
+            1 => ProxyRef::Socks {
+                host: host()?,
+                port,
+                credential: None,
+                username: None,
+                version: if remote_dns {
+                    SocksVersion::V4a
+                } else {
+                    SocksVersion::V4
+                },
+            },
+            2 => ProxyRef::socks(host()?, port, None),
+            3 => ProxyRef::http(host()?, port, None),
             _ => return Err(Stop::Skip("ProxyMethod")),
-        })
+        };
+        if let Some(name) = username
+            && !Self::name_proxy_user(&mut proxy, name)
+        {
+            extra.unmapped.push("ProxyUsername");
+        }
+        if password.is_some() {
+            extra.unmapped.push("ProxyPassword");
+        }
+        Ok(Some(proxy))
     }
 
-    /// Port forwards are parsed and checked but have no home in the session model yet, so
-    /// they are reported as unmapped.
-    fn forwards(fields: &mut Fields<'_>, extra: &mut Extra) -> Step<()> {
+    /// Sets the proxy user name when the model accepts it, and reports whether it did.
+    fn name_proxy_user(proxy: &mut ProxyRef, name: &str) -> bool {
+        let (ProxyRef::Http { username, .. } | ProxyRef::Socks { username, .. }) = &mut *proxy
+        else {
+            return false;
+        };
+        *username = Some(name.to_owned());
+        if proxy.validate().is_ok() {
+            return true;
+        }
+        if let ProxyRef::Http { username, .. } | ProxyRef::Socks { username, .. } = proxy {
+            *username = None;
+        }
+        false
+    }
+
+    /// The port forwards that listen on loopback only. One that listens beyond it, or that the
+    /// model cannot store, is left out and `PortForwardings` reported.
+    fn forwards(fields: &mut Fields<'_>, extra: &mut Extra) -> Step<Vec<PortForwardSpec>> {
+        let accept_all = AcceptAll {
+            local: Self::flag(fields, "LocalPortAcceptAll")?,
+            remote: Self::flag(fields, "RemotePortAcceptAll")?,
+        };
         let Some(text) = fields.take_text("PortForwardings") else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let parsed = PortForward::parse_list(text).map_err(|error| match error {
             ImportError::Invalid(reason) => {
@@ -380,10 +420,21 @@ impl SessionMapper {
             }
             other => other,
         })?;
-        if !parsed.is_empty() {
+        let specs: Vec<_> = parsed
+            .iter()
+            .filter_map(|forward| forward.to_spec(accept_all))
+            .collect();
+        if specs.len() < parsed.len() {
             extra.unmapped.push("PortForwardings");
         }
-        Ok(())
+        Ok(specs)
+    }
+
+    /// A PuTTY boolean: any non-zero number is on.
+    fn flag(fields: &mut Fields<'_>, key: &str) -> Step<bool> {
+        Ok(fields
+            .take_number(key, 0, i64::from(u32::MAX))?
+            .is_some_and(|value| value != 0))
     }
 
     /// The keepalive interval in seconds (PuTTY keeps minutes and seconds apart).

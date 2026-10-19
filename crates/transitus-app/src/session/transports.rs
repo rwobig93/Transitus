@@ -1836,6 +1836,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_sessions_dialer_never_forwards_the_agent_x11_or_ports() {
+        let target = SshTarget {
+            options: SshSessionOptions {
+                agent_forwarding: true,
+                x11: X11Settings {
+                    mode: X11Mode::Untrusted,
+                    ..X11Settings::default()
+                },
+                forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
+                    bind_addr: "127.0.0.1".into(),
+                    bind_port: 1080,
+                    allow_non_loopback_bind: false,
+                    socks_auth_required: false,
+                }],
+                ..SshSessionOptions::default()
+            },
+            ..direct_target(false)
+        };
+
+        let dialer = connector(false, AlgorithmPolicy::default())
+            .ssh_dialer(&target, None)
+            .unwrap_or_else(|err| panic!("{err}"));
+
+        assert!(!dialer.config.agent_forwarding);
+        assert!(dialer.config.forwarding_agent.is_none());
+        assert!(dialer.config.inbound_channels.is_none());
+    }
+
+    #[tokio::test]
     async fn a_jump_hops_own_algorithm_set_is_validated_and_subject_to_the_admin_policy() {
         let mut only_ctr = custom(&AlgorithmProfile::modern());
         only_ctr.ciphers = vec!["aes256-ctr".into()];

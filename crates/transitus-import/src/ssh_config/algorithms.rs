@@ -85,7 +85,7 @@ impl AlgorithmKind {
                     "aes128-ctr",
                 ],
                 extra: &[],
-                legacy: &["aes256-cbc", "aes192-cbc", "aes128-cbc"],
+                legacy: &["aes256-cbc", "aes192-cbc", "aes128-cbc", "3des-cbc"],
             },
             Self::Mac => &Table {
                 defaults: &[
@@ -245,6 +245,11 @@ mod tests {
         let list = parse(AlgorithmKind::Cipher, "aes256-cbc,aes256-ctr,rot13");
         assert_eq!(names(&list), ["aes256-ctr"]);
         assert!(list.reduced);
+        let triple = parse(AlgorithmKind::Cipher, "3des-cbc");
+        assert!(triple.names.is_empty() && triple.reduced);
+        let appended = parse(AlgorithmKind::Cipher, "+3des-cbc");
+        assert_eq!(appended.names, AlgorithmKind::Cipher.defaults());
+        assert!(appended.reduced);
         let only_legacy = parse(AlgorithmKind::Kex, "diffie-hellman-group1-sha1");
         assert!(only_legacy.names.is_empty() && only_legacy.reduced);
     }

@@ -39,7 +39,7 @@ Each profile is one TOML file in the data folder under `profiles/color`, `profil
 
 An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a list too, with `none` as an entry. The lists only offer algorithms Transitus can actually negotiate
 
-New sessions use the built-in **Modern** set. Old network gear sometimes offers only weak algorithms. For those devices create a profile that adds them and turn on **Allow legacy algorithms**:
+New sessions use the built-in **Modern** set. Old network gear sometimes offers only weak algorithms. For those devices use the built-in **Legacy network gear** profile, or create a profile that adds them and turn on **Allow legacy algorithms**. **Legacy network gear** is Modern plus, after every modern entry, the SHA-1 key exchanges, `ssh-rsa`, the CBC ciphers (`aes256-cbc`, `aes192-cbc`, `aes128-cbc`, `3des-cbc`) and the SHA-1 MACs. `3des-cbc` is offered last, and only by this profile:
 
 - A legacy algorithm is flagged where it is listed, and the profile cannot be saved with one unless **Allow legacy algorithms** is on
 - While it is on, a banner says so, whether or not a legacy algorithm is currently listed

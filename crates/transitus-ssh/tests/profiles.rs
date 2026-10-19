@@ -116,6 +116,38 @@ async fn legacy_network_gear_profile_connects_to_the_same_server() {
     );
 }
 
+fn triple_des_only_preferences() -> Preferred {
+    Preferred {
+        cipher: Cow::Owned(vec![cipher::TRIPLE_DES_CBC]),
+        ..Preferred::default()
+    }
+}
+
+#[tokio::test]
+async fn legacy_network_gear_profile_negotiates_3des_cbc_and_modern_does_not() {
+    match connect(&AlgorithmProfile::modern(), triple_des_only_preferences()).await {
+        Err(SshError::Protocol(russh::Error::NoCommonAlgo { kind, .. })) => {
+            assert!(matches!(kind, russh::AlgorithmKind::Cipher), "{kind:?}");
+        }
+        Err(other) => panic!("expected a no-common-cipher failure, got {other:?}"),
+        Ok(_) => panic!("Modern must not negotiate 3des-cbc"),
+    }
+
+    let client = connect(
+        &AlgorithmProfile::legacy_network_gear(),
+        triple_des_only_preferences(),
+    )
+    .await
+    .expect("legacy profile connects");
+    let negotiated = client.negotiated().expect("kex finished");
+    assert_eq!(negotiated.cipher, "3des-cbc");
+    assert!(
+        legacy_in_use(&negotiated)
+            .iter()
+            .any(|u| u.name == "3des-cbc")
+    );
+}
+
 #[tokio::test]
 async fn modern_profile_negotiates_modern_algorithms_with_a_default_server() {
     let client = connect(&AlgorithmProfile::modern(), Preferred::default())

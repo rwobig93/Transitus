@@ -132,6 +132,7 @@ impl AlgorithmProfile {
             CipherAlgo::Aes256Cbc,
             CipherAlgo::Aes192Cbc,
             CipherAlgo::Aes128Cbc,
+            CipherAlgo::TripleDesCbc,
         ]);
         profile
             .mac
@@ -732,6 +733,40 @@ mod tests {
         assert!(legacy.host_key.contains(&HostKeyAlgo::SshRsa));
         assert!(legacy.cipher.contains(&CipherAlgo::Aes128Cbc));
         assert!(legacy.mac.contains(&MacAlgo::HmacSha1));
+    }
+
+    #[test]
+    fn only_the_legacy_profile_offers_3des_cbc_and_last() {
+        let legacy = AlgorithmProfile::legacy_network_gear();
+        let aes_cbc = legacy
+            .cipher
+            .iter()
+            .rposition(|c| *c == CipherAlgo::Aes128Cbc)
+            .expect("aes128-cbc");
+        assert_eq!(legacy.cipher.last(), Some(&CipherAlgo::TripleDesCbc));
+        assert_eq!(
+            legacy.cipher.len(),
+            aes_cbc + 2,
+            "3des-cbc follows the AES CBC ciphers"
+        );
+        assert!(
+            !AlgorithmProfile::modern()
+                .cipher
+                .contains(&CipherAlgo::TripleDesCbc)
+        );
+
+        let mut forbidden = AlgorithmProfile::modern();
+        forbidden.cipher.push(CipherAlgo::TripleDesCbc);
+        assert!(forbidden.validate().is_err(), "needs allow_legacy");
+        forbidden.allow_legacy = true;
+        forbidden.validate().expect("allowed with allow_legacy");
+        assert!(
+            legacy
+                .legacy_report()
+                .offered
+                .iter()
+                .any(|u| u.name == "3des-cbc")
+        );
     }
 
     #[test]

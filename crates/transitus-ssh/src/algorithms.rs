@@ -1,8 +1,8 @@
 //! The SSH algorithms Transitus can offer through russh, and validation of algorithm names.
 //!
 //! Every algorithm here is one russh 0.64.1 can negotiate with the features this crate builds
-//! it with (`ring` backend, `rsa`, `flate2`; no `des`, no `dsa`). The catalog is closed on
-//! purpose: a name outside it never reaches russh. Names russh cannot negotiate (3DES, DSA,
+//! it with (`ring` backend, `rsa`, `flate2`, `des`; no `dsa`). The catalog is closed on
+//! purpose: a name outside it never reaches russh. Names russh cannot negotiate (DSA,
 //! `none`, sntrup, ...) are rejected with a specific reason rather than a bare "unknown".
 //!
 //! Legacy algorithms (broken or deprecated primitives that old network gear still needs) are
@@ -191,6 +191,7 @@ algorithm_enum! {
     Aes256Cbc => "aes256-cbc", Some("CBC mode without authenticated encryption");
     Aes192Cbc => "aes192-cbc", Some("CBC mode without authenticated encryption");
     Aes128Cbc => "aes128-cbc", Some("CBC mode without authenticated encryption");
+    TripleDesCbc => "3des-cbc", Some("3DES in CBC mode, 112 bit effective strength");
 }
 
 algorithm_enum! {
@@ -280,6 +281,7 @@ impl CipherAlgo {
             Self::Aes256Cbc => cipher::AES_256_CBC,
             Self::Aes192Cbc => cipher::AES_192_CBC,
             Self::Aes128Cbc => cipher::AES_128_CBC,
+            Self::TripleDesCbc => cipher::TRIPLE_DES_CBC,
         }
     }
 }
@@ -344,11 +346,6 @@ const UNSUPPORTED: &[(AlgorithmKind, &str, &str)] = &[
         AlgorithmKind::HostKey,
         "ssh-dss-cert-v01@openssh.com",
         "DSA is not built into this client (russh `dsa` feature is off)",
-    ),
-    (
-        AlgorithmKind::Cipher,
-        "3des-cbc",
-        "not built into this client (russh `des` feature is off)",
     ),
     (
         AlgorithmKind::Cipher,
@@ -682,9 +679,15 @@ mod tests {
         }
         // russh keeps no public list of kex names (`kex::Name::try_from` is the only lookup),
         // so kex coverage is the per-entry resolution test above plus the exclusion test below.
-        // 3des-cbc is only present when russh is built with `des`; this crate does not.
-        assert!(cipher::Name::try_from("3des-cbc").is_err());
-        assert!(!cipher::ALL_CIPHERS.iter().any(|n| n.as_ref() == "3des-cbc"));
+        // 3des-cbc is only present when russh is built with `des`; Legacy needs it.
+        assert!(cipher::Name::try_from("3des-cbc").is_ok());
+        assert!(cipher::ALL_CIPHERS.iter().any(|n| n.as_ref() == "3des-cbc"));
+        let triple = CipherAlgo::ALL
+            .iter()
+            .find(|a| a.name() == "3des-cbc")
+            .expect("3des-cbc in the catalog");
+        assert_eq!(*triple, CipherAlgo::TripleDesCbc);
+        assert_eq!(triple.to_russh(), cipher::TRIPLE_DES_CBC);
     }
 
     #[test]
@@ -730,7 +733,7 @@ mod tests {
         );
         assert_eq!(
             legacy(AlgorithmKind::Cipher),
-            ["aes256-cbc", "aes192-cbc", "aes128-cbc"]
+            ["aes256-cbc", "aes192-cbc", "aes128-cbc", "3des-cbc"]
         );
         assert_eq!(
             legacy(AlgorithmKind::Mac),
@@ -812,14 +815,19 @@ mod tests {
     #[test]
     fn resolve_names_explains_known_but_unavailable_names() {
         let mut issues = Vec::new();
-        let _: Vec<CipherAlgo> = resolve_names(&strings(&["3des-cbc", "none"]), true, &mut issues);
+        let _: Vec<CipherAlgo> = resolve_names(&strings(&["arcfour", "none"]), true, &mut issues);
         assert_eq!(issues.len(), 2);
         assert!(
             issues
                 .iter()
                 .all(|i| matches!(i.problem, IssueKind::Unsupported { .. }))
         );
-        assert!(issues[0].to_string().contains("`des` feature"));
+
+        let mut issues = Vec::new();
+        let resolved: Vec<CipherAlgo> = resolve_names(&strings(&["3des-cbc"]), true, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(resolved, [CipherAlgo::TripleDesCbc]);
+        assert!(resolved[0].is_legacy());
 
         let mut issues = Vec::new();
         let _: Vec<KexAlgo> = resolve_names(&strings(&["ext-info-c"]), false, &mut issues);

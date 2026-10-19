@@ -437,6 +437,20 @@ fn algorithm_lists_can_edit_the_modern_defaults() {
 }
 
 #[test]
+fn a_3des_cbc_cipher_is_reported_and_never_mapped() {
+    let bundle = parse("Host a\n  Ciphers 3des-cbc\nHost b\n  Ciphers +3des-cbc\n");
+    assert!(ssh(&bundle, "a").options.algorithm_override.is_none());
+    assert_eq!(unmapped(&bundle, "a"), ["Ciphers"]);
+    let b = ssh(&bundle, "b")
+        .options
+        .algorithm_override
+        .clone()
+        .expect("override");
+    assert!(!b.ciphers.contains(&"3des-cbc".to_owned()) && !b.allow_legacy);
+    assert_eq!(unmapped(&bundle, "b"), ["Ciphers"]);
+}
+
+#[test]
 fn identity_files_become_key_file_references_without_being_opened() {
     let bundle = parse(
         "Host a\n  IdentityFile ~/.ssh/a_key\nHost b\n  IdentityFile %d/keys/%h\n  HostName b.example\nHost c\n  IdentityFile /srv/keys/c\n  IdentityFile /srv/keys/c2\nHost d\n  IdentityFile relative/key\nHost e\n  IdentityFile ~/.ssh/%r\nHost f\n  IdentityFile none\nHost g\n  IdentityFile ${HOME}/key\n",

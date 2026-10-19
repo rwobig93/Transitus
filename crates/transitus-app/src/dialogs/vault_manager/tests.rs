@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+use iced::Rectangle;
+use iced::advanced::widget::Operation;
 use iced::keyboard::key::Named;
 use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
@@ -17,6 +19,7 @@ use transitus_vault::{MasterPasswordKek, Vault, VaultError};
 
 use super::*;
 use crate::dialogs::keys::harness::{Ui, press};
+use crate::panels::focus_probe::Probe;
 use crate::session_lock::STORE_BACKUPS;
 
 /// Text in a key format the SSH client reads (only its header is checked here), with the line
@@ -995,6 +998,39 @@ fn switching_the_kind_of_a_new_entry_wipes_the_other_kinds_secrets() {
     let form = form(&manager);
     assert!(form.password.is_empty());
     assert!(!form.reveal.is_shown(), "hidden again");
+}
+
+/// Every text a view shows, in tree order.
+#[derive(Default)]
+struct Texts(Vec<String>);
+
+impl Operation for Texts {
+    fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+        self.0.push(text.to_owned());
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+#[test]
+fn the_clipboard_hint_shows_only_in_the_ssh_key_form() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let hint = strings::VAULT_ENTRY_PASTE_KEY_HINT.to_owned();
+    let shows_hint = |manager: &VaultManager| {
+        let mut texts = Texts::default();
+        Probe::new(manager.view().expect("dialog")).operate(&mut texts);
+        texts.0.contains(&hint)
+    };
+
+    send(&mut manager, &vault, Message::New);
+    assert!(!shows_hint(&manager), "a password entry");
+    send(&mut manager, &vault, Message::Kind(EntryChoice::KeyFile));
+    assert!(!shows_hint(&manager), "a key file entry");
+    send(&mut manager, &vault, Message::Kind(EntryChoice::SshKey));
+    assert!(shows_hint(&manager), "an SSH key entry");
 }
 
 #[test]

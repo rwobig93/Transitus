@@ -4191,6 +4191,8 @@ pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
 pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
 pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";
 pub const VAULT_ENTRY_PASTE_KEY: &str = "Paste from clipboard";
+pub const VAULT_ENTRY_PASTE_KEY_HINT: &str =
+    "The pasted key stays on the clipboard, so clear the clipboard when you are done";
 pub const VAULT_ENTRY_CLEAR_KEY: &str = "Clear";
 pub const VAULT_ENTRY_KEY_FILE: &str = "Or read from file";
 pub const VAULT_ENTRY_PATH: &str = "Key file";

@@ -982,6 +982,7 @@ impl VaultManager {
                 }
                 content = content
                     .push(Self::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
+                    .push(Self::note(strings::VAULT_ENTRY_PASTE_KEY_HINT))
                     .push(Self::labelled(
                         strings::VAULT_ENTRY_KEY_FILE,
                         style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)

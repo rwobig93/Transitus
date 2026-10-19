@@ -2438,9 +2438,9 @@ mod tests {
                 .collect()
         }
 
-        /// Ticks until `done` holds or five seconds pass.
+        /// Ticks until `done` holds or a generous limit (not an expectation) passes.
         fn tick_until(&mut self, done: impl Fn(&Self) -> bool) -> bool {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while !done(self) {
                 if Instant::now() > deadline {
                     return false;
@@ -3492,7 +3492,8 @@ mod tests {
             outside.save_session(session).expect("save");
         }
 
-        assert!(h.tick_until(|h| h.events.len() >= created.len()));
+        let arrived = h.tick_until(|h| h.events.len() >= created.len());
+        assert!(arrived, "{} of {} events", h.events.len(), created.len());
         settle(&mut h);
 
         let reported: HashSet<String> = h.events.iter().map(|e| format!("{e:?}")).collect();

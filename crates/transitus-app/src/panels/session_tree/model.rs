@@ -1408,7 +1408,7 @@ pub fn reveal_offset(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::super::test_support::{folder, root_session, session};
     use super::*;
@@ -2713,50 +2713,80 @@ mod tests {
         assert_eq!(visible_window(10, f32::NAN, 100.0, 20.0, 0), 0..6);
     }
 
-    /// Timing for the cost claims in the module docs: 10 000 sessions in 100 folders, indexed,
-    /// listed, and filtered with a selective and a broad term. Measured on the development
-    /// machine (Windows, debug build, 2026-09-28; run with `--nocapture`): indexing about
+    /// Cost claims in the module docs: indexing and a broad filter scale linearly with the
+    /// session count. Compares 1 250 and 10 000 sessions in 100 folders (8x the sessions, so a
+    /// linear implementation lands near 8x and a quadratic one near 64x) using the best of
+    /// five runs per size, so the check holds on a loaded machine. Measured on the development
+    /// machine (Windows, debug build; run with `--nocapture`): indexing 10 000 sessions about
     /// 105 ms, the selective filter (20 rows) 12-17 ms, the broad filter (all 10 100 rows)
-    /// 44-49 ms. The bound below only catches a quadratic regression, which would take tens of
-    /// seconds here.
+    /// 44-49 ms.
     #[test]
     fn a_ten_thousand_session_tree_filters_in_linear_time() {
-        let folders: Vec<Folder> = (0..100)
-            .map(|i| folder(&format!("dc-{i:03}"), None))
-            .collect();
-        let sessions: Vec<Session> = (0..10_000)
-            .map(|i| {
-                session(
-                    &format!("host-{i:05}"),
-                    folders[i % folders.len()].id,
-                    &format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256),
-                    &["bulk"],
-                )
-            })
-            .collect();
+        /// Between the linear ratio (8) and the quadratic ratio (64).
+        const RATIO_LIMIT: f64 = 32.0;
+
+        fn fixture(count: usize) -> (Vec<Folder>, Vec<Session>) {
+            let folders: Vec<Folder> = (0..100)
+                .map(|i| folder(&format!("dc-{i:03}"), None))
+                .collect();
+            let sessions = (0..count)
+                .map(|i| {
+                    session(
+                        &format!("host-{i:05}"),
+                        folders[i % folders.len()].id,
+                        &format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256),
+                        &["bulk"],
+                    )
+                })
+                .collect();
+            (folders, sessions)
+        }
+
+        /// Best indexing and broad-filter times over five fresh runs.
+        fn best_of_five(count: usize) -> (Duration, Duration) {
+            let (mut indexed, mut broad) = (Duration::MAX, Duration::MAX);
+            for _ in 0..5 {
+                let (folders, sessions) = fixture(count);
+                let mut model = TreeModel::default();
+
+                let started = Instant::now();
+                model.replace_all(folders, sessions);
+                indexed = indexed.min(started.elapsed());
+                assert_eq!(model.rows().len(), count + 100);
+
+                let started = Instant::now();
+                model.set_filter("bulk");
+                let rows = model.rows();
+                broad = broad.min(started.elapsed());
+                assert_eq!(rows.len(), count + 100);
+            }
+            (indexed, broad)
+        }
+
+        let ratio = |large: Duration, small: Duration| {
+            large.as_secs_f64() / small.max(Duration::from_millis(1)).as_secs_f64()
+        };
+        let (small_indexed, small_broad) = best_of_five(1_250);
+        let (large_indexed, large_broad) = best_of_five(10_000);
+        let index_ratio = ratio(large_indexed, small_indexed);
+        let broad_ratio = ratio(large_broad, small_broad);
+        println!(
+            "index {small_indexed:?} -> {large_indexed:?} ({index_ratio:.1}x), broad filter {small_broad:?} -> {large_broad:?} ({broad_ratio:.1}x)"
+        );
+
+        let (folders, sessions) = fixture(10_000);
         let mut model = TreeModel::default();
-
-        let started = Instant::now();
         model.replace_all(folders, sessions);
-        let indexed = started.elapsed();
-        assert_eq!(model.rows().len(), 10_100);
-
-        let started = Instant::now();
         model.set_filter("host-0420");
-        let narrow = model.rows();
-        let narrow_time = started.elapsed();
-        assert_eq!(narrow.len(), 10 + 10, "10 sessions in 10 distinct folders");
+        assert_eq!(
+            model.rows().len(),
+            10 + 10,
+            "10 sessions in 10 distinct folders"
+        );
 
-        let started = Instant::now();
-        model.set_filter("bulk");
-        let broad = model.rows();
-        let broad_time = started.elapsed();
-        assert_eq!(broad.len(), 10_100);
-
-        println!("index {indexed:?}, narrow filter {narrow_time:?}, broad filter {broad_time:?}");
         assert!(
-            indexed.as_secs() < 5 && narrow_time.as_secs() < 5 && broad_time.as_secs() < 5,
-            "indexing or filtering 10 000 sessions took seconds: {indexed:?} {narrow_time:?} {broad_time:?}"
+            index_ratio < RATIO_LIMIT && broad_ratio < RATIO_LIMIT,
+            "8x the sessions cost far more than 8x the time: indexing {index_ratio:.1}x, broad filter {broad_ratio:.1}x"
         );
     }
 

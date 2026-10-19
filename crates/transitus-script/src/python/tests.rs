@@ -589,6 +589,57 @@ fn a_busy_loop_is_ended_by_the_cpu_limit() {
     );
 }
 
+/// Whether `tasklist` still lists a process with this pid.
+#[cfg(windows)]
+fn process_is_running(pid: &str) -> bool {
+    let listing = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist");
+    String::from_utf8_lossy(&listing.stdout).contains(&format!("\"{pid}\""))
+}
+
+/// The Job Object's user-time limit ends a busy loop long before the wall clock would, and the
+/// run reports the CPU time stop.
+#[cfg(windows)]
+#[test]
+fn a_busy_loop_is_ended_by_the_job_cpu_limit() {
+    let Some(python) = test_python("a_busy_loop_is_ended_by_the_job_cpu_limit") else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let limits = Limits {
+        cpu_time: Some(Duration::from_secs(1)),
+        ..limits(Duration::from_secs(120))
+    };
+    let started = Instant::now();
+
+    let error = server
+        .run(
+            &python,
+            "busy.py",
+            "import os\nprint(f'pid={os.getpid()}')\nwhile True:\n    pass\n",
+            limits,
+            CancelToken::new(),
+            log.clone(),
+        )
+        .expect_err("over the CPU limit");
+
+    assert_eq!(error.kind, ErrorKind::ResourceLimit, "{error}");
+    assert!(error.message.contains("CPU time"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(30), "{error}");
+    let pid = wait_for_line(&log, "pid=");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while process_is_running(&pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the interpreter is still running"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// The Job Object reports the breach, so even a script that catches `MemoryError` is ended.
 #[cfg(windows)]
 #[test]

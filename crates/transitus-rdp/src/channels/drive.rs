@@ -1683,7 +1683,7 @@ mod tests {
         use std::os::windows::fs::{MetadataExt as _, symlink_dir, symlink_file};
         use std::sync::OnceLock;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
 
         use super::*;
 
@@ -1918,29 +1918,41 @@ mod tests {
             let parked_link = f.outside.with_file_name("parked-link");
             link_dir(&f.outside, &parked_link);
             let before = snapshot(&f.outside);
+            // Rounds and flips both have a floor so a starved flipper cannot pass the test
+            // without the race having been exercised; the deadline only stops a hang.
+            const MIN_ROUNDS: usize = 2_000;
+            const MIN_FLIPS: usize = 50;
+            let deadline = Instant::now() + Duration::from_secs(120);
             let stop = Arc::new(AtomicBool::new(false));
             let flips = Arc::new(AtomicUsize::new(0));
             let flipper = {
                 let (stop, flips) = (Arc::clone(&stop), Arc::clone(&flips));
                 let parked = f.outside.with_file_name("parked");
                 // A rename fails while a handle below it is open: retry until it is closed.
-                let moved = |from: &Path, to: &Path| {
+                let moved = move |from: &Path, to: &Path| {
                     while fs::rename(from, to).is_err() {
+                        if Instant::now() >= deadline {
+                            return false;
+                        }
                         std::thread::yield_now();
                     }
+                    true
                 };
                 // Both states last as long: a resolution that checks a name and uses it later
                 // only escapes when it sees the folder first and the junction after.
                 std::thread::spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
-                        moved(&dir, &parked);
-                        moved(&parked_link, &dir);
-                        std::thread::sleep(Duration::from_micros(100));
-                        moved(&dir, &parked_link);
-                        moved(&parked, &dir);
+                        let flipped = moved(&dir, &parked) && moved(&parked_link, &dir) && {
+                            std::thread::sleep(Duration::from_micros(100));
+                            moved(&dir, &parked_link) && moved(&parked, &dir)
+                        };
+                        if !flipped {
+                            return false;
+                        }
                         std::thread::sleep(Duration::from_micros(100));
                         flips.fetch_add(1, Ordering::Relaxed);
                     }
+                    true
                 })
             };
             let overwrite = |b: &mut DriveBackend, path: &str| {
@@ -1953,7 +1965,12 @@ mod tests {
             };
             // Fewer rounds than on Linux: every round creates files Defender scans. 2,000 rounds
             // let the canonicalize-then-open resolution out in most runs.
-            for _ in 0..2_000 {
+            let mut rounds = 0;
+            while (rounds < MIN_ROUNDS || flips.load(Ordering::Relaxed) < MIN_FLIPS)
+                && Instant::now() < deadline
+                && !flipper.is_finished()
+            {
+                rounds += 1;
                 let b = &mut f.backend;
                 for path in ["\\dir\\f", "\\dir\\secret.txt"] {
                     if let Ok(id) = overwrite(b, path) {
@@ -1968,12 +1985,14 @@ mod tests {
                 }
             }
             stop.store(true, Ordering::Relaxed);
-            flipper.join().expect("flipper");
-            assert!(
-                flips.load(Ordering::Relaxed) > 10,
-                "the folder hardly flipped"
-            );
+            let flipped = flipper.join().expect("flipper");
             assert_eq!(snapshot(&f.outside), before);
+            assert!(flipped, "a rename stayed blocked until the deadline");
+            let flips = flips.load(Ordering::Relaxed);
+            assert!(
+                rounds >= MIN_ROUNDS && flips >= MIN_FLIPS,
+                "{rounds} rounds and {flips} flips before the deadline"
+            );
         }
 
         /// Paths longer than MAX_PATH and names in another case reach the same files.

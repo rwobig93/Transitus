@@ -5938,6 +5938,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connect_opens_an_unattended_tab_only_when_automation_initiates_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let saved = telnet_session(&dir);
+
+        for (initiator, unattended) in [(Initiator::User, false), (Initiator::Automation, true)] {
+            let before: Vec<_> = app.sessions.tabs().collect();
+            let _ = app.session_tree_action_from(session_tree::Action::Connect(saved), initiator);
+            let opened: Vec<_> = app
+                .sessions
+                .tabs()
+                .filter(|tab| !before.contains(tab))
+                .collect();
+            assert_eq!(opened.len(), 1, "one tab opens per connect");
+            assert_eq!(
+                app.sessions.spec(opened[0]).expect("spec").unattended,
+                unattended
+            );
+            connected(&mut app, opened[0]).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_menu_of_a_tab_offers_what_its_connection_and_session_allow() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_links(&dir);

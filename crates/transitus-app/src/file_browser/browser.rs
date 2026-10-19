@@ -3,12 +3,15 @@
 //! The browser loads listings asynchronously and hands the results back through
 //! [`Pane::finish_load`], which drops results from loads that have been superseded.
 
+use std::fmt::Display;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
+use chrono::{Local, TimeZone};
 use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
+use crate::local_time::LocalTime;
 use crate::widgets::key_select::SelectMove;
 
 /// Which pane.
@@ -283,51 +286,29 @@ fn local_mode(meta: &std::fs::Metadata) -> u32 {
 /// Whether the local permission column shows POSIX bits (Unix) or only read-only/read-write.
 pub const LOCAL_HAS_POSIX_MODES: bool = cfg!(unix);
 
-/// `2026-09-29 14:03` in UTC (the panel has no time zone database); `-` when unknown.
+/// `2026-09-29 14:03` in the local time zone; `-` when unknown.
 pub fn format_mtime(time: Option<SystemTime>) -> String {
-    let Some(secs) = time
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-    else {
-        return "-".to_owned();
-    };
-    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
-    let (year, month, day) = civil_from_days(days);
-    let of_day = secs % 86_400;
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
-        of_day / 3600,
-        of_day % 3600 / 60
-    )
+    format_mtime_in(time, &Local)
 }
 
-/// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian calendar.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+fn format_mtime_in<Tz>(time: Option<SystemTime>, zone: &Tz) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: Display,
+{
+    time.map_or_else(|| "-".to_owned(), |at| LocalTime::format_in(at, zone))
 }
 
 /// A time `secs` after the epoch, for tests.
 #[cfg(test)]
 pub fn epoch_plus(secs: u64) -> SystemTime {
-    UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
 }
 
 #[cfg(test)]
 mod tests {
+    use chrono::FixedOffset;
+
     use super::*;
 
     fn entry(name: &str, kind: EntryKind) -> FileEntry {
@@ -609,20 +590,22 @@ mod tests {
     }
 
     #[test]
-    fn times_are_shown_in_utc_and_unknown_times_as_a_dash() {
-        assert_eq!(format_mtime(Some(epoch_plus(0))), "1970-01-01 00:00");
-        assert_eq!(
-            format_mtime(Some(epoch_plus(1_700_000_000))),
-            "2023-11-14 22:13"
-        );
-        assert_eq!(
-            format_mtime(Some(epoch_plus(951_782_400))),
-            "2000-02-29 00:00"
-        );
-        assert_eq!(
-            format_mtime(Some(epoch_plus(4_102_444_799))),
-            "2099-12-31 23:59"
-        );
-        assert_eq!(format_mtime(None), "-");
+    fn times_are_shown_in_the_given_zone_and_unknown_times_as_a_dash() {
+        let ahead = FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("offset in range");
+        let behind = FixedOffset::west_opt(8 * 3600).expect("offset in range");
+        let cases = [
+            (0, "1970-01-01 05:30", "1969-12-31 16:00"),
+            (1_700_000_000, "2023-11-15 03:43", "2023-11-14 14:13"),
+            (951_782_400, "2000-02-29 05:30", "2000-02-28 16:00"),
+            (4_102_444_799, "2100-01-01 05:29", "2099-12-31 15:59"),
+        ];
+        for (secs, ahead_text, behind_text) in cases {
+            assert_eq!(format_mtime_in(Some(epoch_plus(secs)), &ahead), ahead_text);
+            assert_eq!(
+                format_mtime_in(Some(epoch_plus(secs)), &behind),
+                behind_text
+            );
+        }
+        assert_eq!(format_mtime_in(None, &ahead), "-");
     }
 }

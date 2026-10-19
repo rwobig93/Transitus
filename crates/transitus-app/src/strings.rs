@@ -895,7 +895,7 @@ pub const SFTP_PATH_PLACEHOLDER: &str = "Folder";
 pub const SFTP_COLUMN_NAME: &str = "Name";
 pub const SFTP_COLUMN_SIZE: &str = "Size";
 pub const SFTP_COLUMN_PERMISSIONS: &str = "Permissions";
-pub const SFTP_COLUMN_MODIFIED: &str = "Modified (UTC)";
+pub const SFTP_COLUMN_MODIFIED: &str = "Modified";
 pub const SFTP_LOADING: &str = "Loading...";
 pub const SFTP_EMPTY_FOLDER: &str = "This folder is empty";
 pub const SFTP_MARK_FOLDER: &str = "[+]";
@@ -4995,6 +4995,19 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn sftp_column_headers_do_not_name_utc() {
+        assert_eq!(SFTP_COLUMN_MODIFIED, "Modified");
+        for header in [
+            SFTP_COLUMN_NAME,
+            SFTP_COLUMN_SIZE,
+            SFTP_COLUMN_PERMISSIONS,
+            SFTP_COLUMN_MODIFIED,
+        ] {
+            assert!(!header.contains("UTC"), "{header}");
+        }
+    }
 
     #[test]
     fn an_unsupported_protocol_says_it_cannot_be_opened_from_here() {

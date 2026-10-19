@@ -53,7 +53,7 @@ An FTP session opens the same file-manager tab, with listing, transfers, **Resum
 | Task | How |
 | --- | --- |
 | Go up, refresh, type a path | **Up**, **Refresh** and the **Folder** box above each pane |
-| Read a listing | Columns **Name**, **Size**, **Permissions** and **Modified (UTC)**. `[+]` marks a folder and `[>]` a link |
+| Read a listing | Columns **Name**, **Size**, **Permissions** and **Modified**. `[+]` marks a folder and `[>]` a link |
 | Upload | Select one file or folder in the local pane (one item per pane can be selected), then press F5 or Ctrl+Enter, or right-click it and choose **Upload**. Or drag it onto the server pane. Or drop files from your file manager onto the window: they upload into the server folder shown. While a dialog is open, dropped files are ignored and a drag in progress ends without a transfer |
 | Download | Select an item in the server pane, then press F5 or Ctrl+Enter, or right-click it and choose **Download**. Or drag it onto the local pane |
 | Folders | Transfer a folder to copy everything below it, up to 50,000 entries and 32 levels deep. A bigger folder is refused: transfer it in parts |

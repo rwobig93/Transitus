@@ -545,6 +545,8 @@ pub enum SettingsRequest {
     OpenThemeEditor(Option<String>),
     /// Delete the custom theme with this id, after the user confirmed.
     DeleteTheme(String),
+    /// Delete this theme file that failed to load, after the user confirmed.
+    DeleteThemeFile(PathBuf),
     /// Open the import and export window in this mode, or switch the open one to it.
     OpenImportExport(Direction),
     /// Open the update window on the update on offer (Update now).
@@ -758,6 +760,8 @@ pub enum Message {
     EditCustomTheme(String),
     /// The Delete button of a custom theme, by id; asks first.
     DeleteCustomTheme(String),
+    /// The Delete button of a theme file that failed to load, by path; asks first.
+    DeleteBrokenTheme(PathBuf),
     /// "Delete" on the question: the app deletes the theme.
     DeleteThemeConfirmed,
     /// "Cancel" on the question.
@@ -918,6 +922,14 @@ struct FolderRow {
     exists: bool,
 }
 
+/// What a Delete button of the Custom themes card asked to delete.
+enum PendingThemeDelete {
+    /// A loaded custom theme, by id.
+    Theme(String),
+    /// A theme file that failed to load.
+    File(PathBuf),
+}
+
 /// State of the settings screen.
 pub struct SettingsModel {
     config_dir: PathBuf,
@@ -954,8 +966,10 @@ pub struct SettingsModel {
     retention_invalid: bool,
     /// Changes the app has to carry out for the panels and the theme files.
     requests: Vec<SettingsRequest>,
-    /// The custom theme whose Delete button asked a question that is not answered yet.
-    pending_theme_delete: Option<String>,
+    /// The Delete button of a theme that asked a question that is not answered yet.
+    pending_theme_delete: Option<PendingThemeDelete>,
+    /// The theme files that failed to load, which the Custom themes card offers to delete.
+    broken_themes: Vec<PathBuf>,
     /// The section shown on the right.
     selected: SettingsSection,
     /// The folders the File system section lists; none until the app hands them over.
@@ -1023,6 +1037,7 @@ impl SettingsModel {
             retention_invalid: false,
             requests: Vec::new(),
             pending_theme_delete: None,
+            broken_themes: Vec::new(),
             selected,
             paths: None,
             opener: Box::new(SystemOpener),
@@ -1088,6 +1103,17 @@ impl SettingsModel {
     /// theme catalog is loaded.
     pub fn set_custom_themes(&mut self, themes: Vec<(String, String)>) {
         self.custom_themes = themes;
+    }
+
+    /// Sets the theme files that failed to load; the app calls it whenever the theme catalog is
+    /// loaded.
+    pub fn set_broken_themes(&mut self, files: Vec<PathBuf>) {
+        self.broken_themes = files;
+    }
+
+    /// Whether `path` is a theme file that failed to load.
+    fn knows_broken_theme(&self, path: &Path) -> bool {
+        self.broken_themes.iter().any(|broken| broken == path)
     }
 
     /// Whether `id` is a loaded custom theme.
@@ -1755,13 +1781,22 @@ impl SettingsModel {
             }
             Message::DeleteCustomTheme(id) => {
                 if self.knows_custom_theme(&id) {
-                    self.pending_theme_delete = Some(id);
+                    self.pending_theme_delete = Some(PendingThemeDelete::Theme(id));
+                }
+                return;
+            }
+            Message::DeleteBrokenTheme(path) => {
+                if self.knows_broken_theme(&path) {
+                    self.pending_theme_delete = Some(PendingThemeDelete::File(path));
                 }
                 return;
             }
             Message::DeleteThemeConfirmed => {
-                if let Some(id) = self.pending_theme_delete.take() {
-                    self.requests.push(SettingsRequest::DeleteTheme(id));
+                if let Some(pending) = self.pending_theme_delete.take() {
+                    self.requests.push(match pending {
+                        PendingThemeDelete::Theme(id) => SettingsRequest::DeleteTheme(id),
+                        PendingThemeDelete::File(path) => SettingsRequest::DeleteThemeFile(path),
+                    });
                 }
                 return;
             }
@@ -2083,16 +2118,26 @@ impl SettingsModel {
 
     /// The question the Delete button of a custom theme asks, "Cancel" being the safe answer.
     fn theme_delete_question(&self) -> Option<Popup<'_, Message>> {
-        let id = self.pending_theme_delete.as_deref()?;
-        let name = self
-            .custom_themes
-            .iter()
-            .find(|(custom, _)| custom == id)
-            .map_or(id, |(_, name)| name.as_str());
+        let prompt = match self.pending_theme_delete.as_ref()? {
+            PendingThemeDelete::Theme(id) => {
+                let name = self
+                    .custom_themes
+                    .iter()
+                    .find(|(custom, _)| custom == id)
+                    .map_or(id.as_str(), |(_, name)| name.as_str());
+                strings::theme_delete_prompt(name)
+            }
+            PendingThemeDelete::File(path) => strings::theme_delete_file_prompt(
+                &path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy(),
+            ),
+        };
         Some(Popup::confirm(
             THEME_DELETE_POPUP,
             strings::THEME_DELETE_TITLE,
-            strings::theme_delete_prompt(name),
+            prompt,
             strings::BUTTON_THEME_DELETE,
             Message::DeleteThemeConfirmed,
             Message::DeleteThemeCancelled,
@@ -2241,7 +2286,18 @@ impl SettingsModel {
         }
         for failure in &themes.errors {
             card = card.push(
-                text(strings::theme_load_failed(&failure.path, &failure.error)).style(text::danger),
+                row![
+                    container(
+                        text(strings::theme_load_failed(&failure.path, &failure.error))
+                            .style(text::danger)
+                    )
+                    .width(Length::Fill),
+                    key_button(text(strings::BUTTON_THEME_DELETE))
+                        .style(style::button_danger)
+                        .on_press(Message::DeleteBrokenTheme(failure.path.clone())),
+                ]
+                .spacing(style::SPACE_SM)
+                .align_y(iced::Alignment::Center),
             );
         }
         card
@@ -3135,6 +3191,73 @@ mod tests {
             matches!(sent[..], [Message::DeleteThemeCancelled]),
             "{sent:?}"
         );
+    }
+
+    fn broken_theme() -> PathBuf {
+        PathBuf::from("themes").join("broken.toml")
+    }
+
+    fn model_and_catalog_with_a_broken_theme() -> (SettingsModel, ThemeCatalog, tempfile::TempDir) {
+        let (mut model, dir) = model_with(LockedFields::default());
+        let mut catalog = ThemeCatalog::builtin();
+        catalog.errors.push(crate::theme::ThemeLoadError {
+            path: broken_theme(),
+            error: crate::theme::ThemeError::EmptyName,
+        });
+        model.set_broken_themes(catalog.error_paths());
+        model.selected = SettingsSection::CustomThemes;
+        (model, catalog, dir)
+    }
+
+    #[test]
+    fn a_theme_file_that_failed_to_load_has_a_delete_button() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let (model, catalog, _dir) = model_and_catalog_with_a_broken_theme();
+        let before_card = Probe::new(model.view(&ThemeCatalog::builtin())).focusable_count() - 1;
+
+        let mut probe = Probe::new(model.view(&catalog));
+        assert_eq!(probe.focusable_count(), before_card + 2, "New, then Delete");
+        let messages = probe.activate_each(Named::Space);
+        assert!(
+            matches!(&messages[before_card + 1][..], [Message::DeleteBrokenTheme(path)] if *path == broken_theme()),
+            "{:?}",
+            messages[before_card + 1]
+        );
+    }
+
+    #[test]
+    fn deleting_a_broken_theme_file_asks_first_and_records_the_request_only_when_confirmed() {
+        let (mut model, _catalog, _dir) = model_and_catalog_with_a_broken_theme();
+
+        model.update(Message::DeleteBrokenTheme(broken_theme()));
+        assert!(model.is_asking_theme_delete());
+        assert!(model.take_requests().is_empty(), "the question comes first");
+
+        model.update(Message::DeleteThemeCancelled);
+        model.update(Message::DeleteThemeConfirmed);
+        assert!(!model.is_asking_theme_delete());
+        assert!(model.take_requests().is_empty(), "cancelling records none");
+
+        model.update(Message::DeleteBrokenTheme(broken_theme()));
+        model.update(Message::DeleteThemeConfirmed);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::DeleteThemeFile(broken_theme())]
+        );
+    }
+
+    #[test]
+    fn a_theme_file_the_model_does_not_know_cannot_be_deleted() {
+        let (mut model, _catalog, _dir) = model_and_catalog_with_a_broken_theme();
+
+        model.update(Message::DeleteBrokenTheme(PathBuf::from("ghost.toml")));
+        model.update(Message::DeleteThemeConfirmed);
+
+        assert!(!model.is_asking_theme_delete());
+        assert!(model.take_requests().is_empty());
     }
 
     #[test]

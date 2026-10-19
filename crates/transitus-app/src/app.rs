@@ -456,6 +456,7 @@ impl App {
         window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
         settings.set_custom_themes(themes.custom_names());
+        settings.set_broken_themes(themes.error_paths());
         let theme_store = ThemeStore::new(settings.config_dir());
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
         let (windows, open) = WindowModes::with_title_bar(
@@ -1458,6 +1459,7 @@ impl App {
                     tasks.push(self.open_theme_editor(id.as_deref()));
                 }
                 SettingsRequest::DeleteTheme(id) => self.delete_theme(&id),
+                SettingsRequest::DeleteThemeFile(path) => self.delete_theme_file(&path),
                 SettingsRequest::OpenImportExport(direction) => {
                     tasks.push(self.open_import_export(direction));
                 }
@@ -2873,6 +2875,26 @@ impl App {
         self.reload_themes();
     }
 
+    /// Deletes a theme file that failed to load; any other path is ignored.
+    fn delete_theme_file(&mut self, path: &Path) {
+        if !self
+            .themes
+            .errors
+            .iter()
+            .any(|failure| failure.path == path)
+        {
+            return;
+        }
+        if let Err(error) = self.theme_store.delete(path) {
+            self.sessions
+                .notify(strings::theme_delete_failed(&strings::theme_store_error(
+                    &error,
+                )));
+            return;
+        }
+        self.reload_themes();
+    }
+
     /// The credential manager window, unless it is closing.
     fn credentials_window(&self) -> Option<window::Id> {
         let registry = self.windows.registry();
@@ -3054,6 +3076,7 @@ impl App {
     fn reload_themes(&mut self) {
         self.themes.reload(self.settings.config_dir());
         self.settings.set_custom_themes(self.themes.custom_names());
+        self.settings.set_broken_themes(self.themes.error_paths());
     }
 
     /// Re-reads the OS high-contrast setting if the chosen theme follows it.
@@ -5356,6 +5379,81 @@ mod tests {
 
         assert!(!app.theme_editors.is_open());
         assert!(closing(&app, window));
+    }
+
+    fn app_with_a_broken_theme(dir: &tempfile::TempDir) -> (App, std::path::PathBuf) {
+        let mut app = app_in(dir, LockedFields::default());
+        let themes = dir.path().join("themes");
+        std::fs::create_dir_all(&themes).expect("themes dir");
+        let broken = themes.join("broken.toml");
+        std::fs::write(&broken, "not a theme").expect("write");
+        app.reload_themes();
+        assert_eq!(app.themes.errors.len(), 1, "the file failed to load");
+        (app, broken)
+    }
+
+    #[test]
+    fn confirming_the_delete_of_a_broken_theme_file_removes_it_and_its_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, broken) = app_with_a_broken_theme(&dir);
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteBrokenTheme(broken.clone()),
+        ));
+        assert!(app.settings.is_asking_theme_delete());
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeCancelled,
+        ));
+        assert!(broken.exists(), "cancelling deletes nothing");
+        assert_eq!(app.themes.errors.len(), 1);
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteBrokenTheme(broken.clone()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(!broken.exists());
+        assert!(app.themes.errors.is_empty());
+        assert!(!app.sessions.has_prompt(), "no failure notice");
+    }
+
+    #[test]
+    fn a_broken_theme_file_outside_the_themes_folder_is_refused_with_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, _broken) = app_with_a_broken_theme(&dir);
+        let outside = dir.path().join("settings.toml");
+        std::fs::write(&outside, "keep").expect("write");
+        app.themes.errors.push(theme::ThemeLoadError {
+            path: outside.clone(),
+            error: theme::ThemeError::EmptyName,
+        });
+        app.settings.set_broken_themes(app.themes.error_paths());
+
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteBrokenTheme(outside.clone()),
+        ));
+        let _ = app.update(settings_message(
+            settings_screen::Message::DeleteThemeConfirmed,
+        ));
+
+        assert!(outside.exists(), "the file survives");
+        assert!(app.sessions.has_prompt(), "the refusal is shown");
+    }
+
+    #[test]
+    fn a_request_to_delete_a_file_that_did_not_fail_to_load_is_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, broken) = app_with_a_broken_theme(&dir);
+        add_custom_theme(&mut app, "sunset", "Sunset");
+        let loaded = dir.path().join("themes").join("sunset.toml");
+
+        app.delete_theme_file(&loaded);
+
+        assert!(loaded.exists(), "a loaded theme is not a broken file");
+        assert!(broken.exists());
+        assert!(!app.sessions.has_prompt());
     }
 
     #[test]

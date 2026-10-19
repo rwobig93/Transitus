@@ -748,6 +748,14 @@ impl ThemeCatalog {
             .collect()
     }
 
+    /// The path of each user theme file that failed to load, in catalog order.
+    pub fn error_paths(&self) -> Vec<PathBuf> {
+        self.errors
+            .iter()
+            .map(|failure| failure.path.clone())
+            .collect()
+    }
+
     /// The theme with this id.
     pub fn get(&self, id: &str) -> Option<&AppTheme> {
         self.themes.iter().find(|theme| theme.id == id)

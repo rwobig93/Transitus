@@ -645,6 +645,10 @@ pub fn theme_delete_prompt(name: &str) -> String {
     format!("Delete the theme \"{name}\"? Its file is removed.")
 }
 
+pub fn theme_delete_file_prompt(file_name: &str) -> String {
+    format!("Delete the theme file \"{file_name}\", which was not loaded? It is removed.")
+}
+
 pub fn theme_delete_failed(reason: &str) -> String {
     format!("The theme was not deleted: {reason}")
 }

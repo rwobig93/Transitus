@@ -377,7 +377,7 @@ impl Derived {
     /// The first color on the line from `start` to `target` that satisfies `ok`, else `target`.
     fn toward(start: Color, target: Color, ok: impl Fn(Color) -> bool) -> Color {
         (0..=Self::STEPS)
-            .map(|step| palette::mix(start, target, f32::from(step) / f32::from(Self::STEPS)))
+            .map(|step| Self::blend(start, target, f32::from(step) / f32::from(Self::STEPS)))
             .find(|&color| ok(color))
             .unwrap_or(target)
     }
@@ -1423,5 +1423,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn toward_steps_in_srgb_so_the_first_steps_off_a_black_page_are_small() {
+        let black = Color::BLACK;
+
+        let first = Derived::toward(black, Color::WHITE, |color| color != black);
+        let faint = Derived::toward(black, Color::WHITE, |color| {
+            color.relative_contrast(black) >= 1.2
+        });
+
+        // One step of 1/50 is 0.02 in sRGB; linear-light mixing would land near 0.15.
+        assert!((first.r - 0.02).abs() < 1e-4 && first.r == first.g && first.g == first.b);
+        assert!(faint.r < 0.12, "faint threshold landed at {}", faint.r);
+        assert!(faint.relative_contrast(black) >= 1.2);
     }
 }

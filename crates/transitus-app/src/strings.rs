@@ -5137,6 +5137,16 @@ mod tests {
         "tooltip(\"",
     ];
 
+    /// True when `ctor` starts at an identifier boundary, so `named_button("` does not count as `button("`.
+    fn calls_constructor(code: &str, ctor: &str) -> bool {
+        code.match_indices(ctor).any(|(at, _)| {
+            code[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|prev| !(prev.is_ascii_alphanumeric() || prev == '_'))
+        })
+    }
+
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).expect("read src dir") {
             let path = entry.expect("dir entry").path();
@@ -5165,7 +5175,10 @@ mod tests {
                 .unwrap_or_default();
             for (number, line) in production.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
-                if TEXT_CONSTRUCTORS.iter().any(|ctor| code.contains(ctor)) {
+                if TEXT_CONSTRUCTORS
+                    .iter()
+                    .any(|ctor| calls_constructor(code, ctor))
+                {
                     offenders.push(format!("{}:{}", file.display(), number + 1));
                 }
             }
@@ -5181,7 +5194,20 @@ mod tests {
     fn the_source_scan_recognises_an_inline_literal() {
         // Guards the scanner itself: if the constructor list stopped matching, the scan above
         // would pass vacuously.
-        let line = r#"let label = text("Inline");"#;
-        assert!(TEXT_CONSTRUCTORS.iter().any(|ctor| line.contains(ctor)));
+        let flagged = |line: &str| {
+            TEXT_CONSTRUCTORS
+                .iter()
+                .any(|ctor| calls_constructor(line, ctor))
+        };
+        for line in [
+            r#"let label = text("Inline");"#,
+            r#"let name = iced::widget::Text::new("x");"#,
+            r#"column![button("x")]"#,
+        ] {
+            assert!(flagged(line), "`{line}` should be flagged");
+        }
+        for line in [r#"named_button("x")"#, r#"my_text("x")"#, r#"context("x")"#] {
+            assert!(!flagged(line), "`{line}` should not be flagged");
+        }
     }
 }

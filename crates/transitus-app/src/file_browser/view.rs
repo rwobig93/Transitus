@@ -715,7 +715,9 @@ pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
             ));
             buttons
         }
-        TransferState::Completed | TransferState::Skipped => {
+        TransferState::Completed
+        | TransferState::CompletedWithWarnings(_)
+        | TransferState::Skipped => {
             vec![small_button(
                 strings::SFTP_REMOVE,
                 Some(Message::Remove(job.id)),
@@ -746,5 +748,24 @@ pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
     ]
     .spacing(GAP)
     .align_y(Alignment::Center);
-    column![first, second].spacing(2.0).into()
+    let details = job_details(job).into_iter().map(|line| {
+        text(line)
+            .size(SMALL_TEXT_SIZE)
+            .style(theme::secondary_text)
+            .into()
+    });
+    column![first, second].extend(details).spacing(2.0).into()
+}
+
+/// The lines under a job's status: the backend's note, then the warnings of a finished job.
+fn job_details(job: &TransferJob) -> Vec<String> {
+    let warnings = match &job.state {
+        TransferState::CompletedWithWarnings(warnings) => warnings.as_slice(),
+        _ => &[],
+    };
+    job.note
+        .iter()
+        .chain(warnings)
+        .map(|line| display_safe(line))
+        .collect()
 }

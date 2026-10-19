@@ -887,7 +887,7 @@ impl FileBrowser {
         for job in &jobs {
             if job.state.is_finished()
                 && self.seen.insert(job.id)
-                && job.state == TransferState::Completed
+                && job.state.is_completed()
                 && let Some(side) = self.touches(job)
                 && !refresh.contains(&side)
             {

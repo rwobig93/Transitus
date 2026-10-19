@@ -17,8 +17,11 @@
 //! - `E` only closes a directory that was opened, and every file gets exactly the announced
 //!   number of bytes followed by a zero status byte.
 //!
-//! The caller acknowledges each [`SinkEvent`] except [`SinkEvent::Data`] with one `0x00` byte
-//! (or stops, to refuse), exactly as the protocol wants it.
+//! The caller acknowledges each [`SinkEvent`] except [`SinkEvent::Data`] and
+//! [`SinkEvent::Warning`] with one `0x00` byte (or stops, to refuse), exactly as the protocol
+//! wants it. A `0x01` message between the records inside a requested directory is a warning
+//! the server reports about one item: like OpenSSH's own sink, nothing is sent back and reading
+//! goes on. In every other place, and for `0x02` anywhere, a message ends the transfer.
 
 use super::MAX_LINE_BYTES;
 use super::error::ProtocolError;
@@ -84,6 +87,9 @@ pub enum SinkEvent {
     FileEnd,
     /// The current directory ends.
     EndDir,
+    /// The server could not read one item of the requested directory and went on to the next.
+    /// The text is safe to show.
+    Warning(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +98,10 @@ enum State {
     Idle,
     /// Collecting a control line (the record letter included).
     Control,
-    /// Collecting the text of a `0x01`/`0x02` message.
+    /// Collecting the text of a `0x01`/`0x02` message that ends the transfer.
     Message { fatal: bool },
+    /// Collecting the text of a `0x01` message the transfer goes on after.
+    Warning,
     /// Inside a file: this many data bytes are still due.
     Data { remaining: u64 },
     /// The data is complete: the status byte is due.
@@ -177,6 +185,7 @@ impl SinkDecoder {
                     }
                     self.line.clear();
                     match byte {
+                        1 if self.depth > 0 => self.state = State::Warning,
                         1 | 2 => self.state = State::Message { fatal: byte == 2 },
                         b'C' | b'D' | b'E' | b'T' => {
                             self.line.push(byte);
@@ -185,7 +194,7 @@ impl SinkDecoder {
                         other => return Err(ProtocolError::UnexpectedByte(other)),
                     }
                 }
-                State::Control | State::Message { .. } => {
+                State::Control | State::Message { .. } | State::Warning => {
                     let end = data.iter().position(|byte| *byte == b'\n');
                     let take = end.unwrap_or(data.len());
                     if self.line.len() + take > MAX_LINE_BYTES {
@@ -242,6 +251,15 @@ impl SinkDecoder {
             } else {
                 ProtocolError::RemoteWarning(text)
             });
+        }
+        if state == State::Warning {
+            // Counted as an entry, so a server cannot keep sending them without bound.
+            self.entries += 1;
+            if self.entries > self.limits.max_entries {
+                return Err(ProtocolError::TooManyEntries(self.limits.max_entries));
+            }
+            out.push(SinkEvent::Warning(display_safe_bytes(&self.line)));
+            return Ok(());
         }
         match Record::parse(&self.line)? {
             Record::Times(times) => {
@@ -625,6 +643,101 @@ mod tests {
         let mut d = decoder(false);
         let (_, r) = run(&mut d, b"C0644 1 top\nx\x01read error\n");
         assert_eq!(r, Err(ProtocolError::RemoteWarning("read error".into())));
+    }
+
+    #[test]
+    fn a_recursive_request_goes_on_after_an_item_warning() {
+        let stream = b"D0755 0 top\nC0644 1 a\nx\0\x01scp: b: Permission denied\nC0644 1 c\ny\0E\n";
+        let mut d = decoder(true);
+        let (events, result) = run(&mut d, stream);
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            events,
+            [
+                SinkEvent::Dir {
+                    mode: 0o755,
+                    name: "top".into(),
+                    depth: 1
+                },
+                file_event(1, "a", 1),
+                SinkEvent::Data(b"x".to_vec()),
+                SinkEvent::FileEnd,
+                SinkEvent::Warning("scp: b: Permission denied".into()),
+                file_event(1, "c", 1),
+                SinkEvent::Data(b"y".to_vec()),
+                SinkEvent::FileEnd,
+                SinkEvent::EndDir,
+            ]
+        );
+        assert!(d.is_complete());
+    }
+
+    #[test]
+    fn a_message_outside_a_requested_directory_ends_the_transfer() {
+        // Without `-r` there is no directory, and before the top-level entry the message is
+        // about the requested path itself.
+        for recursive in [false, true] {
+            let mut d = decoder(recursive);
+            let (events, result) =
+                run(&mut d, b"\x01scp: top: Permission denied\nC0644 1 top\nx\0");
+            assert_eq!(
+                result,
+                Err(ProtocolError::RemoteWarning(
+                    "scp: top: Permission denied".into()
+                ))
+            );
+            assert!(events.is_empty());
+        }
+        // The same inside a directory of a stream without `-r` cannot happen: `D` is refused.
+        let mut d = decoder(false);
+        let (_, result) = run(&mut d, b"D0755 0 top\n\x01scp: b: x\n");
+        assert_eq!(result, Err(ProtocolError::DirectoryNotAllowed));
+    }
+
+    #[test]
+    fn a_warning_decodes_the_same_in_any_chunking() {
+        let stream = b"D0755 0 top\n\x01bad\x1b[2J\nE\n";
+        for size in 1..stream.len() {
+            let mut d = decoder(true);
+            let mut events = Vec::new();
+            for chunk in stream.chunks(size) {
+                d.feed(chunk, &mut events).unwrap();
+            }
+            assert_eq!(events[1], SinkEvent::Warning("bad?[2J".into()), "{size}");
+            assert!(d.is_complete());
+        }
+    }
+
+    #[test]
+    fn only_a_warning_between_records_is_survivable() {
+        for (stream, expected) in [
+            // Fatal stays fatal in a recursive transfer.
+            (
+                &b"D0755 0 top\nC0644 1 a\nx\0\x02bye\n"[..],
+                ProtocolError::RemoteFatal("bye".into()),
+            ),
+            // So does an error status after the data of a file: its content cannot be trusted.
+            (
+                b"D0755 0 top\nC0644 1 a\nx\x01read error\n",
+                ProtocolError::RemoteWarning("read error".into()),
+            ),
+        ] {
+            let mut d = decoder(true);
+            let (_, result) = run(&mut d, stream);
+            assert_eq!(result, Err(expected));
+        }
+    }
+
+    #[test]
+    fn warnings_count_against_the_entry_limit() {
+        let limits = SinkLimits {
+            max_entries: 3,
+            ..SinkLimits::default()
+        };
+        let mut d = SinkDecoder::new(request(true), limits);
+        let (events, result) = run(&mut d, b"D0755 0 top\n\x01a\n\x01b\n\x01c\n");
+        assert_eq!(result, Err(ProtocolError::TooManyEntries(3)));
+        assert_eq!(events.len(), 3, "the directory and two warnings");
     }
 
     #[test]

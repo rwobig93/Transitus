@@ -1,7 +1,9 @@
 //! Downloads: this side is the SCP sink, the server runs `scp -f`.
 //!
 //! [`download`] sends the ready byte, feeds everything the server answers to a
-//! [`SinkDecoder`] and acts on its events, acknowledging each one. The decoder has already
+//! [`SinkDecoder`] and acts on its events, acknowledging each one except data and warnings
+//! (a folder download goes on after the items the server could not read and lists them in
+//! [`TransferOutcome::CompletedWithWarnings`]). The decoder has already
 //! pinned the top-level name and bounded every size and count; what is left here is mapping
 //! names to local files safely and writing them the way the SFTP backend does (temporary
 //! sibling, rename, no links followed, no remote permissions).
@@ -28,6 +30,10 @@ use crate::transfer::{
 
 /// Bytes read from the server per step.
 const CHUNK: usize = 64 * 1024;
+
+/// Warnings kept for the job (the rest are only counted) and the longest one kept.
+const MAX_WARNINGS: usize = 20;
+const MAX_WARNING_CHARS: usize = 200;
 
 /// Downloads `job.remote_path` to `job.local_path`: a file goes to that path, a directory
 /// (with [`ScpOptions::recursive`]) becomes that directory.
@@ -105,6 +111,45 @@ fn write_error(err: &io::Error) -> TransferError {
     TransferError::local("cannot write the local file", err)
 }
 
+/// The messages the server sent about items it skipped, bounded in count and length.
+#[derive(Default)]
+struct Warnings {
+    kept: Vec<String>,
+    /// All of them, including those not kept.
+    total: usize,
+}
+
+impl Warnings {
+    fn add(&mut self, text: &str) {
+        self.total += 1;
+        if self.kept.len() < MAX_WARNINGS {
+            let mut text = text.to_owned();
+            if let Some((cut, _)) = text.char_indices().nth(MAX_WARNING_CHARS) {
+                text.truncate(cut);
+                text.push_str("...");
+            }
+            self.kept.push(text);
+        }
+    }
+
+    /// Whether the remote's end is what a scp that reported errors looks like (status 1, not
+    /// killed by a signal).
+    fn explain_exit(&self, exit: &RemoteExit) -> bool {
+        self.total > 0 && exit.signal.is_none() && exit.status == Some(1)
+    }
+
+    fn outcome(&mut self) -> TransferOutcome {
+        if self.total == 0 {
+            return TransferOutcome::Completed;
+        }
+        let mut kept = std::mem::take(&mut self.kept);
+        if self.total > kept.len() {
+            kept.push(format!("{} more not shown", self.total - kept.len()));
+        }
+        TransferOutcome::CompletedWithWarnings(kept)
+    }
+}
+
 /// What to do with a file the server sends.
 enum Decision {
     Write,
@@ -132,6 +177,8 @@ struct Receiver<'a> {
     commit: Option<(PathBuf, PathBuf)>,
     /// Whether EOF was already sent on the remote's stdin.
     hung_up: bool,
+    /// What the server reported about items it skipped (a folder download goes on after them).
+    warnings: Warnings,
 }
 
 impl<'a> Receiver<'a> {
@@ -162,6 +209,7 @@ impl<'a> Receiver<'a> {
             early: None,
             commit: None,
             hung_up: false,
+            warnings: Warnings::default(),
         }
     }
 
@@ -204,7 +252,7 @@ impl<'a> Receiver<'a> {
             let fed = self.decoder.feed(&chunk[..count], &mut events);
             for event in events.drain(..) {
                 self.handle(event).await?;
-                if let Some(outcome) = self.early {
+                if let Some(outcome) = self.early.take() {
                     self.close().await;
                     return Ok(outcome);
                 }
@@ -231,7 +279,7 @@ impl<'a> Receiver<'a> {
                 .await
                 .map_err(|err| TransferError::local("cannot move the finished file", &err))?;
         }
-        Ok(TransferOutcome::Completed)
+        Ok(self.warnings.outcome())
     }
 
     /// Reads what is left until the server ends the stream (bounded); anything the decoder does
@@ -278,7 +326,11 @@ impl<'a> Receiver<'a> {
             return Ok(());
         };
         match wait_exit(exit).await {
-            Some(ended) if ended.failed() => Err(exit_failure(&ended)),
+            // After reporting errors the remote scp exits with status 1; that is expected
+            // once it did report some.
+            Some(ended) if ended.failed() && !self.warnings.explain_exit(&ended) => {
+                Err(exit_failure(&ended))
+            }
             _ => Ok(()),
         }
     }
@@ -312,6 +364,11 @@ impl<'a> Receiver<'a> {
                     apply_times(&frame.path, frame.times, true).await;
                 }
                 self.ack().await
+            }
+            // The server goes on by itself; nothing is sent back.
+            SinkEvent::Warning(text) => {
+                self.warnings.add(&text);
+                Ok(())
             }
         }
     }

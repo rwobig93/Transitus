@@ -2055,6 +2055,7 @@ async fn a_job_row_draws_in_every_state() {
         TransferState::Running,
         TransferState::Cancelling,
         TransferState::Completed,
+        TransferState::CompletedWithWarnings(vec!["a".to_owned()]),
         TransferState::Skipped,
         TransferState::Cancelled,
         TransferState::Failed("\u{1b}[31mboom".to_owned()),
@@ -2360,6 +2361,62 @@ fn row_buttons(job: &TransferJob) -> (Vec<String>, Vec<String>) {
         .activate_each(Named::Space)
         .concat();
     (labels, shown(&sent))
+}
+
+/// Every text of a job row.
+fn row_texts(job: &TransferJob) -> Vec<String> {
+    use crate::panels::focus_probe::Probe;
+
+    let mut texts = Texts(Vec::new());
+    Probe::new(job_row(job)).operate(&mut texts);
+    texts.0
+}
+
+#[tokio::test]
+async fn a_job_row_lists_its_note_and_the_warnings_of_a_finished_download() {
+    let queue = TransferQueue::current();
+    queue.register_backend(TransferProtocol::Scp, Arc::new(Hold));
+    let id = queue
+        .enqueue(TransferRequest::download(
+            TransferProtocol::Scp,
+            "/srv/top",
+            "dl/top",
+        ))
+        .unwrap();
+    let mut job = queue.job(id).unwrap();
+    queue.cancel_all();
+
+    job.state = TransferState::Completed;
+    let plain = row_texts(&job);
+    assert!(!plain.iter().any(|t| t.contains("warning")), "{plain:?}");
+
+    job.state = TransferState::CompletedWithWarnings(vec![
+        "scp: /srv/top/b: Permission denied".to_owned(),
+        "scp: /srv/top/\u{1b}[2Jc: No such file".to_owned(),
+    ]);
+    let warned = row_texts(&job);
+    assert!(
+        warned.contains(&"Completed with warnings".to_owned()),
+        "{warned:?}"
+    );
+    assert_eq!(
+        strings::sftp_state_label(&job.state),
+        "Completed with warnings"
+    );
+    assert!(warned.contains(&"scp: /srv/top/b: Permission denied".to_owned()));
+    assert!(
+        warned.contains(&"scp: /srv/top/?[2Jc: No such file".to_owned()),
+        "server text is made safe: {warned:?}"
+    );
+    assert_eq!(row_buttons(&job).0, ["Remove"]);
+
+    job.state = TransferState::Running;
+    job.note = Some("source changed, transfer restarted".to_owned());
+    let noted = row_texts(&job);
+    assert!(
+        noted.contains(&"source changed, transfer restarted".to_owned()),
+        "{noted:?}"
+    );
 }
 
 #[tokio::test]

@@ -947,8 +947,21 @@ async fn a_probe_the_server_cannot_answer_is_an_error_not_a_missing_file() {
 
 /// Downloads `/srv/top` from a server that answers `scp -f` with `stream`.
 async fn hostile_download(stream: &[u8]) -> (Fixture, TransferJob) {
+    hostile_download_with(ScpOptions::default(), 0, stream).await
+}
+
+/// [`hostile_download`] with the options of the client and the exit status the server ends with.
+async fn hostile_download_with(
+    options: ScpOptions,
+    exit_status: u32,
+    stream: &[u8],
+) -> (Fixture, TransferJob) {
     let bytes = stream.to_vec();
-    let f = Fixture::start_with(|server| server.hostile_source(bytes), ScpOptions::default()).await;
+    let f = Fixture::start_with(
+        |server| server.hostile_source(bytes).exiting_with(exit_status),
+        options,
+    )
+    .await;
     let job = f
         .download("/srv/top", &f.local("dl/top"), TransferOptions::default())
         .await;
@@ -1114,6 +1127,112 @@ async fn server_chosen_sizes_and_counts_are_capped_before_anything_is_allocated(
         let reason = failed_reason(&job);
         assert!(!reason.chars().any(char::is_control), "{reason:?}");
         // Files finished before the limit was hit may stay; nothing half-written does.
+        assert_contained(&f);
+    }
+}
+
+/// A client that did not ask for directories (`scp -f` without `-r`).
+fn single_file() -> ScpOptions {
+    ScpOptions {
+        recursive: false,
+        ..ScpOptions::default()
+    }
+}
+
+fn warnings_of(job: &TransferJob) -> &[String] {
+    match &job.state {
+        TransferState::CompletedWithWarnings(warnings) => warnings,
+        other => panic!("expected a job with warnings, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_download_skips_an_item_the_server_could_not_read_and_lists_it() {
+    let (f, job) = hostile_download_with(
+        ScpOptions::default(),
+        1,
+        b"D0755 0 top\nC0644 1 a\nx\0\x01scp: /srv/top/b: Permission denied\x1b[2J\nC0644 1 c\ny\0E\n",
+    )
+    .await;
+
+    assert_eq!(
+        warnings_of(&job),
+        ["scp: /srv/top/b: Permission denied?[2J"]
+    );
+    assert!(job.state.is_completed());
+    assert_eq!(std::fs::read(f.local("dl/top/a")).unwrap(), b"x");
+    assert_eq!(std::fs::read(f.local("dl/top/c")).unwrap(), b"y");
+    assert!(!f.local("dl/top/b").exists());
+    assert_contained(&f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_first_twenty_warnings_are_kept_and_each_is_shortened() {
+    let mut stream = b"D0755 0 top\n".to_vec();
+    for number in 0..25 {
+        stream.extend(format!("\x01scp: {number} {}\n", "x".repeat(300)).as_bytes());
+    }
+    stream.extend(b"E\n");
+
+    let (_f, job) = hostile_download_with(ScpOptions::default(), 1, &stream).await;
+
+    let warnings = warnings_of(&job);
+    assert_eq!(warnings.len(), 21, "{warnings:?}");
+    assert!(warnings[..20].iter().all(|w| w.chars().count() == 203));
+    assert!(warnings[0].starts_with("scp: 0 x") && warnings[0].ends_with("..."));
+    assert_eq!(warnings[20], "5 more not shown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_status_one_without_a_reported_warning_still_fails_a_folder_download() {
+    let (_f, job) = hostile_download_with(
+        ScpOptions::default(),
+        1,
+        b"D0755 0 top\nC0644 1 a\nx\0C0644 1 c\ny\0E\n",
+    )
+    .await;
+
+    assert!(failed_reason(&job).contains("exit status 1"), "{job:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warning_does_not_excuse_other_remote_failures() {
+    let stream = b"D0755 0 top\nC0644 1 a\nx\0\x01scp: b: Permission denied\nE\n";
+    for status in [2, 127] {
+        let (_f, job) = hostile_download_with(ScpOptions::default(), status, stream).await;
+        assert!(
+            failed_reason(&job).contains(&format!("exit status {status}")),
+            "{job:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fatal_message_or_a_bad_file_status_still_fails_a_folder_download() {
+    for stream in [
+        &b"D0755 0 top\nC0644 1 a\nx\0\x02scp: out of memory\nC0644 1 c\ny\0E\n"[..],
+        b"D0755 0 top\nC0644 1 a\nx\x01scp: a: read error\nE\n",
+    ] {
+        let (f, job) = hostile_download_with(ScpOptions::default(), 1, stream).await;
+        assert!(
+            matches!(job.state, TransferState::Failed(_)),
+            "{:?}: {job:?}",
+            String::from_utf8_lossy(stream)
+        );
+        assert!(!f.local("dl/top/c").exists());
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warning_about_the_requested_path_itself_still_fails_the_download() {
+    // A single file and a folder alike: nothing was downloaded yet to go on with.
+    for options in [single_file(), ScpOptions::default()] {
+        let (f, job) =
+            hostile_download_with(options, 1, b"\x01scp: /srv/top: Permission denied\n").await;
+
+        assert!(failed_reason(&job).contains("Permission denied"), "{job:?}");
+        assert!(!f.local("dl/top").exists());
         assert_contained(&f);
     }
 }

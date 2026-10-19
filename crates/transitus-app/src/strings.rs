@@ -983,6 +983,7 @@ pub fn sftp_state_label(state: &transitus_ssh::transfer::TransferState) -> Strin
         TransferState::Running => "Transferring".to_owned(),
         TransferState::Cancelling => "Cancelling".to_owned(),
         TransferState::Completed => "Done".to_owned(),
+        TransferState::CompletedWithWarnings(_) => "Completed with warnings".to_owned(),
         TransferState::Skipped => "Skipped (already there)".to_owned(),
         TransferState::Cancelled => "Cancelled".to_owned(),
         TransferState::Failed(reason) => format!("Failed: {reason}"),

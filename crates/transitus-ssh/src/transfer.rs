@@ -12,9 +12,9 @@
 //! # Life of a job
 //!
 //! ```text
-//! Queued --> Running --> Completed | Skipped | Failed(reason) | Cancelled
+//! Queued --> Running --> Completed | CompletedWithWarnings | Skipped | Failed(reason) | Cancelled
 //!    |           |
-//!    |           +--> Cancelling --> Cancelled | Completed | Failed(reason)
+//!    |           +--> Cancelling --> Cancelled | Completed | CompletedWithWarnings | Failed(reason)
 //!    +--> Cancelled
 //! Failed | Cancelled --retry--> Queued
 //! ```
@@ -142,6 +142,9 @@ pub enum TransferState {
     Cancelling,
     /// The destination holds the complete file.
     Completed,
+    /// A folder download finished without the items the server reported problems with. The
+    /// messages are safe to show.
+    CompletedWithWarnings(Vec<String>),
     /// The destination existed and the [`ConflictPolicy`] said to leave it.
     Skipped,
     Cancelled,
@@ -150,6 +153,11 @@ pub enum TransferState {
 }
 
 impl TransferState {
+    /// Finished with everything that was asked for in place (warnings aside).
+    pub fn is_completed(&self) -> bool {
+        matches!(self, Self::Completed | Self::CompletedWithWarnings(_))
+    }
+
     /// Running or stopping: a backend is working on the job.
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Running | Self::Cancelling)
@@ -157,23 +165,31 @@ impl TransferState {
 
     /// Nothing more happens to the job unless it is retried.
     pub fn is_finished(&self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Skipped | Self::Cancelled | Self::Failed(_)
-        )
+        self.is_completed() || matches!(self, Self::Skipped | Self::Cancelled | Self::Failed(_))
     }
 
     /// Whether the state machine allows moving from `self` to `next`.
     pub fn can_become(&self, next: &TransferState) -> bool {
-        use TransferState::{Cancelled, Cancelling, Completed, Failed, Queued, Running, Skipped};
+        use TransferState::{
+            Cancelled, Cancelling, Completed, CompletedWithWarnings, Failed, Queued, Running,
+            Skipped,
+        };
         matches!(
             (self, next),
             (Queued, Running | Cancelled)
                 | (
                     Running,
-                    Cancelling | Completed | Skipped | Failed(_) | Cancelled
+                    Cancelling
+                        | Completed
+                        | CompletedWithWarnings(_)
+                        | Skipped
+                        | Failed(_)
+                        | Cancelled
                 )
-                | (Cancelling, Cancelled | Completed | Failed(_))
+                | (
+                    Cancelling,
+                    Cancelled | Completed | CompletedWithWarnings(_) | Failed(_)
+                )
                 | (Failed(_) | Cancelled, Queued)
         )
     }
@@ -239,11 +255,7 @@ impl TransferJob {
     pub fn fraction(&self) -> Option<f32> {
         let total = self.bytes_total?;
         if total == 0 {
-            return Some(if self.state == TransferState::Completed {
-                1.0
-            } else {
-                0.0
-            });
+            return Some(if self.state.is_completed() { 1.0 } else { 0.0 });
         }
         #[allow(
             clippy::cast_precision_loss,
@@ -314,10 +326,13 @@ impl TransferRequest {
 }
 
 /// How a backend ended a job that did not fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferOutcome {
     /// The destination holds the complete file.
     Completed,
+    /// A folder transfer went through except for items the server could not read; the messages
+    /// (safe to show) say which.
+    CompletedWithWarnings(Vec<String>),
     /// The destination existed and was left alone ([`ConflictPolicy::Skip`] or a resumed file
     /// that was already complete).
     Skipped,
@@ -575,6 +590,9 @@ impl Shared {
                         entry.job.bytes_done = total;
                     }
                     TransferState::Completed
+                }
+                Ok(TransferOutcome::CompletedWithWarnings(warnings)) => {
+                    TransferState::CompletedWithWarnings(warnings)
                 }
                 Ok(TransferOutcome::Skipped) => TransferState::Skipped,
                 Err(TransferError::Cancelled) => TransferState::Cancelled,
@@ -879,6 +897,9 @@ mod tests {
                     }
                     "panic" => panic!("backend bug"),
                     "skip" => Ok(TransferOutcome::Skipped),
+                    "warn" => Ok(TransferOutcome::CompletedWithWarnings(vec![
+                        "b: cannot read".into(),
+                    ])),
                     _ => {
                         ctx.progress.set_total(10);
                         ctx.progress.set_done(10);
@@ -913,8 +934,12 @@ mod tests {
 
     #[test]
     fn the_state_machine_allows_exactly_the_documented_moves() {
-        use TransferState::{Cancelled, Cancelling, Completed, Failed, Queued, Running, Skipped};
+        use TransferState::{
+            Cancelled, Cancelling, Completed, CompletedWithWarnings, Failed, Queued, Running,
+            Skipped,
+        };
         let failed = || Failed("x".into());
+        let warned = || CompletedWithWarnings(vec!["w".into()]);
         let states = [
             Queued,
             Running,
@@ -923,17 +948,20 @@ mod tests {
             Skipped,
             Cancelled,
             failed(),
+            warned(),
         ];
         let allowed: &[(TransferState, TransferState)] = &[
             (Queued, Running),
             (Queued, Cancelled),
             (Running, Cancelling),
             (Running, Completed),
+            (Running, warned()),
             (Running, Skipped),
             (Running, failed()),
             (Running, Cancelled),
             (Cancelling, Cancelled),
             (Cancelling, Completed),
+            (Cancelling, warned()),
             (Cancelling, failed()),
             (Failed("y".into()), Queued),
             (Cancelled, Queued),
@@ -956,6 +984,7 @@ mod tests {
         assert!(!TransferState::Queued.is_active());
         for finished in [
             TransferState::Completed,
+            TransferState::CompletedWithWarnings(vec!["w".into()]),
             TransferState::Skipped,
             TransferState::Cancelled,
             TransferState::Failed("x".into()),
@@ -963,6 +992,9 @@ mod tests {
             assert!(finished.is_finished(), "{finished:?}");
             assert!(!finished.is_active());
         }
+        assert!(TransferState::Completed.is_completed());
+        assert!(TransferState::CompletedWithWarnings(Vec::new()).is_completed());
+        assert!(!TransferState::Skipped.is_completed());
         assert!(!TransferState::Queued.is_finished());
         assert!(!TransferState::Running.is_finished());
     }
@@ -1217,6 +1249,19 @@ mod tests {
         let queue = queue_with(&script);
         let id = queue.enqueue(upload("skip")).unwrap();
         assert_eq!(queue.wait(id).await.unwrap().state, TransferState::Skipped);
+    }
+
+    #[tokio::test]
+    async fn a_job_with_warnings_keeps_them_and_counts_as_completed() {
+        let script = Arc::new(Script::default());
+        let queue = queue_with(&script);
+        let id = queue.enqueue(upload("warn")).unwrap();
+        let job = queue.wait(id).await.unwrap();
+        assert_eq!(
+            job.state,
+            TransferState::CompletedWithWarnings(vec!["b: cannot read".into()])
+        );
+        assert!(job.state.is_finished() && job.state.is_completed());
     }
 
     #[tokio::test]

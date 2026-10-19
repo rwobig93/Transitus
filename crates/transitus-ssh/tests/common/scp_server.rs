@@ -79,6 +79,8 @@ pub struct ScpServer {
     pub stall_sink: bool,
     /// How the channel ends after the run.
     pub finish: Finish,
+    /// The exit status of a run that went well (1 for a scp that reported item errors).
+    pub exit_status: u32,
     /// What answers the shell check.
     pub shell: FakeShell,
 }
@@ -91,6 +93,7 @@ impl ScpServer {
             missing: false,
             stall_sink: false,
             finish: Finish::InOrder,
+            exit_status: 0,
             shell: FakeShell::Posix,
         }
     }
@@ -117,6 +120,11 @@ impl ScpServer {
 
     pub fn finishing(mut self, finish: Finish) -> Self {
         self.finish = finish;
+        self
+    }
+
+    pub fn exiting_with(mut self, status: u32) -> Self {
+        self.exit_status = status;
         self
     }
 
@@ -173,7 +181,7 @@ impl ScpServer {
         let _ = stream.shutdown().await;
         match result {
             Ok(()) => ScpRun {
-                status: 0,
+                status: self.exit_status,
                 stderr: None,
             },
             Err(message) => ScpRun {

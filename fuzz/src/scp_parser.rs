@@ -260,6 +260,11 @@ fn check_events(events: &[SinkEvent], top: &str, recursive: bool, limits: SinkLi
                 assert!(depth > 0, "an end without a directory");
                 depth -= 1;
             }
+            SinkEvent::Warning(text) => {
+                assert!(recursive && depth > 0, "a warning outside a directory");
+                assert_text_is_safe(text);
+                entries += 1;
+            }
         }
         assert!(entries <= limits.max_entries);
     }

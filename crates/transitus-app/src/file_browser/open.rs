@@ -226,7 +226,7 @@ impl FileBrowser {
         let waiting = std::mem::take(&mut self.opens.waiting);
         for wait in waiting {
             match self.queue.job(wait.job).map(|job| job.state) {
-                Some(TransferState::Completed) => match cache::protect(&wait.file.path) {
+                Some(state) if state.is_completed() => match cache::protect(&wait.file.path) {
                     Ok(()) => self.opens.ready.push(wait.file),
                     Err(reason) => {
                         self.notice = Some(strings::file_cache_failed(

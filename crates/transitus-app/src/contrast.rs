@@ -11,7 +11,7 @@
 //! plus [`Derived`], not measured from pixels.
 
 use iced::theme::palette::Pair;
-use iced::widget::{checkbox, text_editor};
+use iced::widget::{checkbox, text_editor, text_input};
 use iced::{Background, Color, Theme};
 
 use crate::style;
@@ -224,6 +224,13 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         Check {
             name: "editor text on selection",
             ratio: editor.value.relative_contrast(editor.selection),
+            min: floors.selected_text,
+        },
+        Check {
+            name: "input text on selection",
+            ratio: palette
+                .text
+                .relative_contrast(style::input(theme, text_input::Status::Active).selection),
             min: floors.selected_text,
         },
         editor_pair("editor border", editor.border.color, floors.border),

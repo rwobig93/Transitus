@@ -184,6 +184,7 @@ impl FailureDetail {
         .spacing(style::SPACE_XS);
         let editor = text_editor(&self.content)
             .on_action(Message::Edit)
+            .style(style::text_editor)
             .font(Font::MONOSPACE)
             .size(style::TEXT_BASE)
             .padding(style::SPACE_SM)

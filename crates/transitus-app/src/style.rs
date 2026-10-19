@@ -288,7 +288,7 @@ pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
         icon: if disabled { text } else { secondary },
         placeholder: if disabled { text } else { secondary },
         value: text,
-        selection: theme.extended_palette().primary.weak.color,
+        selection: Derived::text_selection(theme),
     }
 }
 
@@ -764,6 +764,16 @@ mod tests {
                 input(&theme, text_input::Status::Active).border.color,
                 "{id}"
             );
+        }
+    }
+
+    #[test]
+    fn an_input_and_an_editor_select_in_the_same_fill() {
+        for (id, theme) in themes() {
+            let field = input(&theme, text_input::Status::Active);
+            let editor = text_editor(&theme, editor::Status::Active);
+            assert_eq!(field.selection, Derived::text_selection(&theme), "{id}");
+            assert_eq!(field.selection, editor.selection, "{id}");
         }
     }
 

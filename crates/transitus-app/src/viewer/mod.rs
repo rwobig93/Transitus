@@ -522,6 +522,7 @@ impl FileViewer {
         };
         let editor = text_editor(content)
             .on_action(Message::Edit)
+            .style(style::text_editor)
             .font(Font::MONOSPACE)
             .size(style::TEXT_BASE)
             .padding(style::SPACE_SM)

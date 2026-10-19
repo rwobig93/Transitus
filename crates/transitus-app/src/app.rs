@@ -108,7 +108,7 @@ use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::{SessionKey, saved_session_id};
+use crate::session::spec::{SessionKey, SharedTabTitle, saved_session_id};
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
@@ -248,6 +248,8 @@ pub struct App {
     escape_policy: SharedEscapePolicy,
     /// Shared with the session terminals, likewise.
     input_config: SharedInputConfig,
+    /// The app-wide tab title shared with the terminal and RDP registries; set with the settings.
+    tab_title: SharedTabTitle,
     session_lock: SessionLock,
     /// Panel hosts register here in `with_parts`; see the `panels` module docs.
     panels: Panels<Message>,
@@ -475,10 +477,13 @@ impl App {
         ActionBarSetting::set_global(settings.effective().remote_action_bar);
         let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
         sessions.set_input_config(input_config.clone());
+        let tab_title = SharedTabTitle::new(settings.effective().tab_title.clone());
+        sessions.set_tab_title_default(tab_title.clone());
         let mut session_lock = SessionLock::new(vault);
         session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
+        rdp.set_tab_title_default(tab_title.clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
         crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
@@ -486,6 +491,7 @@ impl App {
             windows,
             escape_policy,
             input_config,
+            tab_title,
             settings,
             themes,
             theme_store,
@@ -761,6 +767,8 @@ impl App {
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
                 self.input_config
                     .set(self.settings.effective().terminal_input.into());
+                self.tab_title
+                    .set(self.settings.effective().tab_title.clone());
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
                 ActionBarSetting::set_global(self.settings.effective().remote_action_bar);
                 self.refresh_system_contrast();
@@ -1606,8 +1614,8 @@ impl App {
         let Ok(target) = std::env::var("TRANSITUS_DEV_QUICK_CONNECT") else {
             return Task::none();
         };
-        match format!("quick:{target}").parse::<session::spec::SessionKey>() {
-            Ok(session::spec::SessionKey::Quick(request)) => {
+        match format!("quick:{target}").parse::<SessionKey>() {
+            Ok(SessionKey::Quick(request)) => {
                 tracing::info!(?request, "development quick connect");
                 self.session_tree_action(session_tree::Action::QuickConnect(request))
             }
@@ -2651,11 +2659,7 @@ impl App {
             .workspaces()
             .flat_map(|(_, workspace)| workspace.tabs())
             .filter_map(|tab| tab.session())
-            .any(|key| {
-                matches!(key.parse(), Ok(SessionKey::Saved(id)) if id == session)
-                    || matches!(key.parse(), Ok(rdp_session::RdpKey::Saved(id)) if id == session)
-                    || matches!(key.parse(), Ok(crate::vnc::VncKey::Saved(id)) if id == session)
-            })
+            .any(|key| saved_session_id(key) == Some(session))
     }
 
     /// The profile editors window, unless it is closing.
@@ -5336,6 +5340,13 @@ mod tests {
             SessionKey::Saved(terminal).to_string(),
             rdp_session::RdpKey::Saved(rdp).to_string(),
             crate::vnc::VncKey::Saved(vnc).to_string(),
+            SessionKey::Quick(session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
+                host: "quick.example".into(),
+                port: 23,
+            })
+            .to_string(),
         ] {
             let _ = app.windows.open_session(
                 "tab",
@@ -5348,6 +5359,32 @@ mod tests {
             assert!(app.has_open_tabs(session));
         }
         assert!(!app.has_open_tabs(closed));
+    }
+
+    #[test]
+    fn a_tab_title_setting_reaches_the_terminal_and_rdp_registries_through_one_source() {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(
+            app.sessions.tab_title_default().get(),
+            TabTitle::app_default()
+        );
+        assert_eq!(app.rdp.tab_title_default().get(), TabTitle::app_default());
+
+        for message in [
+            settings_screen::Message::TabTitleModeSelected(TabTitleMode::Template),
+            settings_screen::Message::TabTitleTemplateEdited("{protocol}://{host}".to_owned()),
+            settings_screen::Message::TabTitleTemplateSubmitted,
+        ] {
+            let _ = app.update(Message::Settings(message));
+        }
+
+        let expected = app.settings.effective().tab_title.clone();
+        assert_eq!(expected.template, "{protocol}://{host}");
+        assert_eq!(app.sessions.tab_title_default().get(), expected);
+        assert_eq!(app.rdp.tab_title_default().get(), expected);
     }
 
     #[test]

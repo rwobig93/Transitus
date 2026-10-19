@@ -89,7 +89,8 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, pars
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
-    CredentialUsername, folder_for_title, local_username, quick_chain, session_chain,
+    CredentialUsername, SharedTabTitle, folder_for_title, local_username, quick_chain,
+    session_chain,
 };
 use crate::session::status_bar::{
     BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
@@ -463,8 +464,8 @@ pub struct RdpSessions {
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
-    /// The app-wide tab title as of the latest connect, for sessions that follow it.
-    tab_title_default: TabTitle,
+    /// The app-wide tab title, for sessions that follow it.
+    tab_title_default: SharedTabTitle,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
     chains: Option<ChainSource>,
 }
@@ -499,7 +500,7 @@ impl Default for RdpSessions {
             gate: RdpChannelGate::default(),
             proxy: ProxyMode::default(),
             locked_proxy: false,
-            tab_title_default: TabTitle::app_default(),
+            tab_title_default: SharedTabTitle::default(),
             chains: None,
         }
     }
@@ -535,6 +536,16 @@ impl RdpSessions {
     /// Counts sessions with the windows' tracker (leak tests).
     pub fn set_tracker(&mut self, tracker: LiveTracker) {
         self.tracker = Some(tracker);
+    }
+
+    /// Reads the app-wide tab title from `title` (shared with the terminal registry).
+    pub fn set_tab_title_default(&mut self, title: SharedTabTitle) {
+        self.tab_title_default = title;
+    }
+
+    #[cfg(test)]
+    pub fn tab_title_default(&self) -> &SharedTabTitle {
+        &self.tab_title_default
     }
 
     /// The task that delivers certificate questions and the tab bodies' buttons; start it once
@@ -607,7 +618,6 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
-        self.tab_title_default.clone_from(&effective.tab_title);
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -619,7 +629,6 @@ impl RdpSessions {
         let target = RdpTarget::quick(request, &effective.proxy)?;
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
-        self.tab_title_default.clone_from(&effective.tab_title);
         Some(self.ask_account(target, None, false))
     }
 
@@ -635,7 +644,7 @@ impl RdpSessions {
         let session = Self::read(&store, id)?;
         let mut target = RdpTarget::from_session(&session, &store, proxy, locked_proxy)?;
         if let (Ok(target), Some(dir)) = (&mut target, self.data_dir.as_deref()) {
-            target.folder = folder_for_title(dir, &session, &self.tab_title_default);
+            target.folder = folder_for_title(dir, &session, &self.tab_title_default.get());
         }
         Some(target)
     }
@@ -820,7 +829,7 @@ impl RdpSessions {
             tab,
             TitleRule::new(
                 &target.tab_title,
-                &self.tab_title_default,
+                &self.tab_title_default.get(),
                 target.title_context(&username),
             ),
         );
@@ -1362,7 +1371,6 @@ impl RdpSessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
-        self.tab_title_default.clone_from(&effective.tab_title);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => self.on_display(tab, event, windows),
             workspace::Event::TabClosed { tab, .. } => {

@@ -925,7 +925,8 @@ fn rdp_has_no_host_title_so_host_and_name_and_host_show_the_name() {
 fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (session, _, mut rdp) = stored_session(dir.path());
-    rdp.tab_title_default = title_choice(TabTitleMode::Template, "{protocol}://{host}");
+    rdp.tab_title_default()
+        .set(title_choice(TabTitleMode::Template, "{protocol}://{host}"));
     let mut windows = windows();
     let request = QuickConnect {
         protocol: QuickProtocol::Rdp,

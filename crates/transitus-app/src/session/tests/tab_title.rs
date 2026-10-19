@@ -62,7 +62,7 @@ async fn connect_saved_telnet(h: &mut Harness, own: TabTitle, app: TabTitle) -> 
         .save(&session)
         .expect("save the session");
     h.sessions.set_data_dir(h.dir.path());
-    h.effective.tab_title = app;
+    h.sessions.tab_title_default().set(app);
     let before: Vec<TabId> = h.sessions.tabs().collect();
     let _ = h
         .sessions
@@ -132,7 +132,9 @@ async fn the_folder_is_read_only_when_the_title_shows_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_quick_connect_and_an_inheriting_session_follow_the_app_setting() {
     let mut h = Harness::new(Recording(RecordingTransport::new()));
-    h.effective.tab_title = choice(TabTitleMode::Template, "{protocol} {host}:{port}");
+    h.sessions
+        .tab_title_default()
+        .set(choice(TabTitleMode::Template, "{protocol} {host}:{port}"));
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
     assert_eq!(
         label_of(&h, tab),
@@ -164,7 +166,9 @@ async fn a_quick_connect_and_an_inheriting_session_follow_the_app_setting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ssh_user_is_shown_when_the_connection_has_one() {
     let mut h = Harness::new(Recording(RecordingTransport::new()));
-    h.effective.tab_title = choice(TabTitleMode::Template, "{user}@{host}");
+    h.sessions
+        .tab_title_default()
+        .set(choice(TabTitleMode::Template, "{user}@{host}"));
     let tab = connect(&mut h, quick(QuickProtocol::Ssh, 22).with_username("alice"));
     assert_eq!(label_of(&h, tab).0, "alice@127.0.0.1");
 }

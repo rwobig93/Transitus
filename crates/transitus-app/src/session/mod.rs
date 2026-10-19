@@ -70,7 +70,6 @@ use tokio::sync::mpsc;
 use transitus_core::model::{Session, SessionId, TerminalSettings};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::storage::{LoadError, TypedStore};
-use transitus_core::tab_title::TabTitle;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -94,7 +93,7 @@ use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
-use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SpecError, Target};
+use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SharedTabTitle, SpecError, Target};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
@@ -277,8 +276,8 @@ pub struct Sessions {
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
     log: LogSettings,
-    /// The app-wide tab title as of the last connect, for sessions that follow it.
-    tab_title_default: TabTitle,
+    /// The app-wide tab title, for sessions that follow it.
+    tab_title_default: SharedTabTitle,
     /// File sessions resolved since the app last took them ([`Self::take_file_opens`]).
     file_opens: Vec<FileOpen>,
     /// Tests: pump receivers kept instead of iced tasks.
@@ -322,7 +321,7 @@ impl Sessions {
                 policy: SessionLogPolicy::unrestricted(),
                 directory: None,
             },
-            tab_title_default: TabTitle::app_default(),
+            tab_title_default: SharedTabTitle::default(),
             file_opens: Vec::new(),
             #[cfg(test)]
             collected: None,
@@ -351,6 +350,16 @@ impl Sessions {
     /// Makes every terminal this registry opens follow `config`.
     pub fn set_input_config(&mut self, config: SharedInputConfig) {
         self.input_config = config;
+    }
+
+    /// Reads the app-wide tab title from `title` (shared with the RDP registry).
+    pub fn set_tab_title_default(&mut self, title: SharedTabTitle) {
+        self.tab_title_default = title;
+    }
+
+    #[cfg(test)]
+    pub fn tab_title_default(&self) -> &SharedTabTitle {
+        &self.tab_title_default
     }
 
     /// The host key policy the verifier enforces: the defaults, then the user's choices, then the
@@ -711,7 +720,7 @@ impl Sessions {
             Err(err) => return Err(SpecError::Chain(err.to_string())),
         };
         let mut spec = ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)?;
-        spec.folder = spec::folder_for_title(dir, &session, &effective.tab_title);
+        spec.folder = spec::folder_for_title(dir, &session, &self.tab_title_default.get());
         Ok(spec)
     }
 
@@ -745,7 +754,6 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.log = self.log_settings(effective, locked);
-        self.tab_title_default.clone_from(&effective.tab_title);
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);
@@ -899,7 +907,7 @@ impl Sessions {
         if let Some(entry) = self.entries.get(&tab) {
             let rule = TitleRule::new(
                 &entry.spec.terminal.tab_title,
-                &self.tab_title_default,
+                &self.tab_title_default.get(),
                 entry.spec.title_context(),
             );
             windows.set_tab_title_rule(tab, rule);
@@ -1068,7 +1076,6 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
-        self.tab_title_default.clone_from(&effective.tab_title);
         if self.read_saved_again(tab, effective, locked) {
             self.restart(tab, windows)
         } else {

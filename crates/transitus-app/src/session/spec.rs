@@ -28,7 +28,7 @@
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
     CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig, ProtocolConfig,
@@ -621,6 +621,35 @@ impl CredentialUsername {
             Self::Found(name) => Some(name),
             Self::Locked | Self::Absent => None,
         }
+    }
+}
+
+/// The app-wide tab title behind one handle: the app, the terminal registry and the RDP
+/// registry hold clones, so a settings change reaches every later connect. Starts as
+/// [`TabTitle::app_default`].
+#[derive(Clone, Debug)]
+pub struct SharedTabTitle(Arc<RwLock<TabTitle>>);
+
+impl Default for SharedTabTitle {
+    fn default() -> Self {
+        Self::new(TabTitle::app_default())
+    }
+}
+
+impl SharedTabTitle {
+    pub fn new(title: TabTitle) -> Self {
+        Self(Arc::new(RwLock::new(title)))
+    }
+
+    pub fn get(&self) -> TabTitle {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set(&self, title: TabTitle) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = title;
     }
 }
 

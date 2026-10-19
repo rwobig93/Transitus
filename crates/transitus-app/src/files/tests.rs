@@ -153,7 +153,7 @@ impl Rig {
         assert_eq!(opens.len(), 1, "one file session resolved");
         assert_eq!(self.h.sessions.tabs().count(), 0, "no terminal session");
         for open in opens {
-            let _ = self.files.open_ssh(
+            let _ = self.files.open_file_session(
                 open,
                 &mut self.h.sessions,
                 &self.h.effective.tab_title,

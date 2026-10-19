@@ -1771,7 +1771,7 @@ impl App {
         }
         let mut tasks = Vec::new();
         for open in opens {
-            let opened = self.files.open_ssh(
+            let opened = self.files.open_file_session(
                 open,
                 &mut self.sessions,
                 &self.settings.effective().tab_title,

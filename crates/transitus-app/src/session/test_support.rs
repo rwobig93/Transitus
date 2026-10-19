@@ -20,7 +20,7 @@ use transitus_core::settings::{EffectiveSettings, LockedFields, WindowMode};
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
-use transitus_ssh::prompt::{PromptResponse, TrustedX11Request};
+use transitus_ssh::prompt::{PromptRequest, PromptResponse, TrustedX11Request};
 use transitus_ssh::russh;
 use transitus_ssh::russh::keys::ssh_key::Algorithm;
 use transitus_ssh::russh::keys::{PrivateKey, PublicKey};
@@ -915,6 +915,8 @@ pub struct Harness {
     pub auth_answers: VecDeque<Vec<String>>,
     /// Auth prompts answered so far.
     pub prompts_answered: usize,
+    /// Every auth prompt request asked so far.
+    pub auth_asked: Vec<PromptRequest>,
     pub dir: tempfile::TempDir,
 }
 
@@ -945,6 +947,7 @@ impl Harness {
             certificates_answered: 0,
             auth_answers: VecDeque::new(),
             prompts_answered: 0,
+            auth_asked: Vec::new(),
             dir,
         }
     }
@@ -981,6 +984,9 @@ impl Harness {
         for event in events {
             if let HubEvent::TrustedX11 { request, .. } = &event {
                 self.x11_asked.push((**request).clone());
+            }
+            if let HubEvent::Auth { request, .. } = &event {
+                self.auth_asked.push((**request).clone());
             }
             self.hub(event);
         }

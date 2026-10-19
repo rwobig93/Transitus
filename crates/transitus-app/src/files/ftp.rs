@@ -356,7 +356,10 @@ impl Inner {
             text: strings::FTP_PASSWORD_FIELD.to_owned(),
             echo: false,
         }];
-        self.ask(user, 1, fields).await?.into_iter().next()
+        self.ask(user, 1, fields, strings::FTP_SIGN_IN, String::new())
+            .await?
+            .into_iter()
+            .next()
     }
 
     /// Asks for the user name and password after attempt `attempt - 1` was refused; an empty
@@ -372,7 +375,17 @@ impl Inner {
                 echo: false,
             },
         ];
-        let mut answers = self.ask(user, attempt, fields).await?.into_iter();
+        let instructions = strings::ftp_retry_instructions(user);
+        let mut answers = self
+            .ask(
+                user,
+                attempt,
+                fields,
+                strings::FTP_RETRY_TITLE,
+                instructions,
+            )
+            .await?
+            .into_iter();
         let (name, password) = (answers.next()?, answers.next()?);
         let name = name.expose_secret().trim();
         Some(Login {
@@ -387,14 +400,16 @@ impl Inner {
         user: &str,
         attempt: u32,
         fields: Vec<PromptField>,
+        name: &str,
+        instructions: String,
     ) -> Option<Vec<Secret<String>>> {
         let hub = self.hub.as_ref()?;
         let request = PromptRequest {
             kind: PromptKind::Password,
             host: self.config.host.clone(),
             username: user.to_owned(),
-            name: strings::FTP_SIGN_IN.to_owned(),
-            instructions: String::new(),
+            name: name.to_owned(),
+            instructions,
             fields,
             attempt,
         };

@@ -1208,8 +1208,16 @@ pub const FILES_NOT_A_FILE_SESSION: &str =
     "The session is no longer an SFTP, SCP or FTP session; open it again from the session tree";
 pub const FTP_SIGN_IN: &str = "Sign in to the FTP server";
 pub const FTP_SIGN_IN_CANCELLED: &str = "sign-in cancelled";
+pub const FTP_RETRY_TITLE: &str = "FTP password";
 pub const FTP_USERNAME_FIELD: &str = "User name";
 pub const FTP_PASSWORD_FIELD: &str = "Password";
+
+pub fn ftp_retry_instructions(user: &str) -> String {
+    format!(
+        "Sign-in was refused; enter the user name and password again, or leave the user name \
+         empty to keep {user}"
+    )
+}
 
 pub fn files_connecting(endpoint: &str) -> String {
     format!("Connecting to {endpoint}")
@@ -3066,7 +3074,7 @@ fn ssh_warning(warning: &SshWarning) -> String {
 pub fn spec_error(error: &SpecError) -> String {
     match error {
         SpecError::Unsupported(protocol) => {
-            format!("{protocol} sessions cannot be opened yet")
+            format!("{protocol} cannot be opened from here")
         }
         SpecError::NotFound => "The session no longer exists".to_owned(),
         SpecError::Chain(reason) => format!("The session cannot be connected: {reason}"),
@@ -4936,6 +4944,12 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn an_unsupported_protocol_says_it_cannot_be_opened_from_here() {
+        let error = SpecError::Unsupported("RDP");
+        assert_eq!(spec_error(&error), "RDP cannot be opened from here");
+    }
 
     #[test]
     fn the_trusted_x11_note_names_the_wait_the_engine_applies() {

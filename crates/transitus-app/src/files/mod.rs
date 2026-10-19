@@ -27,7 +27,7 @@
 //! 1. A saved or quick SFTP/SCP/FTP session goes through the terminal sessions' resolution
 //!    (saved spec, credential username, vault unlock, username prompt); `Sessions` hands the
 //!    resolved spec back ([`crate::session::FileOpen`]) instead of opening a terminal, and the app
-//!    calls [`FileSessions::open_ssh`]. A restored layout's `files` placeholder comes the same
+//!    calls [`FileSessions::open_file_session`]. A restored layout's `files` placeholder comes the same
 //!    way, through `Sessions::restore`, and is replaced in place.
 //! 2. The tab connects on a background task: one connection per tab. Listings and transfers
 //!    run on background tasks too; nothing polls the connection: its end arrives as
@@ -269,7 +269,7 @@ impl FileSessions {
 
     /// Opens the tab of a resolved file session, SFTP, SCP or FTP (see the module docs); a
     /// session that cannot be dialled shows a notice instead.
-    pub fn open_ssh(
+    pub fn open_file_session(
         &mut self,
         open: FileOpen,
         sessions: &mut Sessions,

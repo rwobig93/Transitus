@@ -222,6 +222,14 @@ async fn a_refused_sign_in_asks_again_and_a_reconnect_reuses_what_was_typed() {
         rig.h.prompts_answered, 2,
         "password, then user name and password"
     );
+    assert_eq!(rig.h.auth_asked.len(), 2);
+    assert_eq!(rig.h.auth_asked[0].name, strings::FTP_SIGN_IN);
+    assert_eq!(rig.h.auth_asked[0].instructions, "");
+    assert_eq!(rig.h.auth_asked[1].name, strings::FTP_RETRY_TITLE);
+    assert_eq!(
+        rig.h.auth_asked[1].instructions,
+        strings::ftp_retry_instructions("bob")
+    );
     assert_eq!(server.count("PASS"), 2);
     assert!(server.log().contains(&"USER bob".to_owned()));
     assert!(server.log().contains(&format!("USER {USER}")));

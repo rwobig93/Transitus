@@ -3554,22 +3554,55 @@ mod tests {
         })
     }
 
-    /// Puts a trusted-X11 question for `host` in the sessions' prompt queue.
+    /// Puts a trusted-X11 question for `host` in the sessions' prompt queue, asked through a bare
+    /// hub: no tab is named, so the host stands in.
     async fn ask_trusted_x11(app: &mut App, host: &str) -> tokio::task::JoinHandle<bool> {
-        use transitus_ssh::prompt::{AuthPrompter, TrustedX11Request};
+        let (hub, rx) = crate::session::prompt::PromptHub::new();
+        ask_trusted_x11_through(app, host, std::sync::Arc::new(hub), rx).await
+    }
 
-        let (hub, mut rx) = crate::session::prompt::PromptHub::new();
+    /// [`ask_trusted_x11`] asked through `prompter`, whose hub sends its event to `rx`.
+    async fn ask_trusted_x11_through(
+        app: &mut App,
+        host: &str,
+        prompter: std::sync::Arc<dyn transitus_ssh::prompt::AuthPrompter>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::session::prompt::HubEvent>,
+    ) -> tokio::task::JoinHandle<bool> {
+        use transitus_ssh::prompt::TrustedX11Request;
+
         let request = TrustedX11Request {
             host: host.into(),
             port: 22,
             warning: "trusted",
         };
-        let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&request).await });
+        let asking = tokio::spawn(async move { prompter.confirm_trusted_x11(&request).await });
         let event = crate::session::test_support::bounded(rx.recv())
             .await
             .expect("the question");
         let _ = app.update(Message::Session(session::Message::Hub(event)));
         asking
+    }
+
+    /// Asks for the username of a quick SSH connect into `tab`, as a restored tab does when the
+    /// model has no name for it.
+    fn ask_username_for(app: &mut App, tab: TabId, host: &str) {
+        let spec = crate::session::spec::ConnectSpec::quick(
+            &session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Ssh,
+                username: None,
+                host: host.into(),
+                port: 22,
+            },
+            &app.settings.effective().proxy,
+        )
+        .expect("spec");
+        let _ = app.sessions.connect_spec(
+            spec,
+            Some(tab),
+            app.settings.effective(),
+            app.settings.locked(),
+            &mut app.windows,
+        );
     }
 
     fn focus_window(app: &mut App, window: window::Id) {
@@ -3626,6 +3659,114 @@ mod tests {
             assert!(!shows_dialog(&app, window, &PROMPT_IDS));
             assert!(!app.modal_in(window));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restored_tabs_username_prompt_is_drawn_in_that_tabs_window_and_connects_into_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (tab, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        let tabs: Vec<_> = app.sessions.tabs().collect();
+        for window in [bravo, main, alpha] {
+            focus_window(&mut app, window);
+        }
+
+        ask_username_for(&mut app, tab, "restored");
+
+        assert!(app.modal_open());
+        assert!(shows_dialog(&app, bravo, &PROMPT_IDS), "the tab's window");
+        assert!(
+            !shows_dialog(&app, alpha, &PROMPT_IDS),
+            "the window used last"
+        );
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS), "the main window");
+        assert!(app.modal_in(bravo) && !app.modal_in(alpha) && !app.modal_in(main));
+
+        for message in [
+            session::prompt::Message::Input(0, "carol".into()),
+            session::prompt::Message::Submit,
+        ] {
+            let _ = app.update(Message::Session(session::Message::Prompt(message)));
+        }
+
+        assert!(!app.modal_open());
+        for window in [main, alpha, bravo] {
+            assert!(!shows_dialog(&app, window, &PROMPT_IDS));
+            assert!(!app.modal_in(window));
+        }
+        assert_eq!(app.windows.find_tab(tab), Some(bravo), "the same window");
+        assert_eq!(app.sessions.tabs().collect::<Vec<_>>(), tabs, "no new tab");
+        assert_eq!(
+            app.sessions
+                .spec(tab)
+                .and_then(crate::session::spec::ConnectSpec::username),
+            Some("carol"),
+            "the answer connects the asking tab"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_prompt_no_tab_connects_for_is_drawn_in_the_window_used_last() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+
+        for last in [alpha, bravo, main] {
+            focus_window(&mut app, last);
+            let asking = ask_trusted_x11(&mut app, "nowhere").await;
+
+            for window in [main, alpha, bravo] {
+                assert_eq!(
+                    shows_dialog(&app, window, &PROMPT_IDS),
+                    window == last,
+                    "drawn in the window used last only"
+                );
+                assert_eq!(app.modal_in(window), window == last);
+            }
+            let _ = app.update(Message::Session(session::Message::Prompt(
+                session::prompt::Message::TrustedX11(false),
+            )));
+            assert!(
+                !crate::session::test_support::bounded(asking)
+                    .await
+                    .expect("answered")
+            );
+            assert!(!app.modal_open());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_stamped_with_a_tab_beats_another_window_with_the_same_host() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (tab, bravo)] = session_windows(&mut app, ["shared", "shared"]);
+        focus_window(&mut app, alpha);
+        let (hub, rx) = crate::session::prompt::PromptHub::new();
+        let prompter = std::sync::Arc::new(crate::session::prompt::TabPrompter::new(
+            tab,
+            std::sync::Arc::new(hub),
+        ));
+
+        let asking = ask_trusted_x11_through(&mut app, "shared", prompter, rx).await;
+
+        assert!(shows_dialog(&app, bravo, &PROMPT_IDS), "the stamped tab");
+        assert!(
+            !shows_dialog(&app, alpha, &PROMPT_IDS),
+            "same host, used last"
+        );
+        assert!(!shows_dialog(&app, main, &PROMPT_IDS));
+        assert!(app.modal_in(bravo) && !app.modal_in(alpha) && !app.modal_in(main));
+        let _ = app.update(Message::Session(session::Message::Prompt(
+            session::prompt::Message::TrustedX11(false),
+        )));
+        assert!(
+            !crate::session::test_support::bounded(asking)
+                .await
+                .expect("answered")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

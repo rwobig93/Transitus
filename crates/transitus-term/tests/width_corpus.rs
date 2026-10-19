@@ -63,6 +63,13 @@ const CORPUS: &[(&str, &str, usize)] = &[
     // tables (unicode-width 0.2.2 from crates.io) before this crate's UCD
     // 18.0.0 bump; width 2 after.
     ("pickle (new in Unicode 18.0)", "\u{1FADD}", 2),
+    // East Asian Ambiguous (UCD EAW=A): narrow under the non-CJK rule
+    ("plus-minus (EAW=A)", "\u{00B1}", 1),
+    ("degree (EAW=A)", "\u{00B0}", 1),
+    ("circled digit one (EAW=A)", "\u{2460}", 1),
+    ("black square (EAW=A)", "\u{25A0}", 1),
+    ("greek alpha (EAW=A)", "\u{03B1}", 1),
+    ("cyrillic a (EAW=A)", "\u{0430}", 1),
     // Zero width
     ("zero width space", "\u{200B}", 0),
 ];

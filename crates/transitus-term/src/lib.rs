@@ -45,6 +45,10 @@
 //! dropped when there is none. Control characters are never stored. A cell's
 //! cluster stops growing at [`grid::MAX_CLUSTER_BYTES`]; characters that
 //! would extend it further are not stored.
+//!
+//! East Asian Ambiguous characters (for example U+00B1 or U+03B1) are one cell
+//! wide. The crate uses the non-CJK `unicode-width` rule because a terminal
+//! cannot know the user's font; a wide mode would be a separate setting.
 
 pub mod cell;
 pub mod grid;

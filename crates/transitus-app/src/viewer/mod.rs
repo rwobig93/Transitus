@@ -6,6 +6,7 @@
 //!   it (no iced types, so it tests directly);
 //! - [`hex`] draws the offset / hex / ASCII dump, only for the rows in view;
 //! - [`find`] is the substring search of the text view;
+//! - [`gutter`] is the line-number gutter of the text view and the scroll model it needs;
 //! - this file is the shell: [`FileViewer`] is one window's state, [`Viewers`] the owner the app
 //!   keeps, one viewer per [`WindowRole::FileViewer`](crate::windows::WindowRole) window.
 //!
@@ -24,6 +25,7 @@
 //! controls inside the window.
 
 mod find;
+mod gutter;
 mod hex;
 mod load;
 
@@ -32,14 +34,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
+use iced::widget::operation::{scroll_by, scroll_to};
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::text::Wrapping;
 use iced::widget::text_editor::{Content, Cursor, Position};
+use iced::widget::tooltip;
 use iced::widget::{column, container, image, row, scrollable, space, text, text_editor};
 use iced::{
     Alignment, ContentFit, Element, Font, Length, Subscription, Task, event, keyboard, window,
 };
 
 use self::find::{Find, Match};
+use self::gutter::{Gutter, TextScroll};
 use self::hex::HexScroll;
 use self::load::{Document, Loader, Mode, Notice, Picture};
 use crate::dialogs::ModalKeys;
@@ -48,6 +54,7 @@ use crate::strings;
 use crate::style;
 use crate::theme;
 use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::with_reason;
 
 /// What the rest of the app can ask of the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +72,9 @@ pub enum Message {
     /// An action of the text view; the view is read-only, so edits are dropped.
     Edit(text_editor::Action),
     WrapToggled,
+    LineNumbersToggled,
+    /// The numbered text view was scrolled.
+    TextScrolled(TextScroll),
     FitToggled,
     HexScrolled(HexScroll),
     FindOpen,
@@ -154,6 +164,10 @@ struct Ready {
     widest: usize,
     image: Option<ImagePane>,
     wrap: bool,
+    /// Show the line numbers beside the text; the text does not wrap then.
+    line_numbers: bool,
+    /// Where the numbered text view is scrolled to.
+    text_scroll: TextScroll,
     fit: bool,
     hex: HexScroll,
     find: Find,
@@ -183,10 +197,76 @@ impl Ready {
             head: document.head,
             notice: document.notice,
             wrap: true,
+            line_numbers: false,
+            text_scroll: TextScroll::default(),
             fit: true,
             hex: HexScroll::default(),
             find: Find::default(),
         }
+    }
+
+    /// Lines wrap when asked to, except under line numbers, which need one row per line.
+    fn wraps(&self) -> bool {
+        self.wrap && !self.line_numbers
+    }
+
+    /// Performs a read-only `action` of the text view. The numbered view is as tall as the text
+    /// and `scroll` does the scrolling, so the wheel and the cursor scroll that instead.
+    fn perform(&mut self, action: text_editor::Action, scroll: &Id) -> Task<Message> {
+        let Some(content) = self.text.as_mut() else {
+            return Task::none();
+        };
+        if !self.line_numbers {
+            content.perform(action);
+            return Task::none();
+        }
+        if let text_editor::Action::Scroll { lines } = action {
+            return scroll_by(scroll.clone(), TextScroll::wheel(lines));
+        }
+        self.text_scroll.perform(content, action);
+        self.follow_cursor(scroll)
+    }
+
+    /// Scrolls the numbered view to the cursor when it is out of view.
+    fn follow_cursor(&mut self, scroll: &Id) -> Task<Message> {
+        let Some(content) = self.text.as_ref().filter(|_| self.line_numbers) else {
+            return Task::none();
+        };
+        let Some(top) = self.text_scroll.follow(content.cursor().position.line) else {
+            return Task::none();
+        };
+        self.text_scroll = self.text_scroll.scrolled_to(top);
+        scroll_to(
+            scroll.clone(),
+            AbsoluteOffset {
+                x: None,
+                y: Some(top),
+            },
+        )
+    }
+
+    /// Scrolls the numbered view to the match just selected, if there is one.
+    fn follow_match(&mut self, scroll: &Id) -> Task<Message> {
+        if self.find.current().is_some() {
+            self.follow_cursor(scroll)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn toggle_line_numbers(&mut self, scroll: &Id) -> Task<Message> {
+        self.line_numbers = !self.line_numbers;
+        let above = std::mem::take(&mut self.text_scroll).rows_above();
+        if self.line_numbers {
+            return self.follow_cursor(scroll);
+        }
+        // Back in the editor's own scrolling: start where the numbered view was.
+        if let Some(content) = self.text.as_mut() {
+            content.perform(text_editor::Action::Scroll {
+                lines: i32::try_from(above).unwrap_or(i32::MAX),
+            });
+        }
+        Task::none()
     }
 
     fn search(&mut self, query: String) {
@@ -251,6 +331,8 @@ pub struct FileViewer {
     title: String,
     state: State,
     find_id: Id,
+    /// The scrollable of the numbered text view.
+    scroll_id: Id,
     /// Known for a window opened on a file; the toolbar offers the default application then.
     file: Option<Viewed>,
     /// Why the default application could not be started, shown under the toolbar.
@@ -263,6 +345,7 @@ impl FileViewer {
             title,
             state: State::Loading,
             find_id: Id::unique(),
+            scroll_id: Id::unique(),
             file: None,
             problem: None,
         }
@@ -319,11 +402,11 @@ impl FileViewer {
         match message {
             Message::Mode(mode) if ready.modes.contains(&mode) => ready.mode = mode,
             Message::Edit(action) if !action.is_edit() => {
-                if let Some(content) = ready.text.as_mut() {
-                    content.perform(action);
-                }
+                task = ready.perform(action, &self.scroll_id);
             }
             Message::WrapToggled => ready.wrap = !ready.wrap,
+            Message::LineNumbersToggled => task = ready.toggle_line_numbers(&self.scroll_id),
+            Message::TextScrolled(scroll) => ready.text_scroll = scroll,
             Message::FitToggled => ready.fit = !ready.fit,
             Message::HexScrolled(scroll) => ready.hex = scroll,
             Message::FindOpen if ready.text.is_some() => {
@@ -331,14 +414,19 @@ impl FileViewer {
                 ready.find.open();
                 task = iced::widget::operation::focus(self.find_id.clone());
             }
-            Message::FindChanged(query) => ready.search(query),
+            Message::FindChanged(query) => {
+                ready.search(query);
+                task = ready.follow_match(&self.scroll_id);
+            }
             Message::FindNext => {
                 let found = ready.find.select_next();
                 ready.reveal(found);
+                task = ready.follow_match(&self.scroll_id);
             }
             Message::FindPrevious => {
                 let found = ready.find.select_previous();
                 ready.reveal(found);
+                task = ready.follow_match(&self.scroll_id);
             }
             _ => {}
         }
@@ -389,7 +477,7 @@ impl FileViewer {
             );
         }
         let content = match ready.mode {
-            Mode::Text => Self::text_view(ready),
+            Mode::Text => self.text_view(ready),
             Mode::Image => Self::image_view(ready),
             Mode::Hex => hex::view(&ready.head, ready.hex, Message::HexScrolled),
         };
@@ -421,11 +509,21 @@ impl FileViewer {
         tools = tools.push(space().width(style::SPACE_MD));
         match ready.mode {
             Mode::Text => {
+                let wrap = if ready.line_numbers {
+                    with_reason(
+                        Self::disabled_tool(strings::VIEWER_WRAP),
+                        Some(strings::VIEWER_WRAP_OFF_WITH_NUMBERS),
+                        tooltip::Position::Bottom,
+                    )
+                } else {
+                    Self::tool(strings::VIEWER_WRAP, Message::WrapToggled, ready.wrap)
+                };
                 tools = tools
+                    .push(wrap)
                     .push(Self::tool(
-                        strings::VIEWER_WRAP,
-                        Message::WrapToggled,
-                        ready.wrap,
+                        strings::VIEWER_LINE_NUMBERS,
+                        Message::LineNumbersToggled,
+                        ready.line_numbers,
                     ))
                     .push(Self::tool(
                         strings::VIEWER_FIND,
@@ -461,6 +559,14 @@ impl FileViewer {
             .padding(style::SPACE_SM)
             .width(Length::Fill)
             .style(style::bar)
+            .into()
+    }
+
+    /// A toolbar button that cannot be pressed now.
+    fn disabled_tool<'a>(label: &'static str) -> Element<'a, Message> {
+        key_button(text(label).size(style::TEXT_SM))
+            .style(style::button_secondary)
+            .on_press_maybe(None)
             .into()
     }
 
@@ -516,7 +622,17 @@ impl FileViewer {
         .into()
     }
 
-    fn text_view<'a>(ready: &'a Ready) -> Element<'a, Message> {
+    /// The text view, in one of three layouts.
+    ///
+    /// Line numbers cannot sit beside a text editor that scrolls itself: iced keeps its scroll
+    /// offset private, so a sibling column has no way to follow it. The numbered layout therefore
+    /// gives the editor the height of all lines, so it never scrolls, and puts it with the gutter
+    /// in one scrollable. A 10 MiB text (185k lines) lays out at that height in 2.6 s in an
+    /// unoptimised build, once, and the fixed height skips the per-frame measuring. The editor
+    /// still captures wheel events, which [`Ready::perform`] hands on to that scrollable. Row
+    /// heights of wrapped lines cannot be measured, so the numbered layout never wraps (see
+    /// [`Ready::wraps`]).
+    fn text_view<'a>(&'a self, ready: &'a Ready) -> Element<'a, Message> {
         let Some(content) = &ready.text else {
             return space().into();
         };
@@ -527,14 +643,30 @@ impl FileViewer {
             .size(style::TEXT_BASE)
             .padding(style::SPACE_SM)
             .height(Length::Fill);
-        if ready.wrap {
+        if ready.wraps() {
             return editor.wrapping(Wrapping::WordOrGlyph).into();
         }
         // The editor has no horizontal scrolling of its own: give it the width of its longest
         // line and scroll it instead.
         let width = ready.widest.max(MIN_CHARS) as f32 * style::TEXT_BASE * CHAR_WIDTH
             + 4.0 * style::SPACE_SM;
-        scrollable(editor.wrapping(Wrapping::None).width(width))
+        let editor = editor.wrapping(Wrapping::None).width(width);
+        if ready.line_numbers {
+            let gutter = Gutter::new(content.line_count());
+            let editor = editor.height(gutter.content_height());
+            return scrollable(row![gutter.view(ready.text_scroll), editor])
+                .id(self.scroll_id.clone())
+                .on_scroll(|viewport| Message::TextScrolled(TextScroll::of(viewport)))
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                })
+                .style(style::scrollbar)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+        scrollable(editor)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::default(),
             ))

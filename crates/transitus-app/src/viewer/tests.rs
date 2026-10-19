@@ -1,9 +1,11 @@
+use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{Action, Edit};
 
 use super::load::Picture;
 use super::*;
 use crate::dialogs::keys::harness::Ui;
+use crate::panels::focus_probe::Probe;
 
 fn document(mode: Mode) -> Document {
     Document {
@@ -160,21 +162,26 @@ fn the_wrap_fit_and_hex_position_are_remembered() {
 
 #[test]
 fn escape_in_every_view_asks_to_cancel() {
-    for (mode, wrap) in [
-        (Mode::Text, true),
-        (Mode::Text, false),
-        (Mode::Image, true),
-        (Mode::Hex, true),
+    for (mode, wrap, numbers) in [
+        (Mode::Text, true, false),
+        (Mode::Text, false, false),
+        (Mode::Text, true, true),
+        (Mode::Text, false, true),
+        (Mode::Image, true, false),
+        (Mode::Hex, true, false),
     ] {
         let mut viewer = viewer_with(document(mode));
         if !wrap {
             viewer.update(Message::WrapToggled);
         }
+        if numbers {
+            viewer.update(Message::LineNumbersToggled);
+        }
         let mut ui = Ui::new(viewer.view());
         let messages = ui.tap(Named::Escape);
         assert!(
             matches!(messages.as_slice(), [Message::Cancel]),
-            "{mode:?} wrap {wrap}: {messages:?}"
+            "{mode:?} wrap {wrap} numbers {numbers}: {messages:?}"
         );
     }
 }
@@ -225,4 +232,167 @@ fn viewers_are_kept_per_window_and_dropped_when_their_window_is_gone() {
     assert_eq!(viewers.title(first), "Transitus");
     assert!(!viewers.update(first, Message::Close).closed);
     assert!(viewers.update(second, Message::Close).closed);
+}
+
+/// Every text the view of `viewer` shows, in tree order.
+fn shown(viewer: &FileViewer) -> Vec<String> {
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    let mut texts = Texts(Vec::new());
+    Probe::new(viewer.view()).operate(&mut texts);
+    texts.0
+}
+
+fn lines_document(text: String) -> Document {
+    let mut document = document(Mode::Text);
+    document.text = Some(text);
+    document
+}
+
+#[test]
+fn line_numbers_start_off_and_each_press_flips_them() {
+    let mut viewer = viewer_with(document(Mode::Text));
+    assert!(!ready(&mut viewer).line_numbers, "off by default");
+    viewer.update(Message::LineNumbersToggled);
+    assert!(ready(&mut viewer).line_numbers);
+    viewer.update(Message::LineNumbersToggled);
+    assert!(!ready(&mut viewer).line_numbers);
+}
+
+#[test]
+fn the_gutter_numbers_the_lines_and_pads_to_the_last_number() {
+    let mut viewer = viewer_with(lines_document("one\ntwo\nthree".to_owned()));
+    assert!(
+        !shown(&viewer).contains(&"1\n2\n3".to_owned()),
+        "off: no gutter"
+    );
+    viewer.update(Message::LineNumbersToggled);
+    assert!(shown(&viewer).contains(&"1\n2\n3".to_owned()));
+
+    let thousand = (1..=1000)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
+    let mut viewer = viewer_with(lines_document(thousand));
+    viewer.update(Message::LineNumbersToggled);
+    let gutter = shown(&viewer)
+        .into_iter()
+        .find(|text| text.starts_with("   1\n   2\n"))
+        .expect("a gutter padded to four digits");
+    assert!(gutter.lines().all(|line| line.len() == 4));
+}
+
+#[test]
+fn a_wrapped_long_line_keeps_one_number_because_numbered_text_does_not_wrap() {
+    let long = "word ".repeat(400);
+    let mut viewer = viewer_with(lines_document(format!("{long}\nshort")));
+    assert!(ready(&mut viewer).wraps());
+    viewer.update(Message::LineNumbersToggled);
+    let ready_state = ready(&mut viewer);
+    assert!(ready_state.wrap, "the wrap choice is kept");
+    assert!(!ready_state.wraps(), "but not applied under numbers");
+    assert!(shown(&viewer).contains(&"1\n2".to_owned()));
+    viewer.update(Message::LineNumbersToggled);
+    assert!(ready(&mut viewer).wraps(), "wrapping comes back");
+}
+
+#[test]
+fn copying_a_match_in_the_numbered_view_carries_no_numbers() {
+    let mut viewer = viewer_with(document(Mode::Text));
+    viewer.update(Message::LineNumbersToggled);
+    viewer.update(Message::FindOpen);
+    viewer.update(Message::FindChanged("beta".to_owned()));
+    let content = ready(&mut viewer).text.as_ref().expect("text");
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    assert_eq!(content.text(), "alpha beta\nBeta gamma beta\n");
+}
+
+#[test]
+fn find_scrolls_the_numbered_view_to_the_match_only() {
+    let mut lines: Vec<String> = (0..1000).map(|n| format!("line {n}")).collect();
+    lines[700] = "a needle here".to_owned();
+    let text = lines.join("\n");
+
+    let mut plain = viewer_with(lines_document(text.clone()));
+    plain.update(Message::FindChanged("needle".to_owned()));
+    assert_eq!(ready(&mut plain).text_scroll, TextScroll::default());
+
+    let mut viewer = viewer_with(lines_document(text));
+    viewer.update(Message::LineNumbersToggled);
+    viewer.update(Message::FindChanged("needle".to_owned()));
+    assert_eq!(ready(&mut viewer).text_scroll.rows_above(), 700);
+
+    viewer.update(Message::FindChanged("absent".to_owned()));
+    assert_eq!(
+        ready(&mut viewer).text_scroll.rows_above(),
+        700,
+        "no match, no scrolling"
+    );
+}
+
+#[test]
+fn the_cursor_keys_scroll_the_numbered_view_after_them() {
+    let text = (0..1000).map(|n| format!("line {n}\n")).collect::<String>();
+    let mut viewer = viewer_with(lines_document(text));
+    viewer.update(Message::LineNumbersToggled);
+    viewer.update(Message::TextScrolled(TextScroll::new(0.0, 400.0)));
+    viewer.update(Message::Edit(Action::Move(
+        text_editor::Motion::DocumentEnd,
+    )));
+    assert!(ready(&mut viewer).text_scroll.rows_above() > 900);
+    viewer.update(Message::Edit(Action::Move(
+        text_editor::Motion::DocumentStart,
+    )));
+    assert_eq!(ready(&mut viewer).text_scroll.rows_above(), 0);
+}
+
+#[test]
+fn only_the_text_toolbar_has_the_line_numbers_button() {
+    let label = strings::VIEWER_LINE_NUMBERS.to_owned();
+    for (mode, has) in [(Mode::Text, true), (Mode::Image, false), (Mode::Hex, false)] {
+        let viewer = viewer_with(document(mode));
+        assert_eq!(shown(&viewer).contains(&label), has, "{mode:?}");
+    }
+}
+
+#[test]
+fn page_keys_move_by_the_rows_in_view_in_the_numbered_view() {
+    let text = (0..1000).map(|n| format!("line {n}\n")).collect::<String>();
+    let mut viewer = viewer_with(lines_document(text));
+    viewer.update(Message::LineNumbersToggled);
+    viewer.update(Message::TextScrolled(TextScroll::new(
+        0.0,
+        gutter::row_height() * 21.0,
+    )));
+    // Moving down by lines needs the text laid out, which drawing does.
+    drop(Ui::new(viewer.view()));
+    let line = |viewer: &mut FileViewer| {
+        ready(viewer)
+            .text
+            .as_ref()
+            .expect("text")
+            .cursor()
+            .position
+            .line
+    };
+
+    viewer.update(Message::Edit(Action::Move(text_editor::Motion::PageDown)));
+    assert_eq!(line(&mut viewer), 20);
+    viewer.update(Message::Edit(Action::Move(text_editor::Motion::PageDown)));
+    assert_eq!(line(&mut viewer), 40);
+    viewer.update(Message::Edit(Action::Move(text_editor::Motion::PageUp)));
+    assert_eq!(line(&mut viewer), 20);
+    viewer.update(Message::Edit(Action::Select(text_editor::Motion::PageDown)));
+    assert_eq!(line(&mut viewer), 40);
+    let cursor = ready(&mut viewer).text.as_ref().expect("text").cursor();
+    assert_eq!(cursor.selection.map(|from| from.line), Some(20));
 }

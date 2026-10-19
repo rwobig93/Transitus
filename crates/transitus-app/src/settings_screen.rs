@@ -4,7 +4,8 @@
 //!
 //! Values come from `settings::load_effective` (`policy > user > default`). A field the policy
 //! locks is shown as text with a lock badge and cannot be edited; policy values that were
-//! present but invalid are listed under [`strings::SECTION_POLICY_ISSUES`].
+//! present but invalid are listed under [`strings::SECTION_POLICY_ISSUES`], and values of the
+//! user's own settings file that were not used under [`strings::SECTION_SETTINGS_ISSUES`].
 //!
 //! The lock here is a courtesy, not the security boundary: `EffectiveSettings` already holds
 //! the policy value whatever the UI does, and [`SettingsModel::update`] refuses edits to locked
@@ -15,6 +16,8 @@
 //! that [`SettingsModel::view`] renders and the tests inspect, so the locking rules are tested
 //! without a window.
 
+mod proxy;
+
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -23,12 +26,13 @@ use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Padding, Task};
 use transitus_core::broadcast::LineEnding;
-use transitus_core::model::TabTitleMode;
+use transitus_core::model::{CredentialRef, SocksVersion, TabTitleMode};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, MAX_SESSION_LOG_RETENTION_DAYS,
-    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, SettingsError, ThemeChoice, TimeWindow,
-    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, ProxyKind, ProxyMode, SettingsError,
+    ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
+    WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, Placeholder, TabTitleTemplate, TemplateError};
@@ -37,13 +41,18 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
+use self::proxy::ProxyForm;
 use crate::dialogs::popup::{self, Popup};
+use crate::dialogs::session_editor::{
+    Choice as PickerChoice, FieldId, ProxyEdit, credential_choices,
+};
 use crate::import_export::Direction;
 use crate::local_time::LocalTime;
 use crate::opener::{Opener, SystemOpener};
 use crate::panels::Slot;
 use crate::panels::command_panel::SendDefaults;
 use crate::panels::state::{OpenOn, PanelLayout};
+use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::theme::{AppTheme, Derived, ThemeCatalog, secondary_text};
@@ -122,9 +131,33 @@ pub enum RowId {
     HostKeyLegacy,
     /// Days after which start-up deletes old session logs.
     SessionLogRetention,
+    /// System or custom app-wide proxy.
+    ProxyMode,
+    /// The rows below are listed only while the proxy is custom.
+    ProxyKind,
+    /// Listed only for a SOCKS proxy.
+    ProxyVersion,
+    ProxyHost,
+    ProxyPort,
+    ProxyUser,
+    /// Not listed for a SOCKS 4 or 4a proxy, which has no password.
+    ProxyCredential,
+    ProxyApply,
 }
 
 impl RowId {
+    /// The rows of the Network section, in display order.
+    const PROXY: [Self; 8] = [
+        Self::ProxyMode,
+        Self::ProxyKind,
+        Self::ProxyVersion,
+        Self::ProxyHost,
+        Self::ProxyPort,
+        Self::ProxyUser,
+        Self::ProxyCredential,
+        Self::ProxyApply,
+    ];
+
     /// The rows of the Panel opening section, in display order.
     const PANEL_OPENING: [Self; 3] = [
         Self::SessionListOpenOn,
@@ -203,7 +236,15 @@ impl RowId {
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
             Self::SessionLogRetention => strings::DESC_SESSION_LOG_RETENTION,
+            Self::ProxyMode => strings::DESC_PROXY_MODE,
+            Self::ProxyVersion => strings::DESC_PROXY_VERSION,
+            Self::ProxyUser => strings::DESC_PROXY_USER,
+            Self::ProxyCredential => strings::DESC_PROXY_CREDENTIAL,
             Self::Theme
+            | Self::ProxyKind
+            | Self::ProxyHost
+            | Self::ProxyPort
+            | Self::ProxyApply
             | Self::Pkcs11Module
             | Self::UpdatesOff
             | Self::UpdateVersion
@@ -529,6 +570,28 @@ impl std::fmt::Display for HostKeyChoice {
     }
 }
 
+/// System or Custom, the choice of the proxy mode row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyModeChoice {
+    System,
+    Custom,
+}
+
+impl ProxyModeChoice {
+    const ALL: [Self; 2] = [Self::System, Self::Custom];
+
+    fn of(custom: bool) -> Self {
+        if custom { Self::Custom } else { Self::System }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::System => strings::PROXY_MODE_SYSTEM,
+            Self::Custom => strings::PROXY_MODE_CUSTOM,
+        }
+    }
+}
+
 /// A change the app carries out for a preference another module owns. The screen only records
 /// it ([`SettingsModel::take_requests`]); it never reaches into the panels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -615,6 +678,8 @@ enum Edit {
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
     HostKeyLegacy(Option<bool>),
+    /// The app-wide proxy; a custom one is validated before it gets here.
+    Proxy(ProxyMode),
 }
 
 impl Edit {
@@ -640,6 +705,7 @@ impl Edit {
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
             Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
+            Edit::Proxy(_) => RowId::ProxyMode,
         }
     }
 
@@ -674,6 +740,7 @@ impl Edit {
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
             Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
+            Edit::Proxy(mode) => user.proxy = mode.clone(),
         }
     }
 }
@@ -705,6 +772,7 @@ macro_rules! settings_sections {
 
 settings_sections! {
     PolicyIssues => strings::SECTION_POLICY_ISSUES,
+    SettingsIssues => strings::SECTION_SETTINGS_ISSUES,
     Appearance => strings::SECTION_APPEARANCE,
     Security => strings::SECTION_SECURITY,
     SmartCard => strings::SECTION_SMART_CARD,
@@ -713,6 +781,7 @@ settings_sections! {
     RemoteDesktop => strings::SECTION_REMOTE_DESKTOP,
     TabTitles => strings::SECTION_TAB_TITLES,
     Updates => strings::SECTION_UPDATES,
+    Network => strings::SECTION_NETWORK,
     Vault => strings::SECTION_VAULT,
     PanelsSending => strings::SECTION_PANELS_SENDING,
     PanelOpening => strings::SECTION_PANEL_OPENING,
@@ -730,10 +799,12 @@ impl SettingsSection {
     }
 
     /// The section shown first: the policy problems when there are any, since an administrator
-    /// value that was ignored is worth seeing before anything else.
-    fn first(has_policy_issues: bool) -> Self {
+    /// value that was ignored is worth seeing before anything else, then the user's own.
+    fn first(has_policy_issues: bool, has_settings_issues: bool) -> Self {
         if has_policy_issues {
             Self::PolicyIssues
+        } else if has_settings_issues {
+            Self::SettingsIssues
         } else {
             Self::Appearance
         }
@@ -814,6 +885,16 @@ pub enum Message {
     HostKeyTofuSelected(HostKeyChoice),
     HostKeyStrictKexSelected(HostKeyChoice),
     HostKeyLegacySelected(HostKeyChoice),
+    /// System or Custom. System is saved at once; Custom waits for [`Message::ProxyApplied`].
+    ProxyModeSelected(ProxyModeChoice),
+    ProxyKindSelected(ProxyKind),
+    ProxyVersionSelected(SocksVersion),
+    ProxyHostEdited(String),
+    ProxyPortEdited(String),
+    ProxyUserEdited(String),
+    ProxyCredentialSelected(Option<CredentialRef>),
+    /// The Apply button or Enter in a proxy field: saves the custom proxy when it is valid.
+    ProxyApplied,
     /// The info icon of a row was pressed; its description is the tip, so nothing changes.
     DescriptionPressed,
 }
@@ -964,6 +1045,9 @@ pub struct SettingsModel {
     /// The session log retention being typed, and whether the last submitted one was refused.
     retention_draft: String,
     retention_invalid: bool,
+    /// The proxy rows' draft, and the vault credentials its picker offers.
+    proxy: ProxyForm,
+    credentials: Vec<CredentialName>,
     /// Changes the app has to carry out for the panels and the theme files.
     requests: Vec<SettingsRequest>,
     /// The Delete button of a theme that asked a question that is not answered yet.
@@ -1010,8 +1094,12 @@ impl SettingsModel {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let tab_title_draft = effective.tab_title.template.clone();
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
-        let selected = SettingsSection::first(!policy_issues.is_empty());
+        let selected = SettingsSection::first(
+            policy_issues.iter().any(|issue| !issue.is_user_setting()),
+            policy_issues.iter().any(PolicyIssue::is_user_setting),
+        );
         let layout = PanelLayout::default();
+        let proxy = ProxyForm::of(&effective.proxy);
         Self {
             config_dir,
             effective,
@@ -1035,6 +1123,8 @@ impl SettingsModel {
             threshold_invalid: false,
             retention_draft,
             retention_invalid: false,
+            proxy,
+            credentials: Vec::new(),
             requests: Vec::new(),
             pending_theme_delete: None,
             broken_themes: Vec::new(),
@@ -1048,6 +1138,12 @@ impl SettingsModel {
     /// Sets the folders the File system section lists.
     pub fn set_paths(&mut self, paths: AppPaths) {
         self.paths = Some(paths);
+    }
+
+    /// Sets the vault credentials the proxy credential list offers; the app calls it whenever
+    /// the vault's entries or lock state change.
+    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+        self.credentials = credentials;
     }
 
     /// Replaces what the Open buttons open folders with.
@@ -1284,6 +1380,14 @@ impl SettingsModel {
             RowId::HostKeyTofu => self.locked.ssh_host_key_tofu,
             RowId::HostKeyStrictKex => self.locked.ssh_host_key_strict_kex,
             RowId::HostKeyLegacy => self.locked.ssh_host_key_legacy,
+            RowId::ProxyMode
+            | RowId::ProxyKind
+            | RowId::ProxyVersion
+            | RowId::ProxyHost
+            | RowId::ProxyPort
+            | RowId::ProxyUser
+            | RowId::ProxyCredential
+            | RowId::ProxyApply => self.locked.proxy,
             RowId::UpdateChecks => self.locked.background_checks,
             RowId::UpdateMode
             | RowId::UpdateWindowStart
@@ -1465,6 +1569,7 @@ impl SettingsModel {
             )
         }))
         .chain(self.update_rows())
+        .chain(self.proxy_rows())
         .chain(std::iter::once(row(
             RowId::VaultIdleLock,
             strings::LABEL_VAULT_IDLE_LOCK,
@@ -1483,6 +1588,98 @@ impl SettingsModel {
                 .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
         )))
         .collect()
+    }
+
+    /// The Network section: the mode, and the custom proxy's fields while the mode is Custom.
+    /// A SOCKS proxy adds its version, and SOCKS 4 and 4a drop the credential, which they cannot
+    /// send.
+    fn proxy_rows(&self) -> Vec<Row> {
+        let form = &self.proxy;
+        let row = |id, label, value: String, field: Option<FieldId>| {
+            let state = self.row_state(id);
+            let status = match state {
+                RowState::AdminLocked => Some(strings::LOCKED_BY_POLICY),
+                _ => field.and_then(|field| form.error(field)),
+            };
+            Row::new(id, label, value, state, status)
+        };
+        let mut rows = vec![row(
+            RowId::ProxyMode,
+            strings::LABEL_PROXY_MODE,
+            ProxyModeChoice::of(form.is_custom()).label().to_owned(),
+            None,
+        )];
+        if !form.is_custom() {
+            return rows;
+        }
+        let draft = form.draft();
+        rows.push(row(
+            RowId::ProxyKind,
+            strings::LABEL_PROXY_KIND,
+            strings::proxy_kind_label(form.kind()).to_owned(),
+            None,
+        ));
+        if form.shows_version() {
+            rows.push(row(
+                RowId::ProxyVersion,
+                strings::LABEL_PROXY_VERSION,
+                strings::socks_version_label(form.version()).to_owned(),
+                None,
+            ));
+        }
+        rows.push(row(
+            RowId::ProxyHost,
+            strings::LABEL_PROXY_HOST,
+            draft.host.clone(),
+            Some(FieldId::ProxyHost),
+        ));
+        rows.push(row(
+            RowId::ProxyPort,
+            strings::LABEL_PROXY_PORT,
+            draft.port.clone(),
+            Some(FieldId::ProxyPort),
+        ));
+        rows.push(row(
+            RowId::ProxyUser,
+            strings::LABEL_PROXY_USER,
+            draft.username.clone(),
+            Some(FieldId::ProxyUser),
+        ));
+        if form.shows_credential() {
+            let current = form.credential();
+            let shown = self
+                .credential_choices(current)
+                .into_iter()
+                .find(|choice| choice.value == current)
+                .map(|choice| choice.label)
+                .unwrap_or_default();
+            rows.push(row(
+                RowId::ProxyCredential,
+                strings::LABEL_PROXY_CREDENTIAL,
+                shown,
+                Some(FieldId::ProxyCredential),
+            ));
+        }
+        let mut apply = row(
+            RowId::ProxyApply,
+            strings::LABEL_PROXY_APPLY,
+            String::new(),
+            None,
+        );
+        if apply.state == RowState::Editable {
+            apply.status = Some(strings::NOTE_PROXY_APPLY);
+        }
+        rows.push(apply);
+        rows
+    }
+
+    /// The vault credentials the proxy picker offers, plus `current` when the vault does not
+    /// list it.
+    fn credential_choices(
+        &self,
+        current: Option<CredentialRef>,
+    ) -> Vec<PickerChoice<Option<CredentialRef>>> {
+        credential_choices(&self.credentials, current)
     }
 
     /// The mode the tab text row shows: a settings file that names no choice shows the default.
@@ -1977,6 +2174,67 @@ impl SettingsModel {
                 Edit::HostKeyStrictKex(choice)
             }
             Message::HostKeyLegacySelected(HostKeyChoice(choice)) => Edit::HostKeyLegacy(choice),
+            Message::ProxyModeSelected(ProxyModeChoice::Custom) => {
+                if self.is_editable(RowId::ProxyMode) {
+                    self.proxy.set_custom(true);
+                }
+                return;
+            }
+            Message::ProxyModeSelected(ProxyModeChoice::System) => {
+                if !self.is_editable(RowId::ProxyMode) {
+                    return;
+                }
+                self.proxy.set_custom(false);
+                if self.effective.proxy == ProxyMode::System {
+                    return;
+                }
+                Edit::Proxy(ProxyMode::System)
+            }
+            Message::ProxyKindSelected(kind) => {
+                if self.is_editable(RowId::ProxyKind) {
+                    self.proxy.set_kind(kind);
+                }
+                return;
+            }
+            Message::ProxyVersionSelected(version) => {
+                if self.is_editable(RowId::ProxyVersion) && self.proxy.shows_version() {
+                    self.proxy.set_version(version);
+                }
+                return;
+            }
+            Message::ProxyHostEdited(host) => {
+                if self.is_editable(RowId::ProxyHost) {
+                    self.proxy.edit(ProxyEdit::Host(host));
+                }
+                return;
+            }
+            Message::ProxyPortEdited(port) => {
+                if self.is_editable(RowId::ProxyPort) {
+                    self.proxy.edit(ProxyEdit::Port(port));
+                }
+                return;
+            }
+            Message::ProxyUserEdited(user) => {
+                if self.is_editable(RowId::ProxyUser) {
+                    self.proxy.edit(ProxyEdit::User(user));
+                }
+                return;
+            }
+            Message::ProxyCredentialSelected(credential) => {
+                if self.is_editable(RowId::ProxyCredential) && self.proxy.shows_credential() {
+                    self.proxy.edit(ProxyEdit::Credential(credential));
+                }
+                return;
+            }
+            Message::ProxyApplied => {
+                if !self.is_editable(RowId::ProxyApply) || !self.proxy.is_custom() {
+                    return;
+                }
+                let Some(config) = self.proxy.config() else {
+                    return;
+                };
+                Edit::Proxy(ProxyMode::Custom(config))
+            }
             Message::DescriptionPressed => return,
         };
         self.apply(edit);
@@ -2013,11 +2271,15 @@ impl SettingsModel {
         self.tab_title_draft = effective.tab_title.template.clone();
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
+        // A proxy being typed stays as typed unless the saved proxy changed.
+        if effective.proxy != self.effective.proxy {
+            self.proxy.follow(&effective.proxy);
+        }
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;
         if !self.is_shown(self.selected) {
-            self.selected = SettingsSection::first(false);
+            self.selected = SettingsSection::first(false, false);
         }
         Ok(())
     }
@@ -2058,7 +2320,8 @@ impl SettingsModel {
         }
     }
 
-    /// The sections the list offers, in order: the policy problems only while there are any.
+    /// The sections the list offers, in order: the policy problems and the settings problems
+    /// only while there are any.
     pub fn sections(&self) -> Vec<SettingsSection> {
         SettingsSection::ALL
             .iter()
@@ -2068,7 +2331,25 @@ impl SettingsModel {
     }
 
     fn is_shown(&self, section: SettingsSection) -> bool {
-        section != SettingsSection::PolicyIssues || !self.policy_issues.is_empty()
+        match section {
+            SettingsSection::PolicyIssues => self.policy_issues().next().is_some(),
+            SettingsSection::SettingsIssues => self.settings_issues().next().is_some(),
+            _ => true,
+        }
+    }
+
+    /// The values an administrator policy supplied that were not used.
+    fn policy_issues(&self) -> impl Iterator<Item = &PolicyIssue> {
+        self.policy_issues
+            .iter()
+            .filter(|issue| !issue.is_user_setting())
+    }
+
+    /// The values of the user's own settings file that were not used.
+    fn settings_issues(&self) -> impl Iterator<Item = &PolicyIssue> {
+        self.policy_issues
+            .iter()
+            .filter(|issue| issue.is_user_setting())
     }
 
     /// Selects the entry before or after the selected one; the ends do not wrap.
@@ -2088,7 +2369,10 @@ impl SettingsModel {
         let entries = self.sections().into_iter().map(|section| {
             let selected = section == self.selected;
             let title = text(section.title());
-            let label: Element<'_, Message> = if section == SettingsSection::PolicyIssues {
+            let label: Element<'_, Message> = if matches!(
+                section,
+                SettingsSection::PolicyIssues | SettingsSection::SettingsIssues
+            ) {
                 let warning =
                     Icon::TriangleAlert
                         .view(DEFAULT_TEXT_SIZE)
@@ -2205,13 +2489,8 @@ impl SettingsModel {
             card
         };
         Some(match section {
-            SettingsSection::PolicyIssues => {
-                let mut card = SectionCard::new(section.title());
-                for issue in &self.policy_issues {
-                    card = card.push(text(strings::policy_issue(issue)).style(text::warning));
-                }
-                card
-            }
+            SettingsSection::PolicyIssues => Self::issues_card(section, self.policy_issues()),
+            SettingsSection::SettingsIssues => Self::issues_card(section, self.settings_issues()),
             SettingsSection::Appearance => rows_card(&[
                 RowId::Theme,
                 RowId::WindowMode,
@@ -2232,6 +2511,7 @@ impl SettingsModel {
             SettingsSection::RemoteDesktop => rows_card(&[RowId::RemoteActionBar]),
             SettingsSection::TabTitles => rows_card(&RowId::TAB_TITLES),
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
+            SettingsSection::Network => rows_card(&RowId::PROXY),
             SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
             SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
             SettingsSection::PanelOpening => rows_card(&RowId::PANEL_OPENING),
@@ -2244,6 +2524,18 @@ impl SettingsModel {
             SettingsSection::FileSystem => self.file_system_card(),
             SettingsSection::ImportExport => import_export_card(),
         })
+    }
+
+    /// A card listing `issues`, the values of one source that were not used.
+    fn issues_card<'a>(
+        section: SettingsSection,
+        issues: impl Iterator<Item = &'a PolicyIssue>,
+    ) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(section.title());
+        for issue in issues {
+            card = card.push(text(strings::policy_issue(issue)).style(text::warning));
+        }
+        card
     }
 
     fn file_system_card<'a>(&'a self) -> SectionCard<'a, Message> {
@@ -2566,6 +2858,74 @@ impl SettingsModel {
                 self.effective.ssh_host_key_user.allow_legacy_hostkey_algos,
                 Message::HostKeyLegacySelected,
             ),
+            (RowId::ProxyMode, true) => {
+                let choice = |value: ProxyModeChoice| Choice {
+                    value,
+                    label: value.label(),
+                };
+                key_select(
+                    ProxyModeChoice::ALL.map(choice),
+                    Some(choice(ProxyModeChoice::of(self.proxy.is_custom()))),
+                    |c| Message::ProxyModeSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::ProxyKind, true) => {
+                let choice = |value| Choice {
+                    value,
+                    label: strings::proxy_kind_label(value),
+                };
+                key_select(
+                    [ProxyKind::Http, ProxyKind::Socks].map(choice),
+                    Some(choice(self.proxy.kind())),
+                    |c| Message::ProxyKindSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::ProxyVersion, true) => {
+                let choice = |value| Choice {
+                    value,
+                    label: strings::socks_version_label(value),
+                };
+                key_select(
+                    [SocksVersion::V5, SocksVersion::V4a, SocksVersion::V4].map(choice),
+                    Some(choice(self.proxy.version())),
+                    |c| Message::ProxyVersionSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::ProxyHost, true) => {
+                style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &self.proxy.draft().host)
+                    .on_input(Message::ProxyHostEdited)
+                    .on_submit(Message::ProxyApplied)
+                    .into()
+            }
+            (RowId::ProxyPort, true) => {
+                style::text_field(strings::EDITOR_PLACEHOLDER_PORT, &self.proxy.draft().port)
+                    .on_input(Message::ProxyPortEdited)
+                    .on_submit(Message::ProxyApplied)
+                    .width(Length::Fixed(100.0))
+                    .into()
+            }
+            (RowId::ProxyUser, true) => style::text_field(
+                strings::EDITOR_PLACEHOLDER_PROXY_USER,
+                &self.proxy.draft().username,
+            )
+            .on_input(Message::ProxyUserEdited)
+            .on_submit(Message::ProxyApplied)
+            .into(),
+            (RowId::ProxyCredential, true) => {
+                let current = self.proxy.credential();
+                let options = self.credential_choices(current);
+                let selected = options.iter().find(|c| c.value == current).cloned();
+                key_select(options, selected, |c| {
+                    Message::ProxyCredentialSelected(c.value)
+                })
+                .into()
+            }
+            (RowId::ProxyApply, _) => key_button(text(strings::BUTTON_APPLY))
+                .on_press_maybe(editable.then_some(Message::ProxyApplied))
+                .into(),
             _ => text(row.value.clone()).into(),
         };
 
@@ -5192,7 +5552,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 15] = [
+    const LISTED_TITLES: [&str; 16] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
@@ -5201,6 +5561,7 @@ mod tests {
         strings::SECTION_REMOTE_DESKTOP,
         strings::SECTION_TAB_TITLES,
         strings::SECTION_UPDATES,
+        strings::SECTION_NETWORK,
         strings::SECTION_VAULT,
         strings::SECTION_PANELS_SENDING,
         strings::SECTION_PANEL_OPENING,
@@ -5534,6 +5895,441 @@ mod tests {
         }
     }
 
+    /// The Network section: the app-wide proxy rows, their validation and the admin lock.
+    mod network {
+        use transitus_core::settings::ProxyConfig;
+
+        use super::*;
+        use crate::dialogs::session_editor::ErrorKind;
+
+        fn proxy_ids(model: &SettingsModel) -> Vec<RowId> {
+            model
+                .rows()
+                .into_iter()
+                .map(|r| r.id)
+                .filter(|id| RowId::PROXY.contains(id))
+                .collect()
+        }
+
+        fn proxy_row(model: &SettingsModel, id: RowId) -> Row {
+            find(model, id)
+        }
+
+        fn type_into(model: &mut SettingsModel, host: &str, port: &str, user: &str) {
+            model.update(Message::ProxyHostEdited(host.to_owned()));
+            model.update(Message::ProxyPortEdited(port.to_owned()));
+            model.update(Message::ProxyUserEdited(user.to_owned()));
+        }
+
+        fn vault_entry(label: &str) -> (CredentialRef, CredentialName) {
+            let id = CredentialRef::random();
+            (id, CredentialName::new(id, Some(label.to_owned())))
+        }
+
+        fn locked_with(proxy: ProxyMode) -> (SettingsModel, tempfile::TempDir) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut effective = resolve_defaults();
+            effective.proxy = proxy;
+            let model = SettingsModel::from_resolved(
+                dir.path().to_owned(),
+                effective,
+                LockedFields {
+                    proxy: true,
+                    ..LockedFields::default()
+                },
+                Vec::new(),
+            );
+            (model, dir)
+        }
+
+        #[test]
+        fn the_card_lists_only_the_mode_while_the_proxy_is_the_system_one() {
+            let (model, _dir) = model_with(LockedFields::default());
+
+            assert_eq!(proxy_ids(&model), [RowId::ProxyMode]);
+            let mode = proxy_row(&model, RowId::ProxyMode);
+            assert_eq!(mode.value, strings::PROXY_MODE_SYSTEM);
+            assert_eq!(mode.state, RowState::Editable);
+            assert!(mode.description.is_some());
+        }
+
+        #[test]
+        fn choosing_custom_lists_the_fields_and_saves_nothing_until_applied() {
+            let (mut model, dir) = model_with(LockedFields::default());
+
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+
+            assert_eq!(
+                proxy_ids(&model),
+                [
+                    RowId::ProxyMode,
+                    RowId::ProxyKind,
+                    RowId::ProxyHost,
+                    RowId::ProxyPort,
+                    RowId::ProxyUser,
+                    RowId::ProxyCredential,
+                    RowId::ProxyApply,
+                ]
+            );
+            assert_eq!(
+                proxy_row(&model, RowId::ProxyPort).value,
+                "8080",
+                "the HTTP default"
+            );
+            assert_eq!(model.effective().proxy, ProxyMode::System);
+            assert!(!settings_file_exists(&dir));
+        }
+
+        #[test]
+        fn applying_a_custom_http_proxy_saves_it_and_it_reaches_the_effective_settings() {
+            let (mut model, dir) = model_with(LockedFields::default());
+            let (credential, entry) = vault_entry("proxy login");
+            model.set_credentials(vec![entry]);
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            type_into(&mut model, " proxy.corp ", "3128", "svc");
+            model.update(Message::ProxyCredentialSelected(Some(credential)));
+
+            model.update(Message::ProxyApplied);
+
+            assert_eq!(
+                model.effective().proxy,
+                ProxyMode::Custom(ProxyConfig {
+                    kind: ProxyKind::Http,
+                    host: "proxy.corp".into(),
+                    port: 3128,
+                    credential: Some(credential),
+                    username: Some("svc".into()),
+                    socks_version: SocksVersion::V5,
+                })
+            );
+            assert!(settings_file_exists(&dir));
+            assert_eq!(
+                proxy_row(&model, RowId::ProxyCredential).value,
+                "proxy login"
+            );
+            // The saved file loads back to the same proxy.
+            let (reloaded, _, issues) = settings::load_effective(dir.path()).expect("load");
+            assert_eq!(reloaded.proxy, model.effective().proxy);
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+
+        #[test]
+        fn a_socks5_proxy_takes_a_version_and_socks4_has_no_credential() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            let (credential, entry) = vault_entry("proxy login");
+            model.set_credentials(vec![entry]);
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            model.update(Message::ProxyKindSelected(ProxyKind::Socks));
+
+            assert!(proxy_ids(&model).contains(&RowId::ProxyVersion));
+            assert_eq!(
+                proxy_row(&model, RowId::ProxyPort).value,
+                "1080",
+                "the port follows the SOCKS default"
+            );
+            assert_eq!(
+                proxy_row(&model, RowId::ProxyVersion).value,
+                strings::socks_version_label(SocksVersion::V5)
+            );
+
+            type_into(&mut model, "gate.corp", "1080", "");
+            model.update(Message::ProxyCredentialSelected(Some(credential)));
+            model.update(Message::ProxyApplied);
+            let ProxyMode::Custom(saved) = model.effective().proxy.clone() else {
+                panic!("a custom proxy: {:?}", model.effective().proxy);
+            };
+            assert_eq!(
+                (saved.kind, saved.socks_version, saved.credential),
+                (ProxyKind::Socks, SocksVersion::V5, Some(credential))
+            );
+
+            for version in [SocksVersion::V4a, SocksVersion::V4] {
+                model.update(Message::ProxyVersionSelected(version));
+                assert!(!proxy_ids(&model).contains(&RowId::ProxyCredential));
+                // A credential cannot be added back to a proxy that sends no password.
+                model.update(Message::ProxyCredentialSelected(Some(credential)));
+                type_into(&mut model, "gate.corp", "1080", "svc");
+                model.update(Message::ProxyApplied);
+                let ProxyMode::Custom(saved) = model.effective().proxy.clone() else {
+                    panic!("a custom proxy");
+                };
+                assert_eq!(
+                    (
+                        saved.socks_version,
+                        saved.credential,
+                        saved.username.as_deref()
+                    ),
+                    (version, None, Some("svc")),
+                    "{version:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn each_validation_error_shows_on_its_row_and_nothing_is_saved() {
+            let (mut model, dir) = model_with(LockedFields::default());
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            let status = |model: &SettingsModel, id| proxy_row(model, id).status;
+            let cases = [
+                ("", "8080", "", RowId::ProxyHost, ErrorKind::ProxyHostEmpty),
+                (
+                    "a b",
+                    "8080",
+                    "",
+                    RowId::ProxyHost,
+                    ErrorKind::ProxyHostInvalid,
+                ),
+                (
+                    "p.corp",
+                    "0",
+                    "",
+                    RowId::ProxyPort,
+                    ErrorKind::ProxyPortInvalid,
+                ),
+                (
+                    "p.corp",
+                    "x",
+                    "",
+                    RowId::ProxyPort,
+                    ErrorKind::ProxyPortInvalid,
+                ),
+                (
+                    "p.corp",
+                    "65536",
+                    "",
+                    RowId::ProxyPort,
+                    ErrorKind::ProxyPortInvalid,
+                ),
+                (
+                    "p.corp",
+                    "",
+                    "",
+                    RowId::ProxyPort,
+                    ErrorKind::ProxyPortInvalid,
+                ),
+                (
+                    "p.corp",
+                    "8080",
+                    &"a".repeat(256),
+                    RowId::ProxyUser,
+                    ErrorKind::ProxyUserInvalid,
+                ),
+                (
+                    "p.corp",
+                    "8080",
+                    "bad\nname",
+                    RowId::ProxyUser,
+                    ErrorKind::ProxyUserInvalid,
+                ),
+            ];
+            for (host, port, user, row, kind) in cases {
+                type_into(&mut model, host, port, user);
+
+                model.update(Message::ProxyApplied);
+
+                assert_eq!(
+                    status(&model, row),
+                    Some(strings::form_error(kind)),
+                    "{host:?} {port:?} {user:?}"
+                );
+                assert_eq!(model.effective().proxy, ProxyMode::System);
+                assert!(!settings_file_exists(&dir));
+            }
+
+            // Fixing the field clears its message at once.
+            type_into(&mut model, "p.corp", "8080", "svc");
+            assert_eq!(status(&model, RowId::ProxyUser), None);
+            assert_eq!(status(&model, RowId::ProxyHost), None);
+            model.update(Message::ProxyApplied);
+            assert!(matches!(model.effective().proxy, ProxyMode::Custom(_)));
+        }
+
+        #[test]
+        fn system_is_saved_at_once_and_the_typed_fields_come_back_with_custom() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            type_into(&mut model, "proxy.corp", "3128", "svc");
+            model.update(Message::ProxyApplied);
+            assert!(matches!(model.effective().proxy, ProxyMode::Custom(_)));
+
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::System));
+
+            assert_eq!(model.effective().proxy, ProxyMode::System);
+            assert_eq!(proxy_ids(&model), [RowId::ProxyMode]);
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            assert_eq!(proxy_row(&model, RowId::ProxyHost).value, "proxy.corp");
+            assert_eq!(proxy_row(&model, RowId::ProxyUser).value, "svc");
+        }
+
+        #[test]
+        fn a_proxy_being_typed_survives_an_unrelated_save() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            type_into(&mut model, "typed.corp", "3128", "");
+
+            model.update(Message::ThemeSelected(ThemeChoice::Light));
+
+            assert_eq!(proxy_row(&model, RowId::ProxyHost).value, "typed.corp");
+            assert_eq!(model.effective().proxy, ProxyMode::System);
+        }
+
+        #[test]
+        fn a_credential_the_vault_does_not_list_stays_selected() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            let gone = CredentialRef::random();
+            model.update(Message::ProxyCredentialSelected(Some(gone)));
+
+            assert_eq!(
+                proxy_row(&model, RowId::ProxyCredential).value,
+                strings::credential_unavailable_label(gone)
+            );
+        }
+
+        #[test]
+        fn a_locked_proxy_locks_every_row_and_ignores_every_edit() {
+            let custom = ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "policy.corp".into(),
+                port: 1080,
+                credential: None,
+                username: Some("svc".into()),
+                socks_version: SocksVersion::V4a,
+            };
+            for start in [ProxyMode::System, ProxyMode::Custom(custom)] {
+                let (mut model, dir) = locked_with(start.clone());
+                let rows: Vec<_> = model
+                    .rows()
+                    .into_iter()
+                    .filter(|r| RowId::PROXY.contains(&r.id))
+                    .collect();
+                assert!(!rows.is_empty());
+                for row in &rows {
+                    assert_eq!(row.state, RowState::AdminLocked, "{:?}", row.id);
+                    assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY), "{:?}", row.id);
+                }
+                let before = proxy_ids(&model);
+
+                for message in [
+                    Message::ProxyModeSelected(ProxyModeChoice::System),
+                    Message::ProxyModeSelected(ProxyModeChoice::Custom),
+                    Message::ProxyKindSelected(ProxyKind::Http),
+                    Message::ProxyVersionSelected(SocksVersion::V5),
+                    Message::ProxyHostEdited("other.corp".into()),
+                    Message::ProxyPortEdited("1".into()),
+                    Message::ProxyUserEdited("other".into()),
+                    Message::ProxyCredentialSelected(Some(CredentialRef::random())),
+                    Message::ProxyApplied,
+                ] {
+                    model.update(message);
+                }
+
+                assert_eq!(model.effective().proxy, start);
+                assert_eq!(proxy_ids(&model), before);
+                assert!(!settings_file_exists(&dir));
+                let _ = model.view(&ThemeCatalog::builtin());
+            }
+        }
+
+        #[test]
+        fn the_section_is_listed_once_right_after_updates() {
+            let (model, _dir) = model_with(LockedFields::default());
+
+            let titles = listed(&model);
+
+            let at = titles
+                .iter()
+                .position(|t| *t == strings::SECTION_NETWORK)
+                .expect("listed");
+            assert_eq!(titles[at - 1], strings::SECTION_UPDATES);
+            assert_eq!(
+                titles
+                    .iter()
+                    .filter(|t| **t == strings::SECTION_NETWORK)
+                    .count(),
+                1
+            );
+        }
+
+        fn invalid_user_proxy(dir: &Path) {
+            let settings = UserSettings {
+                proxy: ProxyMode::Custom(ProxyConfig {
+                    kind: ProxyKind::Http,
+                    host: "proxy.corp".into(),
+                    port: 8080,
+                    credential: None,
+                    username: Some("bad\nname".into()),
+                    socks_version: SocksVersion::V5,
+                }),
+                ..UserSettings::default()
+            };
+            settings::open_store(dir)
+                .expect("store")
+                .save(&settings)
+                .expect("save");
+        }
+
+        #[test]
+        fn a_bad_proxy_in_the_users_file_is_a_settings_problem_not_a_policy_problem() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            invalid_user_proxy(dir.path());
+
+            let mut model = SettingsModel::load(dir.path());
+
+            let sections = listed(&model);
+            assert!(
+                sections.contains(&strings::SECTION_SETTINGS_ISSUES),
+                "{sections:?}"
+            );
+            assert!(
+                !sections.contains(&strings::SECTION_POLICY_ISSUES),
+                "{sections:?}"
+            );
+            assert_eq!(model.selected, SettingsSection::SettingsIssues);
+            let themes = ThemeCatalog::builtin();
+            assert!(
+                model
+                    .card(SettingsSection::SettingsIssues, &themes)
+                    .is_some()
+            );
+            assert!(model.card(SettingsSection::PolicyIssues, &themes).is_none());
+
+            // An administrator problem gets its own, earlier entry.
+            model.policy_issues.push(issue());
+            assert_eq!(
+                listed(&model)[..2],
+                [
+                    strings::SECTION_POLICY_ISSUES,
+                    strings::SECTION_SETTINGS_ISSUES
+                ]
+            );
+
+            // Fixing the proxy removes the settings problem.
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            type_into(&mut model, "proxy.corp", "8080", "svc");
+            model.update(Message::ProxyApplied);
+            assert!(!listed(&model).contains(&strings::SECTION_SETTINGS_ISSUES));
+        }
+
+        #[test]
+        fn the_screen_opens_on_the_settings_problems_when_only_those_exist() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            invalid_user_proxy(dir.path());
+
+            let model = SettingsModel::load(dir.path());
+
+            assert_eq!(model.selected, SettingsSection::SettingsIssues);
+            assert_eq!(
+                SettingsSection::first(true, true),
+                SettingsSection::PolicyIssues
+            );
+            assert_eq!(
+                SettingsSection::first(false, false),
+                SettingsSection::Appearance
+            );
+        }
+    }
+
     /// The keyboard traversal of the screen (12-59): Tab reaches the section list first, then
     /// every editable control of the selected section in visual order, and each answers its own
     /// keys. A control that is not focusable lowers the count and shifts every later position,
@@ -5546,7 +6342,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 15] = [
+        const CONTROLS: [(SettingsSection, usize); 16] = [
             // Theme, window mode, title bar and tooltip delay lists.
             (SettingsSection::Appearance, 4),
             // The OSC 52 list.
@@ -5563,6 +6359,8 @@ mod tests {
             (SettingsSection::TabTitles, 1),
             // The checks switch, the mode list and the Check now button.
             (SettingsSection::Updates, 3),
+            // The proxy mode list (System); a custom proxy adds its own fields.
+            (SettingsSection::Network, 1),
             // The idle lock list.
             (SettingsSection::Vault, 1),
             // The panel tab titles switch, the send line ending list, the confirmation
@@ -5673,6 +6471,49 @@ mod tests {
             for (section, controls) in CONTROLS {
                 assert_eq!(stops(&mut model, section), controls, "{section:?}");
             }
+        }
+
+        #[test]
+        fn tab_reaches_every_proxy_control_in_the_system_and_the_custom_states() {
+            let (mut model, _dir) = first_options();
+            let network = SettingsSection::Network;
+
+            // System: the mode list alone, and Down chooses Custom.
+            let sent = tap_section(&mut model, network, Named::ArrowDown, count(network));
+            assert!(
+                matches!(
+                    sent[0][..],
+                    [Message::ProxyModeSelected(ProxyModeChoice::Custom)]
+                ),
+                "{:?}",
+                sent[0]
+            );
+
+            // Custom HTTP: mode, type, host, port, user name, credential, Apply.
+            model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+            assert_eq!(stops(&mut model, network), 7);
+            let sent = tap_section(&mut model, network, Named::Space, 7);
+            assert!(
+                matches!(sent[6][..], [Message::ProxyApplied]),
+                "Apply is the last stop: {:?}",
+                sent[6]
+            );
+
+            // Custom SOCKS 5 adds the version list; SOCKS 4a drops the credential list again.
+            model.update(Message::ProxyKindSelected(ProxyKind::Socks));
+            assert_eq!(stops(&mut model, network), 8);
+            model.update(Message::ProxyVersionSelected(SocksVersion::V4a));
+            assert_eq!(stops(&mut model, network), 7);
+        }
+
+        #[test]
+        fn a_locked_proxy_has_no_tab_stop_in_the_network_card() {
+            let (mut model, _dir) = model_with(LockedFields {
+                proxy: true,
+                ..LockedFields::default()
+            });
+
+            assert_eq!(stops(&mut model, SettingsSection::Network), 0);
         }
 
         #[test]

@@ -93,11 +93,11 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 pub use self::bulk_editor::BulkEditors;
-#[cfg(test)]
-pub use self::form::FieldId;
-pub use self::form::{ErrorKind, FieldPolicy};
+pub use self::fields::Choice;
+pub use self::form::{ErrorKind, FieldId, FieldPolicy, FormError};
+pub use self::general::credential_choices;
 pub use self::protocol_tabs::ProtocolKind;
-pub use self::proxy_hop::JumpKind;
+pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::{EditorError, SessionInfo};
 

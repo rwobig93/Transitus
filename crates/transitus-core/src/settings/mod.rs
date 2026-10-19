@@ -151,5 +151,11 @@ b"
         let ours: Vec<_> = issues.iter().filter(|issue| issue.key == "proxy").collect();
         assert_eq!(ours.len(), 1, "{issues:?}");
         assert_eq!(ours[0].source, SETTINGS_FILE_NAME);
+        assert!(ours[0].is_user_setting());
+        let admin = PolicyIssue {
+            source: "registry".into(),
+            ..ours[0].clone()
+        };
+        assert!(!admin.is_user_setting());
     }
 }

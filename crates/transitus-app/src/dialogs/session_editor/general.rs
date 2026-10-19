@@ -39,6 +39,7 @@ use super::tab_title::{self, TabTitleForm};
 use super::terminal::{self, TerminalForm};
 use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
+use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -476,16 +477,25 @@ pub fn credential_options(
     context: &EditorContext,
     current: Option<CredentialRef>,
 ) -> Vec<Choice<Option<CredentialRef>>> {
+    credential_choices(&context.credentials, current)
+}
+
+/// [`credential_options`] for a list of vault credentials, which the settings screen's proxy
+/// picker also offers.
+pub fn credential_choices(
+    credentials: &[CredentialName],
+    current: Option<CredentialRef>,
+) -> Vec<Choice<Option<CredentialRef>>> {
     let mut options = vec![Choice {
         value: None,
         label: strings::EDITOR_NO_CREDENTIAL.to_owned(),
     }];
-    options.extend(context.credentials.iter().map(|name| Choice {
+    options.extend(credentials.iter().map(|name| Choice {
         value: Some(name.id),
         label: name.display(),
     }));
     if let Some(id) = current
-        && !context.credentials.iter().any(|name| name.id == id)
+        && !credentials.iter().any(|name| name.id == id)
     {
         options.push(Choice {
             value: Some(id),
@@ -832,7 +842,6 @@ mod tests {
     use super::*;
     use crate::dialogs::session_editor::form::SessionForm;
     use crate::dialogs::session_editor::store::{FolderInfo, SessionInfo};
-    use crate::session_lock::CredentialName;
 
     struct Known {
         folders: Vec<FolderId>,

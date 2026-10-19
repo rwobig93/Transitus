@@ -948,7 +948,7 @@ async fn an_app_wide_socks4_proxy_sends_its_user_id_and_reaches_the_target() {
         assert_eq!(
             env.calls(),
             [format!(
-                "proxy:127.0.0.1:{} ({protocol})",
+                "proxy:proxy 127.0.0.1:{} ({protocol})",
                 proxy.addr.port()
             )]
         );

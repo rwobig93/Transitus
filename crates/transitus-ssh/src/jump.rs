@@ -126,6 +126,37 @@ impl SshHop {
     }
 }
 
+/// Whose proxy a [`ProxyHop`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HopOrigin {
+    /// The saved session's own proxy.
+    #[default]
+    Session,
+    /// The app-wide proxy the user configured.
+    AppCustom,
+    /// The app-wide proxy found in the operating system's settings.
+    AppSystem,
+}
+
+impl HopOrigin {
+    /// The origin of the app-wide hop that `mode` supplies.
+    pub fn of_mode(mode: &ProxyMode) -> Self {
+        match mode {
+            ProxyMode::System => Self::AppSystem,
+            ProxyMode::Custom(_) => Self::AppCustom,
+        }
+    }
+
+    /// What the status display puts before the endpoint of a hop of this origin.
+    fn label_prefix(self) -> &'static str {
+        match self {
+            Self::Session => "",
+            Self::AppCustom => "proxy ",
+            Self::AppSystem => "system proxy ",
+        }
+    }
+}
+
 /// An HTTP CONNECT or SOCKS proxy hop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyHop {
@@ -137,6 +168,8 @@ pub struct ProxyHop {
     /// Proxy user name (SOCKS5, HTTP) or user id (SOCKS4/4a) from the `ProxyRef` or the app-wide
     /// `ProxyConfig`; `None` when neither names one.
     pub username: Option<String>,
+    /// Whose proxy this is; the status display names an app-wide one.
+    pub origin: HopOrigin,
 }
 
 impl ProxyHop {
@@ -147,7 +180,14 @@ impl ProxyHop {
             port,
             credential: None,
             username: None,
+            origin: HopOrigin::Session,
         }
+    }
+
+    /// The same hop, marked as the app-wide proxy of `origin`.
+    pub fn with_origin(mut self, origin: HopOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     pub fn with_credential(
@@ -213,7 +253,12 @@ impl ProxyHop {
     }
 
     pub fn label(&self) -> String {
-        format!("{} ({})", endpoint(&self.host, self.port), self.protocol)
+        format!(
+            "{}{} ({})",
+            self.origin.label_prefix(),
+            endpoint(&self.host, self.port),
+            self.protocol
+        )
     }
 }
 
@@ -271,16 +316,19 @@ pub struct ResolveOptions {
     /// App-wide proxy (2-3 `ProxyMode::Custom`): dialled first unless the chain already
     /// starts with a proxy.
     pub default_proxy: Option<ProxyConfig>,
+    /// Whose proxy `default_proxy` is, for the status display.
+    pub default_origin: HopOrigin,
 }
 
 impl ResolveOptions {
     /// `ProxyMode::Custom` becomes the default proxy. `ProxyMode::System` resolves to none:
     /// the app resolves the system proxy itself (`app_wide_hop`).
     pub fn from_proxy_mode(mode: &ProxyMode) -> Self {
-        Self {
-            default_proxy: match mode {
-                ProxyMode::System => None,
-                ProxyMode::Custom(config) => Some(config.clone()),
+        match mode {
+            ProxyMode::System => Self::default(),
+            ProxyMode::Custom(config) => Self {
+                default_proxy: Some(config.clone()),
+                default_origin: HopOrigin::AppCustom,
             },
         }
     }
@@ -392,7 +440,9 @@ impl ProxyChain {
         if let Some(default) = &options.default_proxy
             && !matches!(outward.last(), Some(JumpHop::Proxy(_)))
         {
-            outward.push(JumpHop::Proxy(ProxyHop::from_config(default)));
+            outward.push(JumpHop::Proxy(
+                ProxyHop::from_config(default).with_origin(options.default_origin),
+            ));
         }
         outward.reverse();
         let chain = Self {
@@ -1256,11 +1306,49 @@ mod tests {
         // A chain dialled directly gets the default proxy first.
         let plain = ssh_session("Plain", 22, None);
         let chain = ProxyChain::resolve_with(plain.id, &store(&[&plain]), &options).unwrap();
-        assert_eq!(labels(&chain), ["socks.corp:1080 (SOCKS5)"]);
+        assert_eq!(labels(&chain), ["proxy socks.corp:1080 (SOCKS5)"]);
         assert_eq!(
             ResolveOptions::from_proxy_mode(&ProxyMode::System),
             ResolveOptions::default()
         );
+    }
+
+    #[test]
+    fn an_app_wide_hop_is_named_by_its_origin_and_a_session_hop_is_not() {
+        let plain = ssh_session("Plain", 22, None);
+        let sessions = store(&[&plain]);
+        let config = ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "p.corp".into(),
+            port: 3128,
+            credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
+        };
+        for (origin, expected) in [
+            (
+                HopOrigin::AppSystem,
+                "system proxy p.corp:3128 (HTTP CONNECT) -> Plain",
+            ),
+            (
+                HopOrigin::AppCustom,
+                "proxy p.corp:3128 (HTTP CONNECT) -> Plain",
+            ),
+            (HopOrigin::Session, "p.corp:3128 (HTTP CONNECT) -> Plain"),
+        ] {
+            let options = ResolveOptions {
+                default_proxy: Some(config.clone()),
+                default_origin: origin,
+            };
+            let chain = ProxyChain::resolve_with(plain.id, &sessions, &options).unwrap();
+            assert_eq!(chain.describe(), expected, "{origin:?}");
+        }
+        assert_eq!(HopOrigin::of_mode(&ProxyMode::System), HopOrigin::AppSystem);
+        assert_eq!(
+            HopOrigin::of_mode(&ProxyMode::Custom(config)),
+            HopOrigin::AppCustom
+        );
+        assert_eq!(HopOrigin::default(), HopOrigin::Session);
     }
 
     fn hop_of(proxy: ProxyRef) -> ProxyHop {

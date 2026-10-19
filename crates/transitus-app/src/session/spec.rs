@@ -40,7 +40,7 @@ use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
-    ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
+    ChainError, HopOrigin, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
 };
 use transitus_vault::{Vault, VaultError};
 
@@ -513,6 +513,7 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
     };
     let chain = resolve(&ResolveOptions {
         default_proxy: Some(default_proxy),
+        default_origin: HopOrigin::of_mode(proxy),
     })?;
     Ok((!chain.hops().is_empty()).then_some(chain))
 }
@@ -533,7 +534,9 @@ pub fn quick_chain(
     app_wide_hop(proxy, host, port)
         .map(|config| {
             ProxyChain::new(
-                vec![JumpHop::Proxy(ProxyHop::from_config(&config))],
+                vec![JumpHop::Proxy(
+                    ProxyHop::from_config(&config).with_origin(HopOrigin::of_mode(proxy)),
+                )],
                 host.to_owned(),
                 port,
             )
@@ -1477,13 +1480,59 @@ mod tests {
                 .route()
         }
 
+        /// The status bar line of a quick SSH connect to `db.example:22` under `mode`.
+        fn status_line(mode: &ProxyMode) -> String {
+            use crate::session::connect::ConnectionState;
+            use crate::session::status_bar::SessionStatus;
+
+            let spec =
+                ConnectSpec::quick(&quick(QuickProtocol::Ssh, "db.example", 22), mode).unwrap();
+            let mut status = SessionStatus::new(Protocol::Ssh, spec.endpoint());
+            status.set_route(spec.route());
+            status.summary(&ConnectionState::Connected)
+        }
+
+        #[test]
+        fn the_status_bar_names_a_system_proxy_a_custom_proxy_and_nothing_for_a_direct_connect() {
+            let custom = ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "gate.corp".into(),
+                port: 1080,
+                credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
+            });
+            {
+                let _os = os(&[("ALL_PROXY", "http://proxy.corp:3128")]);
+
+                let system = status_line(&ProxyMode::System);
+                assert!(
+                    system.contains("via system proxy proxy.corp:3128"),
+                    "{system}"
+                );
+                let own = status_line(&custom);
+                assert!(own.contains("via proxy gate.corp:1080"), "{own}");
+                assert!(!own.contains("system"), "{own}");
+            }
+            let _os = os(&[]);
+
+            let direct = status_line(&ProxyMode::System);
+            assert!(
+                !direct.contains("via") && !direct.contains("proxy"),
+                "{direct}"
+            );
+        }
+
         #[test]
         fn a_terminal_quick_connect_goes_through_the_http_proxy_of_the_system() {
             let _os = os(&[("HTTPS_PROXY", "http://proxy.corp:3128")]);
 
             let route = quick_route(QuickProtocol::Ssh, "db.example", 22).expect("proxied");
 
-            assert_eq!(route, "proxy.corp:3128 (HTTP CONNECT) -> db.example:22");
+            assert_eq!(
+                route,
+                "system proxy proxy.corp:3128 (HTTP CONNECT) -> db.example:22"
+            );
         }
 
         #[test]
@@ -1492,7 +1541,10 @@ mod tests {
 
             let route = quick_route(QuickProtocol::Telnet, "switch.example", 23).unwrap();
 
-            assert!(route.starts_with("gate.corp:1080 (SOCKS5)"), "{route}");
+            assert!(
+                route.starts_with("system proxy gate.corp:1080 (SOCKS5)"),
+                "{route}"
+            );
         }
 
         #[test]
@@ -1536,7 +1588,7 @@ mod tests {
 
             assert_eq!(
                 spec.route().as_deref(),
-                Some("proxy.corp:8080 (HTTP CONNECT) -> core")
+                Some("system proxy proxy.corp:8080 (HTTP CONNECT) -> core")
             );
         }
 
@@ -1553,10 +1605,12 @@ mod tests {
                     .unwrap()
             };
 
-            assert!(route("").starts_with("proxy.corp:3128 (HTTP CONNECT) -> bastion"));
+            assert!(
+                route("").starts_with("system proxy proxy.corp:3128 (HTTP CONNECT) -> bastion")
+            );
             // The jump host is on the bypass list; the final target alone being so is not enough.
             assert_eq!(route("bastion.lan"), "bastion -> inner");
-            assert!(route("inner.lan").starts_with("proxy.corp:3128"));
+            assert!(route("inner.lan").starts_with("system proxy proxy.corp:3128"));
         }
 
         #[test]
@@ -1601,7 +1655,7 @@ mod tests {
                     ConnectSpec::quick(&quick(QuickProtocol::Ssh, host, 22), &custom).unwrap();
                 let route = spec.route().unwrap();
                 assert!(
-                    route.starts_with("custom.corp:1080") && !route.contains("system.corp"),
+                    route.starts_with("proxy custom.corp:1080") && !route.contains("system.corp"),
                     "{route}"
                 );
             }
@@ -1623,7 +1677,7 @@ mod tests {
 
             assert_eq!(
                 locked.route().as_deref(),
-                Some("proxy.corp:3128 (HTTP CONNECT) -> inner")
+                Some("system proxy proxy.corp:3128 (HTTP CONNECT) -> inner")
             );
         }
 
@@ -1660,11 +1714,11 @@ mod tests {
 
             assert_eq!(
                 saved.expect("through the proxy").describe(),
-                "proxy.corp:3128 (HTTP CONNECT) -> desk"
+                "system proxy proxy.corp:3128 (HTTP CONNECT) -> desk"
             );
             assert_eq!(
                 quick_rdp.expect("through the proxy").describe(),
-                "proxy.corp:3128 (HTTP CONNECT) -> win.example:3389"
+                "system proxy proxy.corp:3128 (HTTP CONNECT) -> win.example:3389"
             );
             assert!(bypassed.is_none());
             assert!(loopback.is_none());
@@ -1700,11 +1754,11 @@ mod tests {
 
             assert_eq!(
                 saved.expect("through the proxy").describe(),
-                "socks.corp:1080 (SOCKS5) -> kvm"
+                "system proxy socks.corp:1080 (SOCKS5) -> kvm"
             );
             assert_eq!(
                 quick_vnc.expect("through the proxy").describe(),
-                "socks.corp:1080 (SOCKS5) -> kvm.example:5900"
+                "system proxy socks.corp:1080 (SOCKS5) -> kvm.example:5900"
             );
             assert!(bypassed.is_none());
             assert!(loopback.is_none());

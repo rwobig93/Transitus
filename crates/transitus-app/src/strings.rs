@@ -19,7 +19,7 @@ use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
     PortForwardSpec, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
-use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
+use transitus_core::settings::{Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
 use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_ssh::credentials::CredentialError;
@@ -102,7 +102,37 @@ pub const SECTION_SMART_CARD: &str = "Smart cards";
 pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
+pub const SECTION_SETTINGS_ISSUES: &str = "Settings problems";
 pub const SECTION_REMOTE_DESKTOP: &str = "Remote desktop";
+
+// Settings screen: Network section
+pub const SECTION_NETWORK: &str = "Network";
+pub const LABEL_PROXY_MODE: &str = "Proxy";
+pub const LABEL_PROXY_KIND: &str = "Proxy type";
+pub const LABEL_PROXY_VERSION: &str = "SOCKS version";
+pub const LABEL_PROXY_HOST: &str = "Proxy host";
+pub const LABEL_PROXY_PORT: &str = "Proxy port";
+pub const LABEL_PROXY_USER: &str = "Proxy user name";
+pub const LABEL_PROXY_CREDENTIAL: &str = "Proxy credential";
+pub const LABEL_PROXY_APPLY: &str = "Custom proxy";
+pub const PROXY_MODE_SYSTEM: &str = "System";
+pub const PROXY_MODE_CUSTOM: &str = "Custom";
+pub const PROXY_KIND_HTTP: &str = "HTTP";
+pub const PROXY_KIND_SOCKS: &str = "SOCKS";
+pub const DESC_PROXY_MODE: &str = "System follows the proxy of the operating system (the proxy environment variables, or the Internet Settings on Windows) and its bypass list. Custom sends every connection through the proxy set here. A session's own jump host or proxy is dialled after it";
+pub const DESC_PROXY_VERSION: &str = "SOCKS 5 can sign in with a password. SOCKS 4 sends the user name only and reaches IPv4 addresses; SOCKS 4a also lets the proxy look up host names";
+pub const DESC_PROXY_USER: &str = "The user name sent to the proxy. Empty uses the user name of the vault entry chosen as the password";
+pub const DESC_PROXY_CREDENTIAL: &str =
+    "The vault entry holding the proxy password. SOCKS 4 and 4a proxies take none";
+pub const NOTE_PROXY_APPLY: &str =
+    "A custom proxy is used from the next connection once it is applied";
+
+pub const fn proxy_kind_label(kind: ProxyKind) -> &'static str {
+    match kind {
+        ProxyKind::Http => PROXY_KIND_HTTP,
+        ProxyKind::Socks => PROXY_KIND_SOCKS,
+    }
+}
 
 // Settings screen: field labels
 pub const LABEL_THEME: &str = "Theme";

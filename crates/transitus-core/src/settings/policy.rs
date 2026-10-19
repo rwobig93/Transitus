@@ -78,6 +78,12 @@ impl PolicyIssue {
         issue
     }
 
+    /// Whether this is a value of the user's settings file rather than of an administrator
+    /// policy source (the registry or a policy file's path).
+    pub fn is_user_setting(&self) -> bool {
+        self.source == super::SETTINGS_FILE_NAME
+    }
+
     /// Records that a policy file or directory was not honored because
     /// filesystem trust checks failed (owner or mode). `key` says what was
     /// skipped (`"policy directory"` or `"policy file"`), `source` is its path.

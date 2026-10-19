@@ -48,7 +48,7 @@ The **Session tab text** settings are read when a tab connects or reconnects, so
 
 The **Panels and sending** and **Panel opening** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
-If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Load and save errors are shown above the selected section
+If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Values of your own `settings.toml` that were not used (a custom proxy that breaks the rules, see [Network](#network)) are listed the same way under **Settings problems**, right after it. Load and save errors are shown above the selected section
 
 ### Theme
 
@@ -141,11 +141,29 @@ The **Import and export** section has an **Export...** and an **Import...** butt
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
 
-### Proxy
+### Network
+
+The **Network** section holds the app-wide proxy, which SSH, Telnet, VNC and RDP connections use
+
+| Row | Choices | Default | Notes |
+| --- | --- | --- | --- |
+| Proxy | System, Custom | System | System follows the proxy of your system, see [Proxy](#proxy). Choosing **System** is saved at once. Choosing **Custom** lists the rows below and saves nothing until **Apply** |
+| Proxy type | HTTP, SOCKS | HTTP | Custom only. HTTP is an HTTP CONNECT proxy. Changing the type moves a port still at the other type's default (8080 or 1080) to this type's |
+| SOCKS version | SOCKS 5, SOCKS 4a, SOCKS 4 | SOCKS 5 | SOCKS only. SOCKS 4 only reaches IPv4 addresses, SOCKS 4a also lets the proxy look up host names |
+| Proxy host, Proxy port | A host name or address, a port from 1 to 65535 | Empty, 8080 | Custom only |
+| Proxy user name | Up to 255 bytes, no control characters, or empty | Empty | Custom only. The user name sent to the proxy, or the user id for SOCKS 4 and 4a. Empty uses the user name of the vault entry chosen below |
+| Proxy credential | None, or a vault entry | None | Custom only, not offered for SOCKS 4 and 4a, which send no password. The entry holds the password; it is never stored in `settings.toml`. The list shows the vault's entries once it is unlocked |
+| Custom proxy | **Apply** | | Custom only. Saves the proxy when every row is valid, and Enter in a field does the same. A row that is not valid says why and nothing is saved. The next connection uses the saved proxy |
+
+A custom proxy that breaks the rules above when written by hand into `settings.toml` is not used and is listed under **Settings problems**, a section that appears (with a warning mark) only while there is such a value. **Administrator policy problems** is kept for values from an administrator. When an administrator locks the proxy every row shows **Locked** and cannot be changed, see [Administrator policy](#administrator-policy)
+
+The session status bar, the RDP summary and the VNC summary show when a connection went through the app-wide proxy: **via system proxy host:port (type)** for the system proxy and **via proxy host:port (type)** for a custom one, followed by the rest of the route. A connection that is direct, or that uses only the session's own jump host or proxy, shows no such name
+
+#### Proxy
 
 `proxy = "System"` is the default. SSH, Telnet, VNC and RDP connections then use the proxy of your system, read each time you connect: the `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `SOCKS_PROXY` and `NO_PROXY` environment variables, and on Windows the Internet Settings proxy when no variable is set. Local addresses and the hosts on the bypass list connect directly, and so does everything when no proxy is set. Update checks follow the same sources. Proxy auto-configuration scripts (PAC, WPAD) are not supported
 
-A proxy of your own replaces the system one for every connection
+A proxy of your own replaces the system one for every connection. Set it in the **Network** section, or write it into `settings.toml`
 
 ```toml
 [proxy.Custom]

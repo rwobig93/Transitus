@@ -2695,6 +2695,8 @@ impl App {
             return self.windows.focus_window(window).map(Message::Windows);
         }
         self.settings.sync_updates(&self.updates);
+        self.settings
+            .set_credentials(self.session_lock.credential_names());
         self.sync_settings_panels();
         self.open_child(ChildKind::Settings).1
     }
@@ -3050,6 +3052,10 @@ impl App {
         if !self.bulk_editors.is_empty() {
             self.bulk_editors
                 .set_credentials(&self.session_lock.credential_names());
+        }
+        if self.settings_window().is_some() {
+            self.settings
+                .set_credentials(self.session_lock.credential_names());
         }
     }
 

@@ -313,6 +313,9 @@ pub enum Message {
     Files(TabMessage),
     /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
     FailureDetail(TabId, FailureReport),
+    /// The pointer entered a tile's tab strip. The workspace ignores it; the app reads it to close
+    /// a hover-opened panel overlay.
+    TabStripEntered,
 }
 
 impl Message {
@@ -328,6 +331,11 @@ impl Message {
             Self::Action(Action::DisplayKeyboard) => true,
             _ => false,
         }
+    }
+
+    /// Whether the pointer entered a tile's tab strip.
+    pub fn is_tab_strip_entry(&self) -> bool {
+        matches!(self, Self::TabStripEntered)
     }
 }
 
@@ -787,6 +795,7 @@ impl Workspace {
                 | Message::TabMenu(..)
                 | Message::TabMenuKey(_)
                 | Message::TabMenuClose
+                | Message::TabStripEntered
                 | Message::Files(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
@@ -886,6 +895,7 @@ impl Workspace {
             }
             Message::TabMenu(..) | Message::TabMenuKey(_) => {}
             Message::TabMenuClose => task = self.tab_menu.close(),
+            Message::TabStripEntered => {}
             Message::TabAction(tab, TabAction::Close) => {
                 self.close_tab(tab);
             }

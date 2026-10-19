@@ -542,8 +542,10 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     }
     bar = bar.push(TabScroll::strip(pane, tabs));
 
+    // The strip spans the free width of the bar, so the pointer entering any part of it is heard.
+    let strip = container(container(bar).width(Length::Shrink).padding([0, 2])).width(Length::Fill);
     inset(
-        container(bar).width(Length::Shrink).padding([0, 2]),
+        mouse_area(strip).on_enter(Message::TabStripEntered),
         if ctx.closable { CLOSE_WIDTH } else { 0.0 },
     )
 }
@@ -799,6 +801,37 @@ mod tests {
         tile.set_label("build");
         assert_eq!(rename_controls(bar_of(pane, &tile, None)), 0);
         assert_eq!(rename_controls(bar_of(pane, &tile, Some("build"))), 0);
+    }
+
+    #[test]
+    fn the_pointer_entering_the_tab_strip_is_reported_once_wherever_it_lands() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut tile = Tile::new();
+        tile.set_label("build");
+        let (pane, _) = tile_ids();
+        let moved = |x, y| {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: iced::Point::new(x, y),
+            })
+        };
+        let entered = |sent: Vec<Message>| {
+            sent.iter()
+                .filter(|message| matches!(message, Message::TabStripEntered))
+                .count()
+        };
+
+        // Far right of the bar, past every tab, is still the strip.
+        let mut probe = Probe::new(bar_of(pane, &tile, None));
+        let at = iced::Point::new(800.0, NEW_TAB_SIZE / 2.0);
+        assert_eq!(entered(probe.send_at(&[moved(800.0, 10.0)], at)), 1);
+        let again = iced::Point::new(820.0, NEW_TAB_SIZE / 2.0);
+        assert_eq!(entered(probe.send_at(&[moved(820.0, 10.0)], again)), 0);
+
+        // Over the new tab button, at the left edge.
+        let mut probe = Probe::new(bar_of(pane, &tile, None));
+        let at = iced::Point::new(6.0, NEW_TAB_SIZE / 2.0);
+        assert_eq!(entered(probe.send_at(&[moved(6.0, 10.0)], at)), 1);
     }
 
     #[test]

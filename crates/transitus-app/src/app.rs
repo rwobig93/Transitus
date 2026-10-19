@@ -71,7 +71,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use iced::theme::Mode;
-use iced::widget::{column, space};
+use iced::widget::{column, mouse_area, space};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
@@ -967,12 +967,18 @@ impl App {
                 } else {
                     Task::none()
                 };
+                // The pointer moving onto a tab strip leaves a hover-opened panel overlay.
+                let left = if message.enters_tab_strip_of(self.windows.main_window()) {
+                    self.panels.update(panels::Message::OverlayLeft)
+                } else {
+                    Task::none()
+                };
                 let task = self.windows.update(message, &mut self.settings);
                 if self.windows.is_shutting_down() {
                     self.automation.stop_local_api();
                 }
                 let sessions = self.after_windows_changed();
-                return Task::batch([claimed, task.map(Message::Windows), sessions]);
+                return Task::batch([claimed, left, task.map(Message::Windows), sessions]);
             }
             Message::SessionProperties(window, message) => {
                 let updated = self.session_editors.update(window, message);
@@ -2143,8 +2149,10 @@ impl App {
             }),
             None => toolbar,
         };
+        // The pointer moving onto the toolbar leaves a hover-opened panel overlay.
+        let toolbar = mouse_area(toolbar).on_enter(Message::Panels(panels::Message::OverlayLeft));
         let mut slots = layout::Slots {
-            toolbar: Some(toolbar),
+            toolbar: Some(toolbar.into()),
             workspace,
             status: Some(
                 self.updates
@@ -6026,6 +6034,76 @@ mod tests {
         assert!(
             main_terminal_focused(&app),
             "the keys go back to the terminal"
+        );
+    }
+
+    /// The main window's app with the session list as a collapsed-to-overlay panel that the
+    /// pointer has just opened by hovering its edge tab.
+    fn app_with_hover_opened_session_list(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        let tree = SessionTree::panel_id();
+        if app.panels.dock().is_pinned(&tree) {
+            let _ = app.update(Message::Panels(panels::Message::TogglePinned(tree.clone())));
+        }
+        let _ = app.panels.focus_workspace();
+        let _ = app.update(Message::Panels(panels::Message::TabHovered(tree.clone())));
+        assert_eq!(app.panels.dock().overlay(), Some(&tree), "opened by hover");
+        app
+    }
+
+    #[test]
+    fn the_pointer_reaching_the_toolbar_closes_a_hover_opened_session_list() {
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_hover_opened_session_list(&dir);
+        let main = app.windows.main_window();
+        let at = iced::Point::new(12.0, 6.0);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
+
+        let sent = Probe::new(app.view(main)).send_at(&[moved], at);
+
+        assert!(
+            sent.iter()
+                .any(|message| matches!(message, Message::Panels(panels::Message::OverlayLeft))),
+            "the toolbar did not report the pointer entering it"
+        );
+        for message in sent {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.panels.dock().overlay(), None);
+    }
+
+    #[test]
+    fn the_pointer_reaching_a_tab_strip_closes_a_hover_opened_session_list_and_a_focused_one_stays()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_hover_opened_session_list(&dir);
+        let main = app.windows.main_window();
+        let entered = |window| {
+            Message::Windows(window_modes::Message::Workspace(
+                window,
+                workspace::Message::TabStripEntered,
+            ))
+        };
+
+        let _ = app.update(entered(window::Id::unique()));
+        assert!(
+            app.panels.dock().overlay().is_some(),
+            "another window's strip is not the main window's"
+        );
+
+        let _ = app.update(entered(main));
+        assert_eq!(app.panels.dock().overlay(), None);
+
+        let tree = SessionTree::panel_id();
+        let _ = app.update(Message::Panels(panels::Message::TabHovered(tree.clone())));
+        let _ = app.update(Message::Panels(panels::Message::PanelPressed(tree.clone())));
+        let _ = app.update(entered(main));
+        assert_eq!(
+            app.panels.dock().overlay(),
+            Some(&tree),
+            "a pressed overlay stays"
         );
     }
 

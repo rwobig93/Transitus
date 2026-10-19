@@ -148,6 +148,11 @@ impl Message {
     pub fn claims_keyboard_of(&self, window: window::Id) -> bool {
         matches!(self, Self::Workspace(id, message) if *id == window && message.claims_keyboard())
     }
+
+    /// Whether this is the pointer entering a tab strip of the workspace of `window`.
+    pub fn enters_tab_strip_of(&self, window: window::Id) -> bool {
+        matches!(self, Self::Workspace(id, message) if *id == window && message.is_tab_strip_entry())
+    }
 }
 
 /// What [`WindowModes::request_mode`] did.

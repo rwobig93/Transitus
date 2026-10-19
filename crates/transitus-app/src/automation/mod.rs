@@ -59,6 +59,7 @@ use self::panel::{RunId, ScriptsPanel};
 use self::python::{GuiPython, ServedApi};
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
+use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::strings;
@@ -278,14 +279,14 @@ impl Automation {
                 };
             }
             Message::Event(Event::Host(HostCall::InvokeButton(tab, bar, index, reply))) => {
-                let tab = self.live(sessions, rdp, windows).terminal(tab);
-                let invoked = tab.and_then(|tab| {
+                let tab = self.live(sessions, rdp, windows).send_target(tab);
+                let invoked = tab.and_then(|(tab, _)| {
                     let bars = panels
                         .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
                         .ok_or_else(|| {
                             ApiError::new(ErrorKind::Unavailable, "button bars are not available")
                         })?;
-                    bars.invoke(tab, bar, index, &*sessions)
+                    bars.invoke(tab, bar, index, &SendTabs::new(windows, sessions))
                         .map_err(ApiError::from)
                 });
                 return match invoked {
@@ -311,7 +312,9 @@ impl Automation {
             Message::Bars(message) => {
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
                     return Outcome {
-                        task: bars.update(message, &*sessions).map(Message::Bars),
+                        task: bars
+                            .update(message, &SendTabs::new(windows, sessions))
+                            .map(Message::Bars),
                         connect: None,
                     };
                 }

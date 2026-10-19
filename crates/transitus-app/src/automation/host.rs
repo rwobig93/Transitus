@@ -27,10 +27,12 @@ use super::Event;
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::command_panel::OpenTabs;
+use crate::panels::send_sink::{ByteKeys, SendSink, SendTabs, TabKind as SendKind};
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session::connect::ConnectionState;
 use crate::session::spec::SessionKey;
+use crate::strings;
 use crate::vnc::Reply;
 use crate::vnc::tab::{self as vnc_tab, VncTab};
 use crate::window_modes::WindowModes;
@@ -249,16 +251,50 @@ impl Live<'_> {
         Ok(())
     }
 
-    fn send(&mut self, tab: api::TabId, bytes: &[u8]) -> Result<(), ApiError> {
-        let id = self.terminal(tab)?;
-        if self.sessions.send(id, bytes) {
-            Ok(())
+    /// A tab that takes sent text, with what it takes: a terminal tab, or a VNC tab (the RDP
+    /// and file-manager kinds and missing tabs keep their errors).
+    pub fn send_target(&self, tab: api::TabId) -> Result<(TabId, SendKind), ApiError> {
+        let (id, kind) = self.find(tab)?;
+        let vnc = kind == TabKind::RemoteDisplay
+            && SendTabs::new(self.windows, self.sessions).kind(id) == Some(SendKind::Vnc);
+        if vnc {
+            Ok((id, SendKind::Vnc))
         } else {
-            Err(ApiError::new(
+            self.terminal(tab).map(|id| (id, SendKind::Terminal))
+        }
+    }
+
+    /// Writes `bytes` to `tab` as `kind` takes them: a terminal tab gets them as they are, a VNC
+    /// tab gets them typed (see [`ByteKeys`]). Characters with no key on a VNC desktop are left
+    /// out, as they are for the send panel.
+    fn deliver(
+        tabs: &SendTabs<'_>,
+        tab: TabId,
+        kind: SendKind,
+        bytes: &[u8],
+    ) -> Result<(), ApiError> {
+        match kind {
+            SendKind::Terminal if tabs.send(tab, bytes) => Ok(()),
+            SendKind::Terminal => Err(ApiError::new(
                 ErrorKind::Unavailable,
                 "the tab is not connected or its input is full",
-            ))
+            )),
+            SendKind::Vnc => {
+                let pieces = ByteKeys::new(bytes).pieces().map_err(|_| {
+                    ApiError::invalid("a VNC tab takes text and keys, not bytes that are not UTF-8")
+                })?;
+                tabs.type_pieces(tab, &pieces)
+                    .map(|_| ())
+                    .map_err(|refusal| {
+                        ApiError::new(ErrorKind::Unavailable, strings::vnc_send_refused(refusal))
+                    })
+            }
         }
+    }
+
+    fn send(&mut self, tab: api::TabId, bytes: &[u8]) -> Result<(), ApiError> {
+        let (id, kind) = self.send_target(tab)?;
+        Self::deliver(&SendTabs::new(self.windows, self.sessions), id, kind, bytes)
     }
 
     fn screen(&self, tab: api::TabId) -> Result<ScreenText, ApiError> {
@@ -305,8 +341,8 @@ impl Live<'_> {
             .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
     }
 
-    /// Resolves `target` as 6-1's send panel does and writes to each tab; returns the tabs
-    /// written to.
+    /// Resolves `target` as 6-1's send panel does and writes to each tab (VNC tabs are typed
+    /// into); returns the tabs written to. A tab the write is refused on is left out.
     fn broadcast(&self, target: &SendTarget<api::TabId>, bytes: &[u8]) -> Vec<api::TabId> {
         let open = OpenTabs::collect(self.windows, self.sessions);
         let by_number: HashMap<u64, TabId> =
@@ -323,10 +359,14 @@ impl Live<'_> {
             SendTarget::Group(group) => SendTarget::Group(*group),
         };
         let groups = self.groups();
+        let tabs = SendTabs::new(self.windows, self.sessions);
         target
             .resolve(&open.context, &groups, &HashSet::new())
             .into_iter()
-            .filter(|tab| self.sessions.send(*tab, bytes))
+            .filter(|tab| {
+                tabs.kind(*tab)
+                    .is_some_and(|kind| Self::deliver(&tabs, *tab, kind, bytes).is_ok())
+            })
             .map(|tab| api::TabId(tab.get()))
             .collect()
     }

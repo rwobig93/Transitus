@@ -206,7 +206,7 @@ pub struct VaultRef {
 pub enum TabKind {
     /// SSH, Telnet or serial terminal.
     Terminal,
-    /// RDP or VNC desktop; text send, read and wait-for do not apply.
+    /// RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.
     RemoteDisplay,
     /// SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.
     Files,

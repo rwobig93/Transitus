@@ -13,7 +13,7 @@ use transitus_script::host::{EngineRegistry, LogStream, MemoryLog, RunRequest, S
 use super::*;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, SessionTree};
 use crate::session::spec::ConnectSpec;
-use crate::session::test_support::{Harness, RecordingTransport};
+use crate::session::test_support::{Harness, RecordingTransport, bounded};
 use crate::session::transports::{Connector, Launch};
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{Content, TabId};
@@ -387,6 +387,212 @@ async fn an_invoke_names_the_kind_of_what_went_wrong() {
     assert_eq!(
         kinds(InvokeError::Failed("x".into())),
         ErrorKind::Unavailable
+    );
+}
+
+/// Sends and broadcasts reach a VNC tab as typed keys and a terminal tab as the same bytes; a VNC
+/// tab that cannot be typed into reports why, takes no reads, and bytes that are not text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_terminal_tab() {
+    use transitus_core::broadcast::SendTarget;
+
+    use crate::vnc::tests::{open_key_tab, pump_until, state};
+
+    let (mut h, terminal, transport) = connected().await;
+    let (mut vnc, mut hub, desk, mut keys) = open_key_tab(&mut h.windows).await;
+    let desk_tab = desk;
+    let (terminal, desk) = (api::TabId(terminal.get()), api::TabId(desk.get()));
+    let mut rdp = RdpSessions::default();
+    let bytes = |text: &[u8]| host::Bytes(text.to_vec());
+    let (l, s, enter, up) = (0x6c, 0x73, 0xFF0D, 0xFF52);
+    let reached = |tabs: Vec<api::TabId>| {
+        let mut tabs: Vec<u64> = tabs.into_iter().map(|tab| tab.0).collect();
+        tabs.sort_unstable();
+        tabs
+    };
+
+    macro_rules! live {
+        () => {
+            Live {
+                sessions: &mut h.sessions,
+                rdp: &mut rdp,
+                windows: &mut h.windows,
+                data_dir: None,
+            }
+        };
+    }
+
+    let connecting = ask(
+        |reply| HostCall::Send(desk, bytes(b"ls\r"), reply),
+        &mut live!(),
+    );
+    let early = ask(
+        |reply| HostCall::Broadcast(SendTarget::AllTabsInWindow, bytes(b"x\r"), reply),
+        &mut live!(),
+    )
+    .expect("broadcast");
+    assert_eq!(
+        connecting.expect_err("not connected yet").kind,
+        ErrorKind::Unavailable,
+        "the refusal of a tab still connecting is an error"
+    );
+    assert_eq!(
+        reached(early),
+        [terminal.0],
+        "the broadcast leaves the VNC tab out"
+    );
+
+    pump_until(&mut vnc, &mut hub, &mut h.windows, |windows| {
+        state(windows, desk_tab) == crate::vnc::tab::TabState::Connected
+    })
+    .await;
+
+    ask(
+        |reply| HostCall::Send(desk, bytes(b"ls\r"), reply),
+        &mut live!(),
+    )
+    .expect("typed");
+    for expected in [
+        (true, l),
+        (false, l),
+        (true, s),
+        (false, s),
+        (true, enter),
+        (false, enter),
+    ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+    ask(
+        |reply| HostCall::Send(desk, bytes(b"\x1b[A"), reply),
+        &mut live!(),
+    )
+    .expect("a key");
+    for expected in [(true, up), (false, up)] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+    let not_text = ask(
+        |reply| HostCall::Send(desk, bytes(b"\xff"), reply),
+        &mut live!(),
+    );
+    assert_eq!(
+        not_text.expect_err("not UTF-8").kind,
+        ErrorKind::InvalidRequest
+    );
+
+    let both = ask(
+        |reply| HostCall::Broadcast(SendTarget::AllTabsInWindow, bytes(b"ls\r"), reply),
+        &mut live!(),
+    )
+    .expect("broadcast");
+    assert_eq!(reached(both), [terminal.0, desk.0]);
+    for expected in [
+        (true, l),
+        (false, l),
+        (true, s),
+        (false, s),
+        (true, enter),
+        (false, enter),
+    ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+    h.pump_until(|_| transport.written() == b"x\rls\r").await;
+
+    let reads = [
+        ask(|reply| HostCall::Screen(desk, reply), &mut live!()).map(|_| ()),
+        ask(|reply| HostCall::Scrollback(desk, 5, reply), &mut live!()).map(|_| ()),
+        ask(|reply| HostCall::Text(desk, reply), &mut live!()).map(|_| ()),
+    ];
+    for read in reads {
+        assert_eq!(
+            read.expect_err("terminal only").kind,
+            ErrorKind::InvalidRequest
+        );
+    }
+}
+
+/// A button of a bar clicked by the API types into a VNC tab and is refused on a remote display
+/// that is not VNC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
+    use transitus_core::button_bar::{ButtonAction, EscapedString};
+    use transitus_core::model::{Button, ButtonBar, ButtonBarId};
+
+    use crate::panels::Slot;
+    use crate::vnc::tests::{open_key_tab, pump_until, state};
+
+    let (mut h, _terminal, _transport) = connected().await;
+    let (mut vnc, mut hub, desk, mut keys) = open_key_tab(&mut h.windows).await;
+    let main = h.windows.main_window();
+    let display = h
+        .windows
+        .workspace_mut(main)
+        .expect("main workspace")
+        .open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    let bar = ButtonBar {
+        id: ButtonBarId::random(),
+        name: "Diag".into(),
+        buttons: vec![Button {
+            label: "Ls".into(),
+            action: ButtonAction::SendString(EscapedString::parse("ls\\r").expect("parses")),
+        }],
+        schema_version: ButtonBar::SCHEMA_VERSION,
+    };
+    transitus_core::storage::TypedStore::<ButtonBar>::open(h.dir.path(), 3)
+        .expect("bar store")
+        .save(&bar)
+        .expect("save bar");
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ButtonBarPanel::default(), Slot::Bottom)
+        .expect("register");
+    panels
+        .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        .expect("panel")
+        .open(h.dir.path(), h.dir.path(), None);
+    let mut automation = Automation::default();
+    let mut rdp = RdpSessions::default();
+    let mut invoke = |tab: TabId, h: &mut Harness| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let call =
+            HostCall::InvokeButton(api::TabId(tab.get()), bar.id, 0, crate::vnc::Reply::new(tx));
+        let _ = automation.update(
+            Message::Event(Event::Host(call)),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        rx.try_recv().expect("answered")
+    };
+
+    let connecting = invoke(desk, &mut h);
+    assert_eq!(
+        connecting.expect_err("not connected yet").kind,
+        ErrorKind::Unavailable
+    );
+    pump_until(&mut vnc, &mut hub, &mut h.windows, |windows| {
+        state(windows, desk) == crate::vnc::tab::TabState::Connected
+    })
+    .await;
+
+    invoke(desk, &mut h).expect("typed");
+    for expected in [
+        (true, 0x6c),
+        (false, 0x6c),
+        (true, 0x73),
+        (false, 0x73),
+        (true, 0xFF0D),
+        (false, 0xFF0D),
+    ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+    assert_eq!(
+        invoke(display, &mut h).expect_err("RDP takes no text").kind,
+        ErrorKind::InvalidRequest
     );
 }
 

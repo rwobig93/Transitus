@@ -19,7 +19,7 @@ pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + 
 /// around every call; a host future must stop its work when dropped.
 ///
 /// Every operation on a tab that does not exist fails with `NotFound`, and text operations on
-/// a remote display tab fail with `InvalidRequest`.
+/// an RDP or file-manager tab (and any read or wait on a VNC tab) fail with `InvalidRequest`.
 pub trait Host: Send + Sync {
     /// The checks a profile write makes beyond what `transitus-core` can check, the same ones
     /// the profile editors make. A host that has none keeps the default (core checks only).
@@ -34,7 +34,8 @@ pub trait Host: Send + Sync {
 
     fn disconnect(&self, tab: TabId) -> HostFuture<'_, ()>;
 
-    /// Writes bytes to the tab's terminal input path, the same one typing uses.
+    /// Writes bytes to the tab's terminal input path, the same one typing uses; a VNC tab is typed
+    /// into with the text and keys the bytes stand for.
     fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()>;
 
     fn read_screen(&self, tab: TabId) -> HostFuture<'_, ScreenText>;

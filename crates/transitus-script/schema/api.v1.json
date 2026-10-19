@@ -2434,7 +2434,7 @@
         },
         {
           "const": "remote_display",
-          "description": "RDP or VNC desktop; text send, read and wait-for do not apply.",
+          "description": "RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.",
           "type": "string"
         },
         {

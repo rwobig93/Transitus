@@ -184,7 +184,7 @@ fn only_tab(windows: &WindowModes) -> TabId {
     tabs[0]
 }
 
-fn state(windows: &mut WindowModes, tab: TabId) -> TabState {
+pub(crate) fn state(windows: &mut WindowModes, tab: TabId) -> TabState {
     match windows.display_tab_mut::<VncTab>(tab) {
         Some((_, vnc)) => vnc.state().clone(),
         None => panic!("tab {tab:?} is not a VNC tab"),
@@ -192,7 +192,7 @@ fn state(windows: &mut WindowModes, tab: TabId) -> TabState {
 }
 
 /// Delivers hub messages until `done` holds.
-async fn pump_until(
+pub(crate) async fn pump_until(
     vnc: &mut VncSessions,
     hub: &mut mpsc::UnboundedReceiver<Message>,
     windows: &mut WindowModes,
@@ -640,6 +640,58 @@ async fn key_server() -> (SocketAddr, mpsc::UnboundedReceiver<(bool, u32)>) {
         }
     });
     (addr, keys_rx)
+}
+
+/// Opens a VNC tab in `windows`, which may hold other tabs, against a [`key_server`]; returns what
+/// keeps the connection alive, the new tab and the key events the server receives.
+pub(crate) async fn open_key_tab(
+    windows: &mut WindowModes,
+) -> (
+    VncSessions,
+    mpsc::UnboundedReceiver<Message>,
+    TabId,
+    mpsc::UnboundedReceiver<(bool, u32)>,
+) {
+    let (addr, keys) = key_server().await;
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
+        chains: &no_chains,
+    };
+    let open_tabs = |windows: &WindowModes| -> Vec<TabId> {
+        windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .map(|tab| tab.id())
+            .collect()
+    };
+    let before = open_tabs(windows);
+    let mut vnc = VncSessions::default();
+    let hub = vnc.take_hub();
+    let _ = vnc.open(resolved, &env, windows);
+    let tab = open_tabs(windows)
+        .into_iter()
+        .find(|id| !before.contains(id))
+        .expect("the VNC tab opened");
+    (vnc, hub, tab, keys)
 }
 
 async fn serve_positions(

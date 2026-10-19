@@ -52,7 +52,7 @@ pub mod multimonitor;
 pub mod pins;
 pub mod tab;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::fmt;

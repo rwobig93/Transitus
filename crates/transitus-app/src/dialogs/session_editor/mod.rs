@@ -556,6 +556,9 @@ pub struct Updated {
     /// The editor closed (saved, cancelled or discarded) and its state is gone: the app closes
     /// the window.
     pub closed: bool,
+    /// Selected sessions a bulk editor found deleted when its load finished (always 0 for the
+    /// session editor); the app tells the user once.
+    pub vanished: usize,
 }
 
 /// A properties window closed because its session was deleted elsewhere.
@@ -642,6 +645,7 @@ impl SessionEditors {
             return Updated {
                 task: Task::none(),
                 closed: matches!(message, Message::CloseRequested),
+                vanished: 0,
             };
         };
         let task = editor.update(message);
@@ -649,7 +653,11 @@ impl SessionEditors {
         if closed {
             self.editors.remove(&window);
         }
-        Updated { task, closed }
+        Updated {
+            task,
+            closed,
+            vanished: 0,
+        }
     }
 
     /// The editor of `window`, with the note about open tabs when `live_tabs`.

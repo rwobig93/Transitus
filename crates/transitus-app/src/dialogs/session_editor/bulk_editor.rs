@@ -69,6 +69,8 @@ enum State {
 struct BulkEditor {
     /// The sessions still being edited.
     selection: HashSet<SessionId>,
+    /// How many selected sessions the load found deleted; taken by [`BulkEditors::update`].
+    vanished: usize,
     /// Which opening this is, so a load that finishes after the window was reopened is ignored.
     generation: u64,
     credentials: Vec<CredentialName>,
@@ -124,20 +126,28 @@ impl BulkEditor {
         }
     }
 
-    /// Builds the form from what was read.
-    fn loaded(&mut self, result: &Result<super::store::BulkData, EditorError>) {
+    /// Builds the form from what was read. Returns whether no session is left to edit, so the
+    /// window should close.
+    fn loaded(&mut self, result: &Result<super::store::BulkData, EditorError>) -> bool {
         self.state = match result {
             Err(error) => State::Failed(strings::editor_error(error)),
             Ok(data) => {
+                // A session deleted since the window opened is not edited.
+                let kept: HashSet<SessionId> =
+                    data.sessions.iter().map(|session| session.id).collect();
+                self.vanished = self.selection.difference(&kept).count();
+                self.selection = kept;
+                if self.selection.is_empty() {
+                    return true;
+                }
                 let mut context = data.context.clone();
                 context.credentials.clone_from(&self.credentials);
                 context.app_tab_title = self.app_tab_title.clone();
-                // A session deleted since the window opened is not edited.
-                self.selection = data.sessions.iter().map(|session| session.id).collect();
                 let form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
                 State::Ready(Box::new(BulkState::new(form, context)))
             }
         };
+        false
     }
 
     /// Whether the window holds edits that are not saved.
@@ -202,7 +212,9 @@ impl BulkEditor {
                 if generation != self.generation {
                     return (Task::none(), false);
                 }
-                self.loaded(&result);
+                if self.loaded(&result) {
+                    return (self.restore.restore(), true);
+                }
                 return (self.initial_focus(), false);
             }
             Message::RefreshReaders => {
@@ -471,6 +483,7 @@ impl BulkEditors {
         self.opened += 1;
         let mut editor = BulkEditor {
             selection: sessions.iter().copied().collect(),
+            vanished: 0,
             generation: self.opened,
             credentials,
             app_tab_title: self.app_tab_title.clone(),
@@ -495,13 +508,19 @@ impl BulkEditors {
             return Updated {
                 task: Task::none(),
                 closed: matches!(message, Message::CloseRequested),
+                vanished: 0,
             };
         };
         let (task, closed) = editor.update(message);
+        let vanished = std::mem::take(&mut editor.vanished);
         if closed {
             self.editors.remove(&window);
         }
-        Updated { task, closed }
+        Updated {
+            task,
+            closed,
+            vanished,
+        }
     }
 
     /// The editor of `window`; nothing once it closed.
@@ -1104,6 +1123,65 @@ mod tests {
         );
 
         assert!(matches!(editors.editors[&window].state, State::Loading));
+    }
+
+    fn three_ssh() -> (Folder, Vec<Session>) {
+        let (lab, mut sessions) = two_ssh();
+        sessions.push(ssh_session("c", lab.id, "10.0.0.3"));
+        (lab, sessions)
+    }
+
+    #[test]
+    fn sessions_deleted_while_the_window_loads_are_reported_once() {
+        let (lab, sessions) = three_ssh();
+        let (dir, store) = store_with(&[lab], &sessions[..2]);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+        let result = Arc::new(store.load_bulk(&ids_of(&sessions), None));
+
+        let loaded = editors.update(window, Message::BulkLoaded { generation, result });
+
+        assert_eq!(loaded.vanished, 1);
+        assert!(!loaded.closed);
+        assert_eq!(editors.editors[&window].selection.len(), 2);
+        assert!(matches!(editors.editors[&window].state, State::Ready(_)));
+        assert_eq!(editors.update(window, Message::Cancel).vanished, 0);
+    }
+
+    #[test]
+    fn a_load_that_finds_every_session_deleted_reports_them_and_closes() {
+        let (lab, sessions) = three_ssh();
+        let (dir, store) = store_with(&[lab], &sessions[..1]);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+        let mut data = store
+            .load_bulk(&ids_of(&sessions), None)
+            .expect("one session is stored");
+        data.sessions.clear();
+
+        let loaded = editors.update(
+            window,
+            Message::BulkLoaded {
+                generation,
+                result: Arc::new(Ok(data)),
+            },
+        );
+
+        assert!(loaded.closed);
+        assert_eq!(loaded.vanished, 3);
+        assert!(!editors.is_open(window));
+    }
+
+    #[test]
+    fn a_load_that_finds_every_session_reports_none_vanished() {
+        let (lab, sessions) = three_ssh();
+        let (dir, store) = store_with(&[lab], &sessions);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+        let result = Arc::new(store.load_bulk(&ids_of(&sessions), None));
+
+        let loaded = editors.update(window, Message::BulkLoaded { generation, result });
+
+        assert_eq!(loaded.vanished, 0);
+        assert!(!loaded.closed);
+        assert_eq!(editors.editors[&window].selection.len(), 3);
     }
 
     #[test]

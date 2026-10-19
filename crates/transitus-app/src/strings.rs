@@ -1946,6 +1946,15 @@ pub fn bulk_session_gone(name: &str) -> String {
     format!("\"{name}\" was deleted and left the selection")
 }
 
+/// Shown when sessions deleted while the bulk window loaded left the selection.
+pub fn bulk_sessions_gone(count: usize) -> String {
+    let verb = if count == 1 { "was" } else { "were" };
+    format!(
+        "{} {verb} deleted and left the selection",
+        count_noun(count, "session")
+    )
+}
+
 /// What a bulk save did; `failed` is the number not saved and the first reason. Each session is
 /// written on its own, so the ones saved keep the change when another fails.
 pub fn bulk_result(
@@ -4879,6 +4888,18 @@ mod tests {
             assert!(text.contains(needle), "{text}");
             assert!(!text.contains(char::is_control), "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_bulk_notice_for_vanished_sessions_counts_them() {
+        assert_eq!(
+            bulk_sessions_gone(1),
+            "1 session was deleted and left the selection"
+        );
+        assert_eq!(
+            bulk_sessions_gone(2),
+            "2 sessions were deleted and left the selection"
+        );
     }
 
     #[test]

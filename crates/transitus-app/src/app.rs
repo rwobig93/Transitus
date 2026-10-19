@@ -968,6 +968,10 @@ impl App {
                 let task = updated
                     .task
                     .map(move |message| Message::BulkProperties(window, message));
+                if updated.vanished > 0 {
+                    self.sessions
+                        .notify(strings::bulk_sessions_gone(updated.vanished));
+                }
                 if updated.closed && self.windows.role(window) == Some(WindowRole::BulkProperties) {
                     let close = self.windows.close_window(window).map(Message::Windows);
                     return Task::batch([task, close]);

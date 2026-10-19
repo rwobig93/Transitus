@@ -112,6 +112,87 @@ async fn the_host_lists_tabs_and_refuses_text_on_remote_displays_and_unknown_tab
     assert_eq!(missing.expect_err("missing").kind, ErrorKind::NotFound);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_host_lists_file_manager_tabs_with_their_state_and_refuses_text_on_them() {
+    let (mut h, tab, _transport) = connected().await;
+    let main = h.windows.main_window();
+    let files = h
+        .windows
+        .workspace_mut(main)
+        .expect("main workspace")
+        .open_content(
+            "files",
+            None,
+            Content::Files(Box::new(crate::files::FilesTab::new(
+                "alice@files:22",
+                "SFTP",
+                Arc::new(crate::file_browser::OsFs),
+                None,
+            ))),
+        );
+    let mut rdp = RdpSessions::default();
+    let mut live = Live {
+        sessions: &mut h.sessions,
+        rdp: &mut rdp,
+        windows: &mut h.windows,
+        data_dir: None,
+    };
+    let id = api::TabId(files.get());
+    let listed = |live: &mut Live<'_>| {
+        ask(HostCall::Tabs, live)
+            .expect("tabs")
+            .into_iter()
+            .find(|info| info.id == id)
+    };
+
+    let connecting = listed(&mut live).expect("the file tab is listed");
+    live.windows
+        .files_tab_mut(files)
+        .expect("file tab")
+        .down("host unreachable".into());
+    let down = listed(&mut live).expect("listed");
+    ask(|reply| HostCall::Disconnect(id, reply), &mut live).expect("disconnect");
+    let closed = listed(&mut live).expect("listed");
+    let tabs = ask(HostCall::Tabs, &mut live).expect("tabs");
+
+    let refused = [
+        ask(
+            |reply| HostCall::Send(id, host::Bytes(b"x".to_vec()), reply),
+            &mut live,
+        ),
+        ask(|reply| HostCall::Screen(id, reply), &mut live).map(|_| ()),
+        ask(|reply| HostCall::Scrollback(id, 5, reply), &mut live).map(|_| ()),
+        ask(|reply| HostCall::Text(id, reply), &mut live).map(|_| ()),
+    ];
+    let missing = ask(
+        |reply| HostCall::Text(api::TabId(u64::MAX), reply),
+        &mut live,
+    );
+
+    assert_eq!(connecting.kind, TabKind::Files);
+    assert_eq!(connecting.title, "files");
+    assert_eq!(connecting.state, TabState::Connecting);
+    assert_eq!(
+        down.state,
+        TabState::Disconnected {
+            reason: "host unreachable".into()
+        }
+    );
+    assert_eq!(
+        closed.state,
+        TabState::Disconnected {
+            reason: String::new()
+        }
+    );
+    assert_eq!(tabs.len(), 2, "the terminal tab is still listed");
+    assert_eq!(tabs[0].id, api::TabId(tab.get()));
+    assert_eq!(tabs[0].kind, TabKind::Terminal);
+    for result in refused {
+        assert_eq!(result.expect_err("refused").kind, ErrorKind::InvalidRequest);
+    }
+    assert_eq!(missing.expect_err("missing").kind, ErrorKind::NotFound);
+}
+
 /// End to end: a Lua script on its own thread sends to a terminal tab and waits for the reply
 /// through [`GuiHost`], while this test plays the UI thread answering its calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

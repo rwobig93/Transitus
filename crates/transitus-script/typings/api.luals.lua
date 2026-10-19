@@ -639,7 +639,7 @@
 ---@field title string
 
 --- What an open tab shows.
----@alias TabKind "terminal"|"remote_display"
+---@alias TabKind "terminal"|"remote_display"|"files"
 
 ---@class TabRequest
 ---@field tab TabId

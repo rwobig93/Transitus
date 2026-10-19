@@ -50,6 +50,8 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.button_bars` | `list`, `invoke` |
 | `transitus.vault` | `list` entry ids. Secrets are never returned by the API |
 
+`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback` and `wait_for`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
+
 `tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments, so scripts that need arguments run through `transitus-cli run-script --arg KEY=VALUE`
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs

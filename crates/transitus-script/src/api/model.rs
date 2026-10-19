@@ -208,6 +208,8 @@ pub enum TabKind {
     Terminal,
     /// RDP or VNC desktop; text send, read and wait-for do not apply.
     RemoteDisplay,
+    /// SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.
+    Files,
 }
 
 /// The connection state of a tab, as the GUI shows it.

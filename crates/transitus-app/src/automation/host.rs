@@ -24,6 +24,7 @@ use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
+use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::command_panel::OpenTabs;
 use crate::rdp_session::RdpSessions;
@@ -133,8 +134,8 @@ impl Live<'_> {
                 let kind = match tab.content() {
                     Content::Terminal(_) => TabKind::Terminal,
                     Content::RemoteDisplay(_) => TabKind::RemoteDisplay,
-                    // The API has no file-manager tab kind yet.
-                    Content::Placeholder { .. } | Content::Files(_) => return None,
+                    Content::Files(_) => TabKind::Files,
+                    Content::Placeholder { .. } => return None,
                 };
                 let session = match tab.session().and_then(|key| key.parse().ok()) {
                     Some(SessionKey::Saved(id)) => Some(id),
@@ -163,17 +164,21 @@ impl Live<'_> {
             .and_then(|open| match open.content() {
                 Content::Terminal(_) => Some((open.id(), TabKind::Terminal)),
                 Content::RemoteDisplay(_) => Some((open.id(), TabKind::RemoteDisplay)),
-                Content::Placeholder { .. } | Content::Files(_) => None,
+                Content::Files(_) => Some((open.id(), TabKind::Files)),
+                Content::Placeholder { .. } => None,
             })
             .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
     }
 
-    /// A terminal tab, or the error for a missing or remote display tab.
+    /// A terminal tab, or the error for a missing, remote display or file-manager tab.
     pub fn terminal(&self, tab: api::TabId) -> Result<TabId, ApiError> {
         match self.find(tab)? {
             (id, TabKind::Terminal) => Ok(id),
             (_, TabKind::RemoteDisplay) => Err(ApiError::invalid(
                 "text operations do not apply to a remote display tab",
+            )),
+            (_, TabKind::Files) => Err(ApiError::invalid(
+                "text operations do not apply to a file-manager tab",
             )),
         }
     }
@@ -182,6 +187,7 @@ impl Live<'_> {
         let terminal = match kind {
             TabKind::Terminal => self.sessions.state(tab),
             TabKind::RemoteDisplay => self.rdp.state(tab),
+            TabKind::Files => return self.files_state(tab),
         };
         if let Some(state) = terminal {
             return match state {
@@ -210,6 +216,20 @@ impl Live<'_> {
         }
     }
 
+    /// The connection state of file-manager tab `tab`.
+    fn files_state(&self, tab: TabId) -> TabState {
+        match self.windows.files_tab(tab).map(FilesTab::status) {
+            Some(files::Status::Connecting) => TabState::Connecting,
+            Some(files::Status::Connected) => TabState::Connected,
+            Some(files::Status::Down(reason)) => TabState::Disconnected {
+                reason: reason.clone().unwrap_or_default(),
+            },
+            None => TabState::Disconnected {
+                reason: String::new(),
+            },
+        }
+    }
+
     fn disconnect(&mut self, tab: api::TabId) -> Result<(), ApiError> {
         let (id, kind) = self.find(tab)?;
         match kind {
@@ -218,6 +238,11 @@ impl Live<'_> {
             TabKind::RemoteDisplay => {
                 if let Some((_, vnc)) = self.windows.display_tab_mut::<VncTab>(id) {
                     vnc.disconnect();
+                }
+            }
+            TabKind::Files => {
+                if let Some(files) = self.windows.files_tab_mut(id) {
+                    files.disconnect();
                 }
             }
         }

@@ -562,7 +562,7 @@ export interface TabInfo {
 }
 
 /** What an open tab shows. */
-export type TabKind = "terminal" | "remote_display";
+export type TabKind = "terminal" | "remote_display" | "files";
 
 export interface TabRequest {
 	tab: TabId;

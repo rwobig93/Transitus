@@ -760,7 +760,7 @@ class TabInfo(TypedDict):
 	title: str
 
 # What an open tab shows.
-TabKind: TypeAlias = Literal["terminal", "remote_display"]
+TabKind: TypeAlias = Literal["terminal", "remote_display", "files"]
 
 class TabRequest(TypedDict):
 	tab: TabId

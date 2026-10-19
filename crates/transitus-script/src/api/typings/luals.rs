@@ -22,6 +22,17 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                 doc(&mut out, def.doc.as_deref());
                 out.line(format!("---@alias {} {}", def.name, names.join("|")));
             }
+            Body::Alias(_) if !def.choices.is_empty() => {
+                doc(&mut out, def.doc.as_deref());
+                out.line(format!("---@alias {}", def.name));
+                for choice in &def.choices {
+                    out.line(format!(
+                        "---| {}{}",
+                        quote(&choice.value),
+                        describe(choice.doc.as_deref())
+                    ));
+                }
+            }
             Body::Alias(ty) => {
                 doc(&mut out, def.doc.as_deref());
                 out.line(format!("---@alias {} {}", def.name, expr(ty)));
@@ -85,6 +96,11 @@ fn class(out: &mut Lines, name: &str, text: Option<&str>, object: &Object) {
             (true, _) => ("?", expr(&ty)),
             (false, true) => ("", format!("{}|nil", expr(&ty))),
             (false, false) => ("", expr(&ty)),
+        };
+        let ty = if field.accepts_secret {
+            format!("{ty}|Secret")
+        } else {
+            ty
         };
         out.line(format!(
             "---@field {}{marker} {ty}{}",

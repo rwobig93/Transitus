@@ -72,10 +72,40 @@ macro_rules! engine_methods {
     };
 }
 
+/// How the TypeScript and LuaLS typings of one field differ from its schema.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FieldAdjust {
+    /// The engines also accept a vault `Secret` here.
+    AcceptsSecret,
+    /// An `Option` the engine always sets (as `null`), so it is not optional to read.
+    AlwaysPresent,
+}
+
+/// A field of a generated type whose typing is adjusted.
+pub(crate) struct FieldOverride {
+    pub(crate) def: &'static str,
+    pub(crate) field: &'static str,
+    pub(crate) adjust: FieldAdjust,
+}
+
 /// Everything the engines add to the `transitus` object and the script's globals.
 pub(crate) struct EngineSurface;
 
 impl EngineSurface {
+    /// Kept out of the schema, which stays what the API itself accepts and returns.
+    pub(crate) const FIELD_OVERRIDES: &'static [FieldOverride] = &[
+        FieldOverride {
+            def: "SendTextRequest",
+            field: "text",
+            adjust: FieldAdjust::AcceptsSecret,
+        },
+        FieldOverride {
+            def: "ExecResult",
+            field: "status",
+            adjust: FieldAdjust::AlwaysPresent,
+        },
+    ];
+
     pub(crate) const METHODS: &'static [EngineMethod] = engine_methods! {
         "fs.read", Filesystem, "Reads a UTF-8 text file of up to 4 MiB.",
             PathParams => SchemaGenerator::subschema_for::<String>;

@@ -18,7 +18,7 @@ mod typescript;
 
 use serde_json::{Map, Value};
 
-use super::engine_surface::{Capability, EngineSurface};
+use super::engine_surface::{Capability, EngineSurface, FieldAdjust};
 use super::schema::ApiSchema;
 use super::version::ApiVersion;
 
@@ -91,13 +91,14 @@ impl Typings {
             .into_iter()
             .filter(|def| !defs.iter().any(|known| known.name == def.name))
             .collect();
-        let typings = Self {
+        let mut typings = Self {
             version,
             defs,
             methods,
             engine_defs,
             engine_methods: Method::parse_all(&engine)?,
         };
+        typings.apply_field_overrides()?;
         for (namespace, _) in typings.surface_namespaces() {
             let name = namespace_type(namespace);
             if typings.def(&name).is_some() || typings.def(ROOT).is_some() {
@@ -108,6 +109,33 @@ impl Typings {
             }
         }
         Ok(typings)
+    }
+
+    /// Applies [`EngineSurface::FIELD_OVERRIDES`]; one that names no field is an error, so a
+    /// rename cannot silently drop it.
+    fn apply_field_overrides(&mut self) -> Result<(), TypingsError> {
+        for adjust in EngineSurface::FIELD_OVERRIDES {
+            let field = self
+                .defs
+                .iter_mut()
+                .chain(&mut self.engine_defs)
+                .filter(|def| def.name == adjust.def)
+                .find_map(|def| match &mut def.body {
+                    Body::Object(object) => object
+                        .fields
+                        .iter_mut()
+                        .find(|field| field.name == adjust.field),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    TypingsError::new(adjust.def, format!("no field `{}` to adjust", adjust.field))
+                })?;
+            match adjust.adjust {
+                FieldAdjust::AcceptsSecret => field.accepts_secret = true,
+                FieldAdjust::AlwaysPresent => field.optional = false,
+            }
+        }
+        Ok(())
     }
 
     pub fn render(&self, target: TypingsTarget) -> Result<String, TypingsError> {
@@ -195,6 +223,15 @@ struct Def {
     name: String,
     doc: Option<String>,
     body: Body,
+    /// The values of a string enum with their descriptions, when any value has one.
+    choices: Vec<Choice>,
+}
+
+/// One value of a string enum.
+#[derive(Debug)]
+struct Choice {
+    value: String,
+    doc: Option<String>,
 }
 
 #[derive(Debug)]
@@ -229,6 +266,8 @@ struct Field {
     ty: Ty,
     optional: bool,
     doc: Option<String>,
+    /// Typed `T | Secret` where the engines accept a vault secret (TypeScript and LuaLS only).
+    accepts_secret: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -477,7 +516,39 @@ impl Def {
             name: name.to_owned(),
             doc,
             body,
+            choices: Choice::parse_all(schema),
         })
+    }
+}
+
+impl Choice {
+    /// The values of a `oneOf` made only of string constants, when any carries a description.
+    fn parse_all(schema: &Value) -> Vec<Self> {
+        let Some(branches) = schema.get("oneOf").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut choices = Vec::new();
+        for branch in branches {
+            if let Some(value) = branch.get("const").and_then(Value::as_str) {
+                choices.push(Self {
+                    value: value.to_owned(),
+                    doc: doc(branch),
+                });
+            } else if let Some(values) = branch.get("enum").and_then(Value::as_array) {
+                let names = values.iter().filter_map(Value::as_str);
+                choices.extend(names.map(|value| Self {
+                    value: value.to_owned(),
+                    doc: None,
+                }));
+            } else {
+                return Vec::new();
+            }
+        }
+        if choices.iter().any(|choice| choice.doc.is_some()) {
+            choices
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -532,6 +603,7 @@ impl Object {
                     ty: Ty::parse(&at, property)?,
                     optional: !required.contains(&name.as_str()),
                     doc: doc(property),
+                    accepts_secret: false,
                 })
             })
             .collect::<Result<_, TypingsError>>()?;
@@ -753,7 +825,14 @@ mod tests {
             "{ts}"
         );
         assert!(ts.contains("export interface ExecParams {"), "{ts}");
-        assert!(ts.contains("\tstatus?: number | null;"), "{ts}");
+        assert!(
+            block(&ts, "export interface ExecResult {").contains("\tstatus: number | null;"),
+            "{ts}"
+        );
+        assert!(
+            block(&lua, "---@class ExecResult").contains("---@field status integer|nil"),
+            "{lua}"
+        );
         assert!(lua.contains("---@class TransitusFs"), "{lua}");
         assert!(
             lua.contains("---@field exec fun(params: ExecParams): ExecResult"),
@@ -975,15 +1054,15 @@ mod tests {
             "\tforwards?: PortForwardSpec[];",
             "{ allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: \"local\"; remote_host: string; remote_port: number }",
             "export interface InlineAlgorithms {",
-            "export type TransferMode = \"Sftp\" | \"Scp\" | \"SftpWithScpFallback\";",
+            "export type TransferMode =\n\t/** SFTP only.",
             // Proxies: the user name and SOCKS version.
             "| { kind: \"Socks\"; value: ProxyRefSocksValue };",
             "\tusername?: string | null;",
             "\tversion?: SocksVersion;",
-            "export type SocksVersion = \"v5\" | \"v4\" | \"v4a\";",
+            "export type SocksVersion =\n\t| \"v5\"\n\t/** IPv4 targets only, a user id but no password. */\n\t| \"v4\"\n",
             // RDP: security, monitor choice and the read-only drive share.
             "security?: RdpSecurity }",
-            "export type RdpSecurity = \"Nla\" | \"TlsOnly\";",
+            "export type RdpSecurity =\n\t/** Network Level Authentication",
             "export interface RdpMonitorChoice {",
             "\tleft_out?: string[];",
             "\tread_only?: boolean;",
@@ -1027,6 +1106,114 @@ mod tests {
         assert!(
             py.contains("timeout_ms: int,") || py.contains("timeout_ms: int)"),
             "{py}"
+        );
+    }
+    /// The text from `start` to the next blank line: one generated interface or class.
+    fn block<'a>(text: &'a str, start: &str) -> &'a str {
+        let from = text.find(start).unwrap_or_else(|| panic!("no `{start}`"));
+        let rest = &text[from..];
+        &rest[..rest.find("\n\n").unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn send_text_accepts_a_secret_in_the_engine_typings_only() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        assert!(
+            block(&ts, "export interface SendTextRequest {").contains("\ttext: string | Secret;"),
+            "{ts}"
+        );
+        assert!(
+            block(&lua, "---@class SendTextRequest").contains("---@field text string|Secret"),
+            "{lua}"
+        );
+        assert!(py.contains("text: str)"), "{py}");
+        assert!(
+            ts.matches("| Secret").count() == 1,
+            "no other field takes a Secret"
+        );
+    }
+
+    #[test]
+    fn a_field_override_that_names_nothing_is_an_error() {
+        let mut typings = typings();
+        typings.defs.clear();
+        typings.engine_defs.clear();
+
+        let err = typings
+            .apply_field_overrides()
+            .expect_err("nothing to adjust");
+
+        assert!(err.to_string().contains("no field"), "{err}");
+    }
+
+    #[test]
+    fn tagged_variants_keep_their_descriptions_in_schema_order() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let target = block(&ts, "export type BroadcastTarget =");
+        let lines: Vec<&str> = target.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "\t/** The active tab of the focused tile. */",
+                "\t| { kind: \"current_tab\" }",
+                "\t/** Every session tab of the focused window. */",
+                "\t| { kind: \"all_tabs_in_window\" }",
+                "\t/** The tab showing in each tile. */",
+                "\t| { kind: \"all_tiles_in_view\" }",
+                "\t/** These tabs. */",
+                "\t| { kind: \"tabs\"; tabs: TabId[] }",
+                "\t/** The tabs of a saved broadcast group's sessions. */",
+                "\t| { group: BroadcastGroupId; kind: \"group\" };",
+            ]
+        );
+        let classes: Vec<&str> = lua
+            .lines()
+            .filter(|line| line.starts_with("---@class BroadcastTarget"))
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                "---@class BroadcastTargetCurrentTab",
+                "---@class BroadcastTargetAllTabsInWindow",
+                "---@class BroadcastTargetAllTilesInView",
+                "---@class BroadcastTargetTabs",
+                "---@class BroadcastTargetGroup",
+            ]
+        );
+    }
+
+    #[test]
+    fn string_enum_values_keep_their_descriptions_in_schema_order() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        assert!(
+            block(&ts, "export type TabKind =").contains(
+                "\t/** SSH, Telnet or serial terminal. */\n\t| \"terminal\"\n\t/** RDP or VNC desktop;"
+            ),
+            "{ts}"
+        );
+        let scale = block(&lua, "---@alias VncScaleMode");
+        let values: Vec<&str> = scale.lines().skip(1).collect();
+        assert_eq!(
+            values,
+            [
+                "---| \"Fit\"",
+                "---| \"Smart\" # Blur-free whole factors, falling back to fit.",
+                "---| \"Actual\" # One remote pixel per screen pixel.",
+            ]
+        );
+        assert!(
+            ts.contains("export type SshAuthMethod = \"Password\""),
+            "an enum without descriptions stays on one line"
         );
     }
 }

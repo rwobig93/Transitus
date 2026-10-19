@@ -920,7 +920,7 @@ class TransitusTabs:
 	def disconnect(self, *, tab: TabId) -> None:
 		"""Disconnects a tab and leaves it open."""
 	def send_text(self, *, tab: TabId, text: str) -> None:
-		"""Sends text to a terminal tab as if typed."""
+		"""Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped)."""
 	def send_keys(self, *, keys: builtins.list[str], tab: TabId) -> None:
 		"""Sends named keys to a terminal tab."""
 	def read_screen(self, *, tab: TabId) -> ScreenText:
@@ -932,7 +932,7 @@ class TransitusTabs:
 
 class TransitusBroadcast:
 	def send(self, *, keys: bool = ..., line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:
-		"""Sends text to several tabs at once (multi-session send)."""
+		"""Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result."""
 
 class TransitusButtonBars:
 	def list(self) -> builtins.list[ButtonBarSummary]:

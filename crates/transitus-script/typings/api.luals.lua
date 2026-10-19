@@ -118,7 +118,17 @@
 ---@alias EngineId "lua"|"javascript"|"python"
 
 --- What went wrong, shared by API errors and script errors so callers branch on one set.
----@alias ErrorKind "invalid_request"|"unknown_method"|"not_found"|"permission_denied"|"timeout"|"cancelled"|"resource_limit"|"unavailable"|"storage"|"script"
+---@alias ErrorKind
+---| "invalid_request" # Parameters are missing, malformed or out of range.
+---| "unknown_method" # No method has the requested name.
+---| "not_found" # The session, folder, tab or other entity does not exist.
+---| "permission_denied" # A capability, admin policy or token scope forbids the operation.
+---| "timeout" # A wait or other bounded operation ran out of time.
+---| "cancelled" # The caller's cancellation token fired.
+---| "resource_limit" # A script exceeded its memory, instruction or wall-clock limit.
+---| "unavailable" # The operation needs something that is not there right now (no GUI, tab not connected).
+---| "storage" # Reading or writing the session store failed.
+---| "script" # The script itself failed: syntax error, uncaught exception, non-zero exit.
 
 ---@class EventSessionCreated
 ---@field event "session_created"
@@ -193,7 +203,10 @@
 ---@field source? string
 
 --- How an FTP session protects its connections.
----@alias FtpSecurity "Plain"|"ExplicitTls"|"ImplicitTls"
+---@alias FtpSecurity
+---| "Plain" # No encryption: the password and the files cross the network readable by anyone on the way.
+---| "ExplicitTls" # FTPS: the connection switches to TLS (`AUTH TLS`) before signing in. The default.
+---| "ImplicitTls" # FTPS: TLS from the first byte, usually on port 990.
 
 --- FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS).
 ---@class FtpSessionConfig
@@ -501,7 +514,9 @@
 ---@field span? boolean # One desktop spanning the selected monitors instead of one per monitor.
 
 --- How an RDP session authenticates before the desktop is shown (security.md section 4).
----@alias RdpSecurity "Nla"|"TlsOnly"
+---@alias RdpSecurity
+---| "Nla" # Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must support it or the connection fails. The default.
+---| "TlsOnly" # Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing warning is shown for the life of the session.
 
 ---@class RdpSessionConfig
 ---@field channels? RdpChannelSettings # Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else.
@@ -551,7 +566,7 @@
 
 ---@class SendTextRequest
 ---@field tab TabId
----@field text string # Sent exactly as given, as if typed; add `\r` to press Enter.
+---@field text string|Secret # Sent exactly as given, as if typed; add `\r` to press Enter.
 
 ---@class SerialSessionConfig
 ---@field baud_rate integer
@@ -589,7 +604,10 @@
 ---@field token_label? string
 
 --- The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
----@alias SocksVersion "v5"|"v4"|"v4a"
+---@alias SocksVersion
+---| "v5"
+---| "v4" # IPv4 targets only, a user id but no password.
+---| "v4a" # SOCKS4 plus host names resolved by the proxy.
 
 --- SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses.
 ---@alias SshAuthMethod "Password"|"PublicKey"|"Agent"|"KeyboardInteractive"
@@ -639,7 +657,10 @@
 ---@field title string
 
 --- What an open tab shows.
----@alias TabKind "terminal"|"remote_display"|"files"
+---@alias TabKind
+---| "terminal" # SSH, Telnet or serial terminal.
+---| "remote_display" # RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.
+---| "files" # SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.
 
 ---@class TabRequest
 ---@field tab TabId
@@ -668,7 +689,10 @@
 ---@field terminal_type string
 
 --- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
----@alias TransferMode "Sftp"|"Scp"|"SftpWithScpFallback"
+---@alias TransferMode
+---| "Sftp" # SFTP only. A server without the `sftp` subsystem fails instead of falling back.
+---| "Scp" # Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.
+---| "SftpWithScpFallback" # SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem.
 
 ---@class UpdateProfileRequest
 ---@field id ProfileId
@@ -698,10 +722,20 @@
 ---@field view_only? boolean # Open the session in view-only mode (no keyboard, pointer or clipboard sent).
 
 --- How the remote desktop is scaled into the tab.
----@alias VncScaleMode "Fit"|"Smart"|"Actual"
+---@alias VncScaleMode
+---| "Fit"
+---| "Smart" # Blur-free whole factors, falling back to fit.
+---| "Actual" # One remote pixel per screen pixel.
 
 --- How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it).
----@alias VncSecurityPreference "Auto"|"None"|"VncAuth"|"VeNCrypt"|"Tight"|"Ra2"|"Ard"
+---@alias VncSecurityPreference
+---| "Auto"
+---| "None"
+---| "VncAuth"
+---| "VeNCrypt"
+---| "Tight"
+---| "Ra2" # RealVNC RA2/RA2ne (128 and 256 bit).
+---| "Ard" # Apple Remote Desktop.
 
 ---@class VncSessionConfig
 ---@field credential? string
@@ -722,7 +756,10 @@
 ---@field text string
 
 --- How X11 is forwarded.
----@alias X11Mode "off"|"untrusted"|"trusted"
+---@alias X11Mode
+---| "off"
+---| "untrusted" # Restricted access through an untrusted cookie (`ssh -X`).
+---| "trusted" # Full access to the local X server (`ssh -Y`). Each connection still needs the user to confirm the warning; storing the choice confirms nothing.
 
 --- X11 forwarding choice for a session.
 ---@class X11Settings
@@ -744,7 +781,7 @@
 
 --- What a finished command returned; `status` is null when a signal ended it.
 ---@class ExecResult
----@field status? integer
+---@field status integer|nil
 ---@field stderr string
 ---@field stdout string
 
@@ -794,14 +831,14 @@
 ---@class TransitusTabs
 ---@field list fun(): TabInfo[] # Every open tab.
 ---@field disconnect fun(params: TabRequest) # Disconnects a tab and leaves it open.
----@field send_text fun(params: SendTextRequest) # Sends text to a terminal tab as if typed.
+---@field send_text fun(params: SendTextRequest) # Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped).
 ---@field send_keys fun(params: SendKeysRequest) # Sends named keys to a terminal tab.
 ---@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab.
 ---@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first.
 ---@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
 
 ---@class TransitusBroadcast
----@field send fun(params: BroadcastRequest): BroadcastResult # Sends text to several tabs at once (multi-session send).
+---@field send fun(params: BroadcastRequest): BroadcastResult # Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.
 
 ---@class TransitusButtonBars
 ---@field list fun(): ButtonBarSummary[] # Every button bar with its button labels.

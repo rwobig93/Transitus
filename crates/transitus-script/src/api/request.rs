@@ -489,7 +489,7 @@ methods! {
     ListTabs = "tabs.list", NoParams => Vec<TabInfo>;
     /// Disconnects a tab and leaves it open.
     Disconnect = "tabs.disconnect", TabRequest => ();
-    /// Sends text to a terminal tab as if typed.
+    /// Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped).
     SendText = "tabs.send_text", SendTextRequest => ();
     /// Sends named keys to a terminal tab.
     SendKeys = "tabs.send_keys", SendKeysRequest => ();
@@ -499,7 +499,7 @@ methods! {
     ReadScrollback = "tabs.read_scrollback", ReadScrollbackRequest => Vec<String>;
     /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
     WaitFor = "tabs.wait_for", WaitForRequest => WaitMatch;
-    /// Sends text to several tabs at once (multi-session send).
+    /// Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.
     Broadcast = "broadcast.send", BroadcastRequest => BroadcastResult;
     /// Every button bar with its button labels.
     ListButtonBars = "button_bars.list", NoParams => Vec<ButtonBarSummary>;

@@ -22,7 +22,17 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                 let last = variants.len().saturating_sub(1);
                 for (index, variant) in variants.iter().enumerate() {
                     let end = if index == last { ";" } else { "" };
+                    doc(&mut out, "\t", variant.doc.as_deref());
                     out.line(format!("\t| {}{end}", inline(&variant.object)));
+                }
+            }
+            Body::Alias(_) if !def.choices.is_empty() => {
+                out.line(format!("export type {} =", def.name));
+                let last = def.choices.len() - 1;
+                for (index, choice) in def.choices.iter().enumerate() {
+                    let end = if index == last { ";" } else { "" };
+                    doc(&mut out, "\t", choice.doc.as_deref());
+                    out.line(format!("\t| {}{end}", quote(&choice.value)));
                 }
             }
             Body::Alias(Ty::Union(members)) if members.len() > LONG_UNION => {
@@ -105,7 +115,12 @@ fn inline(object: &Object) -> String {
 
 fn member(field: &Field) -> String {
     let optional = if field.optional { "?" } else { "" };
-    format!("{}{optional}: {}", field.name, expr(&field.ty))
+    let secret = if field.accepts_secret {
+        " | Secret"
+    } else {
+        ""
+    };
+    format!("{}{optional}: {}{secret}", field.name, expr(&field.ty))
 }
 
 fn doc(out: &mut Lines, indent: &str, text: Option<&str>) {

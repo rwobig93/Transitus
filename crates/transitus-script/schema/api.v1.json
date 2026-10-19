@@ -3088,7 +3088,7 @@
       }
     },
     {
-      "description": "Sends text to a terminal tab as if typed.",
+      "description": "Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped).",
       "name": "tabs.send_text",
       "params": {
         "$ref": "#/$defs/SendTextRequest"
@@ -3141,7 +3141,7 @@
       }
     },
     {
-      "description": "Sends text to several tabs at once (multi-session send).",
+      "description": "Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.",
       "name": "broadcast.send",
       "params": {
         "$ref": "#/$defs/BroadcastRequest"

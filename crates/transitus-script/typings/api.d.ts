@@ -31,10 +31,15 @@ export interface BroadcastResult {
 
 /** Which tabs a broadcast goes to. */
 export type BroadcastTarget =
+	/** The active tab of the focused tile. */
 	| { kind: "current_tab" }
+	/** Every session tab of the focused window. */
 	| { kind: "all_tabs_in_window" }
+	/** The tab showing in each tile. */
 	| { kind: "all_tiles_in_view" }
+	/** These tabs. */
 	| { kind: "tabs"; tabs: TabId[] }
+	/** The tabs of a saved broadcast group's sessions. */
 	| { group: BroadcastGroupId; kind: "group" };
 
 /** A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]. */
@@ -127,15 +132,25 @@ export type EngineId = "lua" | "javascript" | "python";
 
 /** What went wrong, shared by API errors and script errors so callers branch on one set. */
 export type ErrorKind =
+	/** Parameters are missing, malformed or out of range. */
 	| "invalid_request"
+	/** No method has the requested name. */
 	| "unknown_method"
+	/** The session, folder, tab or other entity does not exist. */
 	| "not_found"
+	/** A capability, admin policy or token scope forbids the operation. */
 	| "permission_denied"
+	/** A wait or other bounded operation ran out of time. */
 	| "timeout"
+	/** The caller's cancellation token fired. */
 	| "cancelled"
+	/** A script exceeded its memory, instruction or wall-clock limit. */
 	| "resource_limit"
+	/** The operation needs something that is not there right now (no GUI, tab not connected). */
 	| "unavailable"
+	/** Reading or writing the session store failed. */
 	| "storage"
+	/** The script itself failed: syntax error, uncaught exception, non-zero exit. */
 	| "script";
 
 /** A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs. */
@@ -146,7 +161,9 @@ export type Event =
 	| { event: "folder_created"; folder: FolderId }
 	| { event: "folder_updated"; folder: FolderId }
 	| { event: "folder_deleted"; folder: FolderId }
+	/** A profile was created, changed or deleted. */
 	| { event: "profile_changed"; id: ProfileId; kind: ProfileKind }
+	/** The default profile of a kind was set or cleared. */
 	| { event: "profile_default_changed"; kind: ProfileKind }
 	| { event: "tab_opened"; tab: TabInfo }
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
@@ -177,7 +194,13 @@ export interface Frame {
 }
 
 /** How an FTP session protects its connections. */
-export type FtpSecurity = "Plain" | "ExplicitTls" | "ImplicitTls";
+export type FtpSecurity =
+	/** No encryption: the password and the files cross the network readable by anyone on the way. */
+	| "Plain"
+	/** FTPS: the connection switches to TLS (`AUTH TLS`) before signing in. The default. */
+	| "ExplicitTls"
+	/** FTPS: TLS from the first byte, usually on port 990. */
+	| "ImplicitTls";
 
 /** FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS). */
 export interface FtpSessionConfig {
@@ -272,8 +295,11 @@ export type Parity = "None" | "Odd" | "Even";
 
 /** A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound. */
 export type PortForwardSpec =
+	/** `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each connection to `remote_host:remote_port` as seen from the server. */
 	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: "local"; remote_host: string; remote_port: number }
+	/** `-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the server choose) and connect each incoming connection to `local_host:local_port`. An empty address means all interfaces, `localhost` loopback only. */
 	| { allow_non_loopback_bind?: boolean; kind: "remote"; local_host: string; local_port: number; remote_bind_addr?: string; remote_bind_port?: number }
+	/** `-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one). */
 	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: "dynamic"; socks_auth_required?: boolean };
 
 /** A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored. */
@@ -319,12 +345,16 @@ export type ProtocolConfig =
 	| { protocol: "Serial"; baud_rate: number; credential?: string | null; data_bits: DataBits; flow_control: FlowControl; parity: Parity; port: string; stop_bits: StopBits }
 	| { protocol: "Rdp"; channels?: RdpChannelSettings; credential?: string | null; display: RdpDisplaySettings; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number; security?: RdpSecurity }
 	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null }
+	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
 	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
 	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	/** A file session over FTP or FTPS. */
 	| { protocol: "Ftp"; credential?: string | null; host: string; passive?: boolean; port?: number; proxy?: ProxyRef | null; security?: FtpSecurity; username?: string | null };
 
 /** A proxy hop a session connects through: another session used as a jump host, or a standalone HTTP/SOCKS proxy. */
 export type ProxyRef =
+	/** Chain through another session's connection (SSH ProxyJump-style). */
 	| { kind: "Session"; value: string }
 	| { kind: "Http"; value: ProxyRefHttpValue }
 	| { kind: "Socks"; value: ProxyRefSocksValue };
@@ -382,7 +412,11 @@ export interface RdpMonitorChoice {
 }
 
 /** How an RDP session authenticates before the desktop is shown (security.md section 4). */
-export type RdpSecurity = "Nla" | "TlsOnly";
+export type RdpSecurity =
+	/** Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must support it or the connection fails. The default. */
+	| "Nla"
+	/** Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing warning is shown for the life of the session. */
+	| "TlsOnly";
 
 export interface RdpSessionConfig {
 	/** Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else. */
@@ -448,7 +482,7 @@ export interface SendKeysRequest {
 export interface SendTextRequest {
 	tab: TabId;
 	/** Sent exactly as given, as if typed; add `\r` to press Enter. */
-	text: string;
+	text: string | Secret;
 }
 
 export interface SerialSessionConfig {
@@ -499,7 +533,12 @@ export interface SmartCardKeyChoice {
 }
 
 /** The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks. */
-export type SocksVersion = "v5" | "v4" | "v4a";
+export type SocksVersion =
+	| "v5"
+	/** IPv4 targets only, a user id but no password. */
+	| "v4"
+	/** SOCKS4 plus host names resolved by the proxy. */
+	| "v4a";
 
 /** SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses. */
 export type SshAuthMethod = "Password" | "PublicKey" | "Agent" | "KeyboardInteractive";
@@ -562,7 +601,13 @@ export interface TabInfo {
 }
 
 /** What an open tab shows. */
-export type TabKind = "terminal" | "remote_display" | "files";
+export type TabKind =
+	/** SSH, Telnet or serial terminal. */
+	| "terminal"
+	/** RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only. */
+	| "remote_display"
+	/** SFTP, SCP or FTP file manager; text send, read and wait-for do not apply. */
+	| "files";
 
 export interface TabRequest {
 	tab: TabId;
@@ -584,7 +629,13 @@ export interface TelnetSessionConfig {
 }
 
 /** Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
-export type TransferMode = "Sftp" | "Scp" | "SftpWithScpFallback";
+export type TransferMode =
+	/** SFTP only. A server without the `sftp` subsystem fails instead of falling back. */
+	| "Sftp"
+	/** Legacy SCP over an exec channel only, for devices that have no SFTP subsystem. */
+	| "Scp"
+	/** SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem. */
+	| "SftpWithScpFallback";
 
 export interface UpdateProfileRequest {
 	id: ProfileId;
@@ -625,10 +676,24 @@ export interface VncDisplaySettings {
 }
 
 /** How the remote desktop is scaled into the tab. */
-export type VncScaleMode = "Fit" | "Smart" | "Actual";
+export type VncScaleMode =
+	| "Fit"
+	/** Blur-free whole factors, falling back to fit. */
+	| "Smart"
+	/** One remote pixel per screen pixel. */
+	| "Actual";
 
 /** How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it). */
-export type VncSecurityPreference = "Auto" | "None" | "VncAuth" | "VeNCrypt" | "Tight" | "Ra2" | "Ard";
+export type VncSecurityPreference =
+	| "Auto"
+	| "None"
+	| "VncAuth"
+	| "VeNCrypt"
+	| "Tight"
+	/** RealVNC RA2/RA2ne (128 and 256 bit). */
+	| "Ra2"
+	/** Apple Remote Desktop. */
+	| "Ard";
 
 export interface VncSessionConfig {
 	credential?: string | null;
@@ -655,7 +720,12 @@ export interface WaitMatch {
 }
 
 /** How X11 is forwarded. */
-export type X11Mode = "off" | "untrusted" | "trusted";
+export type X11Mode =
+	| "off"
+	/** Restricted access through an untrusted cookie (`ssh -X`). */
+	| "untrusted"
+	/** Full access to the local X server (`ssh -Y`). Each connection still needs the user to confirm the warning; storing the choice confirms nothing. */
+	| "trusted";
 
 /** X11 forwarding choice for a session. */
 export interface X11Settings {
@@ -686,7 +756,7 @@ export interface ExecParams {
 
 /** What a finished command returned; `status` is null when a signal ended it. */
 export interface ExecResult {
-	status?: number | null;
+	status: number | null;
 	stderr: string;
 	stdout: string;
 }
@@ -771,7 +841,7 @@ export interface Transitus {
 		list(): Promise<TabInfo[]>;
 		/** Disconnects a tab and leaves it open. */
 		disconnect(params: TabRequest): Promise<void>;
-		/** Sends text to a terminal tab as if typed. */
+		/** Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped). */
 		send_text(params: SendTextRequest): Promise<void>;
 		/** Sends named keys to a terminal tab. */
 		send_keys(params: SendKeysRequest): Promise<void>;
@@ -783,7 +853,7 @@ export interface Transitus {
 		wait_for(params: WaitForRequest): Promise<WaitMatch>;
 	};
 	broadcast: {
-		/** Sends text to several tabs at once (multi-session send). */
+		/** Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result. */
 		send(params: BroadcastRequest): Promise<BroadcastResult>;
 	};
 	button_bars: {

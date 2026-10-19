@@ -67,11 +67,12 @@ use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Task};
+use iced::{Element, Length, Task, window};
 
-use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
+use self::shell::{MessageOf, Outcome, Pane, PickRequest, ShellMessage};
 use super::ModalKeys;
 use super::popup::{self, Popup};
+use crate::import_export::picker::{FilePicker, NativePicker};
 use crate::layout;
 use crate::session_lock::CredentialName;
 use crate::strings;
@@ -173,6 +174,19 @@ macro_rules! profile_types {
                 }
             }
 
+            /// Shows the file dialog the open editor asked for, if any, and maps its answer to the
+            /// edit the editor named.
+            fn pick(&mut self, picker: &dyn FilePicker, parent: Option<window::Id>) -> Task<Message> {
+                match self {
+                    $(Self::$variant(pane) => match pane.take_pick() {
+                        Some(PickRequest { request, answer }) => picker
+                            .pick(parent, request)
+                            .map(move |path| Message::$variant(ShellMessage::Edit(answer(path)))),
+                        None => Task::none(),
+                    },)+
+                }
+            }
+
             /// Whether the open type's stores changed since the last call.
             fn take_stored_change(&mut self) -> bool {
                 match self {
@@ -270,7 +284,6 @@ struct Dialog {
 }
 
 /// Owns the profile editors, if they are open.
-#[derive(Default)]
 pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
     /// The names of the library scripts a button can run, as of the last
@@ -279,12 +292,39 @@ pub struct ProfileEditors {
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
+    /// Shows the file dialogs editors ask for.
+    picker: Arc<dyn FilePicker>,
+    /// The window the editors are drawn in, which owns those dialogs.
+    window: Option<window::Id>,
     /// A color profile was saved or deleted, or the default changed, since the last
     /// [`Self::take_color_profiles_changed`].
     color_profiles_changed: bool,
 }
 
+impl Default for ProfileEditors {
+    fn default() -> Self {
+        Self::with_picker(NativePicker::shared())
+    }
+}
+
 impl ProfileEditors {
+    pub fn with_picker(picker: Arc<dyn FilePicker>) -> Self {
+        Self {
+            data_dir: None,
+            scripts: None,
+            credentials: Arc::default(),
+            dialog: None,
+            picker,
+            window: None,
+            color_profiles_changed: false,
+        }
+    }
+
+    /// Tells the dialog which window it is drawn in, so file dialogs open in front of it.
+    pub fn set_window(&mut self, window: Option<window::Id>) {
+        self.window = window;
+    }
+
     /// Whether the color profiles changed since the last call; the app then recolours the open
     /// terminals.
     pub fn take_color_profiles_changed(&mut self) -> bool {
@@ -353,6 +393,7 @@ impl ProfileEditors {
         let was_open = self.dialog.is_some();
         let was_asking = self.is_asking();
         let mut focus = Task::none();
+        let mut pick = Task::none();
         match message {
             Message::Open(ty) => {
                 self.dialog = Some(Dialog {
@@ -378,6 +419,7 @@ impl ProfileEditors {
             message => {
                 self.forward(message);
                 focus = self.edit_focus();
+                pick = self.edit_pick();
             }
         }
         if was_open && self.dialog.is_none() {
@@ -390,7 +432,7 @@ impl ProfileEditors {
         } else if was_asking && !asking {
             focus = iced::widget::operation::focus(shell::SAVE_ID);
         }
-        focus
+        Task::batch([focus, pick])
     }
 
     /// Focuses the control the open editor asked for after its last edit (a button bar row that
@@ -403,6 +445,17 @@ impl ProfileEditors {
             }) => open
                 .take_focus()
                 .map_or_else(Task::none, iced::widget::operation::focus),
+            _ => Task::none(),
+        }
+    }
+
+    /// Shows the file dialog the open editor asked for after its last edit.
+    fn edit_pick(&mut self) -> Task<Message> {
+        match self.dialog.as_mut() {
+            Some(Dialog {
+                state: State::Ready(open),
+                ..
+            }) => open.pick(self.picker.as_ref(), self.window),
             _ => Task::none(),
         }
     }
@@ -1216,6 +1269,84 @@ mod tests {
             seen,
             (0..count).collect::<Vec<_>>(),
             "in order, none skipped"
+        );
+    }
+
+    fn a_scheme_file(dir: &tempfile::TempDir) -> PathBuf {
+        let file = dir.path().join("scheme.yaml");
+        let mut yaml = String::from("scheme: \"Tiny\"\n");
+        for n in 0..16 {
+            yaml.push_str(&format!("base{n:02X}: \"{n:02x}{n:02x}{n:02x}\"\n"));
+        }
+        std::fs::write(&file, yaml).expect("write");
+        file
+    }
+
+    fn color_edit(editors: &mut ProfileEditors, edit: color_editor::Edit) {
+        send_color(editors, ShellMessage::Edit(edit));
+    }
+
+    #[test]
+    fn browse_asks_the_picker_once_and_the_picked_file_imports() {
+        use crate::import_export::picker::PickKind;
+        use crate::import_export::picker::test_support::RecordingPicker;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = a_scheme_file(&dir);
+        let picker = RecordingPicker::default();
+        let mut editors = ProfileEditors::with_picker(Arc::new(picker.clone()));
+        editors.set_data_dir(dir.path());
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        send_color(&mut editors, ShellMessage::New);
+
+        color_edit(&mut editors, color_editor::Edit::Browse);
+
+        let requests = picker.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].kind, PickKind::OpenFile);
+        let names: Vec<_> = requests[0].filters.iter().map(|f| f.extensions).collect();
+        assert_eq!(names[0], ["itermcolors", "json", "yaml", "yml"]);
+        assert_eq!(names[1], ["*"]);
+        color_edit(
+            &mut editors,
+            color_editor::Edit::ImportPath("typed".to_owned()),
+        );
+        assert_eq!(picker.requests().len(), 1, "other edits ask for nothing");
+
+        color_edit(&mut editors, color_editor::Edit::Picked(Some(file)));
+        color_edit(&mut editors, color_editor::Edit::Import);
+
+        let editor = color_shell(&editors).editor().expect("open profile");
+        assert_eq!(
+            editor.import_status(),
+            Some(&color_editor::ImportStatus::Imported(Some(
+                "Tiny".to_owned()
+            )))
+        );
+        assert_eq!(editor.draft_color(Slot::Ansi(1)).r, 8);
+    }
+
+    #[test]
+    fn a_cancelled_dialog_keeps_the_typed_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = a_scheme_file(&dir);
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        send_color(&mut editors, ShellMessage::New);
+
+        color_edit(
+            &mut editors,
+            color_editor::Edit::ImportPath(file.display().to_string()),
+        );
+        color_edit(&mut editors, color_editor::Edit::Picked(None));
+        color_edit(&mut editors, color_editor::Edit::Import);
+
+        let editor = color_shell(&editors).editor().expect("open profile");
+        assert_eq!(
+            editor.import_status(),
+            Some(&color_editor::ImportStatus::Imported(Some(
+                "Tiny".to_owned()
+            )))
         );
     }
 

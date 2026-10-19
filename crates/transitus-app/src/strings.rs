@@ -2381,6 +2381,10 @@ pub const COLOR_PICKER_HINTS: [&str; 3] = [
 pub const COLOR_IMPORT_TITLE: &str = "Import a color scheme";
 pub const COLOR_IMPORT_PLACEHOLDER: &str = "Path to a scheme file";
 pub const COLOR_IMPORT_BUTTON: &str = "Import";
+pub const COLOR_IMPORT_BROWSE: &str = "Browse...";
+pub const COLOR_IMPORT_PICK_TITLE: &str = "Choose a color scheme file";
+pub const COLOR_IMPORT_FILTER_SCHEMES: &str = "Color schemes";
+pub const COLOR_IMPORT_FILTER_ALL: &str = "All files";
 pub const COLOR_IMPORT_FORMATS: &str =
     "Supported: iTerm2 .itermcolors, Windows Terminal JSON, base16 YAML (up to 256 KiB)";
 /// Sample output for the color preview. It is terminal content, escape sequences included, not

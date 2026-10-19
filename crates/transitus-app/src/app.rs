@@ -2717,6 +2717,7 @@ impl App {
             self.refresh_profile_editor_offers();
         }
         let window = self.profiles_window();
+        self.profile_editors.set_window(window);
         let message = match message {
             profile_editors::Message::Open(ty) if window.is_some() => {
                 profile_editors::Message::Switch(ty)

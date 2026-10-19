@@ -6,7 +6,7 @@
 //! anything is saved. The 256-color cube and greyscale ramp are not part of a profile (the model
 //! stores 16 colors), so the preview draws them as the terminal does by default.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, text};
 use iced::{Color, Element, Length};
@@ -16,8 +16,9 @@ use transitus_term::gate::DenyAll;
 use transitus_term::reply::NullReply;
 
 use super::color_import::{self, ImportError, Scheme};
-use super::shell::ProfileEditor;
+use super::shell::{PickRequest, ProfileEditor};
 use crate::dialogs::focus::inert;
+use crate::import_export::picker::{FileFilter, FileRequest, PickKind};
 use crate::strings;
 use crate::style;
 use crate::theme::Derived;
@@ -144,6 +145,10 @@ pub enum Edit {
     /// The text of a color's field. It applies as soon as it is a valid color.
     Hex(Slot, String),
     ImportPath(String),
+    /// Asks for a file dialog that picks the scheme file.
+    Browse,
+    /// The dialog's answer: the chosen file, or `None` when it was cancelled.
+    Picked(Option<PathBuf>),
     Import,
     /// A message of the preview terminal (it reports its size and theme through these).
     Preview(terminal::Message),
@@ -165,9 +170,23 @@ pub struct ColorEditor {
     preview: Terminal,
     import_path: String,
     import_status: Option<ImportStatus>,
+    /// The file dialog asked for by [`Edit::Browse`], until the shell takes it.
+    pending_pick: Option<FileRequest>,
 }
 
 impl ColorEditor {
+    fn scheme_request() -> FileRequest {
+        FileRequest::new(PickKind::OpenFile, strings::COLOR_IMPORT_PICK_TITLE)
+            .filter(FileFilter {
+                name: strings::COLOR_IMPORT_FILTER_SCHEMES,
+                extensions: &["itermcolors", "json", "yaml", "yml"],
+            })
+            .filter(FileFilter {
+                name: strings::COLOR_IMPORT_FILTER_ALL,
+                extensions: &["*"],
+            })
+    }
+
     fn text_of(colors: &Colors) -> [String; 19] {
         Slot::ALL.map(|slot| color_import::format_hex(colors.get(slot)))
     }
@@ -247,6 +266,7 @@ impl ProfileEditor for ColorEditor {
             preview,
             import_path: String::new(),
             import_status: None,
+            pending_pick: None,
         };
         editor.sync_preview();
         editor
@@ -262,6 +282,12 @@ impl ProfileEditor for ColorEditor {
                 self.texts[slot.index()] = typed;
             }
             Edit::ImportPath(path) => self.import_path = path,
+            Edit::Browse => self.pending_pick = Some(Self::scheme_request()),
+            Edit::Picked(picked) => {
+                if let Some(path) = picked {
+                    self.import_path = path.display().to_string();
+                }
+            }
             Edit::Import => {
                 self.import_status = Some(
                     match color_import::read_file(Path::new(self.import_path.trim())) {
@@ -279,6 +305,13 @@ impl ProfileEditor for ColorEditor {
                 let _ = self.preview.update(message);
             }
         }
+    }
+
+    fn take_pick(&mut self) -> Option<PickRequest<Edit>> {
+        self.pending_pick.take().map(|request| PickRequest {
+            request,
+            answer: Edit::Picked,
+        })
     }
 
     fn build(&self, base: &ColorProfile) -> Result<ColorProfile, Vec<String>> {
@@ -353,6 +386,7 @@ impl ProfileEditor for ColorEditor {
                 style::text_field(strings::COLOR_IMPORT_PLACEHOLDER, &self.import_path)
                     .on_input(Edit::ImportPath)
                     .on_submit(Edit::Import),
+                key_button(text(strings::COLOR_IMPORT_BROWSE)).on_press(Edit::Browse),
                 key_button(text(strings::COLOR_IMPORT_BUTTON)).on_press(Edit::Import),
             ]
             .spacing(8),

@@ -8,7 +8,7 @@
 
 use std::fmt::Debug;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
@@ -23,6 +23,7 @@ use transitus_core::storage::StoredEntity;
 use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::dialogs::popup::{Popup, PopupButton};
+use crate::import_export::picker::FileRequest;
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -45,6 +46,13 @@ pub type IdOf<E> = <<E as ProfileEditor>::Profile as StoredEntity>::Id;
 /// (`None` until chosen).
 #[cfg(test)]
 pub type DeleteQuestion<'a, Id> = (&'a [Referrer], Option<Option<Id>>);
+
+/// A file dialog an editor asks for, and the edit that carries the answer back to it (`None` when
+/// the user cancelled).
+pub struct PickRequest<Edit> {
+    pub request: FileRequest,
+    pub answer: fn(Option<PathBuf>) -> Edit,
+}
 
 /// The message type of the shell around editor `E`.
 pub type MessageOf<E> = ShellMessage<IdOf<E>, <E as ProfileEditor>::Edit>;
@@ -97,6 +105,11 @@ pub trait ProfileEditor: Sized {
         None
     }
 
+    /// The file dialog the last edit asked for; taken once.
+    fn take_pick(&mut self) -> Option<PickRequest<Self::Edit>> {
+        None
+    }
+
     fn view(&self) -> Element<'_, Self::Edit>;
 }
 
@@ -123,6 +136,11 @@ impl<E: ProfileEditor> Pane<E> {
     /// See [`Shell::take_focus`].
     pub fn take_focus(&mut self) -> Option<Id> {
         self.shell.take_focus()
+    }
+
+    /// See [`Shell::take_pick`].
+    pub fn take_pick(&mut self) -> Option<PickRequest<E::Edit>> {
+        self.shell.take_pick()
     }
 
     pub fn update(&mut self, message: MessageOf<E>) -> Outcome {
@@ -310,6 +328,11 @@ impl<E: ProfileEditor> Shell<E> {
     /// The control the open editor wants focused after the last edit, once.
     pub fn take_focus(&mut self) -> Option<Id> {
         self.current.as_mut()?.editor.take_focus()
+    }
+
+    /// The file dialog the open editor asked for, once.
+    pub fn take_pick(&mut self) -> Option<PickRequest<E::Edit>> {
+        self.current.as_mut()?.editor.take_pick()
     }
 
     fn refresh(&mut self, env: &Env<E::Profile>) {

@@ -67,7 +67,7 @@ The custom keepalive is written to the session like typed input, only while you 
 
 ## Color profiles
 
-A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
+A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file, typed or picked with **Browse**: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
 
 A terminal session uses the profile chosen in its **Color profile** field, or the default color profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, the terminal follows the [app theme](settings.md#theme). The profile colors only apply to that terminal, the rest of the window keeps the theme. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing. Programs can still change colors with escape sequences while a session runs, and a terminal reset returns to the profile colors
 

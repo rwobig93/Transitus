@@ -76,7 +76,7 @@ use iced::alignment::Vertical;
 use iced::keyboard::key::Named;
 use iced::{
     Background, Color, Element, Event, Length, Pixels, Point, Rectangle, Size, Task, Theme, Vector,
-    border, keyboard, mouse, window,
+    border, keyboard, mouse, touch, window,
 };
 
 use super::key_button::{is_plain, is_pointer_press};
@@ -854,6 +854,27 @@ impl<Message: Clone> MenuOverlay<'_, Message> {
             self.set_highlight(Some(index), shell);
         }
     }
+
+    /// A press at `cursor` (a mouse button or a finger): inside the menu it captures and, when
+    /// `activate`, runs the row under it.
+    fn press(
+        &mut self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        activate: bool,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if cursor.is_over(layout.bounds()) {
+            shell.capture_event();
+            if activate && let Some(index) = entry_under(layout, cursor) {
+                self.activate(index, false, shell);
+            }
+        } else if self.depth == 0 {
+            // Beside every level: the press reached no submenu and no row of the menu.
+            shell.capture_event();
+            self.close(shell);
+        }
+    }
 }
 
 /// The index of the row under the cursor.
@@ -1050,6 +1071,7 @@ where
                 self.key_pressed(key, *modifiers, *repeat, shell);
             }
             Event::Keyboard(_) => shell.capture_event(),
+            Event::InputMethod(_) => shell.capture_event(),
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let hovered =
                     entry_under(layout, cursor).filter(|&index| self.entries[index].is_enabled());
@@ -1058,20 +1080,18 @@ where
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                if cursor.is_over(layout.bounds()) {
-                    shell.capture_event();
-                    if is_pointer_press(event)
-                        && let Some(index) = entry_under(layout, cursor)
-                    {
-                        self.activate(index, false, shell);
-                    }
-                } else if self.depth == 0 {
-                    // Beside every level: the press reached no submenu and no row of the menu.
-                    shell.capture_event();
-                    self.close(shell);
-                }
+                self.press(layout, cursor, is_pointer_press(event), shell);
+            }
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
+                self.press(layout, mouse::Cursor::Available(*position), true, shell);
             }
             Event::Mouse(mouse::Event::ButtonReleased(_)) if cursor.is_over(layout.bounds()) => {
+                shell.capture_event();
+            }
+            Event::Touch(
+                touch::Event::FingerLifted { position, .. }
+                | touch::Event::FingerLost { position, .. },
+            ) if layout.bounds().contains(*position) => {
                 shell.capture_event();
             }
             Event::Window(window::Event::Unfocused) => self.close(shell),
@@ -1120,6 +1140,7 @@ where
 #[cfg(test)]
 mod tests {
     use iced::advanced::Renderer as _;
+    use iced::advanced::input_method;
     use iced::keyboard::key::Named;
     use iced::widget::{column, container, space, stack, text};
     use iced::{Length, Theme};
@@ -1202,6 +1223,13 @@ mod tests {
 
     fn release(button: mouse::Button) -> Event {
         Event::Mouse(mouse::Event::ButtonReleased(button))
+    }
+
+    fn finger_pressed(at: Point) -> Event {
+        Event::Touch(touch::Event::FingerPressed {
+            id: touch::Finger(1),
+            position: at,
+        })
     }
 
     fn key(ui: &mut Ui<Msg>, named: Named) -> Vec<Msg> {
@@ -1584,6 +1612,44 @@ mod tests {
         );
         let closed = ContextMenuState::new("origin");
         assert!(collect::<MenuNode, Msg>(menu(fill(), &closed)).is_empty());
+    }
+
+    #[test]
+    fn an_input_method_event_under_an_open_menu_is_captured() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let mut ui = over_button(&state);
+        let mut messages = Vec::new();
+        let (_, statuses) = ui.update(
+            &[Event::InputMethod(input_method::Event::Opened)],
+            mouse::Cursor::Unavailable,
+            &mut Recorder::default(),
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        assert!(messages.is_empty());
+        assert_eq!(statuses, [iced::event::Status::Captured]);
+    }
+
+    #[test]
+    fn a_finger_press_outside_closes_the_menu() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let mut ui = over_button(&state);
+        let outside = finger_pressed(Point::new(250.0, 250.0));
+        assert_eq!(send(&mut ui, &[outside], None), [Msg::Close]);
+    }
+
+    #[test]
+    fn a_finger_press_on_a_row_activates_it_and_a_disabled_one_does_nothing() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let mut ui = over_button(&state);
+
+        let disabled = finger_pressed(row_center(1));
+        assert!(send(&mut ui, &[disabled], None).is_empty(), "disabled");
+        let enabled = finger_pressed(row_center(3));
+        assert_eq!(
+            send(&mut ui, &[enabled], None),
+            [Msg::Act("all"), Msg::Close]
+        );
     }
 
     #[test]

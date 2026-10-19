@@ -17,9 +17,10 @@ use common::*;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, TerminalSettings,
+    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
+    SshAuthMethod, SshSessionConfig, TerminalSettings,
 };
+use transitus_core::settings::{ProxyConfig, ProxyKind, ProxyMode};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::client::SshConnectConfig;
 use transitus_ssh::credentials::CredentialError;
@@ -413,6 +414,75 @@ async fn socks5_connection(
         .push(format!("CONNECT {host}:{port} user={user}"));
     let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
     client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
+    Ok(())
+}
+
+/// SOCKS4/4a proxy: logs each CONNECT with the user id it received.
+struct FakeSocks4Proxy {
+    addr: SocketAddr,
+    log: ProxyLog,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeSocks4Proxy {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log = ProxyLog::default();
+        let conn_log = log.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let log = conn_log.clone();
+                tokio::spawn(async move {
+                    let _ = socks4_connection(socket, log).await;
+                });
+            }
+        });
+        Self { addr, log, task }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeSocks4Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn read_until_nul(stream: &mut TcpStream) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    loop {
+        let byte = read_vec(stream, 1).await?[0];
+        if byte == 0 {
+            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        bytes.push(byte);
+    }
+}
+
+async fn socks4_connection(mut client: TcpStream, log: ProxyLog) -> std::io::Result<()> {
+    let head = read_vec(&mut client, 8).await?;
+    if head[0] != 4 || head[1] != 1 {
+        return Ok(());
+    }
+    let port = u16::from_be_bytes([head[2], head[3]]);
+    let user = read_until_nul(&mut client).await?;
+    let socks4a = head[4..7] == [0, 0, 0] && head[7] != 0;
+    let host = if socks4a {
+        read_until_nul(&mut client).await?
+    } else {
+        format!("{}.{}.{}.{}", head[4], head[5], head[6], head[7])
+    };
+    let version = if socks4a { "4a" } else { "4" };
+    log.lock()
+        .unwrap()
+        .push(format!("CONNECT{version} {host}:{port} user={user}"));
+    let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
+    client.write_all(&[0, 0x5A, 0, 0, 0, 0, 0, 0]).await?;
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())
 }
@@ -823,4 +893,67 @@ async fn silent_proxy_times_out_instead_of_hanging() {
     }
     assert!(connector.probe().is_idle());
     hold.abort();
+}
+
+#[tokio::test]
+async fn an_app_wide_socks4_proxy_sends_its_user_id_and_reaches_the_target() {
+    // SOCKS4 needs an address; SOCKS4a hands the proxy a host name to resolve.
+    for (version, tag, host) in [
+        (SocksVersion::V4, "4", "127.0.0.1"),
+        (SocksVersion::V4a, "4a", "localhost"),
+    ] {
+        let c = TestServer::start(server_with_password("charlie")).await;
+        let proxy = FakeSocks4Proxy::start().await;
+        let config = ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "127.0.0.1".into(),
+            port: proxy.addr.port(),
+            credential: None,
+            username: Some("svc-ident".into()),
+            socks_version: version,
+        });
+        let mut target = ssh_session("C", c.addr.port(), None);
+        if let ProtocolConfig::Ssh(ssh) = &mut target.protocol {
+            ssh.host = host.into();
+        }
+        let chain = ProxyChain::resolve_with(
+            target.id,
+            &store(&[&target]),
+            &ResolveOptions::from_proxy_mode(&config),
+        )
+        .unwrap();
+        let env = Arc::new(TestEnv::default());
+        let connector = ChainConnector::new(env.clone());
+        let probe = connector.probe();
+
+        let client = bounded(connector.open_ssh(&chain, target_setup(&c, "charlie")))
+            .await
+            .expect("connect through the SOCKS4 proxy");
+        assert_eq!(
+            exec_output(&client, "echo via-socks4").await,
+            "via-socks4\n"
+        );
+        assert_eq!(
+            proxy.log(),
+            [format!(
+                "CONNECT{tag} {host}:{} user=svc-ident",
+                c.addr.port()
+            )],
+            "{version:?}"
+        );
+        let protocol = match version {
+            SocksVersion::V4 => "SOCKS4",
+            _ => "SOCKS4a",
+        };
+        assert_eq!(
+            env.calls(),
+            [format!(
+                "proxy:127.0.0.1:{} ({protocol})",
+                proxy.addr.port()
+            )]
+        );
+        client.disconnect().await.unwrap();
+        drop(client);
+        wait_idle(&probe).await;
+    }
 }

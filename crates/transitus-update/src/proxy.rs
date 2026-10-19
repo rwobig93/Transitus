@@ -9,10 +9,12 @@
 //! A custom proxy's `credential` names a vault entry this crate cannot read: a
 //! [`ProxyAuthSource`] the app supplies resolves it each time a client is built, so a vault
 //! unlocked after start-up is used by the next request. Without one the proxy is used
-//! unauthenticated.
+//! unauthenticated. A custom proxy's `username` wins over the vault entry's user name. A SOCKS4 or
+//! SOCKS4a proxy has no password: only the configured user id is handed to the HTTP client (which
+//! sends an empty one for SOCKS4 and SOCKS4a today).
 
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::settings::{ProxyConfig, ProxyKind, ProxyMode};
 use ureq::{Proxy, ProxyProtocol};
 
@@ -35,13 +37,21 @@ impl ProxyAuth {
     pub fn password(&self) -> &Secret<String> {
         &self.password
     }
+}
 
-    /// Whether `proxy` (built with these credentials) reaches the same host and port as `plain`
-    /// and sends exactly these credentials. The HTTP client keeps them in an unescaped proxy URI,
-    /// so characters such as `/` or `#` would otherwise change where it connects or what it sends.
+/// What is sent to the proxy: a user name, and a password unless the proxy has none (SOCKS4).
+struct Login<'a> {
+    user: &'a str,
+    password: Option<&'a str>,
+}
+
+impl Login<'_> {
+    /// Whether `proxy` (built with this login) reaches the same host and port as `plain` and
+    /// sends exactly it. The HTTP client keeps the login in an unescaped proxy URI, so
+    /// characters such as `/` or `#` would otherwise change where it connects or what it sends.
     fn carried_by(&self, proxy: &Proxy, plain: &Proxy) -> bool {
-        let user = self.username.expose_secret().as_str();
-        let pass = self.password.expose_secret().as_str();
+        let user = self.user;
+        let pass = self.password.unwrap_or_default();
         let sent_pass = proxy.password().unwrap_or_default();
         let same_credentials = match proxy.protocol() {
             // HTTP basic sends `user:pass` as one value, so only the joined form must match.
@@ -148,10 +158,15 @@ fn build_proxy(config: &ProxyConfig, auth: Option<&ProxyAuth>) -> Result<Proxy, 
     if config.host.trim().is_empty() {
         return Err(ProxyError("the proxy host is empty".into()));
     }
-    let protocol = match config.kind {
-        ProxyKind::Http => ProxyProtocol::Http,
+    config
+        .validate()
+        .map_err(|err| ProxyError(err.to_string()))?;
+    let protocol = match (config.kind, config.socks_version) {
+        (ProxyKind::Http, _) => ProxyProtocol::Http,
         // `h` lets the proxy resolve the update server's name, so it is not looked up locally.
-        ProxyKind::Socks => ProxyProtocol::Socks5h,
+        (ProxyKind::Socks, SocksVersion::V5) => ProxyProtocol::Socks5h,
+        (ProxyKind::Socks, SocksVersion::V4) => ProxyProtocol::Socks4,
+        (ProxyKind::Socks, SocksVersion::V4a) => ProxyProtocol::Socks4A,
     };
     let builder = || {
         Proxy::builder(protocol)
@@ -161,15 +176,27 @@ fn build_proxy(config: &ProxyConfig, auth: Option<&ProxyAuth>) -> Result<Proxy, 
     let plain = builder()
         .build()
         .map_err(|err| ProxyError(err.to_string()))?;
-    let Some(auth) = auth else {
+    // A configured user name wins over the vault entry's own; SOCKS4 has no password to send.
+    let configured = config.username.as_deref().filter(|name| !name.is_empty());
+    let login = match (protocol, auth) {
+        (ProxyProtocol::Socks4 | ProxyProtocol::Socks4A, _) => configured.map(|user| Login {
+            user,
+            password: None,
+        }),
+        (_, auth) => auth.map(|auth| Login {
+            user: configured.unwrap_or(auth.username.expose_secret()),
+            password: Some(auth.password.expose_secret()),
+        }),
+    };
+    let Some(login) = login else {
         return Ok(plain);
     };
-    let with_auth = builder()
-        .username(auth.username.expose_secret())
-        .password(auth.password.expose_secret())
-        .build();
-    match with_auth {
-        Ok(proxy) if auth.carried_by(&proxy, &plain) => Ok(proxy),
+    let mut with_login = builder().username(login.user);
+    if let Some(password) = login.password {
+        with_login = with_login.password(password);
+    }
+    match with_login.build() {
+        Ok(proxy) if login.carried_by(&proxy, &plain) => Ok(proxy),
         _ => {
             tracing::warn!(
                 "the update proxy credential has characters the update client cannot send: \
@@ -191,6 +218,8 @@ mod tests {
             host: host.into(),
             port,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         })
     }
 
@@ -267,6 +296,8 @@ mod tests {
             host: "proxy.example".into(),
             port: 3128,
             credential: Some(CredentialRef::random()),
+            username: None,
+            socks_version: SocksVersion::V5,
         };
         let auth = ProxyAuth::new(
             Secret::new(user.to_owned()),
@@ -308,6 +339,72 @@ mod tests {
         }
     }
 
+    fn socks_config(version: SocksVersion, username: Option<&str>) -> ProxyConfig {
+        ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "proxy.example".into(),
+            port: 1080,
+            credential: None,
+            username: username.map(str::to_owned),
+            socks_version: version,
+        }
+    }
+
+    #[test]
+    fn each_socks_version_uses_its_client_protocol_and_sends_only_a_user_id_for_socks4() {
+        for (version, protocol) in [
+            (SocksVersion::V5, ProxyProtocol::Socks5h),
+            (SocksVersion::V4, ProxyProtocol::Socks4),
+            (SocksVersion::V4a, ProxyProtocol::Socks4A),
+        ] {
+            let proxy = build_proxy(&socks_config(version, Some("bob")), None).expect("valid");
+
+            assert_eq!(proxy.protocol(), protocol, "{version:?}");
+            assert_eq!((proxy.host(), proxy.port()), ("proxy.example", 1080));
+            assert_eq!(proxy.password(), None, "{version:?}");
+            let user_id = (version != SocksVersion::V5).then_some("bob");
+            assert_eq!(proxy.username(), user_id, "{version:?}");
+        }
+        let anonymous = build_proxy(&socks_config(SocksVersion::V4a, None), None).expect("valid");
+        assert_eq!(anonymous.username(), None);
+    }
+
+    #[test]
+    fn the_configured_user_name_wins_over_the_vault_entry_name() {
+        let auth = ProxyAuth::new(Secret::new("vault-user".into()), Secret::new("pw".into()));
+        for kind in [ProxyKind::Http, ProxyKind::Socks] {
+            let mut config = socks_config(SocksVersion::V5, Some("config-user"));
+            config.kind = kind;
+            config.credential = Some(CredentialRef::random());
+
+            let proxy = build_proxy(&config, Some(&auth)).expect("valid");
+            assert_eq!(proxy.username(), Some("config-user"), "{kind:?}");
+            assert_eq!(proxy.password(), Some("pw"), "{kind:?}");
+
+            config.username = None;
+            let proxy = build_proxy(&config, Some(&auth)).expect("valid");
+            assert_eq!(proxy.username(), Some("vault-user"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_invalid_custom_proxy_is_refused() {
+        let mut socks4_credential = socks_config(SocksVersion::V4, Some("bob"));
+        socks4_credential.credential = Some(CredentialRef::random());
+        let long_name = socks_config(SocksVersion::V5, Some(&"x".repeat(256)));
+        let control = socks_config(
+            SocksVersion::V4,
+            Some(
+                "bo
+b",
+            ),
+        );
+
+        for config in [socks4_credential, long_name, control] {
+            assert!(build_proxy(&config, None).is_err(), "{config:?}");
+        }
+    }
+
     #[test]
     fn a_credential_without_a_source_leaves_the_proxy_unauthenticated() {
         let plan = ProxyPlan::from_settings(
@@ -316,6 +413,8 @@ mod tests {
                 host: "proxy.example".into(),
                 port: 3128,
                 credential: Some(CredentialRef::random()),
+                username: None,
+                socks_version: SocksVersion::V5,
             }),
             false,
         );

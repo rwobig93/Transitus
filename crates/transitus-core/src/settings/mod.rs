@@ -69,8 +69,8 @@ pub fn open_store(data_root: &Path) -> io::Result<SingletonStore<UserSettings>> 
 /// via [`resolve_settings`]. A missing user settings file is not an error -
 /// it resolves as if the user settings equaled [`UserSettings::default`].
 /// The returned [`PolicyIssue`]s are every present-but-invalid admin policy
-/// value [`AdminPolicy::load`] rejected, for a caller (the UI, eventually)
-/// to surface.
+/// value [`AdminPolicy::load`] rejected, plus a custom user proxy that is not used because it
+/// breaks [`ProxyConfig::validate`], for a caller (the UI, eventually) to surface.
 pub fn load_effective(
     data_root: &Path,
 ) -> Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError> {
@@ -80,7 +80,10 @@ pub fn load_effective(
         Err(LoadError::NotFound(_)) => None,
         Err(err) => return Err(err.into()),
     };
-    let (policy, issues) = AdminPolicy::load();
+    let (policy, mut issues) = AdminPolicy::load();
+    if let Err(err) = user.as_ref().map_or(Ok(()), |user| user.proxy.validate()) {
+        issues.push(PolicyIssue::user_setting("proxy", err.to_string()));
+    }
     let default = UserSettings::default();
 
     let (effective, locked) = resolve_settings(&policy, user.as_ref(), &default);
@@ -117,5 +120,36 @@ mod tests {
         let (effective, _locked, _issues) = load_effective(dir.path()).expect("load");
 
         assert_eq!(effective.theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn load_effective_reports_and_skips_an_invalid_user_proxy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = UserSettings {
+            proxy: ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "proxy.example".into(),
+                port: 1080,
+                credential: None,
+                username: Some(
+                    "a
+b"
+                    .into(),
+                ),
+                socks_version: crate::model::SocksVersion::V4,
+            }),
+            ..UserSettings::default()
+        };
+        open_store(dir.path())
+            .expect("open store")
+            .save(&settings)
+            .expect("save");
+
+        let (effective, _locked, issues) = load_effective(dir.path()).expect("load");
+
+        assert_eq!(effective.proxy, ProxyMode::System);
+        let ours: Vec<_> = issues.iter().filter(|issue| issue.key == "proxy").collect();
+        assert_eq!(ours.len(), 1, "{issues:?}");
+        assert_eq!(ours[0].source, SETTINGS_FILE_NAME);
     }
 }

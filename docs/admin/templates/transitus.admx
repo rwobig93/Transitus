@@ -157,6 +157,24 @@
         </enum>
         <text id="Proxy_Host" valueName="ProxyHost" maxLength="255" />
         <decimal id="Proxy_Port" valueName="ProxyPort" minValue="1" maxValue="65535" />
+        <enum id="Proxy_SocksVersion" valueName="ProxySocksVersion">
+          <item displayName="$(string.Proxy_SocksVersion_V5)">
+            <value>
+              <string>V5</string>
+            </value>
+          </item>
+          <item displayName="$(string.Proxy_SocksVersion_V4)">
+            <value>
+              <string>V4</string>
+            </value>
+          </item>
+          <item displayName="$(string.Proxy_SocksVersion_V4a)">
+            <value>
+              <string>V4a</string>
+            </value>
+          </item>
+        </enum>
+        <text id="Proxy_User" valueName="ProxyUser" maxLength="255" />
       </elements>
     </policy>
     <policy name="LogLevel" class="Machine" displayName="$(string.LogLevel)" explainText="$(string.LogLevel_Help)" presentation="$(presentation.LogLevel)" key="Software\Policies\Transitus">

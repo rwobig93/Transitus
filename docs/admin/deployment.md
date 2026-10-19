@@ -191,14 +191,14 @@ Which proxy Transitus uses is decided in this order, first match wins
 
 Sessions and update checks read the same sources. The first source that has a proxy wins
 
-1. The environment variables `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `SOCKS_PROXY` and `NO_PROXY`. The lowercase name is read before the uppercase one. A value is `host:port` or a URL with the scheme `http://`, `socks5://` or `socks5h://`
+1. The environment variables `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `SOCKS_PROXY` and `NO_PROXY`. The lowercase name is read before the uppercase one. A value is `host:port` or a URL with the scheme `http://`, `socks5://`, `socks5h://`, `socks4://` or `socks4a://`
 2. On Windows only, with none of those set: the Internet Settings of the current user (`ProxyEnable`, `ProxyServer`, `ProxyOverride`). `ProxyServer` is `host:port` or `http=host:port;https=host:port;socks=host:port`
 
 For an SSH, Telnet, VNC or RDP connection the proxy is chosen in this order: the `SOCKS_PROXY` or `socks=` entry, `ALL_PROXY` or the single `host:port` entry, the HTTPS entry, the HTTP entry. An HTTP proxy is used through `CONNECT`, so it must allow `CONNECT` to the port of the target (22, 3389, 5900 and so on)
 
 Hosts that skip the proxy: loopback addresses and `localhost` always, then everything on `NO_PROXY` or `ProxyOverride`. Entries are separated by commas or semicolons and can be `*`, a host name (which also covers its subdomains), `.example.com` (subdomains only), `*.example.com`, an IPv4 or IPv6 address, a CIDR range such as `10.0.0.0/8`, `host:port`, and on Windows `<local>` for names without a dot. With a jump host in front of the target, the check is made against the first host the connection dials
 
-Not supported: PAC and WPAD scripts (a proxy set only through `AutoConfigURL` is ignored), the GNOME and KDE proxy settings (set the environment variables instead), SOCKS4 and `https://` proxy URLs (the setting is skipped and a warning is logged), and proxy credentials, including a user name or password inside a proxy URL. At the Debug log level each connection logs which source and proxy host it used. Credentials are never logged
+Not supported: PAC and WPAD scripts (a proxy set only through `AutoConfigURL` is ignored), the GNOME and KDE proxy settings (set the environment variables instead), `https://` proxy URLs (the setting is skipped and a warning is logged), and proxy credentials, including a user name or password inside a proxy URL (a SOCKS4 or SOCKS4a system proxy is used with an empty user id). At the Debug log level each connection logs which source and proxy host it used. Credentials are never logged
 
 When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, so update checks through it are unauthenticated. Update traffic has no PAC or WPAD support and needs outbound https to `gitlab.wobig.tech`, see [Proxy and firewall](update-check-policy.md#proxy-and-firewall)
 

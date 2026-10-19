@@ -134,8 +134,8 @@ pub struct ProxyHop {
     pub port: u16,
     /// Vault password entry for proxy authentication.
     pub credential: Option<CredentialRef>,
-    /// Proxy username from the `ProxyRef`. The app-wide `ProxyConfig` has none, so hops
-    /// resolved from it leave this `None` and the [`ChainEnvironment`] supplies one.
+    /// Proxy user name (SOCKS5, HTTP) or user id (SOCKS4/4a) from the `ProxyRef` or the app-wide
+    /// `ProxyConfig`; `None` when neither names one.
     pub username: Option<String>,
 }
 
@@ -203,11 +203,12 @@ impl ProxyHop {
         .then(|| ProxyCredentials::new(name.clone(), Secret::new(String::new())))
     }
 
-    /// The app-wide custom proxy (2-3 settings) as a hop.
+    /// The app-wide custom proxy (2-3 settings) as a hop, speaking the SOCKS version it names.
     pub fn from_config(config: &ProxyConfig) -> Self {
         Self {
             credential: config.credential,
-            ..Self::new(config.kind.into(), config.host.clone(), config.port)
+            username: config.username.clone(),
+            ..Self::new(config.into(), config.host.clone(), config.port)
         }
     }
 
@@ -1245,6 +1246,8 @@ mod tests {
             host: "socks.corp".into(),
             port: 1080,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         });
         let options = ResolveOptions::from_proxy_mode(&default);
         // The chain already starts with a proxy: the default is not added.
@@ -1302,6 +1305,43 @@ mod tests {
             ProxyProtocol::Socks5
         );
         assert_eq!(hop_of(ProxyRef::socks("s", 1, None)).username, None);
+    }
+
+    #[test]
+    fn the_app_wide_proxy_maps_to_the_hop_protocol_user_name_and_credential() {
+        let credential = CredentialRef::random();
+        let config = |kind, socks_version, credential, username: Option<&str>| ProxyConfig {
+            kind,
+            host: "p.corp".into(),
+            port: 1080,
+            credential,
+            username: username.map(str::to_owned),
+            socks_version,
+        };
+        for (version, protocol) in [
+            (SocksVersion::V5, ProxyProtocol::Socks5),
+            (SocksVersion::V4, ProxyProtocol::Socks4),
+            (SocksVersion::V4a, ProxyProtocol::Socks4a),
+        ] {
+            let hop = ProxyHop::from_config(&config(ProxyKind::Socks, version, None, Some("bob")));
+            assert_eq!(hop.protocol, protocol);
+            assert_eq!(hop.username.as_deref(), Some("bob"));
+            assert_eq!((hop.host.as_str(), hop.port), ("p.corp", 1080));
+        }
+        let http = ProxyHop::from_config(&config(
+            ProxyKind::Http,
+            SocksVersion::V4,
+            Some(credential),
+            Some("alice"),
+        ));
+        assert_eq!(http.protocol, ProxyProtocol::HttpConnect);
+        assert_eq!(http.username.as_deref(), Some("alice"));
+        assert_eq!(http.credential, Some(credential));
+        let bare = ProxyHop::from_config(&config(ProxyKind::Socks, SocksVersion::V5, None, None));
+        assert_eq!(
+            (bare.protocol, bare.username),
+            (ProxyProtocol::Socks5, None)
+        );
     }
 
     #[test]

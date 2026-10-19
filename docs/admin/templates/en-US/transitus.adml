@@ -66,13 +66,16 @@ If you do not configure this setting, the API is on by default and users may tur
       <string id="Proxy">Default proxy</string>
       <string id="Proxy_Help">Sets the app-wide proxy that new connections and update checks go through.
 
-If you enable this setting, the selected proxy applies and users cannot change it. The per-session jump host field is locked too, because it could route around the proxy. With System, sessions and update checks follow the system proxy settings. With Custom, the kind, host and port below are required; the host must not be empty and the port must be 1 to 65535. A policy proxy carries no credentials.
+If you enable this setting, the selected proxy applies and users cannot change it. The per-session jump host field is locked too, because it could route around the proxy. With System, sessions and update checks follow the system proxy settings. With Custom, the kind, host and port below are required; the host must not be empty and the port must be 1 to 65535. The SOCKS version (default V5) applies to the SOCKS kind only. The user name is sent to the proxy as the SOCKS4 or SOCKS4a user id; SOCKS4 has no password. A policy proxy carries no credentials, so with HTTP or SOCKS5 a user name alone does not authenticate.
 
 If you disable or do not configure this setting, users choose their own proxy.</string>
       <string id="Proxy_Mode_System">System</string>
       <string id="Proxy_Mode_Custom">Custom</string>
       <string id="Proxy_Kind_Http">HTTP</string>
       <string id="Proxy_Kind_Socks">SOCKS</string>
+      <string id="Proxy_SocksVersion_V5">SOCKS5</string>
+      <string id="Proxy_SocksVersion_V4">SOCKS4</string>
+      <string id="Proxy_SocksVersion_V4a">SOCKS4a</string>
 
       <string id="LogLevel">Log level</string>
       <string id="LogLevel_Help">Sets how much detail Transitus writes to its diagnostic log.
@@ -257,6 +260,10 @@ If you disable or do not configure this setting, the default (Notify) applies.</
           <label>Proxy host (Custom only):</label>
         </textBox>
         <decimalTextBox refId="Proxy_Port" defaultValue="3128" spin="false">Proxy port (Custom only):</decimalTextBox>
+        <dropdownList refId="Proxy_SocksVersion" noSort="true" defaultItem="0">SOCKS version (Custom, SOCKS only):</dropdownList>
+        <textBox refId="Proxy_User">
+          <label>Proxy user name or SOCKS4 user id (Custom only):</label>
+        </textBox>
       </presentation>
       <presentation id="LogLevel">
         <dropdownList refId="LogLevel_Value" noSort="true" defaultItem="2">Log level:</dropdownList>

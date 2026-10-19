@@ -34,7 +34,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Session transcript logging default | `SessionLoggingDefault` (DWORD) | `session_logging_default` | `0` or any other number, `false` or `true` | off |
 | OSC 52 clipboard write | `Osc52Policy` (string) | `osc52_policy` | `Deny`, `Prompt`, `Allow` | `Allow` |
 | Local automation API | `LocalApiEnabled` (DWORD) | `local_api_enabled` | `0` or `1`, `false` or `true` | on |
-| Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort` | `proxy` | `System`, or `Custom` with kind, host and port | `System` |
+| Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort`, `ProxySocksVersion`, `ProxyUser` | `proxy` | `System`, or `Custom` with kind, host, port and optionally SOCKS version and user name | `System` |
 | Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, restart to change) |
 | PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
 | RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or `1`, `false` or `true` | allowed |
@@ -111,8 +111,10 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | `ProxyKind` = `Http` or `Socks` (string, default `Http`) | `kind = "Http"` or `"Socks"` | Proxy protocol. Any other name rejects the whole proxy setting |
 | `ProxyHost` (string) | `host = "proxy.example.com"` | Required and not empty for `Custom` |
 | `ProxyPort` (DWORD) | `port = 3128` | Required for `Custom`, 1 to 65535 |
+| `ProxySocksVersion` = `V5`, `V4` or `V4a` (string, default `V5`) | `socks_version = "v5"`, `"v4"` or `"v4a"` | SOCKS version of a `Socks` proxy, ignored for `Http`. Registry names are case-sensitive and any other name rejects the whole proxy setting |
+| `ProxyUser` (string) | `username = "svc-proxy"` | Proxy user name, or the user id for SOCKS4 and SOCKS4a. At most 255 bytes, no control characters |
 
-A policy proxy carries no credentials
+A policy proxy carries no password: SOCKS4 and SOCKS4a send the user id and need none, but an HTTP or SOCKS5 proxy that asks for a password cannot be authenticated through policy. A `v4` or `v4a` proxy with a `credential` in the TOML form is rejected
 
 ### Update mode values
 

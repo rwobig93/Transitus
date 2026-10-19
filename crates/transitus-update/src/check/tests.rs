@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::settings::{
     AdminPolicy, ProxyConfig, ProxyKind, ProxyMode, UserSettings, resolve_settings,
 };
@@ -577,6 +577,8 @@ fn a_custom_proxy_carries_the_update_traffic() {
             host: "127.0.0.1".into(),
             port: proxy.addr().port(),
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         }),
         true,
     );
@@ -603,6 +605,8 @@ fn an_unusable_custom_proxy_fails_the_check_instead_of_connecting_directly() {
             host: String::new(),
             port: 3128,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         }),
         false,
     );
@@ -875,6 +879,8 @@ fn custom_proxy(kind: ProxyKind, port: u16, credential: CredentialRef) -> ProxyP
             host: "127.0.0.1".into(),
             port,
             credential: Some(credential),
+            username: None,
+            socks_version: SocksVersion::V5,
         }),
         false,
     )

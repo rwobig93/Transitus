@@ -24,6 +24,8 @@ use super::user_settings::{
 };
 #[cfg(any(windows, test))]
 use super::user_settings::{ProxyKind, Weekdays};
+#[cfg(any(windows, test))]
+use crate::model::SocksVersion;
 use crate::model::SshConfigProfileId;
 
 /// One admin policy value that was present but invalid: rejected (the
@@ -62,6 +64,18 @@ impl PolicyIssue {
             "admin policy: invalid value ignored"
         );
         issues.push(issue);
+    }
+
+    /// A value in the user's settings file that was not used; `source` is the file name.
+    pub(super) fn user_setting(key: &str, reason: impl Into<String>) -> Self {
+        let issue = Self {
+            source: super::SETTINGS_FILE_NAME.to_owned(),
+            key: key.to_owned(),
+            value: String::new(),
+            reason: reason.into(),
+        };
+        tracing::warn!(key = %issue.key, reason = %issue.reason, "user settings: invalid value ignored");
+        issue
     }
 
     /// Records that a policy file or directory was not honored because
@@ -415,6 +429,10 @@ fn toml_proxy_mode(
                     config.host.clone(),
                     "ProxyMode=Custom requires a non-empty host",
                 );
+                return None;
+            }
+            if let Err(err) = config.validate() {
+                PolicyIssue::record(issues, source, "proxy", String::new(), err.to_string());
                 return None;
             }
             match validate_port(config.port as u32) {
@@ -1062,12 +1080,47 @@ fn registry_custom_proxy(
         }
     };
 
-    Some(ProxyMode::Custom(ProxyConfig {
+    let reported = issues.len();
+    let username = registry_string(source, issues, "ProxyUser").filter(|name| !name.is_empty());
+    let version = registry_string(source, issues, "ProxySocksVersion");
+    if issues.len() != reported {
+        return None;
+    }
+    let socks_version = match version.as_deref() {
+        None | Some("V5") => SocksVersion::V5,
+        Some("V4") => SocksVersion::V4,
+        Some("V4a") => SocksVersion::V4a,
+        Some(other) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxySocksVersion",
+                other.to_string(),
+                "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            return None;
+        }
+    };
+
+    let config = ProxyConfig {
         kind,
         host,
         port,
         credential: None,
-    }))
+        username,
+        socks_version,
+    };
+    if let Err(err) = config.validate() {
+        PolicyIssue::record(
+            issues,
+            "registry",
+            "ProxyUser",
+            String::new(),
+            err.to_string(),
+        );
+        return None;
+    }
+    Some(ProxyMode::Custom(config))
 }
 
 #[cfg(any(windows, test))]
@@ -1107,7 +1160,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
 /// `LocalApiEnabled` (DWORD, 0 turns the local API off, 1 locks it on; other values are
 /// rejected), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
-/// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
+/// `ProxyPort`/`ProxyUser`/`ProxySocksVersion` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
 /// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
 /// `RdpSmartCardRedirection` (DWORD, likewise),
@@ -1491,6 +1544,8 @@ mod tests {
                 host: "proxy.example".into(),
                 port: 1080,
                 credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
             }))
         );
         assert_eq!(policy.log_level, Some(LogLevel::Trace));
@@ -2577,6 +2632,107 @@ mod tests {
         assert_eq!(policy.proxy, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "proxy.port");
+    }
+
+    fn toml_proxy(custom: &str) -> (Option<ProxyMode>, Vec<PolicyIssue>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-policy.toml"),
+            format!("[proxy]\nCustom = {custom}\n"),
+        )
+        .expect("write policy file");
+        let (policy, issues) = merge_policy_files(dir.path());
+        (policy.proxy, issues)
+    }
+
+    #[test]
+    fn a_toml_policy_proxy_carries_a_user_name_and_socks_version() {
+        let (proxy, issues) = toml_proxy(
+            r#"{ kind = "Socks", host = "p", port = 1080, username = "bob", socks_version = "v4a" }"#,
+        );
+
+        assert!(issues.is_empty(), "{issues:?}");
+        let Some(ProxyMode::Custom(config)) = proxy else {
+            panic!("custom proxy expected: {proxy:?}");
+        };
+        assert_eq!(config.username.as_deref(), Some("bob"));
+        assert_eq!(config.socks_version, SocksVersion::V4a);
+    }
+
+    #[test]
+    fn an_invalid_toml_policy_proxy_is_reported_not_applied() {
+        let with_credential = format!(
+            r#"{{ kind = "Socks", host = "p", port = 1, socks_version = "v4", credential = {} }}"#,
+            serde_json::to_string(&crate::model::CredentialRef::random()).expect("json")
+        );
+        for custom in [
+            with_credential.as_str(),
+            r#"{ kind = "Socks", host = "p", port = 1, username = "a\nb" }"#,
+        ] {
+            let (proxy, issues) = toml_proxy(custom);
+
+            assert_eq!(proxy, None, "{custom}");
+            assert_eq!(issues.len(), 1, "{custom}: {issues:?}");
+            assert_eq!(issues[0].key, "proxy", "{custom}");
+        }
+    }
+
+    fn registry_proxy_with(
+        strings: &[(&'static str, &str)],
+    ) -> (Option<ProxyMode>, Vec<PolicyIssue>) {
+        let mut all = HashMap::from([
+            ("ProxyMode", "Custom".to_string()),
+            ("ProxyHost", "proxy.example".to_string()),
+            ("ProxyKind", "Socks".to_string()),
+        ]);
+        all.extend(strings.iter().map(|(k, v)| (*k, v.to_string())));
+        let source = MockSource {
+            strings: all,
+            dwords: HashMap::from([("ProxyPort", 1080)]),
+        };
+        let (policy, issues) = map_registry_policy(&source);
+        (policy.proxy, issues)
+    }
+
+    #[test]
+    fn the_registry_reads_the_proxy_user_and_socks_version() {
+        for (name, version) in [
+            ("V5", SocksVersion::V5),
+            ("V4", SocksVersion::V4),
+            ("V4a", SocksVersion::V4a),
+        ] {
+            let (proxy, issues) =
+                registry_proxy_with(&[("ProxyUser", "bob"), ("ProxySocksVersion", name)]);
+
+            assert!(issues.is_empty(), "{issues:?}");
+            let Some(ProxyMode::Custom(config)) = proxy else {
+                panic!("custom proxy expected for {name}");
+            };
+            assert_eq!(config.username.as_deref(), Some("bob"), "{name}");
+            assert_eq!(config.socks_version, version, "{name}");
+        }
+        let Some(ProxyMode::Custom(plain)) = registry_proxy_with(&[]).0 else {
+            panic!("custom proxy expected");
+        };
+        assert_eq!(
+            (plain.username, plain.socks_version),
+            (None, SocksVersion::V5)
+        );
+    }
+
+    #[test]
+    fn a_bad_registry_proxy_user_or_socks_version_rejects_the_proxy() {
+        for (key, value) in [
+            ("ProxySocksVersion", "v4"),
+            ("ProxySocksVersion", "Socks4"),
+            ("ProxyUser", "bo\nb"),
+        ] {
+            let (proxy, issues) = registry_proxy_with(&[(key, value)]);
+
+            assert_eq!(proxy, None, "{key}={value}");
+            assert_eq!(issues.len(), 1, "{key}={value}");
+            assert_eq!(issues[0].key, key);
+        }
     }
 
     /// Acceptance criterion: a Linux policy directory owned by a non-root

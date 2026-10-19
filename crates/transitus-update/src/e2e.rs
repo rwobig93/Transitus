@@ -249,6 +249,7 @@ mod tests {
     use crate::test_sign::TestKey;
     use crate::verify::{NEXT_KEY_ID, PRIMARY_KEY_ID, TrustedKeys, VerifyError};
     use crate::{ReleaseSource, UpdateCheckError};
+    use transitus_core::model::SocksVersion;
     use transitus_core::settings::{ProxyConfig, ProxyKind, ProxyMode};
 
     const LATEST_PATH: &str = "/api/v4/projects/applications%2Ftransitus/releases/permalink/latest";
@@ -422,6 +423,8 @@ mod tests {
                 host: String::new(),
                 port: 3128,
                 credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
             }),
             true,
         );

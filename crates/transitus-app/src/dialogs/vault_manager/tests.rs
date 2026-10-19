@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
-    SessionId, SshSessionConfig, TerminalSettings,
+    SessionId, SocksVersion, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{
     self, AdminPolicy, PolicyIssue, ProxyConfig, ProxyKind, ProxyMode, UserSettings,
@@ -636,6 +636,8 @@ impl Place {
                         host: "proxy".to_owned(),
                         port: 8080,
                         credential: Some(id),
+                        username: None,
+                        socks_version: SocksVersion::V5,
                     }),
                     ..UserSettings::default()
                 };

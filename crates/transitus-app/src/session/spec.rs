@@ -788,8 +788,8 @@ mod tests {
     use std::collections::HashMap;
 
     use transitus_core::model::{
-        DataBits, FlowControl, FolderId, Parity, ProxyRef, SshSessionConfig, StopBits,
-        TerminalSettings,
+        DataBits, FlowControl, FolderId, Parity, ProxyRef, SocksVersion, SshSessionConfig,
+        StopBits, TerminalSettings,
     };
     use transitus_core::settings::{ProxyConfig, ProxyKind};
 
@@ -1072,6 +1072,8 @@ mod tests {
             host: "socks.corp".into(),
             port: 1080,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         });
 
         let locked = ConnectSpec::from_session(&target, &sessions, &app_proxy, true).unwrap();
@@ -1083,6 +1085,28 @@ mod tests {
             "{route}"
         );
         assert!(open.route().expect("chain").contains("bastion"));
+    }
+
+    #[test]
+    fn a_quick_connect_dials_the_app_wide_socks_version_and_user_id() {
+        let app_proxy = ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "socks.corp".into(),
+            port: 1080,
+            credential: None,
+            username: Some("svc".into()),
+            socks_version: SocksVersion::V4a,
+        });
+
+        let chain = quick_chain("db.corp", 22, &app_proxy)
+            .unwrap()
+            .expect("through the app proxy");
+
+        let [JumpHop::Proxy(hop)] = chain.hops() else {
+            panic!("one proxy hop expected: {:?}", chain.hops());
+        };
+        assert_eq!(hop.protocol, transitus_ssh::proxy::ProxyProtocol::Socks4a);
+        assert_eq!(hop.username.as_deref(), Some("svc"));
     }
 
     #[test]
@@ -1308,6 +1332,8 @@ mod tests {
             host: "proxy".into(),
             port: 1080,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         });
 
         let spec = ConnectSpec::quick(&quick, &proxy).unwrap();
@@ -1562,6 +1588,8 @@ mod tests {
                 host: "custom.corp".into(),
                 port: 1080,
                 credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
             });
 
             for host in ["db.example", "localhost"] {

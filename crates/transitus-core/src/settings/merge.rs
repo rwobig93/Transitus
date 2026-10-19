@@ -216,11 +216,11 @@ pub fn resolve_settings(
         user.map(|u| &u.local_api_enabled),
         &default.local_api_enabled,
     );
-    let (proxy, proxy_locked) = resolve_field(
-        policy.proxy.as_ref(),
-        user.map(|u| &u.proxy),
-        &default.proxy,
-    );
+    // An invalid custom proxy is not used; `load_effective` reports it.
+    let user_proxy = user
+        .map(|u| &u.proxy)
+        .filter(|proxy| proxy.validate().is_ok());
+    let (proxy, proxy_locked) = resolve_field(policy.proxy.as_ref(), user_proxy, &default.proxy);
     let (log_level, log_level_locked) = resolve_field(
         policy.log_level.as_ref(),
         user.map(|u| &u.log_level),
@@ -364,6 +364,7 @@ pub fn resolve_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::SocksVersion;
     use crate::settings::user_settings::{ProxyConfig, ProxyKind};
     use crate::tab_title::TabTitleMode;
 
@@ -386,6 +387,8 @@ mod tests {
                 host: "user-proxy.example".into(),
                 port: 3128,
                 credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
@@ -402,6 +405,38 @@ mod tests {
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
+    }
+
+    #[test]
+    fn an_invalid_user_proxy_is_not_used_but_a_valid_socks4a_one_is() {
+        let with = |version, credential| UserSettings {
+            proxy: ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "proxy.example".into(),
+                port: 1080,
+                credential,
+                username: Some("bob".into()),
+                socks_version: version,
+            }),
+            ..UserSettings::default()
+        };
+        let proxy = |user: &UserSettings| {
+            resolve_settings(
+                &AdminPolicy::default(),
+                Some(user),
+                &UserSettings::default(),
+            )
+            .0
+            .proxy
+        };
+
+        let valid = with(SocksVersion::V4a, None);
+        assert_eq!(proxy(&valid), valid.proxy);
+        let invalid = with(
+            SocksVersion::V4a,
+            Some(crate::model::CredentialRef::random()),
+        );
+        assert_eq!(proxy(&invalid), ProxyMode::System);
     }
 
     #[test]

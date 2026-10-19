@@ -8,9 +8,9 @@
 //! update check's HTTP client reads as well.
 //!
 //! Not supported: PAC and WPAD auto configuration (no script is fetched or run), the GNOME and
-//! KDE desktop settings, SOCKS4 proxies (`ProxyConfig` speaks SOCKS5 only), TLS to the proxy
-//! (`https://` proxy URLs), and proxy credentials: a user name or password in a proxy URL is
-//! ignored and never logged.
+//! KDE desktop settings, TLS to the proxy (`https://` proxy URLs), and proxy credentials: a user
+//! name or password in a proxy URL is ignored and never logged. `socks4://` and `socks4a://` are
+//! supported (a SOCKS4 proxy gets an empty user id from the system settings).
 //!
 //! The environment and registry readers are thin shells over pure parsers, so every rule here is
 //! tested without touching either.
@@ -18,6 +18,7 @@
 use std::net::{IpAddr, Ipv6Addr};
 
 use super::{ProxyConfig, ProxyKind};
+use crate::model::SocksVersion;
 
 const DEFAULT_HTTP_PORT: u16 = 80;
 const DEFAULT_SOCKS_PORT: u16 = 1080;
@@ -42,17 +43,20 @@ struct ParsedProxy {
 }
 
 impl ParsedProxy {
-    /// `[scheme://][user[:password]@]host[:port][/...]`. A scheme decides the kind, else
-    /// `default_kind` does; a missing port is the kind's default.
+    /// `[scheme://][user[:password]@]host[:port][/...]`. A scheme decides the kind (and SOCKS
+    /// version), else `default_kind` does; a missing port is the kind's default.
     fn parse(text: &str, default_kind: ProxyKind) -> Result<Self, ProxyUrlError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(ProxyUrlError::Empty);
         }
-        let (kind, rest) = match text.split_once("://") {
-            Some((scheme, rest)) if is_scheme(scheme) => (kind_of_scheme(scheme)?, rest),
+        let (kind, socks_version, rest) = match text.split_once("://") {
+            Some((scheme, rest)) if is_scheme(scheme) => {
+                let (kind, version) = kind_of_scheme(scheme)?;
+                (kind, version, rest)
+            }
             Some(_) => return Err(ProxyUrlError::Invalid),
-            None => (default_kind, text),
+            None => (default_kind, SocksVersion::default(), text),
         };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         let (userinfo, host_port) = match authority.rsplit_once('@') {
@@ -70,6 +74,8 @@ impl ParsedProxy {
                 host,
                 port,
                 credential: None,
+                username: None,
+                socks_version,
             },
             credentials_ignored: userinfo.is_some(),
         })
@@ -83,10 +89,12 @@ fn is_scheme(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-fn kind_of_scheme(scheme: &str) -> Result<ProxyKind, ProxyUrlError> {
+fn kind_of_scheme(scheme: &str) -> Result<(ProxyKind, SocksVersion), ProxyUrlError> {
     match scheme.to_ascii_lowercase().as_str() {
-        "http" => Ok(ProxyKind::Http),
-        "socks" | "socks5" | "socks5h" => Ok(ProxyKind::Socks),
+        "http" => Ok((ProxyKind::Http, SocksVersion::default())),
+        "socks" | "socks5" | "socks5h" => Ok((ProxyKind::Socks, SocksVersion::V5)),
+        "socks4" => Ok((ProxyKind::Socks, SocksVersion::V4)),
+        "socks4a" => Ok((ProxyKind::Socks, SocksVersion::V4a)),
         other => Err(ProxyUrlError::UnsupportedScheme(other.to_owned())),
     }
 }
@@ -552,6 +560,8 @@ mod tests {
             host: host.into(),
             port,
             credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
         }
     }
 
@@ -597,6 +607,24 @@ mod tests {
     }
 
     #[test]
+    fn socks4_and_socks4a_urls_give_their_version_and_the_socks_default_port() {
+        for (url, version) in [
+            ("socks4://p:1080", SocksVersion::V4),
+            ("SOCKS4A://p:1080", SocksVersion::V4a),
+            ("socks4://p", SocksVersion::V4),
+        ] {
+            let config = parsed(url, ProxyKind::Http).expect(url);
+            assert_eq!(config.kind, ProxyKind::Socks, "{url}");
+            assert_eq!(config.socks_version, version, "{url}");
+            assert_eq!((config.host.as_str(), config.port), ("p", 1080), "{url}");
+        }
+        let v4 = ParsedProxy::parse("socks4://alice:s3cret@p:1", ProxyKind::Http).expect("parses");
+        assert!(v4.credentials_ignored);
+        assert_eq!(v4.config.username, None);
+        assert_eq!(v4.config.credential, None);
+    }
+
+    #[test]
     fn ipv6_proxies_come_back_without_brackets() {
         use ProxyKind::{Http, Socks};
         assert_eq!(
@@ -630,8 +658,8 @@ mod tests {
         assert_eq!(parsed("", Http), Err(ProxyUrlError::Empty));
         assert_eq!(parsed("   ", Http), Err(ProxyUrlError::Empty));
         assert_eq!(
-            parsed("socks4://proxy:1080", Http),
-            Err(ProxyUrlError::UnsupportedScheme("socks4".into()))
+            parsed("socks6://proxy:1080", Http),
+            Err(ProxyUrlError::UnsupportedScheme("socks6".into()))
         );
         assert_eq!(
             parsed("https://proxy:443", Http),
@@ -652,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_refusal_never_echoes_the_value() {
-        let err = parsed("socks4://alice:s3cret@proxy:1", ProxyKind::Http).unwrap_err();
+        let err = parsed("https://alice:s3cret@proxy:1", ProxyKind::Http).unwrap_err();
         assert!(!err.to_string().contains("s3cret"));
         let err = parsed("alice:s3cret@:0", ProxyKind::Http).unwrap_err();
         assert!(!err.to_string().contains("s3cret"));
@@ -703,7 +731,7 @@ mod tests {
         let system = env(&[
             ("HTTP_PROXY", ""),
             ("HTTPS_PROXY", "  "),
-            ("ALL_PROXY", "socks4://proxy:1"),
+            ("ALL_PROXY", "https://proxy:1"),
             ("SOCKS_PROXY", "::::"),
         ]);
 

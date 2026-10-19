@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::CredentialRef;
+use crate::model::{CredentialRef, ProxyRefError, SocksVersion};
 use crate::storage::Versioned;
 use crate::tab_title::TabTitle;
 
@@ -320,6 +320,30 @@ pub struct ProxyConfig {
     pub host: String,
     pub port: u16,
     pub credential: Option<CredentialRef>,
+    /// Proxy user name (HTTP, SOCKS5) or user id (SOCKS4/4a); the vault entry in `credential`
+    /// holds the password. Without it the vault entry's own user name is used where one is
+    /// needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The SOCKS version of a [`ProxyKind::Socks`] proxy; ignored for HTTP.
+    #[serde(default, skip_serializing_if = "SocksVersion::is_default")]
+    pub socks_version: SocksVersion,
+}
+
+impl ProxyConfig {
+    /// Checks the user name (at most 255 bytes, no control characters) and that a SOCKS4/4a
+    /// proxy has no credential, with the rules of [`crate::model::ProxyRef::validate`].
+    pub fn validate(&self) -> Result<(), ProxyRefError> {
+        if let Some(name) = &self.username {
+            ProxyRefError::check_username(name)?;
+        }
+        match self.kind {
+            ProxyKind::Socks => self
+                .socks_version
+                .check_credential(self.credential.is_some()),
+            ProxyKind::Http => Ok(()),
+        }
+    }
 }
 
 /// The app's default outbound proxy behavior (consumed by 5-4/9-x
@@ -329,6 +353,16 @@ pub enum ProxyMode {
     #[default]
     System,
     Custom(ProxyConfig),
+}
+
+impl ProxyMode {
+    /// `System` is always valid; a custom proxy follows [`ProxyConfig::validate`].
+    pub fn validate(&self) -> Result<(), ProxyRefError> {
+        match self {
+            Self::System => Ok(()),
+            Self::Custom(config) => config.validate(),
+        }
+    }
 }
 
 /// One layer of the SSH host key policy (a user's choices or the admin policy); `None` leaves a
@@ -1162,6 +1196,8 @@ mod tests {
                 host: "proxy.example".into(),
                 port: 1080,
                 credential: Some(CredentialRef::random()),
+                username: None,
+                socks_version: SocksVersion::V5,
             }),
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
@@ -1225,6 +1261,8 @@ mod tests {
                 host: "proxy.internal".into(),
                 port: 8080,
                 credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
@@ -1249,5 +1287,90 @@ mod tests {
 
         let loaded = store.load().expect("load").into_value();
         assert_eq!(loaded, settings);
+    }
+
+    fn custom_proxy(version: SocksVersion, username: Option<&str>) -> UserSettings {
+        UserSettings {
+            proxy: ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "proxy.example".into(),
+                port: 1080,
+                credential: None,
+                username: username.map(str::to_owned),
+                socks_version: version,
+            }),
+            ..UserSettings::default()
+        }
+    }
+
+    fn settings_text(settings: &UserSettings) -> (String, UserSettings) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store.save(settings).expect("save");
+        let text = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+        let loaded = store.load().expect("load").into_value();
+        store.save(&loaded).expect("save again");
+        let again = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+        assert_eq!(text, again, "an untouched file re-saves byte-identical");
+        (text, loaded)
+    }
+
+    #[test]
+    fn a_proxy_without_a_user_name_or_socks_version_writes_neither_and_re_saves_unchanged() {
+        let settings = custom_proxy(SocksVersion::V5, None);
+
+        let (text, loaded) = settings_text(&settings);
+
+        assert!(!text.contains("username"), "{text}");
+        assert!(!text.contains("socks_version"), "{text}");
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn a_proxy_user_name_and_socks_version_round_trip() {
+        let settings = custom_proxy(SocksVersion::V4a, Some("svc"));
+
+        let (text, loaded) = settings_text(&settings);
+
+        assert!(text.contains("username = \"svc\""), "{text}");
+        assert!(text.contains("socks_version = \"v4a\""), "{text}");
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn a_proxy_is_refused_for_a_bad_user_name_or_a_credential_on_socks4() {
+        let valid = custom_proxy(SocksVersion::V4, Some("bob"));
+        assert_eq!(valid.proxy.validate(), Ok(()));
+        assert_eq!(ProxyMode::System.validate(), Ok(()));
+
+        let refused = |version, username: Option<&str>, credential| {
+            let ProxyMode::Custom(mut config) = custom_proxy(version, username).proxy else {
+                unreachable!("custom_proxy builds a custom proxy");
+            };
+            config.credential = credential;
+            config.validate()
+        };
+        let credential = Some(CredentialRef::random());
+        for version in [SocksVersion::V4, SocksVersion::V4a] {
+            assert_eq!(
+                refused(version, None, credential),
+                Err(ProxyRefError::NoPasswordInSocks4(version))
+            );
+        }
+        assert_eq!(refused(SocksVersion::V5, Some("bob"), credential), Ok(()));
+        let long = "x".repeat(256);
+        assert_eq!(
+            refused(SocksVersion::V5, Some(&long), None),
+            Err(ProxyRefError::UsernameTooLong)
+        );
+        assert_eq!(
+            refused(SocksVersion::V4, Some("a	b"), None),
+            Err(ProxyRefError::UsernameControl)
+        );
+        assert_eq!(
+            refused(SocksVersion::V5, Some(&"x".repeat(255)), None),
+            Ok(())
+        );
     }
 }

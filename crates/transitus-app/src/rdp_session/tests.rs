@@ -1,5 +1,5 @@
 use transitus_core::model::{
-    Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod,
+    Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SocksVersion, SshAuthMethod,
     SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
@@ -207,6 +207,8 @@ fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
         host: "proxy".into(),
         port: 1080,
         credential: None,
+        username: None,
+        socks_version: SocksVersion::V5,
     });
     let saved = resolve(&saved(rdp(RdpSecurity::Nla, None)), &app_proxy, false)
         .expect("RDP")
@@ -255,6 +257,8 @@ fn a_locked_proxy_ignores_the_jump_host_of_the_session_but_not_the_app_wide_prox
         host: "app-proxy".into(),
         port: 1080,
         credential: None,
+        username: None,
+        socks_version: SocksVersion::V5,
     });
 
     let direct = resolve(&session, &ProxyMode::System, true)

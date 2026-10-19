@@ -55,6 +55,14 @@ impl SocksVersion {
     pub fn has_password(self) -> bool {
         self == Self::V5
     }
+
+    /// A SOCKS4/4a proxy has no password, so a vault credential cannot be used with it.
+    pub fn check_credential(self, has_credential: bool) -> Result<(), ProxyRefError> {
+        if has_credential && !self.has_password() {
+            return Err(ProxyRefError::NoPasswordInSocks4(self));
+        }
+        Ok(())
+    }
 }
 
 /// Longest proxy user name, in bytes (the SOCKS5 and SOCKS4 limit).
@@ -69,6 +77,19 @@ pub enum ProxyRefError {
     UsernameControl,
     #[error("{0:?} proxies carry no password, so a credential cannot be used")]
     NoPasswordInSocks4(SocksVersion),
+}
+
+impl ProxyRefError {
+    /// Checks a proxy user name: at most 255 bytes, no control characters.
+    pub fn check_username(name: &str) -> Result<(), Self> {
+        if name.len() > MAX_PROXY_USERNAME_LEN {
+            return Err(Self::UsernameTooLong);
+        }
+        if name.chars().any(char::is_control) {
+            return Err(Self::UsernameControl);
+        }
+        Ok(())
+    }
 }
 
 impl ProxyRef {
@@ -104,19 +125,14 @@ impl ProxyRef {
     /// proxy has no credential.
     pub fn validate(&self) -> Result<(), ProxyRefError> {
         if let Some(name) = self.username() {
-            if name.len() > MAX_PROXY_USERNAME_LEN {
-                return Err(ProxyRefError::UsernameTooLong);
-            }
-            if name.chars().any(char::is_control) {
-                return Err(ProxyRefError::UsernameControl);
-            }
+            ProxyRefError::check_username(name)?;
         }
         match self {
             Self::Socks {
-                credential: Some(_),
+                credential,
                 version,
                 ..
-            } if !version.has_password() => Err(ProxyRefError::NoPasswordInSocks4(*version)),
+            } => version.check_credential(credential.is_some()),
             _ => Ok(()),
         }
     }

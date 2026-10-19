@@ -28,7 +28,7 @@ use base64ct::{Base64, Encoding};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, SocksVersion};
-use transitus_core::settings::ProxyKind;
+use transitus_core::settings::{ProxyConfig, ProxyKind};
 use transitus_vault::EntryKind;
 use zeroize::Zeroizing;
 
@@ -83,13 +83,12 @@ impl fmt::Display for ProxyProtocol {
     }
 }
 
-/// The settings (2-3) and session model (2-1) only distinguish HTTP from SOCKS; SOCKS means
-/// SOCKS5.
-impl From<ProxyKind> for ProxyProtocol {
-    fn from(kind: ProxyKind) -> Self {
-        match kind {
+/// The protocol the app-wide proxy (2-3) speaks: HTTP CONNECT, or the SOCKS version it names.
+impl From<&ProxyConfig> for ProxyProtocol {
+    fn from(config: &ProxyConfig) -> Self {
+        match config.kind {
             ProxyKind::Http => ProxyProtocol::HttpConnect,
-            ProxyKind::Socks => ProxyProtocol::Socks5,
+            ProxyKind::Socks => config.socks_version.into(),
         }
     }
 }

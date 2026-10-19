@@ -83,7 +83,7 @@ where
 {
     pub fn new(is_checked: bool) -> Self {
         Self {
-            checkbox: Checkbox::new(is_checked),
+            checkbox: Checkbox::new(is_checked).style(crate::style::check),
             is_checked,
             on_toggle: None,
             id: None,
@@ -141,8 +141,8 @@ where
         self
     }
 
-    /// Any iced checkbox style function: `checkbox::primary`, `secondary`, `success`, `danger`,
-    /// or a closure.
+    /// Replaces the default [`crate::style::check`] with any iced checkbox style function
+    /// (`checkbox::primary`, `secondary`, `success`, `danger`) or a closure.
     #[must_use]
     pub fn style(mut self, style: impl Fn(&Theme, Status) -> Style + 'a) -> Self {
         self.checkbox = self.checkbox.style(style);
@@ -654,6 +654,37 @@ mod tests {
             .into()
     }
 
+    fn styled_checkbox(
+        style: impl Fn(&Theme, Status) -> Style + 'static,
+    ) -> Element<'static, Msg, Theme, Recorder> {
+        key_check::<Msg, Recorder>(true)
+            .label("Compression")
+            .on_toggle(Msg::Compression)
+            .style(style)
+            .into()
+    }
+
+    #[test]
+    fn a_checkbox_defaults_to_the_themed_style_and_keeps_the_override() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let default = draw(false, true, &theme);
+            let themed = draw_quads(styled_checkbox(crate::style::check), false, &theme);
+            assert_eq!(default, themed, "{}", app_theme.id);
+
+            // Nothing has hovered or focused it yet, so iced draws the first frame as disabled.
+            let expected = crate::style::check(&theme, Status::Disabled { is_checked: true });
+            let box_quad = default.0.first().expect("the box is drawn first");
+            assert_eq!(box_quad.border, expected.border, "{}", app_theme.id);
+
+            let stock = draw_quads(styled_checkbox(checkbox::primary), false, &theme);
+            assert_ne!(
+                default.0, stock.0,
+                "{}: .style still overrides",
+                app_theme.id
+            );
+        }
+    }
     #[test]
     fn a_disabled_checkbox_has_a_dashed_outline_and_an_enabled_one_has_none() {
         for app_theme in ThemeCatalog::builtin().themes() {

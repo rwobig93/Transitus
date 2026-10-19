@@ -21,6 +21,7 @@ use super::fields::{FieldView, ROW_GAP, check_block, framed};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::strings;
+use crate::style;
 
 /// The lists the group edits, in display order; compression is a switch.
 const LISTS: [AlgorithmKind; 4] = [
@@ -312,6 +313,7 @@ fn list_view<'a>(
         text(strings::ssh_list_title(kind)),
         text_editor(&list.0)
             .on_action(move |action| message(AlgorithmsEdit::List(kind, action)))
+            .style(style::text_editor)
             .height(LIST_HEIGHT),
     ]
     .spacing(4);

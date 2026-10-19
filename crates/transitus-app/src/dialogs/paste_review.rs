@@ -179,6 +179,7 @@ impl PasteReview {
             Text::Edit(content) => text_editor(content)
                 .id(EDITOR_ID)
                 .on_action(move |action| Message::Edit(tab, action))
+                .style(style::text_editor)
                 .height(Length::Fixed(EDITOR_HEIGHT))
                 .into(),
             Text::ReadOnly { preview, .. } => container(

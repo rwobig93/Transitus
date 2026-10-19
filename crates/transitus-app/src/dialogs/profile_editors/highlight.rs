@@ -559,6 +559,7 @@ impl HighlightEditor {
         let input = text_editor(&self.sample)
             .placeholder(strings::HIGHLIGHT_SAMPLE_PLACEHOLDER)
             .on_action(Edit::Sample)
+            .style(style::text_editor)
             .font(MONO_FONT)
             .height(SAMPLE_HEIGHT);
         let mut lines = Column::new();

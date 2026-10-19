@@ -11,9 +11,19 @@
 //! plus [`Derived`], not measured from pixels.
 
 use iced::theme::palette::Pair;
-use iced::{Color, Theme};
+use iced::widget::{checkbox, text_editor};
+use iced::{Background, Color, Theme};
 
+use crate::style;
 use crate::theme::{AppTheme, Derived, TabStatus, floor};
+
+/// The color of a fill the widget styles set as a plain color.
+fn fill_color(background: Background) -> Color {
+    match background {
+        Background::Color(color) => color,
+        other => panic!("expected a color fill, got {other:?}"),
+    }
+}
 
 /// The minimum ratio each kind of pair must reach.
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +139,15 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             },
         ]
     };
+    let editor = style::text_editor(theme, text_editor::Status::Active);
+    let editor_fill = fill_color(editor.background);
+    let editor_pair = |name, color: Color, min| Check {
+        name,
+        ratio: color.relative_contrast(editor_fill),
+        min,
+    };
+    let check_on = style::check(theme, checkbox::Status::Active { is_checked: true });
+    let check_off = style::check(theme, checkbox::Status::Active { is_checked: false });
     let mut checks = vec![
         on_page("body text", palette.text, floors.text),
         on_page("primary text", palette.primary, floors.text),
@@ -196,6 +215,36 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             min: floors.disabled,
         },
         on_page("border", Derived::border(theme), floors.border),
+        editor_pair("editor text", editor.value, floors.text),
+        editor_pair("editor placeholder", editor.placeholder, floors.text),
+        editor_pair("editor selection fill", editor.selection, floors.selection),
+        Check {
+            name: "editor text on selection",
+            ratio: editor.value.relative_contrast(editor.selection),
+            min: floors.selected_text,
+        },
+        editor_pair("editor border", editor.border.color, floors.border),
+        editor_pair(
+            "editor focus outline",
+            style::text_editor(theme, text_editor::Status::Focused { is_hovered: false })
+                .border
+                .color,
+            floors.selection,
+        ),
+        on_page(
+            "checked box fill",
+            fill_color(check_on.background),
+            floors.selection,
+        ),
+        // iced picks the mark for the accent fill, so the AA minimum applies in every theme.
+        Check {
+            name: "checked box mark",
+            ratio: check_on
+                .icon_color
+                .relative_contrast(fill_color(check_on.background)),
+            min: floor::TEXT,
+        },
+        on_page("clear box outline", check_off.border.color, floors.border),
     ];
     for (name, kind) in [
         ("closed tab mark vs tab fill", TabStatus::Closed),

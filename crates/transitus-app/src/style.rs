@@ -11,7 +11,8 @@
 use iced::overlay::menu;
 use iced::theme::palette::{Extended, Pair};
 use iced::widget::pick_list::{Status as ListStatus, Style as ListStyle};
-use iced::widget::{Scrollable, TextInput, button, container, scrollable, text_input};
+use iced::widget::text_editor as editor;
+use iced::widget::{Scrollable, TextInput, button, checkbox, container, scrollable, text_input};
 use iced::{Background, Border, Color, Element, Shadow, Theme, border};
 
 use crate::theme::Derived;
@@ -285,6 +286,95 @@ pub fn text_field<'a, Message: Clone + 'a>(
     value: &str,
 ) -> TextInput<'a, Message> {
     text_input(placeholder, value).style(input)
+}
+
+/// A multi-line text editor in the [`input`] look: the page fill, a 1 px outline that turns to
+/// the accent and thickens to 2 px while focused, and a fill that keeps the text readable as the selection.
+pub fn text_editor(theme: &Theme, status: editor::Status) -> editor::Style {
+    let palette = theme.palette();
+    let secondary = Derived::secondary_text(theme);
+    let (background, outline_color, width, text, placeholder) = match status {
+        editor::Status::Active => (
+            palette.background,
+            Derived::border(theme),
+            BORDER,
+            palette.text,
+            secondary,
+        ),
+        editor::Status::Hovered => (
+            palette.background,
+            secondary,
+            BORDER,
+            palette.text,
+            secondary,
+        ),
+        editor::Status::Focused { .. } => (
+            palette.background,
+            theme.extended_palette().primary.strong.color,
+            BORDER * 2.0,
+            palette.text,
+            secondary,
+        ),
+        editor::Status::Disabled => {
+            let dimmed = Derived::disabled_text(theme);
+            (
+                Derived::disabled_surface(theme),
+                Derived::border(theme),
+                BORDER,
+                dimmed,
+                dimmed,
+            )
+        }
+    };
+    editor::Style {
+        background: Background::Color(background),
+        border: Border {
+            width,
+            ..outlined(outline_color, RADIUS_SM)
+        },
+        placeholder,
+        value: text,
+        selection: Derived::text_selection(theme),
+    }
+}
+
+/// A check box: the page fill and a 1 px outline when clear, the accent fill with a mark that
+/// reads on it when checked, the disabled colors when disabled. The label keeps the body text
+/// color; focus is drawn by `key_check`.
+pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let palette = theme.palette();
+    // The primary color already reads on the page, so the page color reads on it.
+    let accent = palette.primary;
+    let mark = palette.background;
+    let (is_checked, hovered, disabled) = match status {
+        checkbox::Status::Active { is_checked } => (is_checked, false, false),
+        checkbox::Status::Hovered { is_checked } => (is_checked, true, false),
+        checkbox::Status::Disabled { is_checked } => (is_checked, false, true),
+    };
+    let (background, outline_color, mark) = if disabled {
+        (
+            Derived::disabled_surface(theme),
+            Derived::border(theme),
+            Derived::disabled_text(theme),
+        )
+    } else if is_checked {
+        let edge = if hovered { palette.text } else { accent };
+        (accent, edge, mark)
+    } else if hovered {
+        (
+            Derived::hover_fill(theme),
+            Derived::secondary_text(theme),
+            mark,
+        )
+    } else {
+        (palette.background, Derived::border(theme), mark)
+    };
+    checkbox::Style {
+        background: Background::Color(background),
+        icon_color: mark,
+        border: outlined(outline_color, RADIUS_SM),
+        text_color: Some(palette.text),
+    }
 }
 
 /// The closed face of a drop-down.
@@ -665,6 +755,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_focused_editor_differs_from_an_active_one_by_more_than_color() {
+        for (id, theme) in themes() {
+            let active = text_editor(&theme, editor::Status::Active);
+            let focused = text_editor(&theme, editor::Status::Focused { is_hovered: false });
+            assert_eq!(
+                focused.border.color,
+                theme.extended_palette().primary.strong.color,
+                "{id}"
+            );
+            assert_ne!(focused.border.color, active.border.color, "{id}");
+            assert!(focused.border.width > active.border.width, "{id}");
+            assert_ne!(
+                text_editor(&theme, editor::Status::Hovered).border.color,
+                active.border.color,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_editor_and_check_use_the_disabled_colors() {
+        for (id, theme) in themes() {
+            let editor = text_editor(&theme, editor::Status::Disabled);
+            assert_eq!(
+                color_of(Some(editor.background)),
+                Derived::disabled_surface(&theme),
+                "{id}"
+            );
+            assert_eq!(editor.value, Derived::disabled_text(&theme), "{id}");
+            for is_checked in [false, true] {
+                let check = check(&theme, checkbox::Status::Disabled { is_checked });
+                assert_eq!(
+                    color_of(Some(check.background)),
+                    Derived::disabled_surface(&theme),
+                    "{id}"
+                );
+                assert_eq!(check.icon_color, Derived::disabled_text(&theme), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_checked_box_is_filled_in_the_accent_and_a_clear_one_is_not() {
+        for (id, theme) in themes() {
+            let accent = theme.palette().primary;
+            let on = check(&theme, checkbox::Status::Active { is_checked: true });
+            let off = check(&theme, checkbox::Status::Active { is_checked: false });
+            assert_eq!(color_of(Some(on.background)), accent, "{id}");
+            assert_ne!(on.icon_color, accent, "{id}: the mark shows on the fill");
+            assert_eq!(
+                color_of(Some(off.background)),
+                theme.palette().background,
+                "{id}"
+            );
+            assert_eq!(off.border.color, Derived::border(&theme), "{id}");
+            assert_eq!(on.border.width, BORDER, "{id}");
+            assert_eq!(on.border.radius, RADIUS_SM.into(), "{id}");
+            for is_checked in [false, true] {
+                assert_ne!(
+                    check(&theme, checkbox::Status::Hovered { is_checked }),
+                    check(&theme, checkbox::Status::Active { is_checked }),
+                    "{id}"
+                );
+            }
+        }
+    }
     #[test]
     fn the_active_tab_differs_from_the_inactive_one() {
         for (id, theme) in themes() {

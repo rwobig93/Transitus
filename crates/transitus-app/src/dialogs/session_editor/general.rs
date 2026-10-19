@@ -737,6 +737,7 @@ pub fn view<'a>(
                     .id(notes_id)
                     .placeholder(strings::EDITOR_PLACEHOLDER_NOTES)
                     .on_action(Message::NotesAction)
+                    .style(style::text_editor)
                     .height(Length::Fixed(NOTES_HEIGHT))
                     .into()
             },

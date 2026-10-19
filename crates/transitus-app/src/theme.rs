@@ -456,6 +456,17 @@ impl Derived {
         palette::Pair::new(fill, palette.text)
     }
 
+    /// The fill behind selected text: the page moved toward `primary` just until it is
+    /// [`floor::SELECTION`] from the page. The text keeps its own color on it, so the fill stays
+    /// as close to the page as that floor allows; [`Self::selected_row`] starts from `primary.weak`
+    /// and can sit further out.
+    pub fn text_selection(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        Self::toward(palette.background, palette.primary, |color| {
+            color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
+        })
+    }
+
     /// The fill of a row or pane that a drag would drop into (`accepted`) or be refused by:
     /// `success.weak` or `danger.weak` moved toward the page until the body text reaches the
     /// text floor on it. iced's weak fills leave the body text near 3:1 in the dark themes.

@@ -48,6 +48,7 @@
 //! What is typed is untrusted: it only becomes a connect through the strict parser in
 //! `session_tree::quick_connect`, and it is never logged.
 
+use std::cell::Cell;
 use std::slice;
 
 use iced::advanced::layout::{self, Layout};
@@ -154,6 +155,9 @@ pub struct ConnectBar {
     focused: bool,
     /// The width the toolbar bar asks for; the room left in the toolbar row caps it.
     width: f32,
+    /// The drawn width of the toolbar bar, handle included, as of its last layout; a narrow
+    /// window caps it below `width`. Written while the view is laid out, hence the cell.
+    shown: Cell<Option<f32>>,
     drag: Option<Drag>,
 }
 
@@ -171,6 +175,7 @@ impl ConnectBar {
             list_open: false,
             focused: false,
             width: CONNECT_WIDTH_DEFAULT,
+            shown: Cell::new(None),
             drag: None,
         }
     }
@@ -219,7 +224,7 @@ impl ConnectBar {
             Message::ResizeStarted => {
                 self.drag = Some(Drag {
                     origin: None,
-                    start_width: self.width,
+                    start_width: self.resize_base(),
                 });
             }
             Message::ResizeMoved(x) => {
@@ -234,7 +239,7 @@ impl ConnectBar {
                 }
             }
             Message::ResizeBy(delta) => {
-                let width = Self::bounded(self.width + delta);
+                let width = Self::bounded(self.resize_base() + delta);
                 if self.drag.is_none() && delta.is_finite() && width != self.width {
                     self.width = width;
                     return Outcome::Resized;
@@ -248,6 +253,14 @@ impl ConnectBar {
     /// means "as small as allowed", not "unset".
     fn bounded(width: f32) -> f32 {
         width.clamp(CONNECT_WIDTH_MIN, CONNECT_WIDTH_MAX)
+    }
+
+    /// The width a resize starts from: what is drawn, so the first pixel of a drag or the first
+    /// step is seen even when the room left in the toolbar row caps the bar below `width`.
+    fn resize_base(&self) -> f32 {
+        self.shown
+            .get()
+            .map_or(self.width, |shown| shown.min(self.width))
     }
 
     /// The width the toolbar bar asks for.
@@ -329,6 +342,8 @@ impl ConnectBar {
     pub fn view(&self, placement: Placement) -> Element<'_, Message> {
         let has_details = self.error.is_some() || !self.matches.is_empty();
         let details_cover_tip = has_details && (placement == Placement::Tile || self.list_open);
+        // Typing hides the tip too: until the first matches arrive it would cover them.
+        let hide_tip = details_cover_tip || !self.input.is_empty();
         let input = key_hook(
             style::text_field(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
                 .id(self.input_id.clone())
@@ -340,9 +355,9 @@ impl ConnectBar {
             Message::Arrow,
         )
         .on_escape(|| Message::Escape);
-        // The tooltip wrapper stays when the matches cover its spot, so the input keeps its
-        // widget state and focus; only the tip goes empty.
-        let field_tip: Element<'_, Message> = if details_cover_tip {
+        // The tooltip wrapper stays when the tip is hidden, so the input keeps its widget
+        // state and focus; only the tip goes empty.
+        let field_tip: Element<'_, Message> = if hide_tip {
             space().into()
         } else {
             tip_element(&strings::connect_bar_field_tip())
@@ -371,6 +386,7 @@ impl ConnectBar {
                 let frame = BarFrame {
                     content: named(controls.width(Length::Fill), &strings::connect_bar_name()),
                     popup,
+                    shown: Some(&self.shown),
                 };
                 let bar = row![Element::new(frame), resize_handle()].align_y(Alignment::Center);
                 container(container(bar).max_width(self.width).width(Length::Fill))
@@ -387,6 +403,7 @@ impl ConnectBar {
                 container(Element::new(BarFrame {
                     content: body.into(),
                     popup: None,
+                    shown: None,
                 }))
                 .max_width(TILE_MAX_WIDTH)
                 .into()
@@ -461,6 +478,11 @@ impl ConnectBar {
     pub fn error(&self) -> Option<QuickConnectError> {
         self.error
     }
+
+    /// The drawn toolbar width as of the last layout.
+    pub fn shown(&self) -> Option<f32> {
+        self.shown.get()
+    }
 }
 
 /// The strip on the toolbar bar's right edge that is dragged to resize it.
@@ -526,6 +548,8 @@ fn named<'a>(content: impl Into<Element<'a, Message>>, name: &str) -> Element<'a
 struct BarFrame<'a> {
     content: Element<'a, Message>,
     popup: Option<Element<'a, Message>>,
+    /// Receives the width `content` is laid out at plus the resize handle's.
+    shown: Option<&'a Cell<Option<f32>>>,
 }
 
 /// Whether the frame's content had focus after the last event.
@@ -574,9 +598,14 @@ impl Widget<Message, Theme, iced::Renderer> for BarFrame<'_> {
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
+        let node = self
+            .content
             .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, limits);
+        if let Some(shown) = self.shown {
+            shown.set(Some(node.size().width + HANDLE_WIDTH));
+        }
+        node
     }
 
     fn operate(
@@ -1068,6 +1097,44 @@ mod tests {
         assert_eq!(bar.width(), 550.0, "moves after the release do nothing");
     }
 
+    /// Lays the toolbar bar out in a window `window` px wide and returns the drawn width.
+    fn shown_in(bar: &ConnectBar, window: f32) -> f32 {
+        drop(Probe::new(
+            container(bar.view(Placement::Toolbar)).width(window).into(),
+        ));
+        bar.shown().expect("the toolbar layout reports the width")
+    }
+
+    #[test]
+    fn a_drag_in_a_window_that_caps_the_bar_changes_the_shown_width_from_the_first_move() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(600.0);
+        assert_eq!(shown_in(&bar, 900.0), 600.0, "room enough: the saved width");
+        let before = shown_in(&bar, 400.0);
+        assert_eq!(
+            before, 400.0,
+            "the window caps the bar below the saved width"
+        );
+
+        let _ = bar.update(Message::ResizeStarted);
+        let _ = bar.update(Message::ResizeMoved(300.0));
+        let _ = bar.update(Message::ResizeMoved(310.0));
+        assert_eq!(bar.width(), 410.0, "the drag grows what is drawn");
+        assert_eq!(shown_in(&bar, 400.0), 400.0);
+        let wider = shown_in(&bar, 600.0);
+        assert_eq!(wider, 410.0, "10 px more than the capped bar showed");
+    }
+
+    #[test]
+    fn a_keyboard_step_in_a_capped_window_starts_from_the_shown_width() {
+        let mut bar = ConnectBar::new(INPUT);
+        bar.set_width(600.0);
+        assert_eq!(shown_in(&bar, 400.0), 400.0);
+
+        assert_eq!(bar.update(Message::ResizeBy(24.0)), Outcome::Resized);
+        assert_eq!(bar.width(), 424.0);
+    }
+
     #[test]
     fn the_subscription_listens_only_while_the_handle_is_held() {
         let mut bar = ConnectBar::new(INPUT);
@@ -1185,10 +1252,31 @@ mod tests {
         );
 
         let _ = open.update(Message::Dismiss);
+        assert_eq!(
+            tip_pixels(&open, Placement::Toolbar),
+            0,
+            "no tip while there is typed text, even with the list closed"
+        );
+
+        let _ = open.update(Message::Input(String::new()));
         assert!(
             tip_pixels(&open, Placement::Toolbar) > 0,
-            "the tip is back once the list is closed"
+            "the tip is back once the input is empty"
         );
+    }
+
+    #[test]
+    fn typing_hides_the_tip_before_the_first_matches_arrive() {
+        let mut pending = ConnectBar::new(INPUT);
+        pending.set_width(600.0);
+        let _ = pending.update(Message::Input("we".into()));
+        for placement in [Placement::Toolbar, Placement::Tile] {
+            assert_eq!(
+                tip_pixels(&pending, placement),
+                0,
+                "{placement:?}: no matches yet, still no tip"
+            );
+        }
     }
 
     #[test]

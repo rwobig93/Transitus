@@ -11,6 +11,7 @@ use chrono::{Local, TimeZone};
 use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
+use super::MAX_ROWS;
 use crate::local_time::LocalTime;
 use crate::widgets::key_select::SelectMove;
 
@@ -47,6 +48,8 @@ pub struct Pane {
     /// What the path box contains (edited but not submitted yet).
     input: String,
     entries: Vec<FileEntry>,
+    /// Only entries whose name contains this (ignoring case) are shown; empty shows all.
+    filter: String,
     selected: Option<String>,
     load: Load,
     generation: u64,
@@ -69,6 +72,7 @@ impl Pane {
             input: path.clone(),
             path,
             entries: Vec::new(),
+            filter: String::new(),
             selected: None,
             load: Load::Idle,
             generation: 0,
@@ -89,8 +93,42 @@ impl Pane {
         self.input = text;
     }
 
+    /// Every entry of the folder, whatever the filter hides.
     pub fn entries(&self) -> &[FileEntry] {
         &self.entries
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// The entries the filter lets through, in listing order and before the row cap.
+    pub fn matching(&self) -> impl Iterator<Item = &FileEntry> {
+        let needle = self.filter.to_lowercase();
+        self.entries
+            .iter()
+            .filter(move |entry| needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+    }
+
+    /// Whether the view draws the row of `name`: it passes the filter and is within the cap.
+    pub fn is_visible(&self, name: &str) -> bool {
+        self.matching()
+            .take(MAX_ROWS)
+            .any(|entry| entry.name == name)
+    }
+
+    /// Sets the filter. A selection that is no longer drawn is dropped (returns `true`), so no
+    /// action can reach an entry the user cannot see.
+    pub fn set_filter(&mut self, text: String) -> bool {
+        self.filter = text;
+        let hidden = self
+            .selected
+            .as_deref()
+            .is_some_and(|name| !self.is_visible(name));
+        if hidden {
+            self.selected = None;
+        }
+        hidden
     }
 
     pub fn load(&self) -> &Load {
@@ -112,13 +150,16 @@ impl Pane {
         }
         match result {
             Ok(listing) => {
+                if listing.path != self.path {
+                    self.filter.clear();
+                }
                 self.path = listing.path;
                 self.input.clone_from(&self.path);
                 self.entries = sorted(listing.entries);
                 if !self
                     .selected
-                    .as_ref()
-                    .is_some_and(|name| self.entries.iter().any(|e| &e.name == name))
+                    .as_deref()
+                    .is_some_and(|name| self.is_visible(name))
                 {
                     self.selected = None;
                 }
@@ -138,8 +179,9 @@ impl Pane {
         self.entries.iter().find(|e| e.name == name)
     }
 
+    /// Selects the row of `name` if the view draws it.
     pub fn select(&mut self, name: &str) {
-        if self.entries.iter().any(|e| e.name == name) {
+        if self.is_visible(name) {
             self.selected = Some(name.to_owned());
         }
     }
@@ -148,16 +190,16 @@ impl Pane {
         self.entries.iter().find(|e| e.name == name)
     }
 
-    /// Moves the selection one step among the first `limit` entries (the ones the view draws).
-    /// It stops at the ends; with nothing selected `Next` and `First` pick the first entry and
-    /// `Previous` and `Last` the last. Returns whether the selection changed.
+    /// Moves the selection one step among the first `limit` matching entries (the ones the view
+    /// draws). It stops at the ends; with nothing selected `Next` and `First` pick the first
+    /// entry and `Previous` and `Last` the last. Returns whether the selection changed.
     pub fn move_selection(&mut self, step: SelectMove, limit: usize) -> bool {
-        let shown = &self.entries[..self.entries.len().min(limit)];
+        let shown: Vec<&FileEntry> = self.matching().take(limit).collect();
         let current = self
             .selected
             .as_deref()
             .and_then(|name| shown.iter().find(|e| e.name == name));
-        let Some(target) = step.target(shown, current).map(|e| e.name.clone()) else {
+        let Some(target) = step.target(&shown, current).map(|e| e.name.clone()) else {
             return false;
         };
         self.selected = Some(target);
@@ -175,7 +217,7 @@ impl Pane {
     pub fn reveal_offset(&self, row_height: f32) -> Option<f32> {
         let viewport = self.viewport.filter(|v| v.height > 0.0)?;
         let name = self.selected.as_deref()?;
-        let index = self.entries.iter().position(|e| e.name == name)?;
+        let index = self.matching().position(|e| e.name == name)?;
         let top = index as f32 * row_height;
         let bottom = top + row_height;
         if top < viewport.offset {

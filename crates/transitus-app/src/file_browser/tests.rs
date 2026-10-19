@@ -27,6 +27,7 @@ use crate::panels::row_cues;
 use crate::widgets::key_select::SelectMove;
 
 mod local;
+mod name_filter;
 mod open_files;
 mod typed_keys;
 

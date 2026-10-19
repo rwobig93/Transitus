@@ -892,6 +892,8 @@ pub const SFTP_REMOTE_HEADING: &str = "Server";
 pub const SFTP_UP: &str = "Up";
 pub const SFTP_REFRESH: &str = "Refresh";
 pub const SFTP_PATH_PLACEHOLDER: &str = "Folder";
+pub const SFTP_FILTER_PLACEHOLDER: &str = "Filter by name";
+pub const SFTP_FILTER_CLEAR: &str = "Clear";
 pub const SFTP_COLUMN_NAME: &str = "Name";
 pub const SFTP_COLUMN_SIZE: &str = "Size";
 pub const SFTP_COLUMN_PERMISSIONS: &str = "Permissions";
@@ -931,7 +933,12 @@ pub fn sftp_item_count(count: usize) -> String {
 }
 
 pub fn sftp_rows_hidden(count: usize) -> String {
-    format!("{count} more not shown; open a subfolder or narrow it down")
+    format!("{count} more not shown. Type in the filter to narrow the list")
+}
+
+/// The status line of a pane whose name filter hides entries.
+pub fn sftp_filtered_count(matching: usize, total: usize) -> String {
+    format!("{matching} of {total} shown")
 }
 
 pub fn sftp_listing_failed(reason: &str) -> String {

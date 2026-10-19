@@ -327,6 +327,14 @@ impl FileBrowser {
                 self.pane_mut(side).set_input(text);
                 Vec::new()
             }
+            Message::FilterEdited(side, text) => {
+                self.set_filter(side, text);
+                Vec::new()
+            }
+            Message::FilterClear(side) => {
+                self.set_filter(side, String::new());
+                Vec::new()
+            }
             Message::PathSubmitted(side) => {
                 let path = self.pane(side).input().trim().to_owned();
                 if path.is_empty() {
@@ -616,6 +624,13 @@ impl FileBrowser {
                 self.notice = None;
                 Vec::new()
             }
+        }
+    }
+
+    /// Sets the name filter of the pane; a selection it hides is dropped.
+    pub(super) fn set_filter(&mut self, side: Side, text: String) {
+        if self.pane_mut(side).set_filter(text) && side == Side::Remote {
+            self.sync_chmod_field();
         }
     }
 

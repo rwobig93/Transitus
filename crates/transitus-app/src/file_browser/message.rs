@@ -29,6 +29,10 @@ pub enum Message {
     HomeResolved(Result<String, String>),
     PathEdited(Side, String),
     PathSubmitted(Side),
+    /// The name filter box of this pane was edited.
+    FilterEdited(Side, String),
+    /// Empty the name filter of this pane (its Clear button, or Escape in the box).
+    FilterClear(Side),
     Up(Side),
     Refresh(Side),
     /// A listing finished: the pane, the load's ticket and the result.
@@ -143,6 +147,8 @@ impl Message {
             self,
             Self::HomeResolved(_)
                 | Self::PathSubmitted(Side::Remote)
+                | Self::FilterEdited(Side::Remote, _)
+                | Self::FilterClear(Side::Remote)
                 | Self::Up(Side::Remote)
                 | Self::Refresh(Side::Remote)
                 | Self::Listed(Side::Remote, ..)

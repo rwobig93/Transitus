@@ -64,6 +64,8 @@ An FTP session opens the same file-manager tab, with listing, transfers, **Resum
 
 A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. On Windows a name on this computer also cannot hold `\ < > : " | ? *`. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders, renames and deletes work in both panes; deleting on this computer follows the same rules as on the server below, and your home folder is never deleted
 
+Each pane has a **Filter by name** box under its **Folder** box, for finding a file in a long listing. It keeps the entries whose name contains the text, ignoring case (no wildcards), and **Clear** or Escape inside the box empties it; Enter moves the cursor to the list. A pane draws at most 2000 rows: when more entries match, a note under the rows says how many are hidden, and typing in the filter narrows the list. While the filter hides entries the line under the list reads `N of M shown`. Selecting, the arrow keys and transfers only reach the rows shown: a selected item the filter hides is deselected. The filter applies to the folder shown and is emptied when you open another folder
+
 ### Deleting on the server
 
 Deleting is permanent: the server has no trash. The question names what goes and counts the items below a folder, so it first reads the folder (`Checking <name>...`). The keyboard starts on **Cancel**, so a stray Enter cannot delete. Files and links are removed first, then the folders from the inside out

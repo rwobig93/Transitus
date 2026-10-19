@@ -74,7 +74,14 @@ pub(super) fn status_words(pane: &Pane, target: bool) -> String {
         Load::Loading => strings::SFTP_LOADING.to_owned(),
         Load::Failed(reason) => reason.clone(),
         Load::Idle if pane.entries().is_empty() => strings::SFTP_EMPTY_FOLDER.to_owned(),
-        Load::Idle => strings::sftp_item_count(pane.entries().len()),
+        Load::Idle => {
+            let (matching, total) = (pane.matching().count(), pane.entries().len());
+            if matching < total {
+                strings::sftp_filtered_count(matching, total)
+            } else {
+                strings::sftp_item_count(total)
+            }
+        }
     }
 }
 
@@ -145,6 +152,11 @@ impl FileBrowser {
     /// The id of `side`'s path input; per browser, since several can be on screen.
     pub(super) fn path_input_id(&self, side: Side) -> widget::Id {
         self.pane_id("path", side)
+    }
+
+    /// The id of `side`'s name filter input.
+    pub(super) fn filter_input_id(&self, side: Side) -> widget::Id {
+        self.pane_id("filter", side)
     }
 
     /// The id of `side`'s focusable file list.
@@ -289,6 +301,30 @@ impl FileBrowser {
         .spacing(GAP)
         .align_y(Alignment::Center);
 
+        // Escape clears the filter from inside its box, but only while this box has focus: the
+        // other pane (or browser) has its own.
+        let filter = ModalKeys::new("sftp-filter")
+            .cancel(Message::FilterClear(side))
+            .cancel_when_focused()
+            .wrap(
+                row![
+                    style::text_field(strings::SFTP_FILTER_PLACEHOLDER, pane.filter())
+                        .id(self.filter_input_id(side))
+                        .on_input(move |input| Message::FilterEdited(side, input))
+                        .on_submit(Message::FocusPane(side))
+                        .size(TEXT_SIZE)
+                        .padding(2.0)
+                        .width(Length::Fill),
+                    small_button(
+                        strings::SFTP_FILTER_CLEAR,
+                        (!pane.filter().is_empty()).then_some(Message::FilterClear(side))
+                    ),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+
         let header = row![
             text(strings::SFTP_COLUMN_NAME)
                 .size(SMALL_TEXT_SIZE)
@@ -311,15 +347,16 @@ impl FileBrowser {
             ..iced::Padding::ZERO
         });
 
-        let shown = pane.entries().len().min(MAX_ROWS);
-        let rows = pane.entries()[..shown]
+        let matching: Vec<&FileEntry> = pane.matching().collect();
+        let shown = matching.len().min(MAX_ROWS);
+        let rows = matching[..shown]
             .iter()
             .map(|entry| self.entry_row(side, entry))
             .collect::<Vec<_>>();
         let mut list = column(rows);
-        if pane.entries().len() > shown {
+        if matching.len() > shown {
             list = list.push(
-                text(strings::sftp_rows_hidden(pane.entries().len() - shown))
+                text(strings::sftp_rows_hidden(matching.len() - shown))
                     .size(SMALL_TEXT_SIZE)
                     .style(theme::secondary_text),
             );
@@ -346,6 +383,7 @@ impl FileBrowser {
                 .size(SMALL_TEXT_SIZE)
                 .style(theme::secondary_text),
             bar,
+            filter,
             header,
             list,
             status,

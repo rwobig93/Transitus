@@ -54,7 +54,7 @@ impl FileLock {
             })?;
 
         let deadline = Instant::now() + timeout;
-        let Some(turn) = Turnstile::for_path(&path).enter(deadline) else {
+        let Some(turn) = Turnstile::for_path(&queue_key(&path)).enter(deadline) else {
             return Err(LockError::TimedOut(timeout, path));
         };
         loop {
@@ -94,9 +94,15 @@ impl Drop for FileLock {
     }
 }
 
+/// The queue key of an existing lock file: its canonical path, so every
+/// spelling of one store directory shares a queue; the path as given when it
+/// cannot be canonicalised.
+fn queue_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// A first-come, first-served queue of this process's threads for one lock
-/// file, keyed by its path as given (two spellings of one directory still
-/// exclude each other through the OS lock, they just do not queue fairly).
+/// file, keyed by [`queue_key`].
 #[derive(Default)]
 struct Turnstile {
     queue: Mutex<Queue>,
@@ -296,8 +302,8 @@ mod tests {
     #[test]
     fn a_waiter_timing_out_in_the_queue_does_not_block_those_behind_it() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let turnstile = Turnstile::for_path(&dir.path().join(LOCK_FILE_NAME));
         let holder = FileLock::try_acquire(dir.path()).expect("holder acquires");
+        let turnstile = Turnstile::for_path(&queue_key(&dir.path().join(LOCK_FILE_NAME)));
 
         let first = spawn_waiter(dir.path(), HANG_GUARD);
         wait_for_tickets(&turnstile, 2);
@@ -333,8 +339,8 @@ mod tests {
     #[test]
     fn try_acquire_returns_at_once_while_threads_are_queued() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let turnstile = Turnstile::for_path(&dir.path().join(LOCK_FILE_NAME));
         let holder = FileLock::try_acquire(dir.path()).expect("holder acquires");
+        let turnstile = Turnstile::for_path(&queue_key(&dir.path().join(LOCK_FILE_NAME)));
         let queued = spawn_waiter(dir.path(), HANG_GUARD);
         wait_for_tickets(&turnstile, 2);
 
@@ -357,19 +363,88 @@ mod tests {
     }
 
     #[test]
+    fn spellings_of_one_directory_share_a_queue_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("sub");
+        let key_of = |dir: PathBuf| {
+            drop(FileLock::try_acquire(&dir).expect("lock acquires"));
+            queue_key(&dir.join(LOCK_FILE_NAME))
+        };
+
+        let plain = key_of(dir.path().to_path_buf());
+
+        assert_eq!(plain, key_of(dir.path().join(".")));
+        assert_eq!(plain, key_of(dir.path().join("sub").join("..")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_case_variant_of_a_directory_shares_a_queue_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let upper = PathBuf::from(dir.path().to_string_lossy().to_uppercase());
+        let lower = PathBuf::from(dir.path().to_string_lossy().to_lowercase());
+        drop(FileLock::try_acquire(dir.path()).expect("lock acquires"));
+
+        assert_eq!(
+            queue_key(&upper.join(LOCK_FILE_NAME)),
+            queue_key(&lower.join(LOCK_FILE_NAME))
+        );
+    }
+
+    #[test]
+    fn an_uncanonicalisable_path_is_its_own_queue_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing").join(LOCK_FILE_NAME);
+
+        assert_eq!(queue_key(&missing), missing);
+    }
+
+    #[test]
+    fn threads_entering_through_two_spellings_are_admitted_in_arrival_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dotted = dir.path().join(".");
+        let holder = FileLock::try_acquire(dir.path()).expect("holder acquires");
+        let turnstile = Turnstile::for_path(&queue_key(&dir.path().join(LOCK_FILE_NAME)));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let spawn = |dir: PathBuf, id: u8| {
+            let order = Arc::clone(&order);
+            std::thread::spawn(move || {
+                let _lock = FileLock::acquire_timeout(&dir, HANG_GUARD).expect("waiter acquires");
+                order.lock().expect("order").push(id);
+            })
+        };
+
+        let first = spawn(dotted.clone(), 1);
+        wait_for_tickets(&turnstile, 2);
+        let second = spawn(dir.path().to_path_buf(), 2);
+        wait_for_tickets(&turnstile, 3);
+        let third = spawn(dotted, 3);
+        wait_for_tickets(&turnstile, 4);
+
+        drop(holder);
+        for thread in [first, second, third] {
+            thread.join().expect("waiter");
+        }
+        assert_eq!(*order.lock().expect("order"), [1, 2, 3]);
+    }
+
+    #[test]
     fn registry_entries_of_released_locks_are_pruned() {
         let dirs: Vec<_> = (0..5)
             .map(|_| tempfile::tempdir().expect("tempdir"))
             .collect();
-        let paths: Vec<_> = dirs.iter().map(|d| d.path().join(LOCK_FILE_NAME)).collect();
+        let mut paths = Vec::new();
         for dir in &dirs {
             drop(FileLock::try_acquire(dir.path()).expect("lock acquires"));
+            paths.push(queue_key(&dir.path().join(LOCK_FILE_NAME)));
         }
 
         let live = tempfile::tempdir().expect("tempdir");
         let _held = FileLock::try_acquire(live.path()).expect("lock acquires");
 
-        assert!(Turnstile::is_registered(&live.path().join(LOCK_FILE_NAME)));
+        assert!(Turnstile::is_registered(&queue_key(
+            &live.path().join(LOCK_FILE_NAME)
+        )));
         for path in paths {
             assert!(
                 !Turnstile::is_registered(&path),

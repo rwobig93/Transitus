@@ -432,7 +432,10 @@ impl<T: Versioned> SingletonStore<T> {
     }
 
     fn lock_dir(&self) -> &Path {
-        self.path.parent().unwrap_or_else(|| Path::new("."))
+        match self.path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
     }
 }
 
@@ -729,6 +732,19 @@ mod tests {
         Load(#[from] LoadError),
         #[error("refused")]
         Refused,
+    }
+
+    #[test]
+    fn lock_dir_of_a_bare_file_name_is_the_current_directory() {
+        let store = |path: &str| SingletonStore::<Counter> {
+            path: PathBuf::from(path),
+            name: "a".into(),
+            rotator: BackupRotator::new(PathBuf::from(".backups"), 0),
+            migrator: Migrator::new(),
+        };
+
+        assert_eq!(store("a.toml").lock_dir(), Path::new("."));
+        assert_eq!(store("dir/a.toml").lock_dir(), Path::new("dir"));
     }
 
     /// Two updaters, each with its own store handle (as two processes would

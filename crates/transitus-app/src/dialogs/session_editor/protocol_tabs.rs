@@ -1935,6 +1935,62 @@ mod tests {
         assert_eq!(stops(false), stops(true) - 4);
     }
 
+    /// The focusable count and laid-out height of the smart card sign-in row of a form with a
+    /// reader, built under `policy`.
+    fn sign_in_row_metrics(policy: FieldPolicy, sign_in: bool) -> (usize, f32) {
+        use crate::dialogs::keys::harness::{Ui, natural_height};
+
+        let session = SessionForm::new_session(None, policy);
+        let fields = FieldView {
+            form: &session,
+            errors: &[],
+            bulk: None,
+        };
+        let form = RdpForm {
+            smartcard: Some("reader".into()),
+            smartcard_sign_in: sign_in,
+            ..RdpForm::default()
+        };
+        let stops = Ui::new(rdp_smartcard_sign_in_rows(&fields, &form))
+            .focusables()
+            .len();
+        let height = natural_height(rdp_smartcard_sign_in_rows(&fields, &form));
+        (stops, height)
+    }
+
+    #[test]
+    fn a_locked_smart_card_sign_in_row_has_no_checkbox_and_shows_the_lock_note() {
+        let locked = FieldPolicy::locking([FieldId::RdpSmartCardSignIn]);
+        let (editable_stops, editable_height) = sign_in_row_metrics(none(), false);
+        let (locked_stops, locked_height) = sign_in_row_metrics(locked, false);
+
+        assert_eq!(editable_stops, 1, "the checkbox");
+        assert_eq!(locked_stops, 0);
+        assert!(
+            locked_height > editable_height,
+            "the lock note adds a line: {locked_height} vs {editable_height}"
+        );
+    }
+
+    #[test]
+    fn the_nla_off_warning_shows_only_for_an_editable_sign_in_that_is_on() {
+        let locked = || FieldPolicy::locking([FieldId::RdpSmartCardSignIn]);
+        let (on_stops, on_height) = sign_in_row_metrics(none(), true);
+        let (_, off_height) = sign_in_row_metrics(none(), false);
+        let (_, locked_on_height) = sign_in_row_metrics(locked(), true);
+        let (_, locked_off_height) = sign_in_row_metrics(locked(), false);
+
+        assert_eq!(on_stops, 1);
+        assert!(
+            on_height > off_height,
+            "the warning adds a line: {on_height} vs {off_height}"
+        );
+        assert_eq!(
+            locked_on_height, locked_off_height,
+            "a locked row never shows the warning"
+        );
+    }
+
     #[test]
     fn the_ftp_draft_saves_security_username_and_passive_and_refuses_a_line_break() {
         let stored = FtpSessionConfig {

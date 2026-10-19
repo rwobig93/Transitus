@@ -108,7 +108,8 @@ use transitus_script::api::Event;
 use self::folder_state::FolderMemory;
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{
-    Change, Direction, DropTarget, DuplicatePlan, MovePlan, NodeId, Row, Selection, Step, TreeModel,
+    Change, Direction, DropTarget, DuplicatePlan, MoveBatch, NodeId, Row, Selection, Step,
+    TreeModel,
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
@@ -422,6 +423,9 @@ struct PendingDelete {
 struct Drag {
     pressed: Option<NodeId>,
     hover: Option<DropTarget>,
+    /// A plain press kept a multi-selection so it can be dragged; a release without a drop
+    /// collapses it to the pressed row.
+    collapse_on_release: bool,
 }
 
 struct Scroll {
@@ -892,6 +896,7 @@ impl SessionTree {
         self.drag = Drag {
             pressed: Some(node),
             hover: Some(DropTarget::Node(node)),
+            collapse_on_release: false,
         };
         self.menu = None;
         self.focus = Some(node);
@@ -902,6 +907,8 @@ impl SessionTree {
             self.selection.extend_to(node, &self.rows);
         } else if self.modifiers.command() {
             self.selection.toggle(node);
+        } else if self.selection.contains(node) && self.selection.len() > 1 {
+            self.drag.collapse_on_release = true;
         } else {
             self.selection.select_only(node);
         }
@@ -912,13 +919,20 @@ impl SessionTree {
         let Some(source) = self.drag.pressed.take() else {
             return Outcome::none();
         };
+        let collapse = std::mem::take(&mut self.drag.collapse_on_release);
         match self.drag.hover.take() {
             Some(target) if target.row() != Some(source) => {
                 let nodes = self.dragged(source);
                 let (task, _) = self.move_all(&nodes, target);
                 Outcome::task(task)
             }
-            _ => Outcome::none(),
+            hover => {
+                // A release off every row cancels a drag and leaves the selection alone.
+                if collapse && hover.is_some() {
+                    self.selection.select_only(source);
+                }
+                Outcome::none()
+            }
         }
     }
 
@@ -932,23 +946,24 @@ impl SessionTree {
         }
     }
 
-    /// Persists a validated move and applies the stored result to the tree. A drop above or
-    /// below a row stores the sibling orders first, so a stale order refuses the whole move.
-    fn move_node(&mut self, plan: MovePlan) -> Outcome {
+    /// Persists validated moves and applies the stored result to the tree once. The sibling
+    /// orders are stored in one write before any folder changes, so a stale order refuses the
+    /// whole move.
+    fn store_moves(&mut self, batch: MoveBatch) -> Outcome {
         let mut changes = Vec::new();
-        if !plan.orders.is_empty() {
-            match self.run(|repo| repo.reorder(&plan.orders)) {
+        if !batch.orders.is_empty() {
+            match self.run(|repo| repo.reorder(&batch.orders)) {
                 Some(saved) => changes.extend(saved),
                 None => return self.reload_after_failed_write(),
             }
         }
-        if plan.reparent {
-            let saved = match plan.node {
+        for (node, to) in &batch.reparents {
+            let saved = match *node {
                 NodeId::Session(id) => self
-                    .run(|repo| repo.update_session(id, |s| s.folder = plan.to))
+                    .run(|repo| repo.update_session(id, |s| s.folder = *to))
                     .map(Change::Session),
                 NodeId::Folder(id) => self
-                    .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
+                    .run(|repo| repo.update_folder(id, |f| f.parent = *to))
                     .map(Change::Folder),
             };
             match saved {
@@ -961,14 +976,15 @@ impl SessionTree {
             }
         }
         self.apply_changes(changes);
-        // Show the moved node: open the folder it went into.
-        if let Some(folder) = plan.to
+        // Show the moved nodes: open the folder they went into.
+        if let Some(folder) = batch.to
             && self.model.is_collapsed(folder)
         {
             self.model.toggle_collapsed(folder);
         }
         let task = self.refresh_rows();
-        self.pick(plan.node);
+        self.selection.select_all(&batch.moved);
+        self.focus = batch.moved.last().copied();
         Outcome::task(Task::batch([task, self.reveal_current()]))
     }
 
@@ -1224,26 +1240,15 @@ impl SessionTree {
     /// Moves each node to `target`; an item that is there already is left alone. Says whether any
     /// move was refused (the notice tells why).
     fn move_all(&mut self, nodes: &[NodeId], target: DropTarget) -> (Task<Message>, bool) {
-        let mut tasks = Vec::new();
-        let mut refused = false;
-        // Each node goes next to the same row, so below it they are placed last first to keep
-        // their relative order.
-        let in_order: Vec<NodeId> = if matches!(target, DropTarget::After(_)) {
-            nodes.iter().rev().copied().collect()
-        } else {
-            nodes.to_vec()
-        };
-        for node in &in_order {
-            match self.model.resolve_move(*node, target) {
-                Ok(plan) => tasks.push(self.move_node(plan).task),
-                Err(MoveError::AlreadyThere) => {}
-                Err(error) => {
-                    self.notice = Some(strings::move_error(error).to_owned());
-                    refused = true;
-                }
-            }
+        let batch = self.model.resolve_moves(nodes, target);
+        let refused = batch.refused.is_some();
+        if let Some(error) = batch.refused {
+            self.notice = Some(strings::move_error(error).to_owned());
         }
-        (Task::batch(tasks), refused)
+        if batch.moved.is_empty() {
+            return (Task::none(), refused);
+        }
+        (self.store_moves(batch).task, refused)
     }
 
     /// Saves a copy of each node under the folder `target` names.
@@ -3090,6 +3095,181 @@ mod tests {
             [Some(Some(0)), Some(Some(1))],
             "Box went below Other"
         );
+    }
+
+    #[test]
+    fn a_plain_press_on_a_selected_row_drags_the_whole_selection() {
+        let (mut h, _, other, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1]), node_of(&s[2])]);
+
+        drag(
+            &mut h,
+            node_of(&s[1]),
+            DropTarget::Node(NodeId::Folder(other.id)),
+        );
+
+        for moved in &s[..3] {
+            assert_eq!(stored_session(&h, moved.id).folder, Some(other.id));
+        }
+        assert_eq!(stored_session(&h, s[3].id).folder, s[3].folder, "s3 stays");
+        assert_eq!(
+            selected(&h),
+            ["s0", "s1", "s2"],
+            "the moved rows stay selected"
+        );
+        assert!(!h.tree.drag.collapse_on_release);
+    }
+
+    #[test]
+    fn a_plain_click_on_a_selected_row_collapses_the_selection_to_it() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1]), node_of(&s[2])]);
+
+        let _ = h.send(Message::Pressed(node_of(&s[1])));
+        assert_eq!(selected(&h), ["s0", "s1", "s2"], "kept for a drag");
+        let _ = h.send(Message::Released);
+
+        assert_eq!(selected(&h), ["s1"]);
+    }
+
+    #[test]
+    fn a_drag_cancelled_off_every_row_keeps_the_selection() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1])]);
+
+        let _ = h.send(Message::Pressed(node_of(&s[1])));
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&s[1]))));
+        let _ = h.send(Message::Released);
+
+        assert_eq!(selected(&h), ["s0", "s1"]);
+    }
+
+    #[test]
+    fn a_press_with_shift_or_ctrl_still_edits_the_selection() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1])]);
+
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(node_of(&s[1])));
+        let _ = h.send(Message::Released);
+        assert_eq!(selected(&h), ["s0"], "Ctrl toggles the row off");
+
+        let _ = h.send(Message::ModifiersChanged(Modifiers::SHIFT));
+        let _ = h.send(Message::Pressed(node_of(&s[3])));
+        let _ = h.send(Message::Released);
+        assert_eq!(
+            selected(&h),
+            ["s1", "s2", "s3"],
+            "Shift extends from the anchor"
+        );
+    }
+
+    #[test]
+    fn a_multi_row_drop_stores_the_orders_once_and_reports_each_row_once() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[1]), node_of(&s[3])]);
+        h.events.clear();
+
+        drag(&mut h, node_of(&s[1]), DropTarget::Before(node_of(&s[0])));
+
+        assert_eq!(h.names()[1..5], ["  s1", "  s3", "  s0", "  s2"]);
+        assert_eq!(
+            [1, 3, 0, 2].map(|i| stored_order(&h, &s[i])),
+            [Some(0), Some(1), Some(2), Some(3)]
+        );
+        for session in &s {
+            let updated = Event::SessionUpdated {
+                session: session.id,
+            };
+            assert_eq!(
+                h.events.iter().filter(|event| **event == updated).count(),
+                1,
+                "{} is written and reported once",
+                session.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_multi_row_drop_below_a_row_keeps_the_rows_in_their_order_with_one_write() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1])]);
+        h.events.clear();
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&s[3])));
+
+        assert_eq!(h.names()[1..5], ["  s2", "  s3", "  s0", "  s1"]);
+        assert_eq!(
+            [2, 3, 0, 1].map(|i| stored_order(&h, &s[i])),
+            [Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(h.events.len(), 4, "each of the four rows is reported once");
+    }
+
+    #[test]
+    fn a_multi_row_drop_next_to_a_row_of_another_folder_reparents_and_places_them() {
+        let (mut h, _, other, s, o0) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[2])]);
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&o0)));
+
+        assert_eq!(
+            h.names(),
+            ["Box", "  s1", "  s3", "Other", "  o0", "  s0", "  s2"]
+        );
+        for moved in [&s[0], &s[2]] {
+            assert_eq!(stored_session(&h, moved.id).folder, Some(other.id));
+        }
+        assert_eq!(
+            [&o0, &s[0], &s[2]].map(|session| stored_order(&h, session)),
+            [Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn a_multi_row_drop_against_a_stale_order_is_refused_whole_and_reloads() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        ctrl_select(&mut h, &[node_of(&s[1]), node_of(&s[3])]);
+        h.outside()
+            .update_session(s[2].id, |session| session.order = Some(7))
+            .expect("script order");
+
+        drag(&mut h, node_of(&s[1]), DropTarget::Before(node_of(&s[0])));
+
+        assert!(
+            h.tree
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("changed elsewhere")),
+            "{:?}",
+            h.tree.notice
+        );
+        let orders: Vec<_> = h.stored().sessions.iter().filter_map(|s| s.order).collect();
+        assert_eq!(orders, [7], "nothing but the script's order is stored");
+        assert!(h.tick_until(|h| h.names()[1..5] == ["  s2", "  s0", "  s1", "  s3"]));
+    }
+
+    #[test]
+    fn cut_paste_and_move_to_carry_several_rows_at_once() {
+        let (mut h, _, _, other, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), node_of(&b)]);
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        for moved in [&a, &b] {
+            assert_eq!(stored_session(&h, moved.id).folder, Some(other.id));
+        }
+        assert_eq!(selected(&h), ["alpha", "bravo"]);
+
+        let (mut h, lab, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::MoveTo(
+            vec![node_of(&a), node_of(&b)],
+            Some(lab.id),
+        ));
+        for moved in [&a, &b] {
+            assert_eq!(stored_session(&h, moved.id).folder, Some(lab.id));
+        }
+        assert_eq!(selected(&h), ["alpha", "bravo"]);
     }
 
     #[test]

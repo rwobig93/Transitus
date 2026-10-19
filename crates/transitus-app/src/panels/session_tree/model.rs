@@ -72,6 +72,7 @@ pub struct Row {
     pub has_children: bool,
 }
 
+#[derive(Clone)]
 struct FolderEntry {
     folder: Folder,
     name_lc: String,
@@ -79,6 +80,7 @@ struct FolderEntry {
     parent: Option<FolderId>,
 }
 
+#[derive(Clone)]
 struct SessionEntry {
     session: Session,
     name_lc: String,
@@ -129,7 +131,7 @@ enum MatchRank {
     InTag,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Children {
     folders: Vec<FolderId>,
     sessions: Vec<SessionId>,
@@ -189,6 +191,42 @@ pub struct MovePlan {
     /// Whether the folder or parent of `node` changes, as opposed to only its place.
     pub reparent: bool,
     pub orders: Vec<OrderChange>,
+}
+
+/// Several nodes dropped on one target, worked out together so the store takes the sibling
+/// orders in one write: `orders` holds, for every node whose order changes, the order the model
+/// first saw and the one it ends with.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MoveBatch {
+    /// The nodes that move, in the order they were placed.
+    pub moved: Vec<NodeId>,
+    /// The folder the nodes go into (`None` is the top level), set once something moves.
+    pub to: Option<FolderId>,
+    /// The nodes whose folder or parent changes, with the new one.
+    pub reparents: Vec<(NodeId, Option<FolderId>)>,
+    pub orders: Vec<OrderChange>,
+    /// Why the last refused node was refused; an item that is there already is not a refusal.
+    pub refused: Option<MoveError>,
+}
+
+impl MoveBatch {
+    fn record(&mut self, plan: &MovePlan) {
+        self.moved.push(plan.node);
+        self.to = plan.to;
+        if plan.reparent {
+            self.reparents.push((plan.node, plan.to));
+        }
+        for change in &plan.orders {
+            match self
+                .orders
+                .iter_mut()
+                .find(|known| known.node == change.node)
+            {
+                Some(known) => known.to = change.to,
+                None => self.orders.push(*change),
+            }
+        }
+    }
 }
 
 /// Which way a node moves among its siblings.
@@ -302,7 +340,7 @@ pub fn validate_name(raw: &str) -> Result<String, NameError> {
 
 /// The folders and sessions, their derived tree, and the view state that shapes the rows
 /// (collapsed folders, the search filter).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TreeModel {
     folders: HashMap<FolderId, FolderEntry>,
     sessions: HashMap<SessionId, SessionEntry>,
@@ -821,6 +859,66 @@ impl TreeModel {
         })
     }
 
+    /// Checks dropping every node of `nodes` on `target`, each placed against the tree as the
+    /// moves before it leave it. Below a row they are placed last first, so they keep their
+    /// relative order. A node that is there already is skipped; a refused one is reported in
+    /// [`MoveBatch::refused`] and the others still move.
+    pub fn resolve_moves(&self, nodes: &[NodeId], target: DropTarget) -> MoveBatch {
+        let mut in_order = nodes.to_vec();
+        if matches!(target, DropTarget::After(_)) {
+            in_order.reverse();
+        }
+        let mut batch = MoveBatch::default();
+        let mut scratch: Option<TreeModel> = None;
+        for (index, node) in in_order.iter().enumerate() {
+            match scratch.as_ref().unwrap_or(self).resolve_move(*node, target) {
+                Ok(plan) => {
+                    batch.record(&plan);
+                    if index + 1 < in_order.len() {
+                        scratch.get_or_insert_with(|| self.clone()).simulate(&plan);
+                    }
+                }
+                Err(MoveError::AlreadyThere) => {}
+                Err(error) => batch.refused = Some(error),
+            }
+        }
+        batch.orders.retain(|change| change.from != Some(change.to));
+        batch
+    }
+
+    /// Applies a validated move in memory, as the store would hold it afterwards.
+    fn simulate(&mut self, plan: &MovePlan) {
+        for change in &plan.orders {
+            match change.node {
+                NodeId::Folder(id) => {
+                    if let Some(entry) = self.folders.get_mut(&id) {
+                        entry.folder.order = Some(change.to);
+                    }
+                }
+                NodeId::Session(id) => {
+                    if let Some(entry) = self.sessions.get_mut(&id) {
+                        entry.session.order = Some(change.to);
+                    }
+                }
+            }
+        }
+        if plan.reparent {
+            match plan.node {
+                NodeId::Folder(id) => {
+                    if let Some(entry) = self.folders.get_mut(&id) {
+                        entry.folder.parent = plan.to;
+                    }
+                }
+                NodeId::Session(id) => {
+                    if let Some(entry) = self.sessions.get_mut(&id) {
+                        entry.session.folder = plan.to;
+                    }
+                }
+            }
+        }
+        self.reindex();
+    }
+
     /// `nodes` without those that sit inside a folder that is in `nodes` too: moving the folder
     /// moves them.
     pub fn outermost(&self, nodes: &[NodeId]) -> Vec<NodeId> {
@@ -1279,6 +1377,12 @@ impl Selection {
     /// keyboard uses this so Shift+arrow ranges start at the current row.
     pub fn ensure_anchor(&mut self, node: NodeId) {
         self.anchor.get_or_insert(node);
+    }
+
+    /// Selects exactly `nodes`; the last one is the anchor.
+    pub fn select_all(&mut self, nodes: &[NodeId]) {
+        self.selected = nodes.iter().copied().collect();
+        self.anchor = nodes.last().copied();
     }
 
     pub fn contains(&self, node: NodeId) -> bool {

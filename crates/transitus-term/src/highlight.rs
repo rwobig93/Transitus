@@ -48,7 +48,8 @@ pub const MAX_PATTERN_BYTES: usize = 4096;
 pub const MAX_MATCHES_PER_LINE: usize = 256;
 /// Default per-frame highlighting budget.
 pub const DEFAULT_FRAME_BUDGET: Duration = Duration::from_millis(2);
-/// Lines scanned between budget clock reads (after the first line).
+/// Maximum lines scanned between budget clock reads; the stride shrinks to one
+/// line when lines are slow (see [`FrameBudget::stride`]).
 pub const CHECK_STRIDE: usize = 32;
 
 const NEST_LIMIT: u32 = 64;
@@ -497,10 +498,42 @@ impl FrameBudget {
             .is_some_and(|limit| self.start.elapsed() >= limit)
     }
 
-    /// Clock reads can cost microseconds on virtualized hosts, so the apply
-    /// loops ask after the first line and then only every [`CHECK_STRIDE`].
-    fn should_stop(&self, scanned: usize) -> bool {
-        (scanned == 1 || scanned.is_multiple_of(CHECK_STRIDE)) && self.exceeded()
+    /// Lines that may be scanned before the next clock read: the number of
+    /// lines of the average cost so far that fit in the time left, clamped to
+    /// `1..=CHECK_STRIDE`. Fast lines keep the full stride; slow lines are
+    /// checked every line so a frame stops within about one line of the limit.
+    fn stride(scanned: usize, elapsed: Duration, limit: Duration) -> usize {
+        let average = elapsed.as_nanos() / scanned.max(1) as u128;
+        if average == 0 {
+            return CHECK_STRIDE;
+        }
+        let left = limit.saturating_sub(elapsed).as_nanos();
+        (left / average).clamp(1, CHECK_STRIDE as u128) as usize
+    }
+
+    /// Decides whether the apply loops stop after `scanned` lines. The clock
+    /// is read after the first line and then only when `scanned` reaches
+    /// `next_check` (start it at 1), since reads can cost microseconds on
+    /// virtualized hosts; between reads this is one integer comparison and an
+    /// unlimited budget never reads the clock.
+    fn should_stop(&self, scanned: usize, next_check: &mut usize) -> bool {
+        if scanned < *next_check {
+            return false;
+        }
+        let Some(limit) = self.limit else {
+            *next_check = usize::MAX;
+            return false;
+        };
+        Self::advance(scanned, next_check, self.start.elapsed(), limit)
+    }
+
+    /// Clock-read step of [`Self::should_stop`] with the elapsed time given.
+    fn advance(scanned: usize, next_check: &mut usize, elapsed: Duration, limit: Duration) -> bool {
+        if elapsed >= limit {
+            return true;
+        }
+        *next_check = scanned.saturating_add(Self::stride(scanned, elapsed, limit));
+        false
     }
 }
 
@@ -704,8 +737,9 @@ impl HighlightEngine {
         let end = first + sb.len() as u64;
         self.committed_next = self.committed_next.clamp(first, end);
         let mut outcome = ApplyOutcome::default();
+        let mut next_check = 1;
         while self.committed_next < end {
-            if outcome.scanned > 0 && budget.should_stop(outcome.scanned) {
+            if budget.should_stop(outcome.scanned, &mut next_check) {
                 break;
             }
             let index = (self.committed_next - first) as usize;
@@ -735,13 +769,14 @@ impl HighlightEngine {
                 .extend((0..grid.rows()).map(|r| grid.abs_row(sb, r)));
         }
         let mut outcome = ApplyOutcome::default();
+        let mut next_check = 1;
         while let Some(abs) = self.dirty.pop_first() {
             let Some(row) = grid.history_row(sb, abs) else {
                 continue;
             };
             self.apply_to_line(abs, row);
             outcome.scanned += 1;
-            if budget.should_stop(outcome.scanned) {
+            if budget.should_stop(outcome.scanned, &mut next_check) {
                 break;
             }
         }
@@ -779,5 +814,106 @@ impl HighlightEngine {
         let first = sb.first_abs();
         self.lines = self.lines.split_off(&first);
         self.dirty = self.dirty.split_off(&first);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(2);
+
+    /// Runs the apply loop's budget protocol against a virtual clock where
+    /// every line costs `cost`; returns the lines scanned before it stops.
+    fn lines_before_stop(cost: Duration, limit: Duration, total: usize) -> usize {
+        let mut next_check = 1;
+        let mut scanned = 0;
+        while scanned < total {
+            scanned += 1;
+            if scanned >= next_check
+                && FrameBudget::advance(scanned, &mut next_check, cost * scanned as u32, limit)
+            {
+                break;
+            }
+        }
+        scanned
+    }
+
+    #[test]
+    fn slow_first_line_checks_every_line() {
+        assert_eq!(FrameBudget::stride(1, Duration::from_micros(500), LIMIT), 3);
+        assert_eq!(
+            FrameBudget::stride(1, Duration::from_micros(1900), LIMIT),
+            1
+        );
+    }
+
+    #[test]
+    fn fast_first_line_keeps_the_full_stride() {
+        assert_eq!(
+            FrameBudget::stride(1, Duration::from_micros(2), LIMIT),
+            CHECK_STRIDE
+        );
+        assert_eq!(FrameBudget::stride(1, Duration::ZERO, LIMIT), CHECK_STRIDE);
+    }
+
+    #[test]
+    fn stride_is_clamped_to_the_range() {
+        assert_eq!(
+            FrameBudget::stride(4, Duration::from_micros(200), LIMIT),
+            CHECK_STRIDE
+        );
+        assert_eq!(FrameBudget::stride(1, Duration::from_millis(5), LIMIT), 1);
+        assert_eq!(
+            FrameBudget::stride(3, Duration::from_micros(1500), LIMIT),
+            1
+        );
+        assert_eq!(
+            FrameBudget::stride(1, Duration::from_micros(10), Duration::ZERO),
+            1
+        );
+        assert_eq!(
+            FrameBudget::stride(1, Duration::from_micros(10), Duration::from_nanos(1)),
+            1
+        );
+    }
+
+    #[test]
+    fn slow_lines_stop_within_a_line_of_the_limit() {
+        let cost = Duration::from_micros(400);
+        let scanned = lines_before_stop(cost, LIMIT, 1000);
+        assert!(
+            (5..=6).contains(&scanned),
+            "limit crossed at line 5, stopped after {scanned}"
+        );
+    }
+
+    #[test]
+    fn fast_lines_still_check_only_every_stride() {
+        let mut next_check = 1;
+        assert!(!FrameBudget::advance(
+            1,
+            &mut next_check,
+            Duration::from_micros(1),
+            LIMIT
+        ));
+        assert_eq!(next_check, 1 + CHECK_STRIDE);
+    }
+
+    #[test]
+    fn unlimited_budget_never_asks_for_a_stop() {
+        let budget = FrameBudget::unlimited();
+        let mut next_check = 1;
+        assert!(!budget.should_stop(1, &mut next_check));
+        assert_eq!(next_check, usize::MAX);
+        assert!(!budget.should_stop(1_000_000, &mut next_check));
+    }
+
+    #[test]
+    fn zero_budget_stops_after_the_first_line() {
+        let budget = FrameBudget::new(Duration::ZERO);
+        let mut next_check = 1;
+        assert!(!budget.should_stop(0, &mut next_check));
+        assert!(budget.should_stop(1, &mut next_check));
     }
 }

@@ -14,7 +14,7 @@ use iced::{Element, Length};
 use transitus_core::model::{PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings};
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list};
+use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list, note};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::settings_screen::RowState;
@@ -155,11 +155,7 @@ impl ForwardRow {
     /// Whether the listen address is reachable beyond this machine (or, for a remote forward,
     /// beyond the server's loopback). An empty remote address means every interface.
     pub fn exposed(&self) -> bool {
-        let addr = self.bind_addr.trim();
-        match addr.parse::<IpAddr>() {
-            Ok(ip) => !ip.is_loopback(),
-            Err(_) => self.kind == ForwardKind::Remote && addr.is_empty(),
-        }
+        PortForwardSpec::bind_is_exposed(&self.bind_addr, self.kind == ForwardKind::Remote)
     }
 
     /// The forward to store, or the first thing wrong with the row.
@@ -241,10 +237,14 @@ fn collide(a: &PortForwardSpec, b: &PortForwardSpec) -> bool {
     let (side_b, addr_b, port_b) = listener(b);
     let wildcard =
         |addr: &str| addr.is_empty() || addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified());
+    let same_address = match (addr_a.parse::<IpAddr>(), addr_b.parse::<IpAddr>()) {
+        (Ok(ip_a), Ok(ip_b)) => ip_a == ip_b,
+        _ => addr_a.eq_ignore_ascii_case(addr_b),
+    };
     side_a == side_b
         && port_a != 0
         && port_a == port_b
-        && (addr_a.eq_ignore_ascii_case(addr_b) || wildcard(addr_a) || wildcard(addr_b))
+        && (same_address || wildcard(addr_a) || wildcard(addr_b))
 }
 
 /// The X11 choice as typed.
@@ -464,13 +464,6 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Me
     .into()
 }
 
-fn note<'a>(content: &'static str) -> Element<'a, Message> {
-    text(content)
-        .size(12)
-        .style(crate::theme::secondary_text)
-        .into()
-}
-
 fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
     let mut list = column![].spacing(10);
     if fields.form.field_state(FieldId::ForwardBinds) == RowState::AdminLocked {
@@ -492,16 +485,9 @@ fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'
         .on_press_maybe(form.can_add().then(|| message(ForwardingEdit::Add)));
     let mut footer = column![add].spacing(4);
     if !form.can_add() {
-        footer = footer.push(note_owned(strings::editor_forward_limit(MAX_FORWARDS)));
+        footer = footer.push(note(strings::editor_forward_limit(MAX_FORWARDS)));
     }
     list.push(footer).into()
-}
-
-fn note_owned<'a>(content: String) -> Element<'a, Message> {
-    text(content)
-        .size(12)
-        .style(crate::theme::secondary_text)
-        .into()
 }
 
 fn forward_view<'a>(
@@ -882,6 +868,77 @@ mod tests {
         let form = form_with(&[first, second, elsewhere, remote, any_a, any_b]);
 
         assert_eq!(problems(&form), [(1, ForwardProblem::Duplicate)]);
+    }
+
+    #[test]
+    fn listeners_collide_by_parsed_address_not_by_spelling() {
+        let on = |addr: &str, port: u16| local(addr, port, "db", 1);
+        for (a, b) in [
+            ("::1", "0:0:0:0:0:0:0:1"),
+            ("::ffff:1.2.3.4", "0:0:0:0:0:ffff:102:304"),
+            ("LOCALHOST", "localhost"),
+        ] {
+            assert!(collide(&on(a, 80), &on(b, 80)), "{a} and {b}");
+            assert!(!collide(&on(a, 0), &on(b, 0)), "port 0 never collides");
+            assert!(!collide(&on(a, 80), &on(b, 81)), "different ports");
+        }
+        assert!(!collide(&on("::1", 80), &on("::2", 80)));
+    }
+
+    #[test]
+    fn a_forward_error_names_its_one_based_row() {
+        let error = |row| {
+            strings::editor_error(&crate::dialogs::session_editor::EditorError::Invalid(
+                FormError::new(
+                    FieldId::Forwarding,
+                    ErrorKind::Forward(RowError {
+                        row,
+                        problem: ForwardProblem::Duplicate,
+                    }),
+                ),
+            ))
+        };
+        let text = error(1);
+        assert!(text.starts_with("Forward 2: "), "{text}");
+        assert!(text.ends_with(strings::forward_problem(ForwardProblem::Duplicate)));
+        assert!(error(0).starts_with("Forward 1: "));
+    }
+
+    #[test]
+    fn the_row_and_the_stored_spec_agree_on_what_is_exposed() {
+        for kind in ForwardKind::ALL {
+            for addr in [
+                "",
+                "  ",
+                " 127.0.0.1 ",
+                "127.0.0.1",
+                "::1",
+                "0:0:0:0:0:0:0:1",
+                "0.0.0.0",
+                "::",
+                "10.0.0.5",
+                " 10.0.0.5",
+                "localhost",
+                " LocalHost ",
+                "garbage",
+            ] {
+                let row = ForwardRow {
+                    bind_addr: addr.into(),
+                    bind_port: "80".into(),
+                    allow_non_loopback: true,
+                    ..filled(kind)
+                };
+                let exposed = PortForwardSpec::bind_is_exposed(addr, kind == ForwardKind::Remote);
+                assert_eq!(row.exposed(), exposed, "{kind:?} {addr:?}");
+                if let Ok(spec) = row.spec() {
+                    assert_eq!(spec.is_exposed(), row.exposed(), "{kind:?} {addr:?}");
+                }
+            }
+        }
+        assert!(!filled(ForwardKind::Remote).exposed(), "remote localhost");
+        let mut every_interface = filled(ForwardKind::Remote);
+        every_interface.bind_addr.clear();
+        assert!(every_interface.exposed());
     }
 
     #[test]

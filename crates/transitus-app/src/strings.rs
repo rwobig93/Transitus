@@ -1913,7 +1913,10 @@ pub fn editor_error(error: &EditorError) -> String {
             "The session's protocol was changed elsewhere; close this dialog and open it again"
                 .to_owned()
         }
-        EditorError::Invalid(found) => form_error(found.kind).to_owned(),
+        EditorError::Invalid(found) => match found.kind {
+            ErrorKind::Forward(error) => forward_row_error(error.row, error.problem),
+            kind => form_error(kind).to_owned(),
+        },
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
     }
 }
@@ -2079,6 +2082,11 @@ pub const fn x11_mode_label(mode: transitus_core::model::X11Mode) -> &'static st
         X11Mode::Untrusted => "Untrusted",
         X11Mode::Trusted => "Trusted",
     }
+}
+
+/// A forward's problem with the one-based number of its row.
+pub fn forward_row_error(row: usize, problem: ForwardProblem) -> String {
+    format!("Forward {}: {}", row + 1, forward_problem(problem))
 }
 
 pub const fn forward_problem(problem: ForwardProblem) -> &'static str {

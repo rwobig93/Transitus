@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use iced::widget::text::IntoFragment;
 use iced::widget::{Column, Row, TextInput, column, container, row, space, text};
 use iced::{Alignment, Element, Length};
 
@@ -81,7 +82,7 @@ where
 }
 
 /// A small explanatory line under a row.
-pub fn note<'a>(content: &'static str) -> Element<'a, Message> {
+pub fn note<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
     text(content)
         .size(12)
         .style(crate::theme::secondary_text)
@@ -121,7 +122,7 @@ pub fn check_block<'a>(
 ) -> Element<'a, Message> {
     let mut block = column![check_line(label, on, on_toggle)].spacing(2);
     for line in notes {
-        block = block.push(note(line));
+        block = block.push(note(*line));
     }
     framed(block)
 }
@@ -338,7 +339,7 @@ impl<'f> FieldView<'f> {
         }
         let mut cell: Column<'a, Message> = column![line].spacing(2);
         for line in notes {
-            cell = cell.push(note(line));
+            cell = cell.push(note(*line));
         }
         if state == RowState::AdminLocked {
             cell = cell.push(

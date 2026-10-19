@@ -155,15 +155,24 @@ impl PortForwardSpec {
     /// loopback; an empty address is every interface). An address that does not parse counts as
     /// beyond loopback.
     pub fn is_exposed(&self) -> bool {
-        let (address, named) = match self {
-            Self::Local { bind_addr, .. } | Self::Dynamic { bind_addr, .. } => (bind_addr, false),
+        match self {
+            Self::Local { bind_addr, .. } | Self::Dynamic { bind_addr, .. } => {
+                Self::bind_is_exposed(bind_addr, false)
+            }
             Self::Remote {
                 remote_bind_addr, ..
-            } => (remote_bind_addr, true),
-        };
+            } => Self::bind_is_exposed(remote_bind_addr, true),
+        }
+    }
+
+    /// The rule behind [`Self::is_exposed`] for an address as typed: a parsed IP address is
+    /// exposed unless it is loopback, anything else (an empty remote address is every
+    /// interface) is exposed except the name `localhost` of a remote bind.
+    pub fn bind_is_exposed(address: &str, remote: bool) -> bool {
+        let address = address.trim();
         match address.parse::<IpAddr>() {
             Ok(ip) => !ip.is_loopback(),
-            Err(_) => !(named && address.eq_ignore_ascii_case("localhost")),
+            Err(_) => !(remote && address.eq_ignore_ascii_case("localhost")),
         }
     }
 }

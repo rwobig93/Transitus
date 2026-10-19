@@ -126,6 +126,7 @@ use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
+use crate::widgets::focus_report::focus_report;
 use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
@@ -204,6 +205,8 @@ pub enum Message {
     Chrome(Option<window::Id>, Chord),
     /// The toolbar's connect bar.
     ConnectBar(connect_bar::Message),
+    /// Keyboard focus entered or left the toolbar (connect bar and icon buttons).
+    ToolbarFocused(bool),
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
     /// Opens a file viewer window for a local file (`viewer`).
@@ -292,6 +295,8 @@ pub struct App {
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
     connect_bar: ConnectBar,
+    /// Whether keyboard focus is on any toolbar control, not only the connect bar's own.
+    toolbar_focused: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
     /// The screenshot run, when the environment asks for one.
@@ -516,6 +521,7 @@ impl App {
             automation: Automation::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
+            toolbar_focused: false,
             paste_reviews: PasteReviews::default(),
             #[cfg(feature = "screenshots")]
             screenshots: None,
@@ -1116,6 +1122,10 @@ impl App {
                 return self.route_chord(window, chord);
             }
             Message::ConnectBar(message) => return self.route_connect_bar(message),
+            Message::ToolbarFocused(focused) => {
+                self.toolbar_focused = focused;
+                return self.after_windows_changed();
+            }
             Message::PasteReview(message) => return self.route_paste_review(message),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
@@ -1649,9 +1659,9 @@ impl App {
             .retain_open(|window| windows.role(window) == Some(WindowRole::FileViewer));
         self.failure_details
             .retain_open(|window| windows.role(window) == Some(WindowRole::FailureDetail));
-        // The toolbar's connect bar holds the keyboard like a focused panel does.
+        // The toolbar holds the keyboard like a focused panel does.
         self.windows
-            .set_panel_focus(self.panels.dock().focus().is_some() || self.connect_bar.is_focused());
+            .set_panel_focus(self.panels.dock().focus().is_some() || self.toolbar_has_focus());
         self.refresh_command_panel();
         self.refresh_connect_matches();
         let mut tasks = Vec::new();
@@ -1827,13 +1837,15 @@ impl App {
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let view = self.framed_view(window);
         match self.windows.role(window) {
-            // While a dialog is open elsewhere, or a file-manager tab moves focus in another
-            // workspace window, Tab must not leave it for this window, so its focusable
-            // widgets (title bar included) are hidden from focus traversal.
+            // While a dialog is open elsewhere, or a file-manager tab or connect prompt moves
+            // focus in another workspace window, Tab must not leave it for this window, so its
+            // focusable widgets (title bar included) are hidden from focus traversal.
             Some(WindowRole::Main | WindowRole::Workspace) => focus::inert_when(
                 view,
                 (self.modal_open() && !self.modal_in(window))
-                    || self.files_window().is_some_and(|files| files != window),
+                    || self
+                        .tabbing_window()
+                        .is_some_and(|tabbing| tabbing != window),
             ),
             _ => view,
         }
@@ -2112,11 +2124,14 @@ impl App {
                 )
                 .chain([layout::settings_button(Message::OpenSettings)]),
         );
-        let toolbar = layout::toolbar_row(
-            self.connect_bar
-                .view(Placement::Toolbar)
-                .map(Message::ConnectBar),
-            right,
+        let toolbar = focus_report(
+            layout::toolbar_row(
+                self.connect_bar
+                    .view(Placement::Toolbar)
+                    .map(Message::ConnectBar),
+                right,
+            ),
+            Message::ToolbarFocused,
         );
         // With the custom title bar the toolbar is the window's bar, so no row is added.
         let main = self.windows.main_window();
@@ -2290,15 +2305,20 @@ impl App {
         self.paste_reviews.find(|tab| workspace.contains_tab(tab))
     }
 
+    /// Whether keyboard focus is on any toolbar control: the connect bar's own or an icon button.
+    fn toolbar_has_focus(&self) -> bool {
+        self.toolbar_focused || self.connect_bar.is_focused()
+    }
+
     /// Who receives the keyboard: decides whether Tab moves focus here or goes to the
     /// terminal (see `dialogs::focus`).
     fn keyboard_owner(&self) -> KeyboardOwner {
         if self.modal_open() {
             KeyboardOwner::Modal
-        } else if let Some(window) = self.files_window() {
-            KeyboardOwner::Files(window)
+        } else if let Some(window) = self.tabbing_window() {
+            KeyboardOwner::Window(window)
         } else if self.panels.dock().focus().is_some()
-            || self.connect_bar.is_focused()
+            || self.toolbar_has_focus()
             || self
                 .windows
                 .workspace(self.windows.main_window())
@@ -2317,14 +2337,16 @@ impl App {
     }
 
     /// The workspace window other than the main one that has the keyboard while its active tab is
-    /// a file-manager tab: Tab moves focus there, and no other window takes part in it.
-    fn files_window(&self) -> Option<window::Id> {
+    /// a file-manager tab or its connect prompt has focus: Tab moves focus there, and no other
+    /// window takes part in it.
+    fn tabbing_window(&self) -> Option<window::Id> {
         let window = self.windows.registry().focused()?;
         let workspace = self.windows.workspace(window)?;
         (window != self.windows.main_window()
-            && workspace
-                .active_tab()
-                .is_some_and(|tab| tab.content().files().is_some()))
+            && (workspace.prompt_has_focus()
+                || workspace
+                    .active_tab()
+                    .is_some_and(|tab| tab.content().files().is_some())))
         .then_some(window)
     }
 
@@ -5770,15 +5792,15 @@ mod tests {
         assert_ne!(window, main);
 
         // Another window has the keyboard, or nobody does: the window's tab is not asked.
-        assert_eq!(app.files_window(), None);
+        assert_eq!(app.tabbing_window(), None);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
         focus_window(&mut app, main);
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
 
         focus_window(&mut app, window);
-        assert_eq!(app.files_window(), Some(window));
+        assert_eq!(app.tabbing_window(), Some(window));
         let owner = app.keyboard_owner();
-        assert_eq!(owner, KeyboardOwner::Files(window));
+        assert_eq!(owner, KeyboardOwner::Window(window));
         assert_eq!(
             FocusKeys::scope(owner),
             Some(focus::FocusScope::Window(window)),
@@ -5790,8 +5812,122 @@ mod tests {
         drop(app.view(main));
 
         focus_window(&mut app, main);
-        assert_eq!(app.files_window(), None, "the keyboard left the window");
+        assert_eq!(app.tabbing_window(), None, "the keyboard left the window");
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+    }
+
+    #[test]
+    fn tab_moves_focus_in_a_workspace_window_whose_connect_prompt_has_focus() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let shell = crate::workspace::Content::Placeholder { kind: "x".into() };
+        let (placement, _) = app.windows.open_session("shell", None, shell);
+        let window = placement.window;
+        assert_ne!(window, main);
+        focus_window(&mut app, window);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace, "no prompt");
+
+        let _ = app.update(Message::Chrome(Some(window), Chord::ConnectBar));
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            window,
+            crate::workspace::Message::ConnectBar(connect_bar::Message::Focused(true)),
+        )));
+        let workspace = app.windows.workspace(window).expect("the window's tabs");
+        assert!(workspace.prompt_has_focus());
+        let owner = app.keyboard_owner();
+        assert_eq!(owner, KeyboardOwner::Window(window));
+        assert_eq!(
+            FocusKeys::scope(owner),
+            Some(focus::FocusScope::Window(window)),
+            "only that window's Tab moves focus"
+        );
+        assert_eq!(FocusKeys::subscription(owner, main).units(), 1);
+        drop(app.subscription());
+        drop(app.view(window));
+        drop(app.view(main));
+
+        focus_window(&mut app, main);
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Workspace,
+            "the prompt's window lost the keyboard"
+        );
+    }
+
+    #[test]
+    fn tab_keeps_moving_focus_while_any_toolbar_control_has_it() {
+        use iced_runtime::user_interface::Cache;
+
+        use crate::panels::focus_probe::Probe;
+        use crate::widgets::connect_bar::Placement;
+        use crate::widgets::focus_ops::unfocus_all;
+        use crate::workspace::test_support::key_press;
+
+        // Runs `task` on the main window's view, then lets the view see an event so focus
+        // changes are reported, and hands what it published to the app.
+        fn step(app: &mut App, cache: Cache, task: Task<Message>) -> (Cache, Option<usize>) {
+            let main = app.windows.main_window();
+            let mut probe = Probe::with_cache(app.view(main), cache);
+            probe.apply(task);
+            let ping = key_press(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Shift),
+                iced::keyboard::Modifiers::empty(),
+                None,
+            );
+            let messages = probe.send(&[ping]);
+            let position = probe.focused_position();
+            let cache = probe.into_cache();
+            for message in messages {
+                let _ = app.update(message);
+            }
+            (cache, position)
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let controls = Probe::new(
+            app.connect_bar
+                .view(Placement::Toolbar)
+                .map(Message::ConnectBar),
+        )
+        .focusable_count();
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        // The chord focuses the connect bar's input, the second of its controls.
+        let focus = app.update(Message::Chrome(Some(main), Chord::ConnectBar));
+        let (mut cache, position) = step(&mut app, Cache::default(), focus);
+        assert_eq!(position, Some(1));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        // The connect bar's own controls, then the Profiles button after them.
+        for index in 2..=controls {
+            let (next, position) = step(&mut app, cache, iced::widget::operation::focus_next());
+            cache = next;
+            assert_eq!(position, Some(index));
+            assert_eq!(
+                app.keyboard_owner(),
+                KeyboardOwner::Panel,
+                "Tab keeps moving focus at toolbar control {index}"
+            );
+        }
+        assert!(
+            !app.connect_bar.is_focused(),
+            "focus is on the Profiles button, outside the connect bar"
+        );
+        assert!(
+            !main_terminal_focused(&app),
+            "the terminal takes no keys while a toolbar button has focus"
+        );
+
+        let (_, position) = step(&mut app, cache, unfocus_all());
+        assert_eq!(position, None);
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert!(
+            main_terminal_focused(&app),
+            "the keys go back to the terminal"
+        );
     }
 
     #[test]

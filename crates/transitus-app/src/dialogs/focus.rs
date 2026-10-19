@@ -9,8 +9,8 @@
 //! | Owner of the keyboard | Tab |
 //! |---|---|
 //! | A modal dialog (session editor, profile editors, session or RDP prompts) | moves focus, in every window |
-//! | A focused panel or connect bar, or a file-manager tab in the main window | moves focus, in the main window only |
-//! | A file-manager tab in another workspace window | moves focus, in that window only |
+//! | A focused panel, toolbar control or connect prompt, or a file-manager tab in the main window | moves focus, in the main window only |
+//! | A file-manager tab or a focused connect prompt in another workspace window | moves focus, in that window only |
 //! | The workspace (terminal or remote display) | never ours: the host gets Tab |
 //!
 //! An event a widget already captured (a focused terminal sends Tab to the host and captures
@@ -61,9 +61,10 @@ pub enum KeyboardOwner {
     Modal,
     /// A dockable panel has focus.
     Panel,
-    /// A file-manager tab is the active tab of this window, which has the keyboard and is not
-    /// the main window (the main window's one is [`Self::Panel`]).
-    Files(window::Id),
+    /// A file-manager tab is the active tab, or a connect prompt has focus, in this workspace
+    /// window, which has the keyboard and is not the main window (the main window's are
+    /// [`Self::Panel`]).
+    Window(window::Id),
     /// The workspace: a terminal or remote display receives the keys.
     Workspace,
 }
@@ -113,7 +114,7 @@ impl FocusKeys {
         match owner {
             KeyboardOwner::Modal => Some(FocusScope::AnyWindow),
             KeyboardOwner::Panel => Some(FocusScope::MainWindow),
-            KeyboardOwner::Files(window) => Some(FocusScope::Window(window)),
+            KeyboardOwner::Window(window) => Some(FocusScope::Window(window)),
             KeyboardOwner::Workspace => None,
         }
     }
@@ -476,9 +477,9 @@ mod tests {
         );
         let second = window::Id::unique();
         assert_eq!(
-            FocusKeys::scope(KeyboardOwner::Files(second)),
+            FocusKeys::scope(KeyboardOwner::Window(second)),
             Some(FocusScope::Window(second)),
-            "a file-manager tab in a workspace window moves focus there"
+            "a file-manager tab or connect prompt in a workspace window moves focus there"
         );
     }
 

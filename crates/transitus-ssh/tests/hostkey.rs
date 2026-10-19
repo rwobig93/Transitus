@@ -368,13 +368,18 @@ async fn an_unanswered_prompt_times_out_even_though_the_connect_timeout_is_pause
     let server = HostServer::start(vec![ed25519_key()], ServerOptions::default()).await;
     let fixture = Fixture::new();
     let prompter = RecordingPrompter::with(None, Duration::ZERO);
+    // The prompt outlasts the connect timeout, so only a paused connect timeout lets the
+    // prompt run out first.
+    let prompt_timeout = Duration::from_secs(4);
+    let mut config = server.config();
+    config.connect_timeout = Duration::from_secs(3);
     let verifier = fixture
         .verifier(prompter.clone())
-        .with_prompt_timeout(Duration::from_millis(300));
+        .with_prompt_timeout(prompt_timeout);
     let started = std::time::Instant::now();
-    let reason = rejection(server.connect(Arc::new(verifier)).await);
+    let reason = rejection(server.connect_with(config, Arc::new(verifier)).await);
     assert!(reason.contains("no answer"), "{reason}");
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(started.elapsed() >= prompt_timeout);
     assert_eq!(prompter.requests().len(), 1);
 }
 

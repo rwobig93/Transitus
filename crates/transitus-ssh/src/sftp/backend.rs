@@ -520,14 +520,16 @@ mod tests {
             .collect()
     }
 
-    async fn until(mut condition: impl FnMut() -> bool) {
-        tokio::time::timeout(Duration::from_secs(10), async {
+    /// Polls until `condition` holds. The bound only catches a hang, so it is far above what a
+    /// loaded machine needs; `what` names the condition in the failure.
+    async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !condition() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("condition not reached");
+        .unwrap_or_else(|_| panic!("not reached within 60 s: {what}"));
     }
 
     fn failure(job: &TransferJob) -> &str {
@@ -761,8 +763,11 @@ mod tests {
                 h.local("big"),
             ))
             .unwrap();
-        until(|| h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)).await;
-        assert!(h.part("big").exists(), "the transfer is under way");
+        until("bytes_done >= 300000", || {
+            h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)
+        })
+        .await;
+        until("the temporary file exists", || h.part("big").exists()).await;
 
         assert!(h.queue.cancel(id));
         let job = h.queue.wait(id).await.unwrap();
@@ -790,7 +795,10 @@ mod tests {
                     ),
             )
             .unwrap();
-        until(|| h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)).await;
+        until("bytes_done >= 300000", || {
+            h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)
+        })
+        .await;
 
         assert!(h.queue.cancel(id));
         let job = h.queue.wait(id).await.unwrap();
@@ -815,7 +823,10 @@ mod tests {
                     .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Resume)),
             )
             .unwrap();
-        until(|| h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)).await;
+        until("bytes_done >= 300000", || {
+            h.queue.job(id).is_some_and(|j| j.bytes_done >= 300_000)
+        })
+        .await;
 
         h.queue.cancel(id);
         let job = h.queue.wait(id).await.unwrap();
@@ -929,7 +940,7 @@ mod tests {
                 "/srv/up",
             )))
             .unwrap();
-        until(|| {
+        until("both bytes_done >= 300000", || {
             [down, up]
                 .iter()
                 .all(|id| h.queue.job(*id).is_some_and(|j| j.bytes_done >= 300_000))
@@ -1040,7 +1051,10 @@ mod tests {
                 dir.path().join("f"),
             ))
             .unwrap();
-        until(|| queue.job(id).is_some_and(|j| j.bytes_done == 3 * 1024)).await;
+        until("bytes_done == 3072", || {
+            queue.job(id).is_some_and(|j| j.bytes_done == 3 * 1024)
+        })
+        .await;
 
         assert!(queue.cancel(id));
         let job = queue.wait(id).await.unwrap();

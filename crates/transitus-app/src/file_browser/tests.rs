@@ -28,6 +28,7 @@ use crate::widgets::key_select::SelectMove;
 
 mod local;
 mod open_files;
+mod typed_keys;
 
 #[test]
 fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {

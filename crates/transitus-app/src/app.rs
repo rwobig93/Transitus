@@ -1674,7 +1674,10 @@ impl App {
         self.refresh_connect_matches();
         let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
-            // A tile's connect prompt: the new tab opens in its tile, which has focus.
+            // A tile's connect prompt: the new tab opens in that window's focused tile, which
+            // is the prompt's. Every connect hands its file tabs on in a pass of its own, so
+            // the target holds for them too. A connect that waits for a vault unlock opens
+            // later, wherever the mode puts it.
             let action = match &event {
                 workspace::Event::OpenSession(id) => Some(session_tree::Action::Connect(*id)),
                 workspace::Event::ConnectRequested(request) => {
@@ -1683,7 +1686,9 @@ impl App {
                 _ => None,
             };
             if let Some(action) = action {
+                self.windows.set_open_target(Some(window));
                 tasks.push(self.unlock_or_session_tree_action(action));
+                self.windows.set_open_target(None);
                 continue;
             }
             // A tab's menu: the protocol modules do not see it.
@@ -5961,6 +5966,128 @@ mod tests {
             app.keyboard_owner(),
             KeyboardOwner::Workspace,
             "the prompt's window lost the keyboard"
+        );
+    }
+
+    /// A Central-mode app with a workspace window next to the main workspace: the window is
+    /// made in Session list mode, which the app then leaves again.
+    fn central_with_second_window(app: &mut App) -> window::Id {
+        pick_mode(app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let shell = crate::workspace::Content::Placeholder { kind: "x".into() };
+        let (placement, _) = app.windows.open_session("shell", None, shell);
+        pick_mode(app, WindowMode::Central);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::Central);
+        assert_ne!(placement.window, app.windows.main_window());
+        placement.window
+    }
+
+    /// Opens the connect prompt of `window` and sends it `messages`.
+    fn answer_tile_prompt(app: &mut App, window: window::Id, messages: Vec<connect_bar::Message>) {
+        let _ = app.update(Message::Chrome(Some(window), Chord::ConnectBar));
+        for message in messages {
+            let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+                window,
+                crate::workspace::Message::ConnectBar(message),
+            )));
+        }
+    }
+
+    fn tab_count(app: &App, window: window::Id) -> usize {
+        app.windows
+            .workspace(window)
+            .map_or(0, |workspace| workspace.tabs().count())
+    }
+
+    fn file_tab_count(app: &App, window: window::Id) -> usize {
+        app.windows.workspace(window).map_or(0, |workspace| {
+            workspace
+                .tabs()
+                .filter(|tab| tab.content().files().is_some())
+                .count()
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tile_prompt_in_another_window_opens_terminal_sessions_in_that_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let other = central_with_second_window(&mut app);
+        let saved = telnet_session(&dir);
+        let windows_before = app.windows.workspaces().count();
+
+        answer_tile_prompt(&mut app, other, vec![connect_bar::Message::Pick(saved)]);
+        answer_tile_prompt(
+            &mut app,
+            other,
+            vec![
+                connect_bar::Message::Protocol(session_tree::QuickProtocol::Telnet),
+                connect_bar::Message::Input("switch:23".into()),
+                connect_bar::Message::Submit,
+            ],
+        );
+
+        assert_eq!(app.sessions.tabs().count(), 2);
+        assert_eq!(
+            tab_count(&app, other),
+            3,
+            "the placeholder and both sessions"
+        );
+        assert_eq!(tab_count(&app, main), 0, "the main window gained none");
+        assert_eq!(
+            app.windows.workspaces().count(),
+            windows_before,
+            "no new window"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tile_prompt_in_another_window_opens_file_sessions_in_that_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let other = central_with_second_window(&mut app);
+
+        answer_tile_prompt(
+            &mut app,
+            other,
+            vec![
+                connect_bar::Message::Protocol(session_tree::QuickProtocol::Ftp),
+                connect_bar::Message::Input("alice@files.example".into()),
+                connect_bar::Message::Submit,
+            ],
+        );
+
+        assert_eq!(file_tab_count(&app, other), 1);
+        assert_eq!(file_tab_count(&app, main), 0);
+        assert_eq!(tab_count(&app, main), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_open_target_does_not_outlive_the_tile_prompt_connect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let other = central_with_second_window(&mut app);
+
+        answer_tile_prompt(
+            &mut app,
+            other,
+            vec![
+                connect_bar::Message::Protocol(session_tree::QuickProtocol::Telnet),
+                connect_bar::Message::Input("switch:23".into()),
+                connect_bar::Message::Submit,
+            ],
+        );
+        let _ = quick_telnet(&mut app, 23);
+
+        assert_eq!(tab_count(&app, other), 2);
+        assert_eq!(
+            tab_count(&app, main),
+            1,
+            "a toolbar connect opens in the main window"
         );
     }
 

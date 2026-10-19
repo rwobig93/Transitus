@@ -20,7 +20,8 @@
 //! # Opening sessions (5-11)
 //!
 //! [`WindowModes::open_session`] puts a session where the mode wants it: a tab in the main
-//! window (Central) or a new window (Session list). Tabs keep their [`TabId`] when they move
+//! window (Central) or a new window (Session list), unless [`WindowModes::set_open_target`]
+//! names a window (a tile's connect prompt), which then takes it. Tabs keep their [`TabId`] when they move
 //! between windows, so find them with [`WindowModes::find_tab`] or
 //! [`WindowModes::terminal_mut`] rather than remembering a window. Drain
 //! [`WindowModes::take_events`] after every update: it carries every window's
@@ -218,6 +219,8 @@ pub struct WindowModes {
     grip: Grip,
     /// The remembered sizes of the dialog windows (settings, session properties).
     children: ChildWindows,
+    /// The window the sessions opened now go to ([`WindowModes::set_open_target`]).
+    open_target: Option<window::Id>,
 }
 
 impl WindowModes {
@@ -264,6 +267,7 @@ impl WindowModes {
             modal: false,
             grip: Grip::default(),
             children,
+            open_target: None,
         };
         (modes, open.discard())
     }
@@ -471,20 +475,30 @@ impl WindowModes {
 
     // ---- Sessions ----
 
-    /// Opens a session where the mode wants it (see the module docs).
+    /// Sends the sessions opened from now on to the focused tile of workspace window `window`
+    /// (a tile's connect prompt asked for them there) until `None` is set; a window that is
+    /// gone leaves the mode's own placement.
+    pub fn set_open_target(&mut self, window: Option<window::Id>) {
+        self.open_target = window;
+    }
+
+    /// Opens a session in the open target's window, else where the mode wants it (see the
+    /// module docs).
     pub fn open_session(
         &mut self,
         title: impl Into<String>,
         session: Option<String>,
         content: Content,
     ) -> (SessionPlacement, Task<Message>) {
-        if let Some(workspace) = &mut self.main_workspace {
+        let target = self
+            .open_target
+            .filter(|window| self.workspace(*window).is_some())
+            .or_else(|| self.main_workspace.is_some().then_some(self.main));
+        if let Some(window) = target
+            && let Some(workspace) = self.workspace_mut(window)
+        {
             let tab = workspace.open_content(title, session, content);
-            let placement = SessionPlacement {
-                window: self.main,
-                tab,
-            };
-            return (placement, Task::none());
+            return (SessionPlacement { window, tab }, Task::none());
         }
         let (window, tab, task) =
             self.open_workspace_window(|workspace| workspace.open_content(title, session, content));
@@ -1265,6 +1279,87 @@ mod tests {
 
     fn tab_titles(workspace: &Workspace) -> Vec<&str> {
         workspace.tabs().map(Tab::title).collect()
+    }
+
+    // ---- Open target ----
+
+    /// A Central harness whose main workspace holds "a" and whose other workspace window holds
+    /// "b".
+    fn central_with_other_window() -> (Harness, window::Id, window::Id) {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let moved = h.open_session("b", "s2").tab;
+        h.drag_out(main, moved);
+        let other = secondary_windows(&h.modes)[0];
+        h.opened(other);
+        (h, main, other)
+    }
+
+    #[test]
+    fn a_session_opens_in_the_target_windows_focused_tile_and_not_the_main_workspace() {
+        let (mut h, main, other) = central_with_other_window();
+
+        assert_eq!(h.open_session("untargeted", "s3").window, main);
+
+        h.modes.set_open_target(Some(other));
+        let placement = h.open_session("targeted", "s4");
+
+        assert_eq!(placement.window, other);
+        let workspace = h.modes.workspace(other).expect("the window");
+        assert_eq!(tab_titles(workspace), ["b", "targeted"]);
+        assert_eq!(
+            tab_titles(h.modes.main_workspace().expect("main")),
+            ["a", "untargeted"]
+        );
+    }
+
+    #[test]
+    fn the_target_is_the_only_window_a_session_can_open_in_while_it_is_set() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let first = h.open_session("a", "s1").window;
+        let windows_before = secondary_windows(&h.modes).len();
+
+        h.modes.set_open_target(Some(first));
+        for session in ["s2", "s3"] {
+            assert_eq!(h.open_session(session, session).window, first);
+        }
+
+        assert_eq!(secondary_windows(&h.modes).len(), windows_before);
+        assert_eq!(
+            tab_titles(h.modes.workspace(first).expect("window")).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_target_that_no_longer_exists_leaves_the_modes_placement() {
+        let (mut h, main, other) = central_with_other_window();
+        h.modes.set_open_target(Some(other));
+        h.window_event(other, window::Event::Closed);
+        assert!(h.modes.workspace(other).is_none());
+        assert_eq!(h.open_session("lost", "s3").window, main, "Central");
+
+        let mut h = Harness::new(WindowMode::SessionList);
+        h.modes.set_open_target(Some(window::Id::unique()));
+        let placement = h.open_session("lost", "s1");
+        assert_ne!(
+            placement.window,
+            h.modes.main_window(),
+            "Session list: a new window"
+        );
+        assert_eq!(secondary_windows(&h.modes), [placement.window]);
+    }
+
+    #[test]
+    fn a_cleared_target_does_not_stick_to_the_next_session() {
+        let (mut h, main, other) = central_with_other_window();
+        h.modes.set_open_target(Some(other));
+        assert_eq!(h.open_session("targeted", "s3").window, other);
+
+        h.modes.set_open_target(None);
+
+        assert_eq!(h.open_session("plain", "s4").window, main);
     }
 
     // ---- Title bars ----

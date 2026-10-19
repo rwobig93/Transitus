@@ -103,6 +103,12 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 ### Limits
 
 - Only the clipboard, one shared folder and one smart card reader can be configured for redirection
+- Remote Desktop Gateway is not supported: the server must be reachable directly or through a [jump host or proxy](sessions.md#jump-hosts-and-proxies)
+- Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
+- The graphics pipeline extension (EGFX, H.264) is not offered; the server draws with RemoteFX or plain bitmaps
+- Sound from the server is not played
+- Smart card readers with a PIN pad cannot verify a PIN on the reader
+- Files cannot be copied through the clipboard (see [Clipboard](#clipboard-shared-folder-and-smart-card))
 
 ## VNC
 
@@ -137,6 +143,8 @@ For a server with several screens, **Split screens** shows one screen per window
 
 - A restored tab layout reconnects VNC tabs in place, but not the monitor windows of a split tab: use **Split screens** again. A tab whose saved session no longer exists stays a placeholder
 - The remote desktop is not resized when you resize the tab, except through **Fit remote to monitors**
+- VeNCrypt with TLS (TLSNone, TLSVnc, TLSPlain) needs a server that presents a certificate, because anonymous TLS is not supported; use an X509 subtype on the server
+- Not supported: RealVNC RA2r (security types 13 and 133), VeNCrypt version 0.1, VeNCrypt with SASL, Tight Unix login and External authentication, and any security type not named under Security type in Settings
 
 ## Troubleshooting
 

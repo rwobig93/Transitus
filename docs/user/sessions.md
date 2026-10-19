@@ -238,7 +238,7 @@ Clipboard write is allowed by default so remote editors can copy to your clipboa
 
 ### Session logging
 
-Transcript logging is off by default and has no switch in the window yet. To turn it on set `session_logging_default = true` in `settings.toml` (see [Settings](settings.md)). Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. An administrator can force logging off
+Transcript logging is off by default and has no switch in the window yet. To turn it on set `session_logging_default = true` in `settings.toml` (see [Settings](settings.md)). Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off
 
 ### Tab text
 

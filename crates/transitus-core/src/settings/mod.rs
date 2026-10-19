@@ -21,8 +21,8 @@ mod user_settings;
 
 pub use locks::{LockedSessionField, changed_locked_fields, locked_fields};
 pub use merge::{
-    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields, MAX_TOOLTIP_DELAY_MS,
-    SshAlgorithmPolicy, resolve_settings,
+    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields,
+    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, SshAlgorithmPolicy, resolve_settings,
 };
 pub use policy::{
     AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY,

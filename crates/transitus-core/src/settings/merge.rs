@@ -22,6 +22,9 @@ const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 /// The longest tooltip delay, in milliseconds.
 pub const MAX_TOOLTIP_DELAY_MS: u32 = 10_000;
 
+/// The longest session log retention, in days.
+pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
+
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
 /// the field locked when present; otherwise `user`'s value applies when
@@ -64,6 +67,9 @@ pub struct EffectiveSettings {
     pub tooltip_delay_ms: u32,
     pub update_mode: UpdateMode,
     pub session_logging_default: bool,
+    /// Days after which start-up deletes old session logs, clamped to 1-[`MAX_SESSION_LOG_RETENTION_DAYS`];
+    /// `None` (a stored `0` too) keeps them. Only the user sets it.
+    pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     pub local_api_enabled: bool,
     pub proxy: ProxyMode,
@@ -277,6 +283,11 @@ pub fn resolve_settings(
     let update_check_interval_hours = policy
         .update_check_interval_hours
         .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS);
+    let session_log_retention_days = user
+        .unwrap_or(default)
+        .session_log_retention_days
+        .filter(|days| *days != 0)
+        .map(|days| days.min(MAX_SESSION_LOG_RETENTION_DAYS));
     let (min_idle, max_idle) = VAULT_IDLE_LOCK_MINUTES;
     let vault_idle_lock_minutes = user
         .unwrap_or(default)
@@ -295,6 +306,7 @@ pub fn resolve_settings(
                 .min(MAX_TOOLTIP_DELAY_MS),
             update_mode,
             session_logging_default,
+            session_log_retention_days,
             osc52_policy,
             local_api_enabled,
             proxy,
@@ -366,6 +378,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
             session_logging_default: true,
+            session_log_retention_days: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {
@@ -389,6 +402,35 @@ mod tests {
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
+    }
+
+    #[test]
+    fn the_session_log_retention_is_off_by_default_and_clamped_to_1_to_3650_days() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |days| {
+            let user = UserSettings {
+                session_log_retention_days: days,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .session_log_retention_days
+        };
+
+        assert_eq!(resolve(None), None);
+        assert_eq!(resolve(Some(0)), None, "a stored 0 is off");
+        assert_eq!(resolve(Some(1)), Some(1));
+        assert_eq!(resolve(Some(90)), Some(90));
+        assert_eq!(resolve(Some(3650)), Some(3650));
+        assert_eq!(resolve(Some(3651)), Some(3650));
+        assert_eq!(resolve(Some(u16::MAX)), Some(3650));
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .session_log_retention_days,
+            None
+        );
     }
 
     #[test]

@@ -12,8 +12,8 @@ use transitus_term::parser::TermParser;
 use transitus_term::reply::NullReply;
 use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
 use transitus_term::session_log::{
-    LogMode, SessionLogConfig, SessionLogError, SessionLogPolicy, SessionLogger, SessionMetadata,
-    resolve_file_name,
+    LogMode, LogRetention, SessionLogConfig, SessionLogError, SessionLogPolicy, SessionLogger,
+    SessionMetadata, SweepReport, resolve_file_name,
 };
 
 /// 2023-11-14T22:13:20Z
@@ -418,4 +418,94 @@ fn open_handles_to(path: &Path) -> Option<usize> {
             .filter(|l| *l == target)
             .count(),
     )
+}
+
+const DAY: u64 = 24 * 60 * 60;
+
+fn touch(path: &Path, modified: SystemTime) {
+    fs::write(path, b"x").expect("write");
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open")
+        .set_modified(modified)
+        .expect("set_modified");
+}
+
+#[test]
+fn retention_deletes_only_old_regular_log_files_directly_in_the_folder() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("logs");
+    fs::create_dir(&dir).expect("dir");
+    let old = at(EPOCH_2023);
+    let now = at(EPOCH_2023 + 10 * DAY);
+    touch(&dir.join("old.log"), old);
+    touch(&dir.join("old.1.log"), old);
+    touch(&dir.join("new.log"), at(EPOCH_2023 + 9 * DAY));
+    touch(&dir.join("old.txt"), old);
+    touch(&dir.join("old.log.bak"), old);
+    let nested = dir.join("nested");
+    fs::create_dir(&nested).expect("nested");
+    touch(&nested.join("old.log"), old);
+    #[cfg(unix)]
+    {
+        let outside = root.path().join("outside.log");
+        touch(&outside, old);
+        std::os::unix::fs::symlink(&outside, dir.join("link.log")).expect("symlink");
+    }
+
+    let report = LogRetention::sweep(&dir, LogRetention::age_of_days(5), now);
+
+    assert_eq!(report.deleted, 2, "{report:?}");
+    assert_eq!(report.skipped, 0);
+    assert!(!dir.join("old.log").exists());
+    assert!(!dir.join("old.1.log").exists());
+    for kept in ["new.log", "old.txt", "old.log.bak", "nested/old.log"] {
+        assert!(dir.join(kept).exists(), "{kept} must stay");
+    }
+    #[cfg(unix)]
+    {
+        assert!(
+            root.path().join("outside.log").exists(),
+            "link target must stay"
+        );
+        assert!(
+            dir.join("link.log").symlink_metadata().is_ok(),
+            "link must stay"
+        );
+    }
+}
+
+#[test]
+fn retention_keeps_a_file_exactly_at_the_limit_and_one_modified_in_the_future() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let now = at(EPOCH_2023 + 10 * DAY);
+    touch(&dir.path().join("edge.log"), at(EPOCH_2023 + 5 * DAY));
+    touch(&dir.path().join("future.log"), at(EPOCH_2023 + 11 * DAY));
+
+    let report = LogRetention::sweep(dir.path(), LogRetention::age_of_days(5), now);
+
+    assert_eq!(report, SweepReport::default());
+    assert!(dir.path().join("edge.log").exists());
+    assert!(dir.path().join("future.log").exists());
+}
+
+#[test]
+fn retention_of_a_missing_folder_is_an_empty_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = LogRetention::sweep(
+        &dir.path().join("absent"),
+        LogRetention::age_of_days(1),
+        at(EPOCH_2023),
+    );
+    assert_eq!(report, SweepReport::default());
+}
+
+#[test]
+fn retention_days_convert_to_whole_days() {
+    assert_eq!(LogRetention::age_of_days(1), Duration::from_secs(DAY));
+    assert_eq!(
+        LogRetention::age_of_days(3650),
+        Duration::from_secs(3650 * DAY)
+    );
 }

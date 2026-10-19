@@ -407,6 +407,11 @@ pub struct UserSettings {
     /// toggle (consumed by 3-6); `false` per the security research default
     /// of session logging being opt-in.
     pub session_logging_default: bool,
+    /// Days after which start-up deletes old session log files (`.log` files directly in the
+    /// session log folder); `None` keeps them. Off by default and no admin policy governs it. A
+    /// stored `0` means off and resolution clamps it to [`crate::settings::MAX_SESSION_LOG_RETENTION_DAYS`].
+    #[serde(default)]
+    pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     /// Whether the local automation JSON-RPC API (8-3) runs at all: on by default (decision D7,
     /// it is local-only and token-protected), and an admin policy can force it off.
@@ -494,6 +499,7 @@ impl Default for UserSettings {
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             session_logging_default: false,
+            session_log_retention_days: None,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
             proxy: ProxyMode::default(),
@@ -885,6 +891,55 @@ mod tests {
         assert_eq!(loaded.vault_idle_lock_minutes, Some(15));
     }
 
+    /// Session log retention is off for a file written before it existed, and a stored value
+    /// survives a save and load.
+    #[test]
+    fn the_session_log_retention_loads_off_and_keeps_a_stored_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+        assert_eq!(UserSettings::default().session_log_retention_days, None);
+
+        store.save(&UserSettings::default()).expect("save");
+        let off = std::fs::read_to_string(&path).expect("read");
+        assert!(!off.contains("session_log_retention_days"), "{off}");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .session_log_retention_days,
+            None
+        );
+
+        store
+            .save(&UserSettings {
+                session_log_retention_days: Some(30),
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let on = std::fs::read_to_string(&path).expect("read");
+        assert!(on.contains("session_log_retention_days = 30"), "{on}");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .session_log_retention_days,
+            Some(30)
+        );
+
+        let old: String = on
+            .lines()
+            .filter(|line| !line.starts_with("session_log_retention_days"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.session_log_retention_days, None);
+    }
+
     /// A settings file written before the host key settings existed loads with none set and keeps
     /// its other values; a set value survives a save and load.
     #[test]
@@ -1099,6 +1154,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: None,
             session_logging_default: true,
+            session_log_retention_days: None,
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {
@@ -1161,6 +1217,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: Some(60),
             session_logging_default: true,
+            session_log_retention_days: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {

@@ -63,7 +63,7 @@
 //! segment may exceed the limit by at most one write (one line when
 //! timestamps are on) and concatenating the segments in order reproduces the
 //! logged stream exactly. Files are opened in append mode and never
-//! truncated; retention of old segments is left to the user.
+//! truncated; old segments are only removed by the opt-in [`LogRetention::sweep`].
 //!
 //! # Permissions
 //!
@@ -98,7 +98,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -568,5 +568,64 @@ struct PlainTextSink {
 impl TextSink for PlainTextSink {
     fn text(&mut self, text: &str) {
         lock(&self.inner).write_stream(text.as_bytes());
+    }
+}
+
+/// What one [`LogRetention::sweep`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Old `.log` files that were deleted.
+    pub deleted: usize,
+    /// Entries that could not be inspected or deleted; they were left alone.
+    pub skipped: usize,
+}
+
+/// Opt-in removal of old session log segments. Deletion is permanent.
+pub struct LogRetention;
+
+impl LogRetention {
+    /// `days` whole days as a [`Duration`].
+    pub const fn age_of_days(days: u16) -> Duration {
+        Duration::from_secs(days as u64 * 24 * 60 * 60)
+    }
+
+    /// Deletes the regular files named `*.log` directly in `dir` that were last modified more than
+    /// `max_age` before `now`. Links, directories (and so everything below them) and other
+    /// extensions are never touched, and a file that cannot be inspected or deleted is counted as
+    /// skipped. A missing or unreadable `dir` is an empty report.
+    pub fn sweep(dir: &Path, max_age: Duration, now: SystemTime) -> SweepReport {
+        let mut report = SweepReport::default();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return report;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                report.skipped += 1;
+                continue;
+            };
+            if !entry.file_name().to_string_lossy().ends_with(".log") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                report.skipped += 1;
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                report.skipped += 1;
+                continue;
+            };
+            if !now.duration_since(modified).is_ok_and(|age| age > max_age) {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => report.deleted += 1,
+                Err(_) => report.skipped += 1,
+            }
+        }
+        report
     }
 }

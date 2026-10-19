@@ -192,6 +192,21 @@ pub const FOLDER_DATA: &str = "Data";
 pub const FOLDER_LOGS: &str = "Logs";
 pub const FOLDER_BACKUPS: &str = "Backups";
 pub const FOLDER_VAULT: &str = "Vault";
+pub const LABEL_SESSION_LOG_RETENTION: &str = "Delete logs older than";
+pub const DESC_SESSION_LOG_RETENTION: &str = "When Transitus starts it permanently deletes the .log files in the session logs folder that were last written more than this many days ago. Leave empty to keep every log. A number from 1 to 3650";
+pub const SESSION_LOG_RETENTION_PLACEHOLDER: &str = "Off";
+pub const SESSION_LOG_RETENTION_UNIT: &str = "days";
+pub const NOTE_SESSION_LOG_RETENTION_INVALID: &str =
+    "Enter a whole number of days from 1 to 3650, or leave it empty";
+
+/// "Off", or the number of days.
+pub fn session_log_retention_label(days: Option<u16>) -> String {
+    match days {
+        None => "Off".to_owned(),
+        Some(1) => "1 day".to_owned(),
+        Some(days) => format!("{days} days"),
+    }
+}
 
 // Import and export: the settings section and its window
 pub const SECTION_IMPORT_EXPORT: &str = "Import and export";

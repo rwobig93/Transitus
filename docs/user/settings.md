@@ -117,6 +117,8 @@ With background checks off, the mode and window rows say **Background checks are
 
 The **File system** section lists the folders Transitus reads and writes, each with its full path and an **Open** button that shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
 
+The section starts with **Delete logs older than**, a day count. Leave it empty (or enter `0`) to keep every transcript, which is the default. With a number from 1 to 3650, Transitus deletes old session logs each time it starts: only regular files whose name ends in `.log`, directly inside the session logs folder, that were last written more than that many days ago. Subfolders, links and other files are never touched. Deletion is permanent and the files do not go to the recycle bin or trash. Nothing is deleted while the program runs, and no administrator policy governs this setting. The value is stored as `session_log_retention_days` in `settings.toml`
+
 | Folder | What it is |
 | --- | --- |
 | Application | The folder the program runs from. In portable mode it holds the `data` folder |

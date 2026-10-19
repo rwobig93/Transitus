@@ -26,9 +26,9 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::TabTitleMode;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, EffectiveSettings, LockedFields, MAX_TOOLTIP_DELAY_MS, Osc52Policy,
-    PolicyIssue, SettingsError, ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
-    Weekday, Weekdays, WindowMode,
+    self, AdminPolicy, EffectiveSettings, LockedFields, MAX_SESSION_LOG_RETENTION_DAYS,
+    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, SettingsError, ThemeChoice, TimeWindow,
+    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, Placeholder, TabTitleTemplate, TemplateError};
@@ -120,6 +120,8 @@ pub enum RowId {
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
+    /// Days after which start-up deletes old session logs.
+    SessionLogRetention,
 }
 
 impl RowId {
@@ -200,6 +202,7 @@ impl RowId {
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
+            Self::SessionLogRetention => strings::DESC_SESSION_LOG_RETENTION,
             Self::Theme
             | Self::Pkcs11Module
             | Self::UpdatesOff
@@ -439,6 +442,30 @@ impl std::fmt::Display for TooltipDelayChoice {
     }
 }
 
+/// A session log retention typed into the settings: empty or `0` is off, else a whole number of
+/// days up to [`MAX_SESSION_LOG_RETENTION_DAYS`].
+struct RetentionDays;
+
+impl RetentionDays {
+    /// The days typed in `text`; `None` when it is not a number in range.
+    fn parse(text: &str) -> Option<Option<u16>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(None);
+        }
+        match text.parse::<u16>().ok()? {
+            0 => Some(None),
+            days if days <= MAX_SESSION_LOG_RETENTION_DAYS => Some(Some(days)),
+            _ => None,
+        }
+    }
+
+    /// What the field shows for `days`: nothing when off.
+    fn text(days: Option<u16>) -> String {
+        days.map(|days| days.to_string()).unwrap_or_default()
+    }
+}
+
 /// A time of day offered by the install window selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChoice {
@@ -582,6 +609,7 @@ enum Edit {
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
     VaultIdleLock(Option<u32>),
+    SessionLogRetention(Option<u16>),
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
     HostKeyLegacy(Option<bool>),
@@ -606,6 +634,7 @@ impl Edit {
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
+            Edit::SessionLogRetention(_) => RowId::SessionLogRetention,
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
             Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
@@ -639,6 +668,7 @@ impl Edit {
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
+            Edit::SessionLogRetention(days) => user.session_log_retention_days = *days,
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
             Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
@@ -767,6 +797,8 @@ pub enum Message {
     /// The Update now button; the app opens the update window.
     UpdateNow,
     VaultIdleLockSelected(IdleLockChoice),
+    SessionLogRetentionEdited(String),
+    SessionLogRetentionSubmitted,
     /// The panel edge tab titles switch; the app applies it to the panels.
     PanelTabTitlesToggled(bool),
     SessionListOpenOnSelected(OpenOn),
@@ -917,6 +949,9 @@ pub struct SettingsModel {
     threshold_draft: String,
     /// The last submitted threshold was not a number from 1 to 1000.
     threshold_invalid: bool,
+    /// The session log retention being typed, and whether the last submitted one was refused.
+    retention_draft: String,
+    retention_invalid: bool,
     /// Changes the app has to carry out for the panels and the theme files.
     requests: Vec<SettingsRequest>,
     /// The custom theme whose Delete button asked a question that is not answered yet.
@@ -960,6 +995,7 @@ impl SettingsModel {
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let tab_title_draft = effective.tab_title.template.clone();
+        let retention_draft = RetentionDays::text(effective.session_log_retention_days);
         let selected = SettingsSection::first(!policy_issues.is_empty());
         let layout = PanelLayout::default();
         Self {
@@ -983,6 +1019,8 @@ impl SettingsModel {
             send: SendDefaults::default(),
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
+            retention_draft,
+            retention_invalid: false,
             requests: Vec::new(),
             pending_theme_delete: None,
             selected,
@@ -1203,7 +1241,8 @@ impl SettingsModel {
             | RowId::RemoteActionBar
             | RowId::TabTitleMode
             | RowId::TabTitleTemplate
-            | RowId::VaultIdleLock => false,
+            | RowId::VaultIdleLock
+            | RowId::SessionLogRetention => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
@@ -1409,6 +1448,14 @@ impl SettingsModel {
         .chain(self.panel_rows())
         .chain(self.panel_opening_rows())
         .chain(self.host_key_rows())
+        .chain(std::iter::once(Row::new(
+            RowId::SessionLogRetention,
+            strings::LABEL_SESSION_LOG_RETENTION,
+            strings::session_log_retention_label(self.effective.session_log_retention_days),
+            self.row_state(RowId::SessionLogRetention),
+            self.retention_invalid
+                .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
+        )))
         .collect()
     }
 
@@ -1827,6 +1874,22 @@ impl SettingsModel {
                 return;
             }
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
+            Message::SessionLogRetentionEdited(draft) => {
+                if self.is_editable(RowId::SessionLogRetention) {
+                    self.retention_draft = draft;
+                    self.retention_invalid = false;
+                }
+                return;
+            }
+            Message::SessionLogRetentionSubmitted => {
+                match RetentionDays::parse(&self.retention_draft) {
+                    Some(days) => Edit::SessionLogRetention(days),
+                    None => {
+                        self.retention_invalid = true;
+                        return;
+                    }
+                }
+            }
             Message::PanelTabTitlesToggled(on) => {
                 self.panel_tab_titles = on;
                 self.requests.push(SettingsRequest::PanelTabTitles(on));
@@ -1913,6 +1976,8 @@ impl SettingsModel {
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         self.tab_title_draft = effective.tab_title.template.clone();
+        self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
+        self.retention_invalid = false;
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;
@@ -2126,7 +2191,7 @@ impl SettingsModel {
         })
     }
 
-    fn file_system_card<'a>(&self) -> SectionCard<'a, Message> {
+    fn file_system_card<'a>(&'a self) -> SectionCard<'a, Message> {
         let mut card = SectionCard::new(SettingsSection::FileSystem.title()).push(
             text(strings::FILE_SYSTEM_INTRO)
                 .size(style::TEXT_SM)
@@ -2138,6 +2203,13 @@ impl SettingsModel {
                     .size(style::TEXT_SM)
                     .style(secondary_text),
             );
+        }
+        for row in self
+            .rows()
+            .iter()
+            .filter(|row| row.id == RowId::SessionLogRetention)
+        {
+            card = card.push(self.row_view(row));
         }
         for folder in self.folders() {
             card = card.push(folder_view(&folder));
@@ -2400,6 +2472,21 @@ impl SettingsModel {
                 key_button(text(strings::BUTTON_APPLY)).on_press(Message::SendThresholdSubmitted),
             ]
             .spacing(8)
+            .into(),
+            (RowId::SessionLogRetention, true) => row![
+                style::text_field(
+                    strings::SESSION_LOG_RETENTION_PLACEHOLDER,
+                    &self.retention_draft
+                )
+                .on_input(Message::SessionLogRetentionEdited)
+                .on_submit(Message::SessionLogRetentionSubmitted)
+                .width(Length::Fixed(100.0)),
+                text(strings::SESSION_LOG_RETENTION_UNIT),
+                key_button(text(strings::BUTTON_APPLY))
+                    .on_press(Message::SessionLogRetentionSubmitted),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
             .into(),
             (RowId::HostKeyTofu, true) => host_key_select(
                 self.effective.ssh_host_key_user.tofu,
@@ -3728,6 +3815,7 @@ mod tests {
             "Strict KEX",
             "Legacy host keys",
             "Vault idle lock",
+            "Delete logs older than",
         ] {
             assert!(labels.contains(&label), "{label}");
         }
@@ -4164,6 +4252,60 @@ mod tests {
                 .iter()
                 .any(|row| RowId::PANEL_OPENING.contains(row))
         );
+    }
+
+    #[test]
+    fn the_session_log_retention_row_parses_days_shows_empty_as_off_and_refuses_the_rest() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::SessionLogRetention);
+        assert_eq!(row.value, "Off");
+        assert_eq!(row.state, RowState::Editable);
+        assert!(row.description.is_some());
+
+        model.update(Message::SessionLogRetentionEdited(" 30 ".to_owned()));
+        model.update(Message::SessionLogRetentionSubmitted);
+        assert_eq!(find(&model, RowId::SessionLogRetention).value, "30 days");
+        assert_eq!(model.effective().session_log_retention_days, Some(30));
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .session_log_retention_days,
+            Some(30),
+            "the value is saved"
+        );
+
+        for bad in ["many", "-1", "2.5", "3651", "70000", "1 day"] {
+            model.update(Message::SessionLogRetentionEdited(bad.to_owned()));
+            model.update(Message::SessionLogRetentionSubmitted);
+            let row = find(&model, RowId::SessionLogRetention);
+            assert_eq!(row.value, "30 days", "{bad:?} changes nothing");
+            assert_eq!(
+                row.status,
+                Some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
+                "{bad:?}"
+            );
+        }
+        model.update(Message::SessionLogRetentionEdited("1".to_owned()));
+        assert_eq!(
+            find(&model, RowId::SessionLogRetention).status,
+            None,
+            "typing again clears the message"
+        );
+        model.update(Message::SessionLogRetentionSubmitted);
+        assert_eq!(find(&model, RowId::SessionLogRetention).value, "1 day");
+
+        for off in ["", "  ", "0"] {
+            model.update(Message::SessionLogRetentionEdited("30".to_owned()));
+            model.update(Message::SessionLogRetentionSubmitted);
+            model.update(Message::SessionLogRetentionEdited(off.to_owned()));
+            model.update(Message::SessionLogRetentionSubmitted);
+            assert_eq!(
+                model.effective().session_log_retention_days,
+                None,
+                "{off:?}"
+            );
+            assert_eq!(find(&model, RowId::SessionLogRetention).value, "Off");
+        }
     }
 
     #[test]
@@ -5250,8 +5392,9 @@ mod tests {
             (SettingsSection::SshHostKeys, 3),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
-            // No folders are listed until the app hands them over, so no Open buttons.
-            (SettingsSection::FileSystem, 0),
+            // The session log retention field and its Apply button; no folders are listed until
+            // the app hands them over, so no Open buttons.
+            (SettingsSection::FileSystem, 2),
             // The Export and Import buttons.
             (SettingsSection::ImportExport, 2),
         ];
@@ -5811,6 +5954,10 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::{Probe, named};
 
+        /// The tab stops of the session log retention row (info icon, field, Apply), ahead of the
+        /// Open buttons.
+        const FILE_SYSTEM_FIELD_STOPS: usize = 3;
+
         /// Records the folders it is asked to open, or fails every time.
         #[derive(Clone, Default)]
         struct FolderLog {
@@ -5898,7 +6045,7 @@ mod tests {
 
             let sent = Probe::new(model.view(&themes))
                 .activate_each(Named::Space)
-                .split_off(list);
+                .split_off(list + FILE_SYSTEM_FIELD_STOPS);
 
             assert_eq!(sent.len(), FolderKind::ALL.len(), "one button per folder");
             for (kind, messages) in FolderKind::ALL.into_iter().zip(sent) {
@@ -5929,7 +6076,7 @@ mod tests {
                 .collect();
             let sent = Probe::new(model.view(&themes))
                 .activate_each(Named::Space)
-                .split_off(list);
+                .split_off(list + FILE_SYSTEM_FIELD_STOPS);
 
             // The program's own folder is the only one that exists.
             assert_eq!(existing, [FolderKind::Application]);

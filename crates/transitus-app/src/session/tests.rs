@@ -2406,3 +2406,35 @@ fn the_strict_kex_and_legacy_host_key_choices_reach_the_verifier_policy() {
         HostKeyPolicy::default()
     );
 }
+
+#[test]
+fn the_start_up_sweep_deletes_only_old_logs_and_only_when_retention_is_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let logs = dir.path().join(transitus_core::paths::SESSION_LOG_DIR_NAME);
+    std::fs::create_dir(&logs).expect("log dir");
+    let old = logs.join("old.log");
+    let new = logs.join("new.log");
+    std::fs::write(&old, b"x").expect("old");
+    std::fs::write(&new, b"x").expect("new");
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .expect("open")
+        .set_modified(long_ago)
+        .expect("set_modified");
+
+    assert!(
+        Sessions::sweep_session_logs(dir.path(), None).is_none(),
+        "retention off starts nothing"
+    );
+    assert!(old.exists(), "retention off keeps old logs");
+
+    let report = Sessions::sweep_session_logs(dir.path(), Some(30))
+        .expect("started")
+        .join()
+        .expect("joined");
+    assert_eq!(report.deleted, 1);
+    assert!(!old.exists());
+    assert!(new.exists());
+}

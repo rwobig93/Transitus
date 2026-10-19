@@ -63,7 +63,7 @@ pub mod transports;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
@@ -82,7 +82,7 @@ use transitus_ssh::resources::ResourceProbe;
 use transitus_term::parser::TermEvent;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
-    SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata,
+    LogRetention, SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata, SweepReport,
 };
 use transitus_vault::Vault;
 
@@ -428,6 +428,39 @@ impl Sessions {
         self.verifier = Some(verifier);
         self.hub_rx = Some(rx);
         self.data_dir = Some(data_dir.to_owned());
+        drop(Self::sweep_session_logs(
+            data_dir,
+            effective.session_log_retention_days,
+        ));
+    }
+
+    /// Deletes the session logs older than `days` from the session log folder under `data_dir`
+    /// on a thread of its own, once at start-up and before any log is opened, so no log in use
+    /// is touched. Nothing starts while retention is off.
+    fn sweep_session_logs(
+        data_dir: &Path,
+        days: Option<u16>,
+    ) -> Option<std::thread::JoinHandle<SweepReport>> {
+        let max_age = LogRetention::age_of_days(days?);
+        let dir = data_dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME);
+        let spawned = std::thread::Builder::new()
+            .name("session-log-retention".into())
+            .spawn(move || {
+                let report = LogRetention::sweep(&dir, max_age, SystemTime::now());
+                tracing::info!(
+                    deleted = report.deleted,
+                    skipped = report.skipped,
+                    "old session logs removed"
+                );
+                report
+            });
+        match spawned {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                tracing::warn!(error = %err, "the session log retention sweep could not start");
+                None
+            }
+        }
     }
 
     /// The task that delivers prompts from the connection tasks; start it once at boot.

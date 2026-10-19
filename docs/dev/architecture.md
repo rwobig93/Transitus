@@ -33,7 +33,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `examples/` | Lua, JavaScript and Python examples and the pure-Python `transitus` client package |
 | `docs/` | User, admin and developer documentation |
 
-`transitus-import` and `transitus-smartcard` are not dependencies of `transitus-app` itself: import is a library that no part of the app calls yet, and smart cards reach the app through `transitus-ssh` and `transitus-rdp`
+`transitus-import` is a dependency of `transitus-app`, used by the import and export views (`crates/transitus-app/src/import_export/`); `transitus-smartcard` is not a direct dependency and reaches the app through `transitus-ssh` and `transitus-rdp`
 
 Each crate's `lib.rs` and module docs describe its contract and internals; start there. `cargo doc --workspace --no-deps --open` renders them
 

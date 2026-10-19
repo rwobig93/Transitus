@@ -147,10 +147,9 @@ pub(crate) mod paint {
             [self.rgba[at], self.rgba[at + 1], self.rgba[at + 2]]
         }
 
-        /// The pixels from column `from` on that are not the fill, which is the top right
-        /// pixel (the rows under test have nothing there).
-        pub fn ink(&self, from: u32) -> Ink {
-            let fill = self.rgb(self.width - 1, 0);
+        /// The pixels from column `from` on that are not `fill`, the colour the image is painted
+        /// over. A bordered container's corner is its border, so the caller passes the fill.
+        pub fn ink(&self, from: u32, fill: [u8; 3]) -> Ink {
             let color = |rgb: [u8; 3]| Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
             let height = self.rgba.len() as u32 / 4 / self.width;
             let mut ink = Ink {
@@ -321,7 +320,7 @@ pub(crate) mod paint {
 
 #[cfg(test)]
 mod tests {
-    use super::paint::{render, rgb8};
+    use super::paint::{render, render_scaled, rgb8};
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Size;
@@ -386,6 +385,59 @@ mod tests {
             assert!(
                 line_contrast(&theme) >= 3.0,
                 "{}: the line against the page",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn ink_is_judged_against_the_fill_it_is_given_not_the_corner() {
+        let catalog = ThemeCatalog::builtin();
+        for app_theme in catalog.themes() {
+            let theme = app_theme.iced();
+            let (fill, border) = (theme.palette().background, theme.palette().text);
+            let (width, scale) = (2.0, 2.0);
+            let view: Element<'_, (), Theme, iced::Renderer> = container(space())
+                .width(40.0)
+                .height(24.0)
+                .style(move |_: &Theme| container::Style {
+                    background: Some(iced::Background::Color(fill)),
+                    border: iced::Border {
+                        color: border,
+                        width,
+                        ..iced::Border::default()
+                    },
+                    ..container::Style::default()
+                })
+                .into();
+            let image = render_scaled(view, &theme, Size::new(40, 24), scale, fill);
+            let (w, h) = (image.width, image.rgba.len() as u32 / 4 / image.width);
+            // The border, then two pixels of anti-aliasing at each edge.
+            let band = (width * scale) as u32 + 2;
+            let inside = |x: u32, y: u32| x >= band && x + band <= w && y >= band && y + band <= h;
+
+            let ink = image.ink(0, image.rgb(w / 2, h / 2));
+            assert!(
+                !ink.pixels.is_empty(),
+                "{}: the border is drawn",
+                app_theme.id
+            );
+            for &(x, y) in &ink.pixels {
+                assert!(
+                    !inside(x, y),
+                    "{}: ink at {x},{y} is inside the border",
+                    app_theme.id
+                );
+            }
+
+            let corner = image.rgb(w - 1, 0);
+            assert!(
+                image
+                    .ink(0, corner)
+                    .pixels
+                    .iter()
+                    .any(|&(x, y)| inside(x, y)),
+                "{}: the corner is the border, so the fill inside reads as ink",
                 app_theme.id
             );
         }

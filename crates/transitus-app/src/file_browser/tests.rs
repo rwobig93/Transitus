@@ -473,14 +473,14 @@ async fn the_drop_words_are_drawn_in_the_status_line_and_readable_in_every_theme
                     background: pane_style(theme, target).background,
                     ..container::Style::default()
                 });
-            row_cues::paint::render_scaled(
+            let image = row_cues::paint::render_scaled(
                 line.into(),
                 &theme,
                 iced::Size::new(300, 20),
                 row_cues::paint::GLYPH_SCALE,
                 theme.palette().background,
-            )
-            .ink(0)
+            );
+            image.ink(0, image.rgb(image.width - 1, 0))
         };
 
         let (idle, dropping) = (paint(false), paint(true));

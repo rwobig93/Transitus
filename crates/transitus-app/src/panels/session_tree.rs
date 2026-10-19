@@ -3156,8 +3156,9 @@ mod tests {
 
             let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
             let plain = paint_row(&h, node_of(&a), &theme);
-            let label_end = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE)
-                .ink(0)
+            let row = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE);
+            let label_end = row
+                .ink(0, row.rgb(row.width - 1, 0))
                 .pixels
                 .iter()
                 .map(|pixel| pixel.0)
@@ -3189,7 +3190,8 @@ mod tests {
                 "{}: not at the bottom",
                 app_theme.id
             );
-            let words = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE).ink(label_end + 1);
+            let row = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE);
+            let words = row.ink(label_end + 1, row.rgb(row.width - 1, 0));
             assert!(
                 words.pixels.len() > 40 && words.contrast >= floors.text,
                 "{}: the words are drawn and readable",
@@ -3220,8 +3222,8 @@ mod tests {
         let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
         let below = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE);
         assert_ne!(
-            above.ink(0).pixels,
-            below.ink(0).pixels,
+            above.ink(0, above.rgb(above.width - 1, 0)).pixels,
+            below.ink(0, below.rgb(below.width - 1, 0)).pixels,
             "different rows and words"
         );
         let below = paint_row(&h, node_of(&a), &theme);
@@ -5839,7 +5841,8 @@ mod tests {
     fn first_ink_x(h: &Harness, node: NodeId, theme: &Theme) -> f32 {
         use crate::panels::row_cues::paint::GLYPH_SCALE;
 
-        let ink = paint_row_scaled(h, node, theme, GLYPH_SCALE).ink(0);
+        let row = paint_row_scaled(h, node, theme, GLYPH_SCALE);
+        let ink = row.ink(0, row.rgb(row.width - 1, 0));
         let first = ink.pixels.iter().map(|pixel| pixel.0).min();
         first.expect("the row is drawn") as f32 / GLYPH_SCALE
     }
@@ -5903,8 +5906,9 @@ mod tests {
             };
             // Nothing is drawn right of the label while no drag is over the row.
             let _ = h.send(Message::Exited(target(&core)));
-            let label_end = paint_row_scaled(&h, NodeId::Folder(core.id), &theme, GLYPH_SCALE)
-                .ink(0)
+            let row = paint_row_scaled(&h, NodeId::Folder(core.id), &theme, GLYPH_SCALE);
+            let label_end = row
+                .ink(0, row.rgb(row.width - 1, 0))
                 .pixels
                 .iter()
                 .map(|pixel| pixel.0)
@@ -5914,8 +5918,8 @@ mod tests {
             let mut words = Vec::new();
             for over in [&core, &other] {
                 let _ = h.send(Message::Entered(target(over)));
-                let ink = paint_row_scaled(&h, NodeId::Folder(over.id), &theme, GLYPH_SCALE)
-                    .ink(label_end + 1);
+                let row = paint_row_scaled(&h, NodeId::Folder(over.id), &theme, GLYPH_SCALE);
+                let ink = row.ink(label_end + 1, row.rgb(row.width - 1, 0));
                 assert!(
                     ink.pixels.len() > 40,
                     "{}: the words are drawn ({} pixels)",

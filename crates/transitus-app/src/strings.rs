@@ -1932,6 +1932,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::FtpUsernameInvalid => {
             "The username is at most 255 bytes and has no control characters"
         }
+        ErrorKind::SmartCardKeyId(error) => smartcard_key_id_error(error),
     }
 }
 
@@ -2156,12 +2157,18 @@ pub const EDITOR_SSH_SMARTCARD_LISTING: &str = "Reading the smart cards...";
 pub const EDITOR_SSH_SMARTCARD_EMPTY: &str = "No keys were found on the connected smart cards";
 pub const EDITOR_SSH_SMARTCARD_NOTE: &str =
     "Signs in with this key only; with any key, every key on the cards is tried in turn";
+pub const EDITOR_SSH_SMARTCARD_TYPED: &str = "Key id (hex) or label";
+pub const EDITOR_SSH_SMARTCARD_ID_PLACEHOLDER: &str = "Key id, e.g. 01";
+pub const EDITOR_SSH_SMARTCARD_LABEL_PLACEHOLDER: &str = "Key label";
+pub const EDITOR_SSH_SMARTCARD_TOKEN_PLACEHOLDER: &str = "Card token (optional)";
+pub const EDITOR_SSH_SMARTCARD_TYPED_NOTE: &str = "For a card that shows its keys only after the PIN: type the key id or label, and the card's token label when several cards are connected. The PIN is then asked for while connecting, and exactly one key must match";
 
-/// A smart card key as the picker shows it: the token, the key label and the start of the
-/// fingerprint, whichever of them are known.
+/// A smart card key as the picker shows it: the token, the key label, the typed key id and the
+/// start of the fingerprint, whichever of them are known.
 pub fn editor_ssh_smartcard_key(
     token: Option<&str>,
     label: Option<&str>,
+    id: Option<&str>,
     fingerprint: Option<&str>,
 ) -> String {
     let fingerprint = fingerprint.map(|fingerprint| {
@@ -2171,6 +2178,7 @@ pub fn editor_ssh_smartcard_key(
     [
         token.map(str::to_owned),
         label.map(str::to_owned),
+        id.map(|id| format!("id {}", id.trim())),
         fingerprint,
     ]
     .into_iter()
@@ -2182,6 +2190,22 @@ pub fn editor_ssh_smartcard_key(
 
 pub fn editor_ssh_smartcard_missing(key: &str) -> String {
     format!("{key} (not present)")
+}
+
+/// A typed key that the PIN-free listing does not show: it is looked up when connecting.
+pub fn editor_ssh_smartcard_after_pin(key: &str) -> String {
+    format!("{key} (looked up after the PIN)")
+}
+
+pub const fn smartcard_key_id_error(
+    error: transitus_core::model::SmartCardKeyIdError,
+) -> &'static str {
+    use transitus_core::model::SmartCardKeyIdError as Error;
+    match error {
+        Error::Empty => "Enter the key id as hex digits, or clear it",
+        Error::NotHex => "The key id may contain only the hex digits 0-9 and A-F",
+        Error::OddLength => "The key id needs two hex digits per byte (an even count)",
+    }
 }
 
 pub const EDITOR_LABEL_SSH_TRANSFER: &str = "File transfer";

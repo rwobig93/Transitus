@@ -983,6 +983,7 @@ mod tests {
             smartcard_key: Some(SmartCardKeyChoice {
                 token_label: Some("token".into()),
                 key_label: None,
+                key_id: None,
                 fingerprint: Some("SHA256:abc".into()),
             }),
         };

@@ -1694,6 +1694,7 @@ mod tests {
         Ok(vec![CardKeyInfo {
             token,
             label: "PIV AUTH".to_owned(),
+            id: "01".to_owned(),
             fingerprint: "SHA256:abcdefgh1234".to_owned(),
             algorithm: "ecdsa-sha2-nistp256".to_owned(),
         }])

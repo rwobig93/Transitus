@@ -111,6 +111,10 @@ pub enum SignerError {
     /// A signer restricted to one key found none that matches.
     #[error("the chosen smart card key was not found")]
     ChosenKeyNotFound,
+    /// A signer restricted to one key could not look it up after logging in to its token
+    /// (none or several keys match, or the login failed); the text names the key.
+    #[error("{0}")]
+    ChosenKeyLookup(String),
     /// The key is valid but this signer must not offer it; the caller skips it silently.
     #[error("{0}")]
     Unsupported(&'static str),

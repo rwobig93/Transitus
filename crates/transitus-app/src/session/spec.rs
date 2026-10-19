@@ -85,6 +85,10 @@ pub struct FtpTarget {
 
 /// The protocol-specific part of a [`ConnectSpec`].
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "built once per connection; boxing the SSH settings would only add an allocation"
+)]
 pub enum Target {
     Ssh(SshTarget),
     Ftp(FtpTarget),

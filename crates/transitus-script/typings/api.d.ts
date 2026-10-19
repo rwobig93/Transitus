@@ -524,10 +524,12 @@ export interface SetDefaultProfileRequest {
 	kind: ProfileKind;
 }
 
-/** Filters picking one smart card key. A filter left unset matches any value; all unset means any key. */
+/** Filters picking one smart card key. A filter left unset matches any value; all unset means any key. A choice with a `key_id` or `key_label` but no `fingerprint` (typed, not picked from a listing) also names a key on a token that shows its keys only after PIN login: when no key listed without the PIN matches, the token is logged in to and searched for exactly one private key with that id and label. */
 export interface SmartCardKeyChoice {
 	/** OpenSSH SHA-256 fingerprint (`SHA256:...`). */
 	fingerprint?: string | null;
+	/** PKCS#11 key id (`CKA_ID`) as hex digits in either case, two per byte (`01`, `A1B2`). */
+	key_id?: string | null;
 	key_label?: string | null;
 	token_label?: string | null;
 }

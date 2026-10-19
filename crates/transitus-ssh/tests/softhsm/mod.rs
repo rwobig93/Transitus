@@ -57,6 +57,11 @@ pub enum Exposure {
     PublicKey,
     /// An X.509 certificate only; the public-key object is destroyed.
     Certificate,
+    /// Only the private key: the public-key object is destroyed and there is no certificate,
+    /// so nothing is listed before login.
+    PrivateOnly,
+    /// A `CKO_PUBLIC_KEY` object marked private (`CKA_PRIVATE`), visible only after login.
+    LoginOnly,
     /// Both, as OpenSC shows most PIV cards.
     Both,
 }
@@ -329,7 +334,7 @@ fn generate(session: &cryptoki::session::Session, spec: KeySpec) -> PublicKey {
     let label = spec.label.as_bytes().to_vec();
     let mut public_template = vec![
         Attribute::Token(true),
-        Attribute::Private(false),
+        Attribute::Private(spec.exposure == Exposure::LoginOnly),
         Attribute::Verify(true),
         Attribute::Id(id.clone()),
         Attribute::Label(label.clone()),
@@ -416,7 +421,7 @@ fn generate(session: &cryptoki::session::Session, spec: KeySpec) -> PublicKey {
             ])
             .expect("create certificate object");
     }
-    if spec.exposure == Exposure::Certificate {
+    if matches!(spec.exposure, Exposure::Certificate | Exposure::PrivateOnly) {
         session
             .destroy_object(public_handle)
             .expect("hide the public key object");

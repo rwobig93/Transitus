@@ -104,6 +104,11 @@ pub fn public_key_from_certificate(der: &[u8]) -> Result<PublicKey, KeyParseErro
     public_key_from_spki(tbs.expect(TAG_SEQUENCE)?)
 }
 
+/// The SSH public key of a DER `SubjectPublicKeyInfo` (PKCS#11 `CKA_PUBLIC_KEY_INFO`).
+pub fn public_key_from_spki_der(der: &[u8]) -> Result<PublicKey, KeyParseError> {
+    public_key_from_spki(Der(der).expect(TAG_SEQUENCE)?)
+}
+
 /// The SSH public key of a `SubjectPublicKeyInfo`'s contents (the bytes inside its outer
 /// `SEQUENCE`).
 fn public_key_from_spki(spki: &[u8]) -> Result<PublicKey, KeyParseError> {
@@ -291,6 +296,16 @@ pub(crate) mod tests {
         let cert = certificate_around(&ec_spki(OID_P256, &point));
         let key = public_key_from_certificate(&cert).unwrap();
         assert_eq!(key.key_data().ecdsa().unwrap().as_sec1_bytes(), point);
+    }
+
+    #[test]
+    fn a_bare_spki_yields_its_public_key() {
+        let point = p256_point();
+        let key = public_key_from_spki_der(&ec_spki(OID_P256, &point)).unwrap();
+        assert_eq!(key.key_data().ecdsa().unwrap().as_sec1_bytes(), point);
+        // A whole certificate is not a bare SubjectPublicKeyInfo.
+        let cert = certificate_around(&ec_spki(OID_P256, &point));
+        assert!(public_key_from_spki_der(&cert).is_err());
     }
 
     #[test]

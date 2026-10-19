@@ -160,6 +160,12 @@ pub enum SshEdit {
     Delegate(bool),
     /// The smart card key to sign in with; `None` is any key.
     SmartCardKey(Option<SmartCardKeyChoice>),
+    /// The typed smart card token label; empty clears it.
+    SmartCardToken(String),
+    /// The typed smart card key id (hex); empty clears it.
+    SmartCardKeyId(String),
+    /// The typed smart card key label; empty clears it.
+    SmartCardKeyLabel(String),
     Transfer(TransferMode),
     Forwarding(ForwardingEdit),
 }
@@ -171,7 +177,10 @@ impl SshEdit {
             Self::Profile(_) => FieldId::SshProfile,
             Self::Algorithms(_) => FieldId::SshAlgorithms,
             Self::Delegate(_) => FieldId::SshDelegation,
-            Self::SmartCardKey(_) => FieldId::SshSmartCardKey,
+            Self::SmartCardKey(_)
+            | Self::SmartCardToken(_)
+            | Self::SmartCardKeyId(_)
+            | Self::SmartCardKeyLabel(_) => FieldId::SshSmartCardKey,
             Self::Transfer(_) => FieldId::SshTransferMode,
             Self::Forwarding(edit) => edit.field(),
         }
@@ -216,11 +225,15 @@ impl SshForm {
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
             delegate_credentials: config.options.delegate_credentials,
-            // A choice that restricts nothing is the same as none.
+            // A choice that restricts nothing is the same as none, and a blank key id no id.
             smartcard_key: config
                 .options
                 .smartcard_key
                 .clone()
+                .map(|mut choice| {
+                    choice.key_id = choice.key_id.and_then(typed);
+                    choice
+                })
                 .filter(|choice| *choice != SmartCardKeyChoice::default()),
             transfer_mode: config.transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
@@ -234,9 +247,27 @@ impl SshForm {
             SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
             SshEdit::Delegate(on) => self.delegate_credentials = on,
             SshEdit::SmartCardKey(choice) => self.smartcard_key = choice,
+            SshEdit::SmartCardToken(token) => {
+                self.type_smartcard_key(|choice| choice.token_label = typed(token));
+            }
+            SshEdit::SmartCardKeyId(id) => {
+                self.type_smartcard_key(|choice| choice.key_id = typed(id));
+            }
+            SshEdit::SmartCardKeyLabel(label) => {
+                self.type_smartcard_key(|choice| choice.key_label = typed(label));
+            }
             SshEdit::Transfer(mode) => self.transfer_mode = mode,
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
         }
+    }
+
+    /// Edits the token, key id or key label of the smart card choice. A typed key may be one the PIN-free
+    /// listing does not show, so a picked key's fingerprint goes: it would keep that key out.
+    fn type_smartcard_key(&mut self, edit: impl FnOnce(&mut SmartCardKeyChoice)) {
+        let mut choice = self.smartcard_key.take().unwrap_or_default();
+        edit(&mut choice);
+        choice.fingerprint = None;
+        self.smartcard_key = Some(choice).filter(|choice| *choice != SmartCardKeyChoice::default());
     }
 
     fn apply(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
@@ -268,10 +299,23 @@ impl SshForm {
     /// `terminal` is false for SFTP and SCP sessions, which have no forwarding rows.
     fn validate(&self, terminal: bool, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
         self.algorithms.validate(policy, errors);
+        if policy.allows(FieldId::SshSmartCardKey)
+            && let Some(problem) = ssh_smartcard::key_id_problem(self.smartcard_key.as_ref())
+        {
+            errors.push(FormError::new(
+                FieldId::SshSmartCardKey,
+                ErrorKind::SmartCardKeyId(problem),
+            ));
+        }
         if terminal {
             self.forwarding.validate(policy, errors);
         }
     }
+}
+
+/// A typed text field value: `None` when there is nothing but whitespace.
+fn typed(text: String) -> Option<String> {
+    Some(text).filter(|text| !text.trim().is_empty())
 }
 
 // ---- Telnet ----
@@ -2201,6 +2245,7 @@ mod tests {
         stored.options.smartcard_key = Some(transitus_core::model::SmartCardKeyChoice {
             token_label: Some("token".to_owned()),
             key_label: None,
+            key_id: None,
             fingerprint: None,
         });
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
@@ -2219,6 +2264,7 @@ mod tests {
         SmartCardKeyChoice {
             token_label: Some("work card".to_owned()),
             key_label: Some(label.to_owned()),
+            key_id: None,
             fingerprint: Some(format!("SHA256:{label}")),
         }
     }
@@ -2246,6 +2292,81 @@ mod tests {
     fn a_stored_choice_that_restricts_nothing_reads_as_any_key() {
         let mut stored = stored_ssh();
         stored.options.smartcard_key = Some(SmartCardKeyChoice::default());
+        let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
+        assert_eq!(forms.ssh.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_typed_key_id_and_label_are_saved_read_back_and_drop_a_picked_fingerprint() {
+        let stored = stored_ssh();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(Some(card_key(
+            "PIV AUTH",
+        )))));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyId("0A".to_owned())));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyLabel(
+            "hidden".to_owned(),
+        )));
+        let typed = SmartCardKeyChoice {
+            token_label: Some("work card".to_owned()),
+            key_label: Some("hidden".to_owned()),
+            key_id: Some("0A".to_owned()),
+            fingerprint: None,
+        };
+        assert!(forms.validate(ProtocolKind::Ssh, &none()).is_empty());
+        let saved = saved_ssh(&forms, stored.clone(), &none());
+        assert_eq!(saved.options.smartcard_key, Some(typed.clone()));
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved.clone()));
+        assert_eq!(reopened.ssh.smartcard_key, Some(typed));
+
+        // Clearing the id and label leaves the token, which can be typed too.
+        reopened.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyId(" ".to_owned())));
+        reopened.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyLabel(String::new())));
+        reopened.edit(ProtocolEdit::Ssh(SshEdit::SmartCardToken(
+            "other card".to_owned(),
+        )));
+        let token_only = saved_ssh(&reopened, saved, &none());
+        assert_eq!(
+            token_only.options.smartcard_key,
+            Some(SmartCardKeyChoice {
+                token_label: Some("other card".to_owned()),
+                ..SmartCardKeyChoice::default()
+            })
+        );
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyLabel(
+            "x".to_owned(),
+        )));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyLabel(String::new())));
+        assert_eq!(forms.ssh.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_key_id_that_is_not_hex_does_not_validate_unless_locked() {
+        use transitus_core::model::SmartCardKeyIdError;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored_ssh()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyId("0g".to_owned())));
+        assert_eq!(
+            forms.validate(ProtocolKind::Ssh, &none()),
+            [FormError::new(
+                FieldId::SshSmartCardKey,
+                ErrorKind::SmartCardKeyId(SmartCardKeyIdError::NotHex)
+            )]
+        );
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyId("abc".to_owned())));
+        assert_eq!(
+            forms.validate(ProtocolKind::Ssh, &none())[0].kind,
+            ErrorKind::SmartCardKeyId(SmartCardKeyIdError::OddLength)
+        );
+        let locked = FieldPolicy::locking([FieldId::SshSmartCardKey]);
+        assert!(forms.validate(ProtocolKind::Ssh, &locked).is_empty());
+
+        // A blank stored id reads as no id instead of an error the empty field cannot clear.
+        let mut stored = stored_ssh();
+        stored.options.smartcard_key = Some(SmartCardKeyChoice {
+            key_id: Some(String::new()),
+            ..SmartCardKeyChoice::default()
+        });
         let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
         assert_eq!(forms.ssh.smartcard_key, None);
     }
@@ -2298,8 +2419,9 @@ mod tests {
     }
 
     /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
-    /// delegation check, the smart card key list and its button, the transfer mode and the
-    /// forwarding group (add, agent, X11 mode); a custom set adds its four lists and two checks.
+    /// delegation check, the smart card key list, its button and the typed token, key id and key
+    /// label, the transfer mode and the forwarding group (add, agent, X11 mode); a custom set
+    /// adds its four lists and two checks.
     #[test]
     fn tab_reaches_the_new_ssh_controls() {
         use crate::dialogs::keys::harness::Ui;
@@ -2320,7 +2442,7 @@ mod tests {
             .len()
         };
         let mut forms = ProtocolForms::default();
-        assert_eq!(stops(&forms), 5 + 2 + 3);
+        assert_eq!(stops(&forms), 5 + 2 + 3 + 3);
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
             AlgorithmsEdit::Custom {
@@ -2328,7 +2450,7 @@ mod tests {
                 start: EditorContext::default().start_algorithms(None),
             },
         )));
-        assert_eq!(stops(&forms), 5 + 2 + 3 + 6);
+        assert_eq!(stops(&forms), 5 + 2 + 3 + 3 + 6);
     }
 
     #[test]

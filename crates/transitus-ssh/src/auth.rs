@@ -613,15 +613,21 @@ impl PublicKeyMethod {
 
     async fn run(&self, session: &mut AuthSession<'_>) -> Result<AttemptOutcome, AuthError> {
         let mut per_signer = Vec::with_capacity(self.signers.len());
-        let mut chosen_missing = false;
+        // Why the chosen key is missing; a lookup failure names the key and wins.
+        let mut chosen_missing = None;
         {
             let context = session.signer_context();
             for (index, signer) in self.signers.iter().enumerate() {
                 match signer.identities(&context).await {
                     Ok(identities) => per_signer.push((index, identities)),
                     Err(SignerError::ChosenKeyNotFound) => {
-                        chosen_missing = true;
+                        chosen_missing
+                            .get_or_insert_with(|| SignerError::ChosenKeyNotFound.to_string());
                         tracing::info!(signer = signer.name(), "the chosen key was not found");
+                    }
+                    Err(SignerError::ChosenKeyLookup(reason)) => {
+                        tracing::info!(signer = signer.name(), error = %reason, "the chosen key could not be looked up");
+                        chosen_missing = Some(reason);
                     }
                     Err(err) => tracing::info!(
                         signer = signer.name(),
@@ -633,11 +639,7 @@ impl PublicKeyMethod {
         }
         let identities = order_identities(per_signer);
         if identities.is_empty() {
-            let reason = if chosen_missing {
-                SignerError::ChosenKeyNotFound.to_string()
-            } else {
-                "no keys available".into()
-            };
+            let reason = chosen_missing.unwrap_or_else(|| "no keys available".into());
             return Ok(AttemptOutcome::NotApplicable { reason });
         }
         let mut last = None;

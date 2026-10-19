@@ -164,6 +164,7 @@ impl CardBackend for CngBackend {
                 .map(|(certificate, public_key)| CardKey {
                     public_key: public_key.clone(),
                     label: certificate.label.clone(),
+                    id: Vec::new(),
                     token: certificate.provider.clone(),
                     has_certificate: true,
                 })

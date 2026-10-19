@@ -1703,10 +1703,20 @@ mod tests {
         let choice = SmartCardKeyChoice {
             token_label: Some("work card".into()),
             key_label: Some("PIV AUTH".into()),
+            key_id: Some("9a".into()),
             fingerprint: Some("SHA256:abc".into()),
         };
 
         let chosen = KeyFilter::from(&choice);
+        assert_eq!(
+            chosen,
+            KeyFilter::default()
+                .token_label("work card")
+                .key_label("PIV AUTH")
+                .key_id("9a")
+                .fingerprint("SHA256:abc"),
+            "every stored selector reaches the signer"
+        );
         let signer = factory
             .pkcs11_signer(&chosen)
             .expect("a module is configured");

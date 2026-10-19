@@ -670,6 +670,225 @@ async fn a_wrong_pin_costs_one_attempt_across_all_keys_of_the_token() {
         .unwrap();
 }
 
+/// A signer restricted to `token` and the typed key id and/or label, as the session editor
+/// stores them (no fingerprint).
+fn typed_signer(
+    hsm: &softhsm::SoftHsm,
+    token: &Token,
+    id: Option<&str>,
+    label: Option<&str>,
+) -> SmartCardSigner {
+    let choice = SmartCardKeyChoice {
+        token_label: Some(token.label.clone()),
+        key_label: label.map(str::to_owned),
+        key_id: id.map(str::to_owned),
+        fingerprint: None,
+    };
+    SmartCardSigner::pkcs11_module(hsm.module.clone()).with_filter(KeyFilter::from(&choice))
+}
+
+/// The `NotApplicable` reason of the publickey attempt in a failed authentication.
+fn publickey_reason(err: SshError) -> String {
+    let SshError::Auth(AuthError::Exhausted { attempts }) = err else {
+        panic!("unexpected error {err}");
+    };
+    attempts
+        .iter()
+        .find_map(|attempt| match &attempt.result {
+            AttemptResult::NotApplicable { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .expect("a publickey attempt that found no key")
+}
+
+#[tokio::test]
+async fn softhsm_private_only_key_is_found_by_id_or_label_after_login_and_authenticates() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p30-hidden",
+        "246810",
+        &[
+            KeySpec::new(KeyKind::P256, "listed", 1, Exposure::PublicKey),
+            KeySpec::new(KeyKind::Rsa, "hidden rsa", 0x2A, Exposure::PrivateOnly),
+        ],
+    );
+    let hidden = token.keys[1].clone();
+
+    // The login-free listing is unchanged: it shows the public key only.
+    let listed = SmartCardSigner::pkcs11_module(hsm.module.clone())
+        .list_keys()
+        .await
+        .unwrap();
+    let labels: Vec<&str> = listed
+        .iter()
+        .filter(|info| info.token == "p30-hidden")
+        .map(|info| info.label.as_str())
+        .collect();
+    assert_eq!(labels, ["listed"]);
+
+    let server = TestServer::start(key_server(vec![hidden.clone()], false)).await;
+    for (id, label) in [(Some("2A"), None), (None, Some("hidden rsa"))] {
+        let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["246810"])]);
+        let success = authenticate(
+            &server,
+            typed_signer(hsm, &token, id, label),
+            prompter.clone(),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{id:?}/{label:?}: {err}; server log: {:?}", server.log()));
+        assert_eq!(success.method, AuthMethodKind::PublicKey);
+        assert_eq!(pin_prompts(&prompter), ["p30-hidden"], "one PIN, at lookup");
+    }
+    assert!(
+        server
+            .log_with("auth:publickey:")
+            .contains(&"auth:publickey:ssh-rsa".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn softhsm_key_shown_only_after_login_takes_its_public_half_from_the_private_object() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p30-login-only",
+        "246810",
+        &[
+            KeySpec::new(KeyKind::P256, "login ec", 3, Exposure::LoginOnly),
+            KeySpec::new(KeyKind::P256, "private ec", 4, Exposure::PrivateOnly),
+        ],
+    );
+    let prompter = ScriptedPrompter::new(vec![
+        ScriptedResponse::Answers(vec!["246810"]),
+        ScriptedResponse::Answers(vec!["246810"]),
+    ]);
+    let context = SignerContext {
+        host: "host",
+        port: 22,
+        username: "alice",
+        prompter: &*prompter,
+    };
+
+    // A public-key object marked private is read once logged in.
+    let signer = typed_signer(hsm, &token, None, Some("login ec"));
+    let identities = signer.identities(&context).await.unwrap();
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].public_key, token.keys[0]);
+    sign_and_verify(&signer, &context, &identities[0], None).await;
+    signer.auth_finished().await;
+
+    // A private EC key alone: SoftHSM2 (2.6) gives it no CKA_EC_POINT or CKA_PUBLIC_KEY_INFO,
+    // so its public half cannot be derived and the error says so instead of guessing.
+    let signer = typed_signer(hsm, &token, Some("04"), None);
+    match signer.identities(&context).await {
+        Err(SignerError::ChosenKeyLookup(reason)) => {
+            assert!(reason.contains("public key is not readable"), "{reason}");
+            assert!(reason.contains("id 04"), "{reason}");
+        }
+        other => panic!("{:?}", other.map(|identities| identities.len())),
+    }
+    signer.auth_finished().await;
+}
+
+#[tokio::test]
+async fn softhsm_ambiguous_or_missing_typed_keys_are_refused_by_name() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p30-ambiguous",
+        "246810",
+        &[
+            KeySpec::new(KeyKind::Rsa, "dup", 5, Exposure::PrivateOnly),
+            KeySpec::new(KeyKind::Rsa, "dup", 6, Exposure::PrivateOnly),
+        ],
+    );
+    let server = TestServer::start(key_server(token.keys.clone(), false)).await;
+
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["246810"])]);
+    let err = authenticate(
+        &server,
+        typed_signer(hsm, &token, None, Some("dup")),
+        prompter,
+    )
+    .await
+    .unwrap_err();
+    let reason = publickey_reason(err);
+    assert!(reason.contains("label \"dup\""), "{reason}");
+    assert!(reason.contains("2 private keys"), "{reason}");
+    assert!(server.log_with("auth:publickey:").is_empty(), "no guess");
+
+    // The id tells them apart.
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["246810"])]);
+    authenticate(
+        &server,
+        typed_signer(hsm, &token, Some("06"), Some("dup")),
+        prompter,
+    )
+    .await
+    .unwrap_or_else(|err| panic!("{err}; server log: {:?}", server.log()));
+
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["246810"])]);
+    let err = authenticate(
+        &server,
+        typed_signer(hsm, &token, Some("99"), None),
+        prompter,
+    )
+    .await
+    .unwrap_err();
+    let reason = publickey_reason(err);
+    assert!(reason.contains("id 99"), "{reason}");
+    assert!(reason.contains("no private key"), "{reason}");
+
+    // A key id that is not hex is refused before any PIN is asked for.
+    let prompter = ScriptedPrompter::new(vec![]);
+    let err = authenticate(
+        &server,
+        typed_signer(hsm, &token, Some("0g"), None),
+        prompter.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(publickey_reason(err).contains("hex"));
+    assert!(pin_prompts(&prompter).is_empty());
+}
+
+#[tokio::test]
+async fn softhsm_a_wrong_pin_at_lookup_fails_fast() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p30-wrong-pin",
+        "246810",
+        &[KeySpec::new(
+            KeyKind::Rsa,
+            "hidden",
+            7,
+            Exposure::PrivateOnly,
+        )],
+    );
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["000000"])]);
+    let context = SignerContext {
+        host: "host",
+        port: 22,
+        username: "alice",
+        prompter: &*prompter,
+    };
+    let signer = typed_signer(hsm, &token, Some("07"), None);
+    for _ in 0..2 {
+        match signer.identities(&context).await {
+            Err(SignerError::ChosenKeyLookup(reason)) => {
+                assert!(reason.contains("incorrect PIN"), "{reason}");
+                assert!(reason.contains("id 07"), "{reason}");
+            }
+            other => panic!("{:?}", other.map(|identities| identities.len())),
+        }
+    }
+    assert_eq!(
+        pin_prompts(&prompter).len(),
+        1,
+        "the failed login is not retried"
+    );
+    assert!(hsm.pin_flags(&token).count_low, "one attempt was spent");
+    signer.auth_finished().await;
+}
+
 #[tokio::test]
 async fn a_cancelled_or_unavailable_pin_skips_the_token_without_prompting_again() {
     let (hsm, _serial) = hsm!();

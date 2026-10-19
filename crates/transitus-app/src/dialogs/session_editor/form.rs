@@ -227,6 +227,8 @@ pub enum ErrorKind {
     /// The tab text template does not parse.
     TabTitleTemplate(TemplateProblem),
     FtpUsernameInvalid,
+    /// The typed smart card key id is not hex.
+    SmartCardKeyId(transitus_core::model::SmartCardKeyIdError),
 }
 
 /// A validation problem and the field it belongs to.

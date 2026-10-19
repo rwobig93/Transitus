@@ -5,12 +5,17 @@
 //! thread, from the configured PKCS#11 module and the Windows certificate store, and kept in
 //! [`KeyListing`] for the life of the dialog. Reading the cards never asks for a PIN, and a
 //! stored choice whose card is not in the list stays selectable, shown as not present.
+//!
+//! Some cards list their keys only after the PIN, so the picker cannot show them. For those the
+//! key id (hex `CKA_ID`) and label can be typed under the picker; the connection then logs in
+//! and looks the key up. Typing drops a picked key's fingerprint, which would keep such a key
+//! out.
 
 use std::path::{Path, PathBuf};
 
-use iced::Element;
 use iced::widget::{column, row, text};
-use transitus_core::model::SmartCardKeyChoice;
+use iced::{Alignment, Element, Length};
+use transitus_core::model::{SmartCardKeyChoice, SmartCardKeyId, SmartCardKeyIdError};
 use transitus_ssh::smartcard::{
     CardKeyInfo, KeyFilter, MAX_LISTED_KEYS, SmartCardError, SmartCardSigner,
 };
@@ -19,6 +24,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
 
@@ -124,6 +130,7 @@ pub fn choices(
         label: strings::editor_ssh_smartcard_key(
             Some(&info.token),
             Some(&info.label),
+            None,
             Some(&info.fingerprint),
         ),
         value: Some(info.choice()),
@@ -135,10 +142,15 @@ pub fn choices(
         let filter = KeyFilter::from(current);
         let present = listing.keys().iter().any(|info| filter.matches_info(info));
         choices.push(Choice {
-            label: if matches!(listing, KeyListing::Listed(_)) && !present {
-                strings::editor_ssh_smartcard_missing(&label)
-            } else {
-                label
+            label: match listing {
+                KeyListing::Listed(_) if present => label,
+                // A typed key the listing does not show may be on a card that hides its keys
+                // until the PIN is entered.
+                KeyListing::Listed(_) if current.searched_after_login() => {
+                    strings::editor_ssh_smartcard_after_pin(&label)
+                }
+                KeyListing::Listed(_) => strings::editor_ssh_smartcard_missing(&label),
+                _ => label,
             },
             value: Some(current.clone()),
         });
@@ -150,6 +162,7 @@ fn describe(choice: &SmartCardKeyChoice) -> String {
     strings::editor_ssh_smartcard_key(
         choice.token_label.as_deref(),
         choice.key_label.as_deref(),
+        choice.key_id.as_deref(),
         choice.fingerprint.as_deref(),
     )
 }
@@ -179,22 +192,26 @@ pub fn view<'a>(
         _ => {}
     }
     notes.push(strings::EDITOR_SSH_SMARTCARD_NOTE);
+    notes.push(strings::EDITOR_SSH_SMARTCARD_TYPED_NOTE);
+    let typed = TypedKey::of(current.as_ref());
     let mut rows = column![fields.noted_row(
         FieldId::SshSmartCardKey,
         strings::EDITOR_LABEL_SSH_SMARTCARD_KEY,
         shown,
         &notes,
         move || {
-            row![
-                fields.choice(
-                    FieldId::SshSmartCardKey,
-                    choices,
-                    Some(&selected),
-                    |choice| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(
-                        SshEdit::SmartCardKey(choice)
-                    )))
-                ),
-                key_button(text(button)).on_press_maybe(idle.then_some(Message::ListCardKeys)),
+            column![
+                row![
+                    fields.choice(
+                        FieldId::SshSmartCardKey,
+                        choices,
+                        Some(&selected),
+                        |choice| ssh(SshEdit::SmartCardKey(choice))
+                    ),
+                    key_button(text(button)).on_press_maybe(idle.then_some(Message::ListCardKeys)),
+                ]
+                .spacing(8),
+                typed.view(fields),
             ]
             .spacing(8)
             .into()
@@ -204,7 +221,86 @@ pub fn view<'a>(
     if let KeyListing::Failed(reason) = listing {
         rows = rows.push(text(reason.clone()).size(12).style(text::danger));
     }
+    // Checked as the id is typed; once a save was tried the row shows the same error itself.
+    let shown_on_row = fields
+        .errors
+        .iter()
+        .any(|error| error.field == FieldId::SshSmartCardKey);
+    if let Some(problem) = key_id_problem(current.as_ref())
+        && !shown_on_row
+        && fields.form.field_state(FieldId::SshSmartCardKey) == RowState::Editable
+    {
+        rows = rows.push(
+            text(strings::smartcard_key_id_error(problem))
+                .size(12)
+                .style(text::danger),
+        );
+    }
     rows.into()
+}
+
+fn ssh(edit: SshEdit) -> Message {
+    Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)))
+}
+
+/// What is wrong with the typed key id of `choice`, if anything.
+pub fn key_id_problem(choice: Option<&SmartCardKeyChoice>) -> Option<SmartCardKeyIdError> {
+    SmartCardKeyId::parse(choice?.key_id.as_deref()?).err()
+}
+
+/// The typed token, key id and key label of the current choice, for a card that lists its
+/// keys only after the PIN.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TypedKey {
+    token: String,
+    id: String,
+    label: String,
+}
+
+impl TypedKey {
+    fn of(choice: Option<&SmartCardKeyChoice>) -> Self {
+        let text = |field: fn(&SmartCardKeyChoice) -> &Option<String>| {
+            choice.and_then(|c| field(c).clone()).unwrap_or_default()
+        };
+        Self {
+            token: text(|c| &c.token_label),
+            id: text(|c| &c.key_id),
+            label: text(|c| &c.key_label),
+        }
+    }
+
+    fn view<'a>(&self, fields: &FieldView<'_>) -> Element<'a, Message> {
+        row![
+            text(strings::EDITOR_SSH_SMARTCARD_TYPED).size(13),
+            fields
+                .input(
+                    FieldId::SshSmartCardKey,
+                    strings::EDITOR_SSH_SMARTCARD_TOKEN_PLACEHOLDER,
+                    &self.token,
+                )
+                .on_input(|token| ssh(SshEdit::SmartCardToken(token)))
+                .width(Length::FillPortion(2)),
+            fields
+                .input(
+                    FieldId::SshSmartCardKey,
+                    strings::EDITOR_SSH_SMARTCARD_ID_PLACEHOLDER,
+                    &self.id,
+                )
+                .on_input(|id| ssh(SshEdit::SmartCardKeyId(id)))
+                .width(Length::FillPortion(1)),
+            fields
+                .input(
+                    FieldId::SshSmartCardKey,
+                    strings::EDITOR_SSH_SMARTCARD_LABEL_PLACEHOLDER,
+                    &self.label,
+                )
+                .on_input(|label| ssh(SshEdit::SmartCardKeyLabel(label)))
+                .width(Length::FillPortion(2)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +311,7 @@ mod tests {
         CardKeyInfo {
             token: token.into(),
             label: label.into(),
+            id: "01".into(),
             fingerprint: fingerprint.into(),
             algorithm: "ecdsa-sha2-nistp256".into(),
         }
@@ -286,6 +383,49 @@ mod tests {
         };
         let choices = choices(&listed(), Some(&stored));
         assert_eq!(choices[3].label, "SIGN");
+    }
+
+    #[test]
+    fn a_typed_key_the_listing_does_not_show_is_looked_up_after_the_pin() {
+        let typed = SmartCardKeyChoice {
+            token_label: Some("work card".into()),
+            key_id: Some("0A".into()),
+            ..SmartCardKeyChoice::default()
+        };
+        let read = choices(&listed(), Some(&typed));
+        assert_eq!(read[3].label, "work card - id 0A (looked up after the PIN)");
+        // The listed keys have id 01: a typed id they carry is simply present.
+        let present = SmartCardKeyChoice {
+            key_id: Some("01".into()),
+            ..typed.clone()
+        };
+        assert_eq!(
+            choices(&listed(), Some(&present))[3].label,
+            "work card - id 01"
+        );
+        assert_eq!(key_id_problem(Some(&typed)), None);
+        assert_eq!(
+            key_id_problem(Some(&SmartCardKeyChoice {
+                key_id: Some("0".into()),
+                ..typed
+            })),
+            Some(SmartCardKeyIdError::OddLength)
+        );
+        assert_eq!(key_id_problem(None), None);
+    }
+
+    #[test]
+    fn the_typed_fields_show_the_choice_id_and_label() {
+        assert_eq!(TypedKey::of(None), TypedKey::default());
+        let picked = info("work card", "PIV AUTH", "SHA256:x").choice();
+        assert_eq!(
+            TypedKey::of(Some(&picked)),
+            TypedKey {
+                token: "work card".into(),
+                id: String::new(),
+                label: "PIV AUTH".into()
+            }
+        );
     }
 
     #[test]

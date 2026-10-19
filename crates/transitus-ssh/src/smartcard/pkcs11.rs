@@ -16,6 +16,14 @@
 //!    closes every session; `transitus_smartcard::pkcs11::Pkcs11Session` does the `C_Logout`/
 //!    `C_CloseSession` on drop.
 //!
+//! [`hidden_keys`](CardBackend::hidden_keys) serves tokens that show their keys only after
+//! login: it logs in to the one token in question (the filter's token label, or the only token
+//! present) through the same per-token login as signing, finds exactly one private key by the
+//! filter's `CKA_ID` and/or `CKA_LABEL`, and takes its public key from the public-key object or
+//! certificate visible after login, else from the private object itself (RSA modulus and
+//! exponent, or `CKA_EC_POINT`/`CKA_PUBLIC_KEY_INFO` when the token provides them). A private
+//! EC key without any of those cannot be used: its public point is not derivable on the host.
+//!
 //! A failed login (cancelled, wrong or locked PIN) is remembered for the authentication, so the
 //! remaining keys on that token fail fast instead of prompting and spending more retries.
 
@@ -33,28 +41,63 @@ use cryptoki::slot::Slot;
 use cryptoki::types::AuthPin;
 use russh::keys::PublicKey;
 use tokio::sync::Mutex;
+use transitus_core::model::SmartCardKeyId;
 use transitus_smartcard::pin::{PinOutcome, PinPrompt, PinRequest};
 use transitus_smartcard::pkcs11::{Pkcs11Error, Pkcs11Module, Pkcs11Session};
 use zeroize::Zeroizing;
 
 use super::x509::{self, KeyParseError};
-use super::{CardBackend, CardKey, PinAsker, PinDenied, SignScheme, blocking};
+use super::{CardBackend, CardKey, KeyFilter, PinAsker, PinDenied, SignScheme, blocking};
 use crate::BoxFuture;
 use crate::signer::{SignerContext, SignerError};
+
+/// An initialized token as found in its slot.
+#[derive(Clone)]
+struct TokenRef {
+    slot: Slot,
+    label: String,
+    /// Slot ids can be renumbered when cards come and go; label plus serial confirm that the
+    /// token in `slot` is still the one the key was listed on.
+    serial: String,
+}
 
 /// A key the backend found on a token.
 #[derive(Clone)]
 struct KeyRecord {
-    slot: Slot,
-    token_label: String,
-    /// Slot ids can be renumbered when cards come and go; label plus serial confirm that the
-    /// token in `slot` is still the one the key was listed on.
-    token_serial: String,
+    token: TokenRef,
     /// `CKA_ID`: links the public key, the certificate and the private key.
     id: Vec<u8>,
     label: String,
     public_key: PublicKey,
     has_certificate: bool,
+}
+
+impl KeyRecord {
+    fn new(token: TokenRef, key: TokenKey) -> Self {
+        Self {
+            token,
+            id: key.id,
+            label: key.label,
+            public_key: key.public_key,
+            has_certificate: key.has_certificate,
+        }
+    }
+
+    fn card_key(&self) -> CardKey {
+        CardKey {
+            public_key: self.public_key.clone(),
+            label: self.label.clone(),
+            id: self.id.clone(),
+            token: self.token.label.clone(),
+            has_certificate: self.has_certificate,
+        }
+    }
+}
+
+/// What the post-login lookup searches private keys for: `CKA_ID` and/or `CKA_LABEL`.
+struct Selector {
+    id: Option<Vec<u8>>,
+    label: Option<String>,
 }
 
 enum LoginState {
@@ -127,35 +170,34 @@ impl Pkcs11Backend {
             .cloned()
     }
 
-    /// The logged-in session of `record`'s token, logging in first if needed.
+    /// The logged-in session of `token`, logging in first if needed.
     async fn session_for(
         &self,
         context: &SignerContext<'_>,
-        record: &KeyRecord,
+        token_ref: &TokenRef,
     ) -> Result<Arc<StdMutex<Pkcs11Session>>, SignerError> {
         let mut logins = self.logins.lock().await;
-        match logins.get(&record.slot.id()) {
+        match logins.get(&token_ref.slot.id()) {
             Some(LoginState::Ready(session)) => return Ok(session.clone()),
             Some(LoginState::Failed(reason)) => return Err(SignerError::Backend(reason.clone())),
             None => {}
         }
         let failed = |logins: &mut HashMap<u64, LoginState>, reason: String| {
-            logins.insert(record.slot.id(), LoginState::Failed(reason.clone()));
+            logins.insert(token_ref.slot.id(), LoginState::Failed(reason.clone()));
             SignerError::Backend(reason)
         };
         let module = self.module().await?;
-        let token = token_name(&record.token_label);
+        let token = token_name(&token_ref.label);
         let info = module
-            .token_info(record.slot)
+            .token_info(token_ref.slot)
             .map_err(|err| SignerError::Backend(format!("cannot read {token}: {err}")))?;
-        if info.label().trim() != record.token_label
-            || info.serial_number().trim() != record.token_serial
+        if info.label().trim() != token_ref.label || info.serial_number().trim() != token_ref.serial
         {
             return Err(SignerError::Backend(format!(
                 "{token} is no longer in the slot its keys were listed from"
             )));
         }
-        let mut request = PinRequest::new(record.token_label.clone());
+        let mut request = PinRequest::new(token_ref.label.clone());
         match PinGate::of(info.user_pin_locked(), info.user_pin_final_try()) {
             // Honour the retry counter: never prompt for (and burn an attempt on) a locked PIN.
             PinGate::Locked => {
@@ -171,11 +213,11 @@ impl Pkcs11Backend {
             context,
             denied: StdMutex::new(None),
         };
-        match module.open_session(record.slot, &bridge, request).await {
+        match module.open_session(token_ref.slot, &bridge, request).await {
             Ok(session) => {
-                tracing::debug!(token = %record.token_label, "smart card login succeeded");
+                tracing::debug!(token = %token_ref.label, "smart card login succeeded");
                 let session = Arc::new(StdMutex::new(session));
-                logins.insert(record.slot.id(), LoginState::Ready(session.clone()));
+                logins.insert(token_ref.slot.id(), LoginState::Ready(session.clone()));
                 Ok(session)
             }
             Err(Pkcs11Error::PinCancelled) => {
@@ -189,7 +231,7 @@ impl Pkcs11Backend {
             Err(err) => {
                 let mut reason = login_failure(&err, &token);
                 if matches!(rv_error(&err), Some(RvError::PinIncorrect))
-                    && let Ok(after) = module.token_info(record.slot)
+                    && let Ok(after) = module.token_info(token_ref.slot)
                 {
                     if after.user_pin_locked() {
                         reason.push_str("; the PIN is now locked");
@@ -197,7 +239,7 @@ impl Pkcs11Backend {
                         reason.push_str("; one attempt is left before the card locks");
                     }
                 }
-                tracing::info!(token = %record.token_label, error = %reason, "smart card login failed");
+                tracing::info!(token = %token_ref.label, error = %reason, "smart card login failed");
                 Err(failed(&mut logins, reason))
             }
         }
@@ -216,17 +258,69 @@ impl CardBackend for Pkcs11Backend {
         Box::pin(async move {
             let module = self.module().await?;
             let records = blocking(move || enumerate(&module)).await??;
-            let keys = records
-                .iter()
-                .map(|record| CardKey {
-                    public_key: record.public_key.clone(),
-                    label: record.label.clone(),
-                    token: record.token_label.clone(),
-                    has_certificate: record.has_certificate,
-                })
-                .collect();
+            let keys = records.iter().map(KeyRecord::card_key).collect();
             *self.keys.lock().unwrap_or_else(PoisonError::into_inner) = records;
             Ok(keys)
+        })
+    }
+
+    fn hidden_keys<'a>(
+        &'a self,
+        context: &'a SignerContext<'a>,
+        filter: &'a KeyFilter,
+    ) -> BoxFuture<'a, Result<Vec<CardKey>, SignerError>> {
+        Box::pin(async move {
+            let wanted = filter.describe_key();
+            let lookup = |reason: &dyn std::fmt::Display| {
+                SignerError::ChosenKeyLookup(format!("{wanted}: {reason}"))
+            };
+            let id = match filter.key_id.as_deref().map(SmartCardKeyId::parse) {
+                Some(Ok(id)) => Some(id.as_bytes().to_vec()),
+                Some(Err(err)) => return Err(lookup(&err)),
+                None => None,
+            };
+            let selector = Selector {
+                id,
+                label: filter.key_label.clone(),
+            };
+            let module = self.module().await?;
+            let tokens = blocking(move || tokens(&module)).await??;
+            let mut candidates = tokens.into_iter().filter(|token| {
+                filter
+                    .token_label
+                    .as_deref()
+                    .is_none_or(|want| want == token.label)
+            });
+            // Logging in to every card just to search it would ask for PINs the key may not
+            // need; without a token label the search runs only when one card is present.
+            let token = match (candidates.next(), candidates.next()) {
+                (None, _) => return Ok(Vec::new()),
+                (Some(token), None) => token,
+                (Some(_), Some(_)) => {
+                    return Err(lookup(
+                        &"several smart cards are present; set the token label to search one",
+                    ));
+                }
+            };
+            tracing::debug!(token = %token.label, "looking up a smart card key after login");
+            let session = self
+                .session_for(context, &token)
+                .await
+                .map_err(|err| lookup(&err))?;
+            let name = token_name(&token.label);
+            let found = blocking(move || {
+                let session = session.lock().unwrap_or_else(PoisonError::into_inner);
+                hidden_key(session.inner(), &selector, &name)
+            })
+            .await?
+            .map_err(|reason| lookup(&reason))?;
+            let record = KeyRecord::new(token, found);
+            let key = record.card_key();
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(record);
+            Ok(vec![key])
         })
     }
 
@@ -239,9 +333,9 @@ impl CardBackend for Pkcs11Backend {
     ) -> BoxFuture<'a, Result<Vec<u8>, SignerError>> {
         Box::pin(async move {
             let record = self.record_for(key).ok_or(SignerError::UnknownIdentity)?;
-            let session = self.session_for(context, &record).await?;
+            let session = self.session_for(context, &record.token).await?;
             let input = scheme.pkcs11_input(digest);
-            let slot_id = record.slot.id();
+            let slot_id = record.token.slot.id();
             let outcome = blocking(move || {
                 let session = session.lock().unwrap_or_else(PoisonError::into_inner);
                 sign_on_token(session.inner(), &record, scheme, &input)
@@ -358,46 +452,151 @@ fn describe_login_failure(
     }
 }
 
-/// Every key on every initialized token, without logging in.
-fn enumerate(module: &Pkcs11Module) -> Result<Vec<KeyRecord>, SignerError> {
+/// Every initialized token that answers a token info query.
+fn tokens(module: &Pkcs11Module) -> Result<Vec<TokenRef>, SignerError> {
     let slots = module
         .slots_with_initialized_token()
         .map_err(|err| SignerError::Backend(format!("cannot list smart card slots: {err}")))?;
-    let mut records = Vec::new();
-    for slot in slots {
-        let (token_label, token_serial) = match module.token_info(slot) {
-            Ok(info) => (
-                info.label().trim().to_owned(),
-                info.serial_number().trim().to_owned(),
-            ),
+    Ok(slots
+        .into_iter()
+        .filter_map(|slot| match module.token_info(slot) {
+            Ok(info) => Some(TokenRef {
+                slot,
+                label: info.label().trim().to_owned(),
+                serial: info.serial_number().trim().to_owned(),
+            }),
             Err(err) => {
                 tracing::warn!(error = %err, "skipping a token that cannot be queried");
-                continue;
+                None
             }
-        };
-        let session = match module.open_public_session(slot) {
+        })
+        .collect())
+}
+
+/// Every key on every initialized token, without logging in.
+fn enumerate(module: &Pkcs11Module) -> Result<Vec<KeyRecord>, SignerError> {
+    let mut records = Vec::new();
+    for token in tokens(module)? {
+        let session = match module.open_public_session(token.slot) {
             Ok(session) => session,
             Err(err) => {
-                tracing::warn!(token = %token_label, error = %err, "skipping a token that cannot be opened");
+                tracing::warn!(token = %token.label, error = %err, "skipping a token that cannot be opened");
                 continue;
             }
         };
         match token_keys(session.inner()) {
-            Ok(keys) => records.extend(keys.into_iter().map(|key| KeyRecord {
-                slot,
-                token_label: token_label.clone(),
-                token_serial: token_serial.clone(),
-                id: key.id,
-                label: key.label,
-                public_key: key.public_key,
-                has_certificate: key.has_certificate,
-            })),
+            Ok(keys) => records.extend(
+                keys.into_iter()
+                    .map(|key| KeyRecord::new(token.clone(), key)),
+            ),
             Err(err) => {
-                tracing::warn!(token = %token_label, error = %err, "cannot read a token's keys");
+                tracing::warn!(token = %token.label, error = %err, "cannot read a token's keys");
             }
         }
     }
     Ok(records)
+}
+
+/// The one private key matching `selector` on a logged-in token, with its public key: from
+/// the public-key object or certificate sharing its `CKA_ID` (its label when it has no id),
+/// else from the private object's own public attributes (RSA modulus and exponent, EC point,
+/// `CKA_PUBLIC_KEY_INFO`). The error is a user-facing reason; `token` names the token.
+fn hidden_key(session: &Session, selector: &Selector, token: &str) -> Result<TokenKey, String> {
+    let failed = |err: CryptokiError| format!("cannot search {token}: {err}");
+    let mut template = vec![
+        Attribute::Class(ObjectClass::PRIVATE_KEY),
+        Attribute::Sign(true),
+    ];
+    if let Some(id) = &selector.id {
+        template.push(Attribute::Id(id.clone()));
+    }
+    if let Some(label) = &selector.label {
+        template.push(Attribute::Label(label.clone().into_bytes()));
+    }
+    let private_key = match session.find_objects(&template).map_err(failed)?.as_slice() {
+        [] => {
+            return Err(format!(
+                "no private key on {token} matches, even after login"
+            ));
+        }
+        [one] => *one,
+        several => {
+            return Err(format!(
+                "{} private keys on {token} match; name the key by a unique id or label",
+                several.len()
+            ));
+        }
+    };
+    let attributes = session
+        .get_attributes(
+            private_key,
+            &[
+                AttributeType::KeyType,
+                AttributeType::Id,
+                AttributeType::Label,
+                AttributeType::Modulus,
+                AttributeType::PublicExponent,
+                AttributeType::EcParams,
+                AttributeType::EcPoint,
+                AttributeType::PublicKeyInfo,
+            ],
+        )
+        .map_err(failed)?;
+    let (id, label) = id_and_label(&attributes);
+    let linked = token_keys(session)
+        .map_err(failed)?
+        .into_iter()
+        .find(|key| {
+            if id.is_empty() {
+                !label.is_empty() && key.label == label
+            } else {
+                key.id == id
+            }
+        });
+    if let Some(key) = linked {
+        return Ok(TokenKey { id, label, ..key });
+    }
+    let public_key = public_key_object(&attributes)
+        .map(|key| key.public_key)
+        .or_else(|err| {
+            spki(&attributes).map_err(|spki_err| {
+                tracing::debug!(error = %err, spki = %spki_err, "no public half on a private key object");
+                format!(
+                    "the private key on {token} matches, but its public key is not readable: \
+                     the token shows no public key object or certificate for it"
+                )
+            })
+        })?;
+    Ok(TokenKey {
+        id,
+        label,
+        public_key,
+        has_certificate: false,
+    })
+}
+
+fn id_and_label(attributes: &[Attribute]) -> (Vec<u8>, String) {
+    let (mut id, mut label) = (Vec::new(), String::new());
+    for attribute in attributes {
+        match attribute {
+            Attribute::Id(bytes) => id = bytes.clone(),
+            Attribute::Label(bytes) => label = text(bytes),
+            _ => {}
+        }
+    }
+    (id, label)
+}
+
+/// The public key in a `CKA_PUBLIC_KEY_INFO` attribute.
+fn spki(attributes: &[Attribute]) -> Result<PublicKey, KeyParseError> {
+    attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            Attribute::PublicKeyInfo(der) if !der.is_empty() => Some(der),
+            _ => None,
+        })
+        .ok_or(KeyParseError::Unsupported("no public key info"))
+        .and_then(|der| x509::public_key_from_spki_der(der))
 }
 
 struct TokenKey {

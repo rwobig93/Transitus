@@ -29,6 +29,14 @@
 //! with a set filter offers only matching keys and, when none matches, fails with
 //! [`SignerError::ChosenKeyNotFound`] instead of falling back to another key.
 //!
+//! Some tokens show their keys only after PIN login, so the PIN-free listing finds nothing on
+//! them. A filter naming a key id (`CKA_ID`, hex) or key label without a fingerprint (typed, not
+//! picked from a listing) covers them: when no listed key matches,
+//! [`CardBackend::hidden_keys`] logs in to the (one) token and looks for exactly one private
+//! key with that id and label. This is the only case in which a PIN is asked for
+//! while the identities are gathered rather than at the first signature. None or several
+//! matches fail with [`SignerError::ChosenKeyLookup`] naming the key, never a guess.
+//!
 //! ## PIN handling
 //! The PIN is requested through the session's [`AuthPrompter`](crate::prompt::AuthPrompter)
 //! as [`PromptKind::Pin`](crate::prompt::PromptKind), only when a token is first used, held
@@ -52,7 +60,7 @@ use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Mpint, Signature};
 use russh::keys::{Certificate, HashAlg, PublicKey};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use transitus_core::logging::Secret;
-use transitus_core::model::SmartCardKeyChoice;
+use transitus_core::model::{SmartCardKeyChoice, SmartCardKeyId};
 
 use crate::BoxFuture;
 use crate::prompt::{NoPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
@@ -238,6 +246,8 @@ pub struct CardKey {
     pub public_key: PublicKey,
     /// The key or certificate label (`CKA_LABEL`, certificate subject).
     pub label: String,
+    /// The PKCS#11 key id (`CKA_ID`); empty when the backend has none.
+    pub id: Vec<u8>,
     /// The token label or key storage provider the key lives on.
     pub token: String,
     /// The public key was derived from, or is backed by, an X.509 certificate on the token.
@@ -265,6 +275,8 @@ pub struct CardKeyInfo {
     pub token: String,
     /// The key or certificate label.
     pub label: String,
+    /// The PKCS#11 key id (`CKA_ID`) as lowercase hex; empty when the backend has none.
+    pub id: String,
     /// OpenSSH SHA-256 fingerprint (`SHA256:...`).
     pub fingerprint: String,
     /// The OpenSSH key algorithm name (`ssh-rsa`, `ecdsa-sha2-nistp256`, ...).
@@ -276,6 +288,7 @@ impl CardKeyInfo {
         Self {
             token: key.token.clone(),
             label: key.label.clone(),
+            id: hex_id(&key.id),
             fingerprint: key.public_key.fingerprint(HashAlg::Sha256).to_string(),
             algorithm: key.public_key.algorithm().to_string(),
         }
@@ -286,9 +299,14 @@ impl CardKeyInfo {
         SmartCardKeyChoice {
             token_label: Some(self.token.clone()),
             key_label: Some(self.label.clone()),
+            key_id: None,
             fingerprint: Some(self.fingerprint.clone()),
         }
     }
+}
+
+fn hex_id(id: &[u8]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Restricts which keys a [`SmartCardSigner`] offers (a multi-token setup, or a profile that
@@ -297,6 +315,8 @@ impl CardKeyInfo {
 pub struct KeyFilter {
     token_label: Option<String>,
     key_label: Option<String>,
+    /// As typed; a value that is not hex matches no key and fails the post-login lookup.
+    key_id: Option<String>,
     fingerprint: Option<String>,
 }
 
@@ -313,6 +333,12 @@ impl KeyFilter {
         self
     }
 
+    /// Only the key with this PKCS#11 key id (`CKA_ID`), as hex digits in either case.
+    pub fn key_id(mut self, id: impl Into<String>) -> Self {
+        self.key_id = Some(id.into());
+        self
+    }
+
     /// Only the key with this OpenSSH SHA-256 fingerprint (`SHA256:...`).
     pub fn fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
         self.fingerprint = Some(fingerprint.into());
@@ -321,27 +347,64 @@ impl KeyFilter {
 
     /// Whether the filter restricts anything.
     pub fn is_set(&self) -> bool {
-        self.token_label.is_some() || self.key_label.is_some() || self.fingerprint.is_some()
+        self.token_label.is_some()
+            || self.key_label.is_some()
+            || self.key_id.is_some()
+            || self.fingerprint.is_some()
+    }
+
+    /// Whether a token hiding its keys until login is searched for the key
+    /// ([`CardBackend::hidden_keys`]): it is named by id or label and has no fingerprint, which
+    /// only a PIN-free listing provides (that key was visible without login).
+    pub fn searched_after_login(&self) -> bool {
+        (self.key_id.is_some() || self.key_label.is_some()) && self.fingerprint.is_none()
     }
 
     pub fn matches(&self, key: &CardKey) -> bool {
-        self.accepts(&key.token, &key.label, || {
+        self.accepts(&key.token, &key.label, &hex_id(&key.id), || {
             key.public_key.fingerprint(HashAlg::Sha256).to_string()
         })
     }
 
     /// Whether the key described by `info` passes the filter.
     pub fn matches_info(&self, info: &CardKeyInfo) -> bool {
-        self.accepts(&info.token, &info.label, || info.fingerprint.clone())
+        self.accepts(&info.token, &info.label, &info.id, || {
+            info.fingerprint.clone()
+        })
     }
 
-    fn accepts(&self, token: &str, label: &str, fingerprint: impl FnOnce() -> String) -> bool {
+    fn accepts(
+        &self,
+        token: &str,
+        label: &str,
+        hex_id: &str,
+        fingerprint: impl FnOnce() -> String,
+    ) -> bool {
         self.token_label.as_deref().is_none_or(|want| want == token)
             && self.key_label.as_deref().is_none_or(|want| want == label)
+            && self.key_id.as_deref().is_none_or(|want| {
+                SmartCardKeyId::parse(want).is_ok_and(|want| want.to_string() == hex_id)
+            })
             && self
                 .fingerprint
                 .as_deref()
                 .is_none_or(|want| want == fingerprint())
+    }
+
+    /// What names the key, for messages: `id 01 and label "PIV AUTH" on smart card "work"`.
+    fn describe_key(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(id) = &self.key_id {
+            parts.push(format!("id {}", id.trim()));
+        }
+        if let Some(label) = &self.key_label {
+            parts.push(format!("label \"{label}\""));
+        }
+        let mut text = format!("the smart card key with {}", parts.join(" and "));
+        if let Some(token) = &self.token_label {
+            text.push_str(&format!(" on \"{token}\""));
+        }
+        text
     }
 }
 
@@ -350,6 +413,7 @@ impl From<&SmartCardKeyChoice> for KeyFilter {
         Self {
             token_label: choice.token_label.clone(),
             key_label: choice.key_label.clone(),
+            key_id: choice.key_id.clone(),
             fingerprint: choice.fingerprint.clone(),
         }
     }
@@ -367,6 +431,20 @@ pub trait CardBackend: Send + Sync {
         &'a self,
         context: &'a SignerContext<'a>,
     ) -> BoxFuture<'a, Result<Vec<CardKey>, SignerError>>;
+
+    /// The key named by `filter`'s key id and/or key label on a token that shows it only after
+    /// PIN login. Called only when [`keys`](Self::keys) listed no key passing `filter`; may
+    /// log in (asking for the PIN). Returns the one matching key, nothing when no token is
+    /// there to search, and [`SignerError::ChosenKeyLookup`] when none or several keys
+    /// match. The default finds nothing: a backend that lists every key without a PIN has
+    /// nothing more to show.
+    fn hidden_keys<'a>(
+        &'a self,
+        _context: &'a SignerContext<'a>,
+        _filter: &'a KeyFilter,
+    ) -> BoxFuture<'a, Result<Vec<CardKey>, SignerError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// Signs `digest` (the `scheme` hash of the data) with the private key belonging to
     /// `key`, logging in first if the token demands it. Returns the token's raw signature
@@ -474,7 +552,12 @@ impl SshSigner for SmartCardSigner {
         context: &'a SignerContext<'a>,
     ) -> BoxFuture<'a, Result<Vec<SignerIdentity>, SignerError>> {
         Box::pin(async move {
-            let keys = self.backend.keys(context).await?;
+            let mut keys = self.backend.keys(context).await?;
+            if self.filter.searched_after_login()
+                && !keys.iter().any(|key| self.filter.matches(key))
+            {
+                keys = self.backend.hidden_keys(context, &self.filter).await?;
+            }
             let mut identities = Vec::with_capacity(keys.len());
             let chosen: Vec<&CardKey> =
                 keys.iter().filter(|key| self.filter.matches(key)).collect();
@@ -788,10 +871,28 @@ mod tests {
         let key = CardKey {
             public_key: public_key.clone(),
             label: "PIV AUTH".into(),
+            id: vec![0x9A, 0x01],
             token: "work card".into(),
             has_certificate: true,
         };
         assert!(KeyFilter::default().matches(&key));
+        assert!(KeyFilter::default().key_id("9a01").matches(&key));
+        assert!(KeyFilter::default().key_id(" 9A01 ").matches(&key));
+        assert!(!KeyFilter::default().key_id("9a").matches(&key));
+        assert!(
+            !KeyFilter::default().key_id("9a0").matches(&key),
+            "a key id that is not hex matches nothing"
+        );
+        assert!(
+            !KeyFilter::default()
+                .key_id("9a01")
+                .key_label("SIGN")
+                .matches(&key)
+        );
+        let info = CardKeyInfo::of(&key);
+        assert_eq!(info.id, "9a01");
+        assert!(KeyFilter::default().key_id("9A01").matches_info(&info));
+        assert!(!KeyFilter::default().key_id("01").matches_info(&info));
         assert!(KeyFilter::default().token_label("work card").matches(&key));
         assert!(!KeyFilter::default().token_label("other").matches(&key));
         assert!(
@@ -816,6 +917,7 @@ mod tests {
         let key = |token: &str, label: &str, public_key: &PublicKey| CardKey {
             public_key: public_key.clone(),
             label: label.into(),
+            id: vec![1],
             token: token.into(),
             has_certificate: false,
         };
@@ -839,6 +941,188 @@ mod tests {
 
         let any = KeyFilter::from(&SmartCardKeyChoice::default());
         assert!(!any.is_set() && any.matches(&card));
+        assert_eq!(choice.key_id, None, "a picked key is chosen by fingerprint");
+    }
+
+    #[test]
+    fn a_typed_key_id_or_label_becomes_the_post_login_selector() {
+        let choice = SmartCardKeyChoice {
+            token_label: Some("work card".into()),
+            key_id: Some("0A".into()),
+            ..SmartCardKeyChoice::default()
+        };
+        let filter = KeyFilter::from(&choice);
+        assert_eq!(
+            filter,
+            KeyFilter::default().token_label("work card").key_id("0A")
+        );
+        assert!(filter.is_set() && filter.searched_after_login());
+        assert_eq!(
+            filter.describe_key(),
+            "the smart card key with id 0A on \"work card\""
+        );
+        let labelled = KeyFilter::default().key_id("01").key_label("PIV AUTH");
+        assert_eq!(
+            labelled.describe_key(),
+            "the smart card key with id 01 and label \"PIV AUTH\""
+        );
+        let only_token = KeyFilter::default().token_label("work card");
+        assert!(only_token.is_set() && !only_token.searched_after_login());
+        assert!(
+            !KeyFilter::default()
+                .key_label("x")
+                .fingerprint("SHA256:x")
+                .searched_after_login()
+        );
+    }
+
+    /// Lists `listed` without a PIN and `hidden` only through the post-login lookup.
+    struct HiddenBackend {
+        listed: Vec<CardKey>,
+        hidden: Result<Vec<CardKey>, String>,
+        lookups: std::sync::Mutex<usize>,
+    }
+
+    impl CardBackend for HiddenBackend {
+        fn name(&self) -> &'static str {
+            "hidden"
+        }
+
+        fn keys<'a>(
+            &'a self,
+            _context: &'a SignerContext<'a>,
+        ) -> BoxFuture<'a, Result<Vec<CardKey>, SignerError>> {
+            Box::pin(async { Ok(self.listed.clone()) })
+        }
+
+        fn hidden_keys<'a>(
+            &'a self,
+            _context: &'a SignerContext<'a>,
+            _filter: &'a KeyFilter,
+        ) -> BoxFuture<'a, Result<Vec<CardKey>, SignerError>> {
+            *self.lookups.lock().unwrap() += 1;
+            Box::pin(async { self.hidden.clone().map_err(SignerError::ChosenKeyLookup) })
+        }
+
+        fn sign_digest<'a>(
+            &'a self,
+            _context: &'a SignerContext<'a>,
+            _key: &'a PublicKey,
+            _scheme: SignScheme,
+            _digest: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, SignerError>> {
+            Box::pin(async { Err(SignerError::UnknownIdentity) })
+        }
+
+        fn finish(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn card_key(label: &str, id: u8) -> CardKey {
+        CardKey {
+            public_key: ecdsa(EcdsaCurve::NistP256).public_key().clone(),
+            label: label.into(),
+            id: vec![id],
+            token: "card".into(),
+            has_certificate: false,
+        }
+    }
+
+    async fn offered(
+        listed: Vec<CardKey>,
+        hidden: Result<Vec<CardKey>, String>,
+        filter: KeyFilter,
+    ) -> (Result<Vec<String>, SignerError>, usize) {
+        let backend = Arc::new(HiddenBackend {
+            listed,
+            hidden,
+            lookups: Default::default(),
+        });
+        let signer = SmartCardSigner::new(backend.clone()).with_filter(filter);
+        let context = SignerContext {
+            host: "example.org",
+            port: 22,
+            username: "alice",
+            prompter: &NoPrompter,
+        };
+        let identities = signer.identities(&context).await.map(|identities| {
+            identities
+                .into_iter()
+                .map(|identity| identity.comment)
+                .collect()
+        });
+        let lookups = *backend.lookups.lock().unwrap();
+        (identities, lookups)
+    }
+
+    #[tokio::test]
+    async fn a_named_key_missing_from_the_listing_is_looked_up_after_login() {
+        let hidden = Ok(vec![card_key("PIV AUTH", 1)]);
+        let (found, lookups) = offered(
+            vec![card_key("SIGN", 2)],
+            hidden.clone(),
+            KeyFilter::default().key_id("01"),
+        )
+        .await;
+        assert_eq!(found.unwrap(), ["card: PIV AUTH"]);
+        assert_eq!(lookups, 1);
+
+        // Listed without a PIN: no lookup, so no PIN is asked for early.
+        let (found, lookups) = offered(
+            vec![card_key("PIV AUTH", 1)],
+            hidden.clone(),
+            KeyFilter::default().key_label("PIV AUTH"),
+        )
+        .await;
+        assert_eq!(found.unwrap(), ["card: PIV AUTH"]);
+        assert_eq!(lookups, 0);
+
+        // Nothing names a key to search for, or the key was picked from a PIN-free listing
+        // (it has a fingerprint) and is gone: no PIN is asked for.
+        for filter in [
+            KeyFilter::default().token_label("other"),
+            KeyFilter::default().fingerprint("SHA256:nope"),
+            KeyFilter::default()
+                .key_label("PIV AUTH")
+                .fingerprint("SHA256:nope"),
+        ] {
+            let (found, lookups) = offered(vec![card_key("SIGN", 2)], hidden.clone(), filter).await;
+            assert!(matches!(found, Err(SignerError::ChosenKeyNotFound)));
+            assert_eq!(lookups, 0);
+        }
+
+        // The looked-up key must still pass the rest of the filter.
+        let (found, lookups) = offered(
+            Vec::new(),
+            hidden,
+            KeyFilter::default().key_id("01").key_label("other"),
+        )
+        .await;
+        assert!(matches!(found, Err(SignerError::ChosenKeyNotFound)));
+        assert_eq!(lookups, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_reported_with_its_reason() {
+        let (found, lookups) = offered(
+            Vec::new(),
+            Err("2 private keys match".into()),
+            KeyFilter::default().key_label("dup"),
+        )
+        .await;
+        assert_eq!(lookups, 1);
+        match found {
+            Err(SignerError::ChosenKeyLookup(reason)) => assert_eq!(reason, "2 private keys match"),
+            other => panic!("{other:?}"),
+        }
+        let (found, _) = offered(
+            Vec::new(),
+            Ok(Vec::new()),
+            KeyFilter::default().key_id("01"),
+        )
+        .await;
+        assert!(matches!(found, Err(SignerError::ChosenKeyNotFound)));
     }
 
     struct Recorder {
@@ -927,6 +1211,7 @@ mod tests {
         let key = |token: &str, label: &str| CardKey {
             public_key: ecdsa(EcdsaCurve::NistP256).public_key().clone(),
             label: label.into(),
+            id: Vec::new(),
             token: token.into(),
             has_certificate: false,
         };

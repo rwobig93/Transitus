@@ -305,6 +305,11 @@ pub struct X11Settings {
 
 /// Filters picking one smart card key. A filter left unset matches any value; all unset means
 /// any key.
+///
+/// A choice with a `key_id` or `key_label` but no `fingerprint` (typed, not picked from a
+/// listing) also names a key on a token that shows its keys only after PIN login: when no key
+/// listed without the PIN matches, the token is logged in to and searched for exactly one
+/// private key with that id and label.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SmartCardKeyChoice {
@@ -312,9 +317,72 @@ pub struct SmartCardKeyChoice {
     pub token_label: Option<String>,
     #[serde(default)]
     pub key_label: Option<String>,
+    /// PKCS#11 key id (`CKA_ID`) as hex digits in either case, two per byte (`01`, `A1B2`).
+    #[serde(default)]
+    pub key_id: Option<String>,
     /// OpenSSH SHA-256 fingerprint (`SHA256:...`).
     #[serde(default)]
     pub fingerprint: Option<String>,
+}
+
+impl SmartCardKeyChoice {
+    /// Whether a token hiding its keys until login is searched for this key: it is named by
+    /// id or label, and has no fingerprint (a fingerprint comes from a listing made without
+    /// the PIN, so that key was visible without login).
+    pub fn searched_after_login(&self) -> bool {
+        (self.key_id.is_some() || self.key_label.is_some()) && self.fingerprint.is_none()
+    }
+}
+
+/// A PKCS#11 key id (`CKA_ID`), typed as hex. Displays as lowercase hex.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartCardKeyId(Vec<u8>);
+
+/// Why a typed smart card key id is not one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SmartCardKeyIdError {
+    #[error("the key id is empty")]
+    Empty,
+    #[error("the key id may contain only the hex digits 0-9 and a-f")]
+    NotHex,
+    #[error("the key id needs an even number of hex digits (two per byte)")]
+    OddLength,
+}
+
+impl SmartCardKeyId {
+    /// Parses hex digits in either case; surrounding whitespace is ignored.
+    pub fn parse(text: &str) -> Result<Self, SmartCardKeyIdError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(SmartCardKeyIdError::Empty);
+        }
+        let digits: Option<Vec<u8>> = text
+            .chars()
+            .map(|c| c.to_digit(16).and_then(|digit| u8::try_from(digit).ok()))
+            .collect();
+        let digits = digits.ok_or(SmartCardKeyIdError::NotHex)?;
+        if digits.len() % 2 != 0 {
+            return Err(SmartCardKeyIdError::OddLength);
+        }
+        Ok(Self(
+            digits
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[high, low]| (high << 4) | low)
+                .collect(),
+        ))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SmartCardKeyId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
 }
 
 /// Algorithm preferences stored on a session, shaped like
@@ -341,6 +409,63 @@ pub struct InlineAlgorithms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_id_is_even_length_hex_in_either_case() {
+        let id = SmartCardKeyId::parse(" 0aFf ").expect("hex");
+        assert_eq!(id.as_bytes(), [0x0A, 0xFF]);
+        assert_eq!(id.to_string(), "0aff");
+        assert_eq!(
+            SmartCardKeyId::parse("").unwrap_err(),
+            SmartCardKeyIdError::Empty
+        );
+        assert_eq!(
+            SmartCardKeyId::parse("  ").unwrap_err(),
+            SmartCardKeyIdError::Empty
+        );
+        assert_eq!(
+            SmartCardKeyId::parse("abc").unwrap_err(),
+            SmartCardKeyIdError::OddLength
+        );
+        for bad in ["0g", "01 02", "0x01", "é1"] {
+            assert_eq!(
+                SmartCardKeyId::parse(bad).unwrap_err(),
+                SmartCardKeyIdError::NotHex,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_smart_card_choice_without_a_key_id_still_loads_and_round_trips_with_one() {
+        let old: SmartCardKeyChoice =
+            toml::from_str("token_label = \"card\"\nkey_label = \"PIV AUTH\"\n").expect("old");
+        assert_eq!(old.key_id, None);
+        assert!(old.searched_after_login());
+
+        let typed = SmartCardKeyChoice {
+            token_label: Some("card".into()),
+            key_id: Some("A1b2".into()),
+            ..SmartCardKeyChoice::default()
+        };
+        let text = toml::to_string(&typed).expect("serialize");
+        assert!(text.contains("key_id = \"A1b2\""), "{text}");
+        assert_eq!(typed, toml::from_str(&text).expect("read back"));
+        assert!(typed.searched_after_login());
+
+        let picked = SmartCardKeyChoice {
+            token_label: Some("card".into()),
+            key_label: Some("PIV AUTH".into()),
+            key_id: None,
+            fingerprint: Some("SHA256:x".into()),
+        };
+        assert!(!picked.searched_after_login(), "a picked key was listed");
+        let token_only = SmartCardKeyChoice {
+            token_label: Some("card".into()),
+            ..SmartCardKeyChoice::default()
+        };
+        assert!(!token_only.searched_after_login());
+    }
 
     fn local(bind_addr: &str, remote_host: &str, remote_port: u16) -> PortForwardSpec {
         PortForwardSpec::Local {

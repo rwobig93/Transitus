@@ -590,10 +590,35 @@ impl Derived {
             TabStatus::Waiting => palette.warning,
             TabStatus::Neutral => Self::secondary_text(theme),
         };
-        let fills = [
-            Self::tab_fill(theme, false).color,
-            Self::tab_fill(theme, true).color,
-        ];
+        Self::clear_of(
+            base,
+            theme,
+            &[
+                Self::tab_fill(theme, false).color,
+                Self::tab_fill(theme, true).color,
+            ],
+        )
+    }
+
+    /// The color of the warning mark of a settings section list entry: the palette warning color
+    /// moved toward the body text, or failing that toward the page, until it is
+    /// [`floor::SELECTION`] from the page, the hover fill and the selected fill it can sit on.
+    pub fn nav_warning(theme: &iced::Theme) -> Color {
+        Self::clear_of(
+            theme.palette().warning,
+            theme,
+            &[
+                theme.palette().background,
+                Self::hover_fill(theme),
+                Self::tab_fill(theme, true).color,
+            ],
+        )
+    }
+
+    /// `base` moved toward the body text, or failing that toward the page, until it is
+    /// [`floor::SELECTION`] from every one of `fills`.
+    fn clear_of(base: Color, theme: &iced::Theme, fills: &[Color]) -> Color {
+        let palette = theme.palette();
         let min = floor::SELECTION + Self::MARGIN;
         let clear = |color: Color| {
             fills
@@ -1397,6 +1422,26 @@ mod tests {
                 "{}",
                 theme.id
             );
+        }
+    }
+
+    #[test]
+    fn the_nav_warning_mark_clears_the_selection_floor_on_every_fill_it_can_sit_on() {
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let mark = Derived::nav_warning(&iced);
+            for (what, fill) in [
+                ("page", iced.palette().background),
+                ("hover", Derived::hover_fill(&iced)),
+                ("selected", Derived::tab_fill(&iced, true).color),
+            ] {
+                let ratio = mark.relative_contrast(fill);
+                assert!(
+                    ratio >= floor::SELECTION,
+                    "{} on {what}: {ratio:.2}",
+                    theme.id
+                );
+            }
         }
     }
 

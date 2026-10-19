@@ -46,7 +46,7 @@ use crate::panels::command_panel::SendDefaults;
 use crate::panels::state::{OpenOn, PanelLayout};
 use crate::strings;
 use crate::style;
-use crate::theme::{AppTheme, ThemeCatalog, secondary_text};
+use crate::theme::{AppTheme, Derived, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
@@ -2052,12 +2052,22 @@ impl SettingsModel {
     fn section_list(&self) -> Element<'_, Message> {
         let entries = self.sections().into_iter().map(|section| {
             let selected = section == self.selected;
-            let label = if section == SettingsSection::PolicyIssues {
-                format!("{} {}", strings::SETTINGS_ISSUES_MARK, section.title())
+            let title = text(section.title());
+            let label: Element<'_, Message> = if section == SettingsSection::PolicyIssues {
+                let warning =
+                    Icon::TriangleAlert
+                        .view(DEFAULT_TEXT_SIZE)
+                        .style(|theme: &iced::Theme| text::Style {
+                            color: Some(Derived::nav_warning(theme)),
+                        });
+                row![warning, title]
+                    .spacing(style::SPACE_SM)
+                    .align_y(iced::Alignment::Center)
+                    .into()
             } else {
-                section.title().to_owned()
+                title.into()
             };
-            key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
+            key_button(marked(label, selected, DEFAULT_TEXT_SIZE))
                 .id(section.id())
                 .width(Length::Fill)
                 .padding(TAB_PADDING)
@@ -5087,6 +5097,55 @@ mod tests {
         let mut expected = vec![strings::SECTION_POLICY_ISSUES];
         expected.extend(LISTED_TITLES);
         assert_eq!(listed(&model), expected);
+    }
+
+    /// Every text the section list shows, in tree order.
+    fn list_texts(model: &SettingsModel) -> Vec<String> {
+        use crate::panels::focus_probe::Probe;
+        use iced::Rectangle;
+        use iced::advanced::widget::Operation;
+
+        #[derive(Default)]
+        struct Texts(Vec<String>);
+
+        impl Operation for Texts {
+            fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let mut shown = Texts::default();
+        Probe::new(model.section_list()).operate(&mut shown);
+        shown.0
+    }
+
+    #[test]
+    fn the_policy_problems_entry_leads_with_the_warning_icon_and_not_the_text_character() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let glyph = Icon::TriangleAlert.glyph().to_string();
+
+        let quiet = list_texts(&model);
+        assert!(!quiet.contains(&glyph));
+        assert!(
+            !quiet
+                .iter()
+                .any(|t| t.contains(strings::SECTION_POLICY_ISSUES))
+        );
+
+        model.policy_issues.push(issue());
+
+        let shown = list_texts(&model);
+        let title = shown
+            .iter()
+            .position(|t| t == strings::SECTION_POLICY_ISSUES)
+            .expect("the entry's title");
+        assert_eq!(shown[title - 1], glyph, "the icon leads the title");
+        assert_eq!(shown.iter().filter(|t| **t == glyph).count(), 1);
+        assert!(!shown.iter().any(|t| t.contains('\u{26A0}')));
     }
 
     #[test]

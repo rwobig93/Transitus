@@ -833,20 +833,21 @@ mod tests {
 
     #[test]
     fn a_check_within_the_interval_is_not_due_and_a_check_meanwhile_moves_the_next() {
-        let (scheduler, last, ticks) = due_schedule(
-            Duration::from_millis(10),
-            Duration::from_millis(400),
-            Some(Instant::now()),
-        );
+        // The interval dwarfs the wait, so a stalled test thread cannot cross it, and a scheduler
+        // that ignored the manual check would tick about one wait before `moved + interval`.
+        let interval = Duration::from_secs(2);
+        let (scheduler, last, ticks) =
+            due_schedule(Duration::from_millis(10), interval, Some(Instant::now()));
         assert!(
-            ticks.recv_timeout(Duration::from_millis(250)).is_err(),
+            ticks.recv_timeout(Duration::from_millis(300)).is_err(),
             "not due within the interval"
         );
-        // A manual check now: the next scheduled one counts from it.
-        *last.lock().unwrap() = Some(Instant::now());
+        // A manual check now: the next scheduled one counts from it. `moved` is sampled first so
+        // the tick can only come at or after `moved + interval`.
         let moved = Instant::now();
+        *last.lock().unwrap() = Some(Instant::now());
         let tick = ticks.recv_timeout(Duration::from_secs(10)).expect("tick");
-        assert!(tick - moved >= Duration::from_millis(380));
+        assert!(tick - moved >= interval);
         scheduler.stop();
     }
 

@@ -667,6 +667,47 @@ mod tests {
         assert!(client_blocks_for(bad, false).is_err());
     }
 
+    fn announces_autodetect(blocks: &ironrdp_pdu::gcc::ClientGccBlocks) -> bool {
+        use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+
+        blocks
+            .core
+            .optional_data
+            .early_capability_flags
+            .expect("early capability flags")
+            .contains(ClientEarlyCapabilityFlags::SUPPORT_NET_CHAR_AUTODETECT)
+    }
+
+    fn multitransport_config() -> ironrdp_connector::Config {
+        let mut config = tls_config(None).connector_config(DesktopLayout::default(), None);
+        config.multitransport_flags =
+            Some(ironrdp_pdu::gcc::MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR);
+        config
+    }
+
+    #[test]
+    fn a_server_with_extended_client_data_gets_the_message_channel_and_multitransport_blocks() {
+        let blocks = client_blocks_for(multitransport_config(), true).expect("blocks");
+        assert!(blocks.message_channel.is_some());
+        assert_eq!(
+            blocks
+                .multi_transport_channel
+                .as_ref()
+                .expect("multitransport")
+                .flags,
+            ironrdp_pdu::gcc::MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR
+        );
+        assert!(announces_autodetect(&blocks));
+    }
+
+    #[test]
+    fn a_server_without_extended_client_data_gets_no_message_channel_or_multitransport_blocks() {
+        let blocks = client_blocks_for(multitransport_config(), false).expect("blocks");
+        assert!(blocks.message_channel.is_none());
+        assert!(blocks.multi_transport_channel.is_none());
+        assert!(!announces_autodetect(&blocks));
+    }
+
     #[test]
     fn without_extended_client_data_the_session_connects_with_the_primary_alone() {
         let multi = MultiMonitor::new(mixed(), false);

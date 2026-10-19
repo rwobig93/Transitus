@@ -16,6 +16,10 @@ The blocks are sent only to a server that set EXTENDED_CLIENT_DATA_SUPPORTED in 
 When the blocks are sent, `SUPPORT_MONITOR_LAYOUT_PDU` is added to the client `earlyCapabilityFlags` ([MS-RDPBCGR] 2.2.1.3.2).
 Upstream IronRDP gates its monitor blocks on the same flag and sets the same early capability flag.
 
+The same gate covers the other extended client data blocks the published connector sent unconditionally: the message channel block (TS_UD_CS_MCS_MSGCHANNEL) and, when `Config::multitransport_flags` is set, the multitransport block (TS_UD_CS_MULTITRANSPORT).
+`SUPPORT_NET_CHAR_AUTODETECT` announces network auto-detect over that message channel, so it is added to `earlyCapabilityFlags` only when the message channel block is sent.
+A server without the flag therefore gets none of these and assigns no message channel (`message_channel_id` stays `None`).
+
 Why: a multi-monitor session starts with the real layout instead of one monitor followed by a display control layout and a Deactivate-Reactivate round, and xrdp (which ignores a display control layout of the current desktop size) applies it.
 Drop this patch when upstream has an equivalent; it could be proposed upstream as is.
 

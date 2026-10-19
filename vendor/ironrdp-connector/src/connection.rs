@@ -828,15 +828,22 @@ fn create_gcc_blocks<'a>(
         .map(ironrdp_svc::make_channel_definition)
         .collect::<Vec<_>>();
 
-    // The monitor blocks are extended client data, which a client must not send to a server
-    // that did not set EXTENDED_CLIENT_DATA_SUPPORTED ([MS-RDPBCGR] 2.2.1.3.6). The list is
-    // still validated, so a bad one is refused whatever the server says.
+    // The monitor, message channel and multitransport blocks are extended client data, which a
+    // client must not send to a server that did not set EXTENDED_CLIENT_DATA_SUPPORTED
+    // ([MS-RDPBCGR] 2.2.1.3.6). The monitor list is still validated, so a bad one is refused
+    // whatever the server says.
     let (monitor, monitor_extended) = create_monitor_blocks(&config.desktop_monitors)?;
     let (monitor, monitor_extended) = if extended_client_data_supported {
         (monitor, monitor_extended)
     } else {
         (None, None)
     };
+    // Network auto-detect runs over the message channel, so its early capability flag follows it.
+    let message_channel = extended_client_data_supported.then_some(gcc::ClientMessageChannelData);
+    let multi_transport_channel = config
+        .multitransport_flags
+        .filter(|_| extended_client_data_supported)
+        .map(|flags| gcc::MultiTransportChannelData { flags });
 
     Ok(ClientGccBlocks {
         core: ClientCoreData {
@@ -862,13 +869,16 @@ fn create_gcc_blocks<'a>(
                     let mut early_capability_flags = ClientEarlyCapabilityFlags::VALID_CONNECTION_TYPE
                         | ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU
                         | ClientEarlyCapabilityFlags::STRONG_ASYMMETRIC_KEYS
-                        | ClientEarlyCapabilityFlags::SUPPORT_NET_CHAR_AUTODETECT
                         | ClientEarlyCapabilityFlags::SUPPORT_SKIP_CHANNELJOIN;
 
                     // TODO(#136): support for ClientEarlyCapabilityFlags::SUPPORT_STATUS_INFO_PDU
 
                     if max_color_depth == 32 {
                         early_capability_flags |= ClientEarlyCapabilityFlags::WANT_32_BPP_SESSION;
+                    }
+
+                    if message_channel.is_some() {
+                        early_capability_flags |= ClientEarlyCapabilityFlags::SUPPORT_NET_CHAR_AUTODETECT;
                     }
 
                     // A server given monitor data may answer with a Monitor Layout PDU ([MS-RDPBCGR] 2.2.1.3.2).
@@ -911,10 +921,8 @@ fn create_gcc_blocks<'a>(
         // Request the MCS message channel, which carries network auto-detect
         // ([MS-RDPBCGR] 2.2.14) and the multitransport / heartbeat PDUs. The
         // server assigns its ID in Server Message Channel Data.
-        message_channel: Some(gcc::ClientMessageChannelData),
-        multi_transport_channel: config
-            .multitransport_flags
-            .map(|flags| gcc::MultiTransportChannelData { flags }),
+        message_channel,
+        multi_transport_channel,
         monitor_extended,
     })
 }

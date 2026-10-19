@@ -12,6 +12,9 @@
 #   - src/credssp.rs write_credssp_request: sspi 0.22 made TsRequest::buffer_len fallible
 #   - src/lib.rs + src/connection.rs: Config::desktop_monitors fills the connect-time monitor
 #     blocks (see README.md)
+#   - src/connection.rs create_gcc_blocks: the message channel and multitransport blocks (and the
+#     SUPPORT_NET_CHAR_AUTODETECT early capability flag) are sent only to a server that set
+#     EXTENDED_CLIENT_DATA_SUPPORTED, like the monitor blocks (see README.md)
 #   - src/connection_finalization.rs: accepts the server's Monitor Layout PDU (see README.md)
 #   - src/connection.rs create_gcc_blocks: dropped an `#[expect(single_use_lifetimes)]` the
 #     pinned toolchain reports as unfulfilled

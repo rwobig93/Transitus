@@ -223,14 +223,16 @@ impl SavedLayout {
     }
 
     /// True when restoring would give the user something a fresh start does not: more than one
-    /// tab or tile that holds tabs, a label, or a tab bound to a session. A single unbound tab
-    /// and empty tiles are not worth offering, since a restore drops the empty tiles.
+    /// tab or tile that holds tabs, a label on a tile that holds tabs, or a tab bound to a
+    /// session. A single unbound tab and empty tiles are not worth offering, since a restore
+    /// drops the empty tiles.
     pub fn is_worth_restoring(&self) -> bool {
         fn special(node: &SavedNode) -> bool {
             match node {
                 SavedNode::Split { a, b, .. } => special(a) || special(b),
                 SavedNode::Tile(tile) => {
-                    tile.label.is_some() || tile.tabs.iter().any(|tab| tab.session.is_some())
+                    (tile.label.is_some() && !tile.tabs.is_empty())
+                        || tile.tabs.iter().any(|tab| tab.session.is_some())
                 }
             }
         }
@@ -787,5 +789,25 @@ mod tests {
             b: Box::new(tile(vec![])),
         });
         assert!(!one_tab_and_an_empty_tile.is_worth_restoring());
+    }
+
+    #[test]
+    fn a_label_on_an_empty_tile_is_not_worth_offering() {
+        let labelled_empty = || {
+            SavedNode::Tile(SavedTile {
+                label: Some("spare".to_owned()),
+                active: 0,
+                tabs: vec![],
+            })
+        };
+        assert!(!layout(labelled_empty()).is_worth_restoring());
+
+        let populated_beside_labelled_empty = layout(SavedNode::Split {
+            axis: SavedAxis::Vertical,
+            ratio: 0.5,
+            a: Box::new(tile(vec![saved_tab("Terminal 1", "terminal", None)])),
+            b: Box::new(labelled_empty()),
+        });
+        assert!(!populated_beside_labelled_empty.is_worth_restoring());
     }
 }

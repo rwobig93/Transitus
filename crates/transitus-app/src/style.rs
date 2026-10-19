@@ -106,6 +106,18 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// A card for an error or refusal: the theme's danger color tinted into the fill, with the body
+/// text kept above the text floor on it, and a danger outline.
+pub fn card_danger(theme: &Theme) -> container::Style {
+    let pair = Derived::danger_card(theme);
+    container::Style {
+        text_color: Some(pair.text),
+        background: fill(pair.color),
+        border: outlined(Derived::danger_border(theme), RADIUS_MD),
+        ..container::Style::default()
+    }
+}
+
 /// The title bar across the top of a card: the primary-tinted fill with the body text, rounded
 /// to sit inside the card outline.
 pub fn card_title(theme: &Theme) -> container::Style {
@@ -822,6 +834,39 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_danger_card_is_tinted_apart_from_the_card_and_the_page_with_a_visible_outline() {
+        for (id, theme) in themes() {
+            let danger = card_danger(&theme);
+            let fill = color_of(danger.background);
+
+            assert_ne!(
+                fill,
+                color_of(card(&theme).background),
+                "{id}: not the card"
+            );
+            assert_ne!(fill, theme.palette().background, "{id}: not the page");
+            assert_eq!(danger.border.width, BORDER, "{id}");
+            assert_eq!(danger.border.radius, RADIUS_MD.into(), "{id}");
+            let min = crate::contrast::Floors::of(&theme).border;
+            let ratio = danger
+                .border
+                .color
+                .relative_contrast(theme.palette().background);
+            assert!(ratio >= min, "{id}: outline {ratio:.2} < {min}");
+            // The tint leans toward danger: closer to the danger color than the plain card is.
+            let distance = |color: Color| {
+                let danger = theme.palette().danger;
+                (color.r - danger.r).abs() + (color.g - danger.g).abs() + (color.b - danger.b).abs()
+            };
+            assert!(
+                distance(fill) < distance(color_of(card(&theme).background)),
+                "{id}: tinted toward danger"
+            );
+        }
+    }
+
     #[test]
     fn the_active_tab_differs_from_the_inactive_one() {
         for (id, theme) in themes() {

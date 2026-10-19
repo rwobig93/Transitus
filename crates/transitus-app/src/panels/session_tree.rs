@@ -1999,7 +1999,7 @@ impl SessionTree {
         )
         .padding(GAP)
         .width(Length::Fill)
-        .style(style::card)
+        .style(style::card_danger)
         .into()
     }
 }
@@ -6552,6 +6552,49 @@ mod tests {
         assert_eq!(tab_stops(h.tree.content()), 8);
         let _ = h.send(Message::SearchChanged("alpha".into()));
         assert_eq!(tab_stops(h.tree.content()), 9);
+    }
+
+    /// How many pixels of `pixels` (RGBA) are `color`, give or take one level per channel.
+    fn pixels_of(pixels: &[u8], color: iced::Color) -> usize {
+        let [r, g, b, _] = color.into_rgba8();
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| {
+                [(px[0], r), (px[1], g), (px[2], b)]
+                    .iter()
+                    .all(|(seen, want)| seen.abs_diff(*want) <= 1)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_notice_is_drawn_on_the_danger_card_until_it_is_dismissed() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let danger = theme::Derived::danger_card(&theme).color;
+            let (mut h, ..) = move_fixture();
+            let drawn = |h: &Harness| Probe::new(h.tree.content()).pixels(&theme);
+
+            assert_eq!(
+                pixels_of(&drawn(&h), danger),
+                0,
+                "{}: no strip without a notice",
+                app_theme.id
+            );
+
+            h.tree.notice = Some("The folder cannot move there".into());
+            assert!(
+                pixels_of(&drawn(&h), danger) > 100,
+                "{}: the strip is danger-filled",
+                app_theme.id
+            );
+
+            let _ = h.send(Message::DismissNotice);
+            assert!(h.tree.notice.is_none());
+            assert_eq!(pixels_of(&drawn(&h), danger), 0, "{}", app_theme.id);
+        }
     }
 
     fn header_names(tree: &SessionTree) -> Vec<(String, String)> {

@@ -484,6 +484,25 @@ impl Derived {
         })
     }
 
+    /// The fill of a danger card, paired with the body text color: the palette danger color moved
+    /// toward the raised fill until the body text reaches the text floor on it. The card keeps
+    /// as strong a danger tint as that floor allows.
+    pub fn danger_card(theme: &iced::Theme) -> palette::Pair {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        let fill = Self::toward(palette.danger, Self::raised_fill(theme), |color| {
+            palette.text.relative_contrast(color) >= min
+        });
+        palette::Pair::new(fill, palette.text)
+    }
+
+    /// The outline of a danger card: the palette danger color moved toward the body text, or
+    /// failing that toward the page, until it is [`floor::SELECTION`] from the page.
+    pub fn danger_border(theme: &iced::Theme) -> Color {
+        let page = theme.palette().background;
+        Self::clear_of(theme.palette().danger, theme, &[page])
+    }
+
     /// The fill of a settings section title bar, paired with the body text color: `primary.weak`
     /// moved toward the page until the body text reaches the text floor on it. The bar keeps a
     /// primary tint where the floor allows and falls toward the page where it does not, as in a

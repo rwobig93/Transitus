@@ -148,6 +148,9 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
     };
     let check_on = style::check(theme, checkbox::Status::Active { is_checked: true });
     let check_off = style::check(theme, checkbox::Status::Active { is_checked: false });
+    let danger_card = style::card_danger(theme);
+    let danger_fill = fill_color(danger_card.background.expect("a danger card has a fill"));
+    let danger_text = danger_card.text_color.expect("a danger card has text");
     let mut checks = vec![
         on_page("body text", palette.text, floors.text),
         on_page("primary text", palette.primary, floors.text),
@@ -245,6 +248,16 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             min: floor::TEXT,
         },
         on_page("clear box outline", check_off.border.color, floors.border),
+        Check {
+            name: "text on danger card",
+            ratio: danger_text.relative_contrast(danger_fill),
+            min: floors.text,
+        },
+        on_page(
+            "danger card outline",
+            danger_card.border.color,
+            floors.border,
+        ),
     ];
     for (name, kind) in [
         ("closed tab mark vs tab fill", TabStatus::Closed),
@@ -405,6 +418,35 @@ mod tests {
             assert!(ratio(theme, "secondary text") >= 7.0, "{}", theme.id);
             assert!(ratio(theme, "selected row fill") >= 3.0, "{}", theme.id);
             assert!(ratio(theme, "text on selected row") >= 4.5, "{}", theme.id);
+        }
+    }
+
+    #[test]
+    fn the_danger_card_keeps_its_text_readable_and_its_outline_visible_in_every_theme() {
+        let catalog = ThemeCatalog::builtin();
+        for (themes, floors) in [
+            (plain(&catalog).collect::<Vec<_>>(), Floors::BUILT_IN),
+            (high_contrast(&catalog).collect(), Floors::HIGH_CONTRAST),
+        ] {
+            for app_theme in themes {
+                let checked = checks(&app_theme.iced(), &floors);
+                for (name, min) in [
+                    ("text on danger card", floors.text),
+                    ("danger card outline", floors.border),
+                ] {
+                    let check = checked
+                        .iter()
+                        .find(|check| check.name == name)
+                        .unwrap_or_else(|| panic!("no check named {name}"));
+                    assert_eq!(check.min, min, "{} {name}", app_theme.id);
+                    assert!(
+                        check.passes(),
+                        "{} {name}: {:.2}",
+                        app_theme.id,
+                        check.ratio
+                    );
+                }
+            }
         }
     }
 

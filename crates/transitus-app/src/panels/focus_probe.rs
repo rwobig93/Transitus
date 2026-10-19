@@ -113,6 +113,21 @@ impl<'a, M: 'a> Probe<'a, M> {
         }
     }
 
+    /// Draws the view in `theme` on the page color and returns its pixels as RGBA, row by row.
+    pub fn pixels(&mut self, theme: &Theme) -> Vec<u8> {
+        let style = iced::advanced::renderer::Style {
+            text_color: theme.palette().text,
+        };
+        self.ui.draw(
+            &mut self.renderer,
+            theme,
+            &style,
+            iced::mouse::Cursor::Unavailable,
+        );
+        let size = Size::new(WINDOW.width as u32, WINDOW.height as u32);
+        Headless::screenshot(&mut self.renderer, size, 1.0, theme.palette().background)
+    }
+
     /// Runs `operation` over the built view, for tests that read what widgets report.
     pub fn operate(&mut self, operation: &mut dyn Operation) {
         self.ui.operate(&self.renderer, operation);

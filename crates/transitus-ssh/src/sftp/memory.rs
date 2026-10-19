@@ -441,11 +441,27 @@ impl RemoteFs for MemoryFs {
             if !parent_of(&to).is_some_and(|parent| tree.dir_exists(parent)) {
                 return Err(SftpError::NotFound(to));
             }
-            let node = tree
+            if !tree.nodes.contains_key(&from) {
+                return Err(SftpError::NotFound(from));
+            }
+            let below = format!("{from}/");
+            if to.starts_with(&below) {
+                return Err(SftpError::Protocol(format!(
+                    "cannot move `{from}` into itself"
+                )));
+            }
+            let keys: Vec<String> = tree
                 .nodes
-                .remove(&from)
-                .ok_or_else(|| SftpError::NotFound(from.clone()))?;
-            tree.nodes.insert(to, node);
+                .keys()
+                .filter(|key| **key == from || key.starts_with(&below))
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(node) = tree.nodes.remove(&key) {
+                    tree.nodes
+                        .insert(format!("{to}{}", &key[from.len()..]), node);
+                }
+            }
             Ok(())
         })
     }
@@ -548,6 +564,55 @@ mod tests {
 
         assert_eq!(fs.contents("/b").unwrap(), b"1");
         assert!(!fs.exists("/a"));
+    }
+
+    #[tokio::test]
+    async fn rename_moves_a_populated_folder_with_its_children() {
+        let fs = MemoryFs::new();
+        fs.add_file("/a/file.txt", b"1");
+        fs.add_file("/a/sub/deep.txt", b"2");
+        fs.add_file("/ab/sibling", b"3");
+
+        fs.rename("/a", "/b").await.unwrap();
+
+        assert_eq!(
+            fs.paths(),
+            [
+                "/ab",
+                "/ab/sibling",
+                "/b",
+                "/b/file.txt",
+                "/b/sub",
+                "/b/sub/deep.txt"
+            ]
+        );
+        let mut names: Vec<_> = fs
+            .list("/b")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["file.txt", "sub"]);
+        assert_eq!(fs.contents("/b/sub/deep.txt").unwrap(), b"2");
+        for old in ["/a", "/a/file.txt", "/a/sub", "/a/sub/deep.txt"] {
+            assert!(fs.stat(old).await.unwrap().is_none(), "{old}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_refuses_to_move_a_folder_into_itself() {
+        let fs = MemoryFs::new();
+        fs.add_file("/a/one", b"1");
+
+        assert!(matches!(
+            fs.rename("/a", "/a/b").await,
+            Err(SftpError::Protocol(_))
+        ));
+
+        assert_eq!(fs.paths(), ["/a", "/a/one"]);
+        assert_eq!(fs.contents("/a/one").unwrap(), b"1");
     }
 
     #[tokio::test]

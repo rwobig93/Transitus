@@ -204,6 +204,8 @@ pub struct TransferJob {
     /// once the backend has looked at the source.
     pub bytes_total: Option<u64>,
     pub options: TransferOptions,
+    /// An informational note from the backend, such as a resume that started over.
+    pub note: Option<String>,
 }
 
 impl TransferJob {
@@ -217,6 +219,7 @@ impl TransferJob {
         }
         if next == TransferState::Queued {
             self.bytes_done = 0;
+            self.note = None;
         }
         self.state = next;
         Ok(())
@@ -417,6 +420,12 @@ impl TransferProgress {
     /// Bytes of the file in place so far, including any resumed part.
     pub fn set_done(&self, done: u64) {
         self.shared.update(self.id, |job| job.bytes_done = done);
+    }
+
+    /// Attaches a note for the user to the job, replacing an earlier one.
+    pub fn set_note(&self, note: &str) {
+        self.shared
+            .update(self.id, |job| job.note = Some(note.to_owned()));
     }
 }
 
@@ -657,6 +666,7 @@ impl TransferQueue {
                     bytes_done: 0,
                     bytes_total: request.bytes_total,
                     options: request.options,
+                    note: None,
                 },
                 cancel: CancelToken::new(),
             });
@@ -969,6 +979,7 @@ mod tests {
             bytes_done: 9,
             bytes_total: Some(9),
             options: TransferOptions::default(),
+            note: Some("old note".into()),
         };
         let err = job.transition(TransferState::Running).unwrap_err();
         assert_eq!(err.from, TransferState::Completed);
@@ -978,6 +989,7 @@ mod tests {
         job.state = TransferState::Failed("x".into());
         job.transition(TransferState::Queued).unwrap();
         assert_eq!(job.bytes_done, 0, "a retry starts from zero");
+        assert_eq!(job.note, None, "and without the earlier note");
     }
 
     #[test]
@@ -992,6 +1004,7 @@ mod tests {
             bytes_done: 50,
             bytes_total: None,
             options: TransferOptions::default(),
+            note: None,
         };
         assert_eq!(job.fraction(), None);
         job.bytes_total = Some(200);

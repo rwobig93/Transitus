@@ -32,7 +32,7 @@ A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab in
 
 - An **SCP** session never uses SFTP: the server side is the typed path box of [Servers without SFTP](#servers-without-sftp-typed-paths), and the bytes move over SCP. Choose **SFTP** for a server that has it, or **SFTP, SCP when there is no SFTP** to use SCP only when the server refuses the `sftp` subsystem ([SCP](#scp))
 - An **SFTP** session needs the server's `sftp` subsystem: on a server without it the tab says `SFTP is not available on this server`. Use an **SCP** session there
-- When the connection ends (the server goes away, the network drops, or you disconnect) the tab, both panes and the queue stay. Running transfers stop as `Failed` and keep what they received, so **Resume** after a reconnect does not start over. SCP transfers have no temporary file and can only be restarted
+- When the connection ends (the server goes away, the network drops, or you disconnect) the tab, both panes and the queue stay. Running transfers stop as `Failed` and keep what they received, so **Resume** after a reconnect does not start over. SCP transfers have no temporary file and can only be restarted. Before it continues, **Resume** compares the last 64 KiB already received with the source, and starts the file over when they differ; the start of the file is not compared
 - Closing the tab cancels its transfers, deletes the temporary files of transfers that stopped and then closes the connection. A temporary file on a server the tab is no longer connected to stays there
 - After a restart, a restored layout reconnects its file-manager tabs in place
 - A session that uses legacy algorithms shows the same standing warning as an SSH tab, in the tab's top line

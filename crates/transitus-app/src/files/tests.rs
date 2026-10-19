@@ -414,9 +414,16 @@ async fn a_lost_connection_fails_the_transfer_and_resume_after_reconnect_continu
         "the part holds every byte reported as done"
     );
 
-    // The server's copy changes where the part already is: a resume keeps those bytes, a
-    // restart from zero would take the new ones.
-    let second = pattern(9);
+    // The server's copy changes before the 64 KiB tail a resume compares, and at its end: a
+    // resume keeps the bytes of the part and takes the rest from the new copy, a restart from
+    // zero would take the new ones.
+    assert!(
+        kept > 128 * 1024,
+        "the changed first byte lies outside the compared tail"
+    );
+    let mut second = first.clone();
+    second[0] ^= 0xFF;
+    *second.last_mut().expect("not empty") ^= 0xFF;
     remote.add_file("/data.bin", &second);
     remote.slow_after(u64::MAX, Duration::ZERO);
 

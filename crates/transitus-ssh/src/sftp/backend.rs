@@ -31,6 +31,12 @@ use crate::transfer::{
 /// Bytes moved per read/write step; progress is reported and cancellation checked between steps.
 const CHUNK: usize = 128 * 1024;
 
+/// How much of the end of a partial file a resume compares with the source before appending.
+const RESUME_CHECK: u64 = 64 * 1024;
+
+/// The note a job carries when a resume found its source changed and started over.
+const RESTART_NOTE: &str = "source changed, transfer restarted";
+
 impl From<SftpError> for TransferError {
     fn from(err: SftpError) -> Self {
         Self::Remote(err.to_string())
@@ -188,6 +194,10 @@ impl FsTransferBackend {
         {
             offset = len;
         }
+        if offset > 0 && !self.download_tail_matches(job, ctx, part, offset).await? {
+            offset = 0;
+            ctx.progress.set_note(RESTART_NOTE);
+        }
         let mut file = if offset > 0 {
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
@@ -235,6 +245,52 @@ impl FsTransferBackend {
         file.flush().await.map_err(|err| local_error(&err))?;
         file.sync_all().await.map_err(|err| local_error(&err))?;
         Ok(())
+    }
+
+    /// Whether the end of the local `part` (`len` bytes) equals the same range of the remote file.
+    async fn download_tail_matches(
+        &self,
+        job: &TransferJob,
+        ctx: &TransferContext,
+        part: &Path,
+        len: u64,
+    ) -> Result<bool, TransferError> {
+        let count = len.min(RESUME_CHECK);
+        let from = len - count;
+        let mut local = tokio::fs::File::open(part)
+            .await
+            .map_err(|err| local_read_error(&err))?;
+        local
+            .seek(io::SeekFrom::Start(from))
+            .await
+            .map_err(|err| local_read_error(&err))?;
+        let kept = read_range(&mut local, count, ctx, local_read_error).await?;
+        let mut remote = self.fs.open_read(&job.remote_path, from).await?;
+        let current = read_range(&mut *remote, count, ctx, remote_io_error).await?;
+        Ok(kept == current)
+    }
+
+    /// Whether the end of the remote `part` (`len` bytes) equals the same range of the local file.
+    async fn upload_tail_matches(
+        &self,
+        job: &TransferJob,
+        ctx: &TransferContext,
+        part: &str,
+        len: u64,
+    ) -> Result<bool, TransferError> {
+        let count = len.min(RESUME_CHECK);
+        let from = len - count;
+        let mut remote = self.fs.open_read(part, from).await?;
+        let kept = read_range(&mut *remote, count, ctx, remote_io_error).await?;
+        let mut local = tokio::fs::File::open(&job.local_path)
+            .await
+            .map_err(|err| local_read_error(&err))?;
+        local
+            .seek(io::SeekFrom::Start(from))
+            .await
+            .map_err(|err| local_read_error(&err))?;
+        let current = read_range(&mut local, count, ctx, local_read_error).await?;
+        Ok(kept == current)
     }
 
     async fn upload(
@@ -310,6 +366,10 @@ impl FsTransferBackend {
         {
             offset = len;
         }
+        if offset > 0 && !self.upload_tail_matches(job, ctx, part, offset).await? {
+            offset = 0;
+            ctx.progress.set_note(RESTART_NOTE);
+        }
         let mut file = tokio::fs::File::open(&job.local_path)
             .await
             .map_err(|err| local_read_error(&err))?;
@@ -360,6 +420,27 @@ impl FsTransferBackend {
             })?;
         Ok(())
     }
+}
+
+/// Reads up to `count` bytes (fewer only when `reader` ends first), stopping at once when the
+/// job is cancelled.
+async fn read_range<R>(
+    reader: &mut R,
+    count: u64,
+    ctx: &TransferContext,
+    read_error: fn(&io::Error) -> TransferError,
+) -> Result<Vec<u8>, TransferError>
+where
+    R: AsyncRead + Unpin + ?Sized,
+{
+    let mut bytes = Vec::new();
+    let mut limited = reader.take(count);
+    tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => return Err(TransferError::Cancelled),
+        read = limited.read_to_end(&mut bytes) => read.map_err(|err| read_error(&err))?,
+    };
+    Ok(bytes)
 }
 
 /// Closes the remote file, which is when the server reports errors from earlier writes.
@@ -689,15 +770,17 @@ mod tests {
         let h = Harness::new();
         let data = pattern(400_000);
         h.fs.inner.add_file("/srv/big", &data);
-        // A recognizably wrong prefix proves the transfer continued instead of restarting.
-        std::fs::write(h.part("big"), b"XXXXXXXX").unwrap();
+        // A wrong first byte, before the compared tail, proves the transfer continued instead of
+        // restarting.
+        std::fs::write(h.part("big"), changed(&data[..100_000], 0)).unwrap();
 
         let job = h.download("/srv/big", "big", ConflictPolicy::Resume).await;
 
         assert_eq!(job.state, TransferState::Completed);
+        assert_eq!(job.note, None);
         let got = h.read_local("big");
-        assert_eq!(&got[..8], b"XXXXXXXX");
-        assert_eq!(&got[8..], &data[8..]);
+        assert_eq!(got[0], data[0] ^ 0xFF);
+        assert_eq!(&got[1..], &data[1..]);
         assert!(!h.part("big").exists());
     }
 
@@ -706,15 +789,174 @@ mod tests {
         let h = Harness::new();
         let data = pattern(400_000);
         h.write_local("big", &data);
-        h.fs.inner.add_file("/srv/big.transitus-part", b"XXXXXXXX");
+        h.fs.inner
+            .add_file("/srv/big.transitus-part", &changed(&data[..100_000], 0));
 
         let job = h.upload("big", "/srv/big", ConflictPolicy::Resume).await;
 
         assert_eq!(job.state, TransferState::Completed);
+        assert_eq!(job.note, None);
         let got = h.fs.inner.contents("/srv/big").unwrap();
-        assert_eq!(&got[..8], b"XXXXXXXX");
-        assert_eq!(&got[8..], &data[8..]);
+        assert_eq!(got[0], data[0] ^ 0xFF);
+        assert_eq!(&got[1..], &data[1..]);
         assert!(!h.fs.inner.exists("/srv/big.transitus-part"));
+    }
+
+    /// `data` with every bit of the byte at `at` flipped.
+    fn changed(data: &[u8], at: usize) -> Vec<u8> {
+        let mut copy = data.to_vec();
+        copy[at] ^= 0xFF;
+        copy
+    }
+
+    const PART_LEN: usize = 100_000;
+
+    #[tokio::test]
+    async fn a_download_whose_source_changed_in_the_compared_tail_starts_over() {
+        // The source may be as long as the part or longer.
+        for source_len in [PART_LEN, 400_000] {
+            let h = Harness::new();
+            let old = pattern(400_000);
+            let new = changed(&old, PART_LEN - 1)[..source_len].to_vec();
+            h.fs.inner.add_file("/srv/big", &new);
+            std::fs::write(h.part("big"), &old[..PART_LEN]).unwrap();
+
+            let job = h.download("/srv/big", "big", ConflictPolicy::Resume).await;
+
+            assert_eq!(job.state, TransferState::Completed, "{source_len}");
+            assert_eq!(job.note.as_deref(), Some(RESTART_NOTE));
+            assert_eq!(h.read_local("big"), new, "{source_len}");
+            assert_eq!(job.bytes_done, source_len as u64);
+            assert!(!h.part("big").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_source_changed_in_the_compared_tail_starts_over() {
+        for source_len in [PART_LEN, 400_000] {
+            let h = Harness::new();
+            let old = pattern(400_000);
+            let new = changed(&old, PART_LEN - 1)[..source_len].to_vec();
+            h.write_local("big", &new);
+            h.fs.inner
+                .add_file("/srv/big.transitus-part", &old[..PART_LEN]);
+
+            let job = h.upload("big", "/srv/big", ConflictPolicy::Resume).await;
+
+            assert_eq!(job.state, TransferState::Completed, "{source_len}");
+            assert_eq!(job.note.as_deref(), Some(RESTART_NOTE));
+            assert_eq!(
+                h.fs.inner.contents("/srv/big").unwrap(),
+                new,
+                "{source_len}"
+            );
+            assert_eq!(job.bytes_done, source_len as u64);
+            assert!(!h.fs.inner.exists("/srv/big.transitus-part"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_compared_tail_is_exactly_the_last_64_kib() {
+        let window = usize::try_from(RESUME_CHECK).unwrap();
+        let old = pattern(400_000);
+        // (changed byte, expected restart): the first byte of the window, and the one before it.
+        for (at, restarts) in [(PART_LEN - window, true), (PART_LEN - window - 1, false)] {
+            let down = Harness::new();
+            down.fs.inner.add_file("/srv/big", &changed(&old, at));
+            std::fs::write(down.part("big"), &old[..PART_LEN]).unwrap();
+            let up = Harness::new();
+            up.write_local("big", &changed(&old, at));
+            up.fs
+                .inner
+                .add_file("/srv/big.transitus-part", &old[..PART_LEN]);
+
+            let down_job = down
+                .download("/srv/big", "big", ConflictPolicy::Resume)
+                .await;
+            let up_job = up.upload("big", "/srv/big", ConflictPolicy::Resume).await;
+
+            for job in [&down_job, &up_job] {
+                assert_eq!(job.state, TransferState::Completed, "at {at}");
+                assert_eq!(job.note.is_some(), restarts, "at {at}");
+            }
+            let new = changed(&old, at);
+            let kept_old_byte = |got: &[u8]| got[at] == old[at];
+            assert_eq!(kept_old_byte(&down.read_local("big")), !restarts, "at {at}");
+            assert_eq!(
+                kept_old_byte(&up.fs.inner.contents("/srv/big").unwrap()),
+                !restarts,
+                "at {at}"
+            );
+            if restarts {
+                assert_eq!(down.read_local("big"), new);
+                assert_eq!(up.fs.inner.contents("/srv/big").unwrap(), new);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_shorter_than_the_window_is_compared_whole() {
+        let data = pattern(400_000);
+        for matches in [true, false] {
+            let part = if matches {
+                data[..10].to_vec()
+            } else {
+                changed(&data[..10], 0)
+            };
+            let down = Harness::new();
+            down.fs.inner.add_file("/srv/big", &data);
+            std::fs::write(down.part("big"), &part).unwrap();
+            let up = Harness::new();
+            up.write_local("big", &data);
+            up.fs.inner.add_file("/srv/big.transitus-part", &part);
+
+            let down_job = down
+                .download("/srv/big", "big", ConflictPolicy::Resume)
+                .await;
+            let up_job = up.upload("big", "/srv/big", ConflictPolicy::Resume).await;
+
+            for job in [&down_job, &up_job] {
+                assert_eq!(job.state, TransferState::Completed, "{matches}");
+                assert_eq!(job.note.is_some(), !matches);
+            }
+            assert_eq!(down.read_local("big"), data);
+            assert_eq!(up.fs.inner.contents("/srv/big").unwrap(), data);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_read_error_while_comparing_fails_the_job_and_keeps_the_part() {
+        let data = pattern(400_000);
+        let down = Harness::new();
+        down.fs.inner.add_file("/srv/big", &data);
+        std::fs::write(down.part("big"), &data[..PART_LEN]).unwrap();
+        down.fs.fault_reads(Fault::FailAfter(0));
+        let up = Harness::new();
+        up.write_local("big", &data);
+        up.fs
+            .inner
+            .add_file("/srv/big.transitus-part", &data[..PART_LEN]);
+        up.fs.fault_reads(Fault::FailAfter(0));
+
+        let down_job = down
+            .download("/srv/big", "big", ConflictPolicy::Resume)
+            .await;
+        let up_job = up.upload("big", "/srv/big", ConflictPolicy::Resume).await;
+
+        assert!(
+            failure(&down_job).contains("injected failure"),
+            "{down_job:?}"
+        );
+        assert!(failure(&up_job).contains("injected failure"), "{up_job:?}");
+        assert_eq!(down_job.note, None);
+        assert_eq!(up_job.note, None);
+        assert_eq!(std::fs::read(down.part("big")).unwrap(), &data[..PART_LEN]);
+        assert!(!down.local("big").exists());
+        assert_eq!(
+            up.fs.inner.contents("/srv/big.transitus-part").unwrap(),
+            &data[..PART_LEN]
+        );
+        assert!(!up.fs.inner.exists("/srv/big"));
     }
 
     #[tokio::test]

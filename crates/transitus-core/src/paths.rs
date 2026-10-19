@@ -17,6 +17,15 @@ const PORTABLE_MARKER_FILE_NAME: &str = "portable";
 /// Product directory name under the OS user-data root in non-portable mode.
 const APP_DIR_NAME: &str = "Transitus";
 
+/// Folder name of the custom theme files, under the config directory.
+pub const THEMES_DIR_NAME: &str = "themes";
+
+/// Folder name of the script library, under the data directory.
+pub const SCRIPTS_DIR_NAME: &str = "scripts";
+
+/// Folder name of the session transcripts, under the data directory.
+pub const SESSION_LOG_DIR_NAME: &str = "session-logs";
+
 /// The OS-convention config/data directory pair for non-portable mode. No
 /// third-party crate is used here: `deny.toml`'s license allow-list (MIT,
 /// Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, plus an MPL-2.0
@@ -151,17 +160,17 @@ impl AppPaths {
 
     /// The custom theme files folder, `{config_dir}/themes`. Created when a theme is saved.
     pub fn themes_dir(&self) -> PathBuf {
-        self.config_dir.join("themes")
+        self.config_dir.join(THEMES_DIR_NAME)
     }
 
     /// The script library folder, `{data_dir}/scripts`.
     pub fn scripts_dir(&self) -> PathBuf {
-        self.data_dir.join("scripts")
+        self.data_dir.join(SCRIPTS_DIR_NAME)
     }
 
     /// Where session transcripts are written, `{data_dir}/session-logs`.
     pub fn session_log_dir(&self) -> PathBuf {
-        self.data_dir.join("session-logs")
+        self.data_dir.join(SESSION_LOG_DIR_NAME)
     }
 
     /// Creates every directory this `AppPaths` resolves to, with the

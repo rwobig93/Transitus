@@ -28,7 +28,7 @@ pub struct ScriptLibrary {
 }
 
 impl ScriptLibrary {
-    pub const DIR_NAME: &'static str = "scripts";
+    pub const DIR_NAME: &'static str = transitus_core::paths::SCRIPTS_DIR_NAME;
 
     pub fn new(root: PathBuf) -> Self {
         Self { root }
@@ -107,6 +107,17 @@ impl ScriptLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_library_is_the_app_paths_scripts_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("portable"), b"").expect("marker");
+        let paths = transitus_core::paths::AppPaths::resolve_from(dir.path()).expect("resolve");
+        assert_eq!(
+            ScriptLibrary::in_data_dir(paths.data_dir()).root(),
+            paths.scripts_dir()
+        );
+    }
 
     #[test]
     fn the_library_lists_runnable_scripts_and_resolves_names_inside_it() {

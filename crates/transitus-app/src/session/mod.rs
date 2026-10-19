@@ -112,8 +112,6 @@ use crate::workspace::{
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
-/// Session log directory under the data directory.
-const SESSION_LOG_DIR: &str = "session-logs";
 
 /// Every event of the session integration. Routed by `App::update` to [`Sessions::update`].
 #[derive(Clone, Debug)]
@@ -813,7 +811,10 @@ impl Sessions {
         LogSettings {
             enabled: effective.session_logging_default,
             policy: SessionLogPolicy::from_settings(effective, locked),
-            directory: self.data_dir.as_ref().map(|dir| dir.join(SESSION_LOG_DIR)),
+            directory: self
+                .data_dir
+                .as_ref()
+                .map(|dir| dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)),
         }
     }
 

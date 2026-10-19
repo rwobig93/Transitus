@@ -331,10 +331,10 @@ mod tests {
 
         let mut panel = ScriptsPanel::default();
         let _ = panel.set_library(
-            Path::new("scripts"),
+            Path::new(transitus_core::paths::SCRIPTS_DIR_NAME),
             vec![LibraryScript {
                 name: "backup.lua".to_owned(),
-                path: PathBuf::from("scripts/backup.lua"),
+                path: PathBuf::from(transitus_core::paths::SCRIPTS_DIR_NAME).join("backup.lua"),
                 engine: EngineId::Lua,
             }],
         );

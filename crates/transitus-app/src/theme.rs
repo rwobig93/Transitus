@@ -73,9 +73,6 @@ const HIGH_CONTRAST_LIGHT_TOML: &str = include_str!("../../../themes/high-contra
 /// Number of colors in a theme's `[terminal] ansi` list.
 const ANSI_COLORS: usize = 16;
 
-/// Sub-directory of the config directory that user theme files are read from.
-const USER_THEMES_DIR: &str = "themes";
-
 /// The bundled monospace font, used as the default UI and terminal font.
 pub const MONO_FONT: Font = Font::with_name("JetBrains Mono");
 
@@ -695,7 +692,7 @@ impl ThemeCatalog {
 
     /// The directory user theme files are read from and written to.
     pub fn user_dir(config_dir: &Path) -> PathBuf {
-        config_dir.join(USER_THEMES_DIR)
+        config_dir.join(transitus_core::paths::THEMES_DIR_NAME)
     }
 
     /// Loads the catalog again, picking up theme files written or removed since.
@@ -782,6 +779,17 @@ impl ThemeCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_theme_folder_is_the_app_paths_themes_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("portable"), b"").expect("marker");
+        let paths = transitus_core::paths::AppPaths::resolve_from(dir.path()).expect("resolve");
+        assert_eq!(
+            ThemeCatalog::user_dir(paths.config_dir()),
+            paths.themes_dir()
+        );
+    }
 
     fn theme_toml(id: &str, background: &str) -> String {
         format!(
@@ -1062,7 +1070,7 @@ mod tests {
     #[test]
     fn malformed_user_theme_is_surfaced_and_never_applied() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let themes = dir.path().join(USER_THEMES_DIR);
+        let themes = dir.path().join(transitus_core::paths::THEMES_DIR_NAME);
         fs::create_dir_all(&themes).expect("mkdir");
         fs::write(themes.join("broken.toml"), "id = \"dark\"\nname = ").expect("write");
         fs::write(themes.join("notes.txt"), "ignored, not a theme file").expect("write");
@@ -1089,7 +1097,7 @@ mod tests {
     #[test]
     fn user_theme_with_a_builtin_id_replaces_it_and_others_are_added() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let themes = dir.path().join(USER_THEMES_DIR);
+        let themes = dir.path().join(transitus_core::paths::THEMES_DIR_NAME);
         fs::create_dir_all(&themes).expect("mkdir");
         fs::write(themes.join("a.toml"), theme_toml("dark", "#010203")).expect("write");
         fs::write(themes.join("b.toml"), theme_toml("solar", "#040506")).expect("write");
@@ -1199,7 +1207,7 @@ mod tests {
     #[test]
     fn custom_lists_user_files_and_reload_picks_up_changes() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let themes = dir.path().join(USER_THEMES_DIR);
+        let themes = dir.path().join(transitus_core::paths::THEMES_DIR_NAME);
         fs::create_dir_all(&themes).expect("mkdir");
         fs::write(themes.join("a.toml"), theme_toml("dark", "#010203")).expect("write");
         fs::write(themes.join("b.toml"), theme_toml("solar", "#040506")).expect("write");
@@ -1225,7 +1233,7 @@ mod tests {
     #[test]
     fn a_loaded_custom_theme_wins_over_the_choice_and_anything_else_falls_back() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let themes = dir.path().join(USER_THEMES_DIR);
+        let themes = dir.path().join(transitus_core::paths::THEMES_DIR_NAME);
         fs::create_dir_all(&themes).expect("mkdir");
         fs::write(themes.join("solar.toml"), theme_toml("solar", "#040506")).expect("write");
         let catalog = ThemeCatalog::load(dir.path());

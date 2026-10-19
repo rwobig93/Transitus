@@ -1118,7 +1118,7 @@ async fn session_output_is_logged_when_the_settings_enable_it() {
     wait_for_screen(&mut h, tab, "show version").await;
     close_tab(&mut h, tab);
 
-    let logs: Vec<_> = std::fs::read_dir(dir.join("session-logs"))
+    let logs: Vec<_> = std::fs::read_dir(dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME))
         .expect("log dir")
         .map(|entry| entry.expect("entry").path())
         .collect();
@@ -1139,7 +1139,23 @@ async fn an_admin_lock_keeps_session_logging_off() {
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
     states_until(&mut h, tab, is_connected).await;
 
-    assert!(!dir.join("session-logs").exists());
+    assert!(
+        !dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)
+            .exists()
+    );
+}
+
+#[test]
+fn the_session_log_folder_is_the_app_paths_session_log_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("portable"), b"").expect("marker");
+    let paths = transitus_core::paths::AppPaths::resolve_from(dir.path()).expect("resolve");
+    assert_eq!(
+        paths
+            .data_dir()
+            .join(transitus_core::paths::SESSION_LOG_DIR_NAME),
+        paths.session_log_dir()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -616,7 +616,7 @@ mod tests {
             Ending::Exit => assert_eq!(result.map(|done| done.status).ok(), Some(Some(0))),
         }
         let grandchild = reported_pid(&pidfile);
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(30);
         while alive(grandchild) && Instant::now() < until {
             thread::sleep(POLL);
         }

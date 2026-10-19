@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::dek::{Dek, WrappedDek};
 use crate::error::{Result, VaultError};
 use crate::header::{Header, KdfSpec, Purpose};
-use crate::kdf::{KdfParams, SALT_LEN};
+use crate::kdf::KdfParams;
 use crate::key::KeyMaterial;
 
 /// Keyring service name for interactive keyring-backed vault unlock. The account is always
@@ -130,8 +130,7 @@ impl sealed::Sealed for MasterPasswordKek {}
 
 impl KekProvider for MasterPasswordKek {
     fn wrap_dek(&self, dek: &Dek, vault_id: Uuid) -> Result<WrappedDek> {
-        let mut salt = [0u8; SALT_LEN];
-        getrandom::fill(&mut salt).map_err(|_| VaultError::Rng)?;
+        let salt = crate::sealing::random_salt()?;
         let spec = KdfSpec {
             params: self.params,
             salt,
@@ -423,6 +422,17 @@ mod tests {
     fn master_password_kek_defaults_to_recommended_params() {
         let kek = MasterPasswordKek::new(Secret::new("pw".into())).expect("kek");
         assert_eq!(kek.params(), KdfParams::RECOMMENDED);
+    }
+
+    #[test]
+    fn each_password_wrap_draws_a_fresh_salt() {
+        let kek = password_kek("pw");
+        let dek = Dek::generate().expect("dek");
+        let vault_id = Uuid::new_v4();
+        let salt = |wrapped: &WrappedDek| wrapped.header().expect("header").kdf.expect("kdf").salt;
+        let first = kek.wrap_dek(&dek, vault_id).expect("wrap");
+        let second = kek.wrap_dek(&dek, vault_id).expect("wrap");
+        assert_ne!(salt(&first), salt(&second));
     }
 
     /// Real OS keyring round trip. Ignored because CI has no Secret Service and tests must

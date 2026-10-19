@@ -1,4 +1,4 @@
-//! Windows monitor enumeration (see `monitors`). The only `unsafe` code in this crate: three
+//! Windows monitor enumeration (see `monitors`). The `unsafe` code of this module: three
 //! Win32 calls with stack buffers they fill.
 #![allow(unsafe_code)]
 

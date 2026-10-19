@@ -157,7 +157,7 @@ pub const DESC_ESCAPE_STRICT: &str =
 pub const DESC_VAULT_IDLE_LOCK: &str =
     "Locks an unlocked vault after this long without input in any Transitus window";
 pub const DESC_PANEL_TAB_TITLES: &str =
-    "Shows each panel's name beside its icon on the left and right edge tabs";
+    "Shows each panel's name beside its icon on the left edge tabs";
 pub const DESC_TAB_TITLE_TEMPLATE: &str =
     "Write {{ or }} for a literal brace. An empty value is shown empty";
 pub const TAB_TITLE_TOKENS_HEADING: &str = "Click a placeholder to add it to the template";
@@ -4017,8 +4017,7 @@ pub fn local_api_failed(reason: &str) -> String {
 // Settings screen: panels and sending, SSH host keys
 pub const SECTION_PANELS_SENDING: &str = "Panels and sending";
 pub const LABEL_PANEL_TAB_TITLES: &str = "Panel tab titles";
-pub const PANEL_TAB_TITLES_ENABLE: &str =
-    "Show each panel's name beside its icon on the left and right edges";
+pub const PANEL_TAB_TITLES_ENABLE: &str = "Show each panel's name beside its icon on the left edge";
 pub const LABEL_SEND_LINE_ENDING: &str = "Send line ending";
 pub const DESC_SEND_LINE_ENDING: &str =
     "The send panel starts from this choice; raw sends add no line ending";

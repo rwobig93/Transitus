@@ -614,9 +614,9 @@ impl Vault {
         }
     }
 
-    /// Adds a key slot for `provider` (e.g. [`crate::UnattendedKeyringKek`] for 8-4's
-    /// headless CLI) wrapping the unlocked DEK. Fails if the slot already exists; use
-    /// [`Vault::switch_kek`] to change an existing slot's source.
+    /// Adds a key slot for `provider` (e.g. [`crate::UnattendedKeyringKek`] for the planned
+    /// headless CLI, 40-05, not wired yet) wrapping the unlocked DEK. Fails if the slot
+    /// already exists; use [`Vault::switch_kek`] to change an existing slot's source.
     pub fn enroll(&mut self, provider: &dyn KekProvider) -> Result<()> {
         let slot = provider.slot();
         let wrapped = Self::wrap_checked(provider, self.unlocked()?.current(), self.id)?;

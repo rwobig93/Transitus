@@ -2,7 +2,7 @@
 //! that allows only the current user's SID, remote clients rejected, and the first instance
 //! flag so a pipe someone else created first makes start fail instead of being joined.
 //!
-//! The only unsafe code in this crate: Win32 calls for the security descriptor and the SIDs.
+//! The unsafe code of this module: Win32 calls for the security descriptor and the SIDs.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;

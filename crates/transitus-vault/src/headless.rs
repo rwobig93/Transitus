@@ -9,11 +9,12 @@ use crate::kek::{KekProvider, KeyringKek, OsKeyring, Slot, sealed};
 /// Keyring service name for unattended (headless / scheduled) vault unlock.
 pub const UNATTENDED_SERVICE: &str = "transitus-vault-unattended";
 
-/// The KEK provider 8-4's headless CLI unlocks the vault with instead of prompting for a
-/// master password: a KEK in the OS keyring of the account the scheduler runs as (Windows
-/// Credential Manager / Secret Service), in its own [`Slot::Unattended`] key slot.
+/// The KEK provider the planned headless CLI (40-05) unlocks the vault with instead of prompting
+/// for a master password: a KEK in the OS keyring of the account the scheduler runs as (Windows
+/// Credential Manager / Secret Service), in its own [`Slot::Unattended`] key slot. Not wired yet:
+/// no CLI or app code enrols or uses it today.
 ///
-/// Lifecycle (driven by 8-4):
+/// Lifecycle (not wired yet; the planned `transitus-cli vault unattended` commands, 40-05, drive it):
 /// 1. As the scheduler account, with the vault unlocked interactively once:
 ///    [`UnattendedKeyringKek::provision`], then [`crate::Vault::enroll`].
 /// 2. Each scheduled run: [`crate::Vault::open`] + [`crate::Vault::unlock`] with this
@@ -23,8 +24,8 @@ pub const UNATTENDED_SERVICE: &str = "transitus-vault-unattended";
 ///    [`Slot::Unattended`], then [`KekProvider::retire`] to delete the keyring entry.
 ///
 /// On Linux the Secret Service needs a D-Bus session bus and an unlocked collection, which
-/// cron/systemd jobs often lack; 8-4 must verify that environment (or add a kernel-keyutils
-/// backend behind this crate's keyring store trait).
+/// cron/systemd jobs often lack; the planned CLI must verify that environment (or add a
+/// kernel-keyutils backend behind this crate's keyring store trait).
 pub struct UnattendedKeyringKek(KeyringKek);
 
 impl UnattendedKeyringKek {

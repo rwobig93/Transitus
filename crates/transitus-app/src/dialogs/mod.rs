@@ -39,7 +39,7 @@
 //!
 //! Prompts created by connection tasks (`session::prompt`, `rdp_session::prompt`) have no
 //! widget to return to: they appear whatever the user was doing, and the keyboard owner (the
-//! terminal, a panel, the settings screen) is app state that a modal does not change.
+//! terminal, a panel, the settings window) is app state that a modal does not change.
 
 pub mod focus;
 pub mod folder_picker;

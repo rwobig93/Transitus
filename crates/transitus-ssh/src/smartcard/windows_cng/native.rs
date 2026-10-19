@@ -1,7 +1,7 @@
 //! The Win32 side of the CNG smart card backend: the current user's certificate store and
 //! NCrypt key handles behind [`CngProvider`]/[`CngKey`].
 //!
-//! This is the only `unsafe` code in `transitus-ssh`. Every unsafe block is one FFI call or one
+//! This module holds the `unsafe` code of the CNG backend. Every unsafe block is one FFI call or one
 //! read of memory Windows just filled, with a `// SAFETY:` note. Raw handles never leave this
 //! file: certificate contexts and NCrypt handles are owned by RAII wrappers that free them.
 //!

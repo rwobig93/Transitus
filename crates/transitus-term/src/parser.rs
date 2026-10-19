@@ -36,7 +36,7 @@
 //! # Plain text runs
 //!
 //! Printable ASCII is nearly all of a busy terminal's input, so `print` queues
-//! it in an [`AsciiRun`] instead of walking the grid for every character: the
+//! it in an `AsciiRun` instead of walking the grid for every character: the
 //! run is written to the cursor row in one go by `Performer::flush_run`, which
 //! every other callback (controls, escape, CSI, OSC and DCS dispatch) and the
 //! end of [`TermParser::feed`] call first. A character only joins a run when

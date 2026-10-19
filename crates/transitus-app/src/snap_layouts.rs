@@ -3,8 +3,8 @@
 //! Windows shows the Snap Layouts flyout while the pointer rests on a window's maximize button,
 //! which it learns only from `WM_NCHITTEST` answering `HTMAXBUTTON`. winit answers every point
 //! of an undecorated window as client area and has no hook for that answer, so each window with
-//! the app's title bar gets a window subclass on Windows (`windows.rs`, the only `unsafe` code
-//! here) that answers `HTMAXBUTTON` over the [`MaximizeButton`].
+//! the app's title bar gets a window subclass on Windows (`windows.rs`, where this module's
+//! `unsafe` code lives) that answers `HTMAXBUTTON` over the [`MaximizeButton`].
 //!
 //! Windows then sends that area non-client mouse messages, which winit ignores. The subclass hands
 //! the moves to winit as client moves at the same point, so the iced button hovers and shows its

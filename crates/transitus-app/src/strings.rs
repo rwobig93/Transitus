@@ -3441,6 +3441,14 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
 }
 
+pub fn button_bars_read_error(error: &dyn Display) -> String {
+    format!("The button bars could not be read: {error}")
+}
+
+pub fn button_bars_export_error(error: &dyn Display) -> String {
+    format!("The button bar could not be exported: {error}")
+}
+
 // Button bar credentials (18-10)
 pub const BUTTON_BARS_VAULT_LOCKED: &str = "The vault is locked or not available";
 pub const BUTTON_BARS_NO_USERNAME: &str = "A credential the button uses has no username";

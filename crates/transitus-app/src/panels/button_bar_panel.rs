@@ -583,6 +583,8 @@ pub struct ButtonBarPanel {
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
+    /// The text of the unreadable-files notice, cleared again once those files load cleanly.
+    unreadable_notice: Option<String>,
     visible: bool,
 }
 
@@ -602,6 +604,7 @@ impl Default for ButtonBarPanel {
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
+            unreadable_notice: None,
             visible: false,
         }
     }
@@ -651,7 +654,7 @@ impl ButtonBarPanel {
             Ok(repo) => repo,
             Err(err) => {
                 tracing::warn!(error = %err, "the button bar stores could not be opened");
-                self.notice = Some(strings::button_bars_store_error(&err));
+                self.notice = Some(strings::button_bars_read_error(&err));
                 return;
             }
         };
@@ -674,7 +677,7 @@ impl ButtonBarPanel {
             }
         }
         if skipped > 0 {
-            self.notice = Some(strings::button_bars_store_error(&format_args!(
+            self.show_unreadable(strings::button_bars_read_error(&format_args!(
                 "{skipped} file(s) could not be read"
             )));
         }
@@ -795,10 +798,12 @@ impl ButtonBarPanel {
             return;
         };
         let mut unreadable = 0;
+        let mut clean = false;
         for change in changes {
             match change {
                 StoreChange::Changed(id) => match repo.bars.load(id) {
                     Ok(loaded) if !loaded.used_backup() => {
+                        clean = true;
                         let bar = loaded.into_value();
                         match self.bars.iter_mut().find(|known| known.id == id) {
                             Some(known) => *known = bar,
@@ -816,7 +821,10 @@ impl ButtonBarPanel {
         }
         if assignments {
             match repo.assignments.load() {
-                Ok(loaded) if !loaded.used_backup() => self.assignments = loaded.into_value(),
+                Ok(loaded) if !loaded.used_backup() => {
+                    clean = true;
+                    self.assignments = loaded.into_value();
+                }
                 Err(LoadError::NotFound(_)) => self.assignments = BarAssignments::new(),
                 Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => {
                     unreadable += 1;
@@ -826,9 +834,26 @@ impl ButtonBarPanel {
         }
         self.sort_bars();
         if unreadable > 0 {
-            self.notice = Some(strings::button_bars_store_error(&format_args!(
+            self.show_unreadable(strings::button_bars_read_error(&format_args!(
                 "{unreadable} changed file(s) could not be read"
             )));
+        } else if clean {
+            self.clear_unreadable();
+        }
+    }
+
+    fn show_unreadable(&mut self, text: String) {
+        self.notice = Some(text.clone());
+        self.unreadable_notice = Some(text);
+    }
+
+    /// Clears the unreadable-files notice only; a notice that replaced it stays.
+    fn clear_unreadable(&mut self) {
+        let Some(text) = self.unreadable_notice.take() else {
+            return;
+        };
+        if self.notice.as_ref() == Some(&text) {
+            self.notice = None;
         }
     }
 
@@ -1181,7 +1206,7 @@ impl ButtonBarPanel {
                 iced::clipboard::write(text)
             }
             Err(err) => {
-                self.notice = Some(strings::button_bars_store_error(&err));
+                self.notice = Some(strings::button_bars_export_error(&err));
                 Task::none()
             }
         }
@@ -3235,6 +3260,7 @@ mod tests {
 
         assert!(tick_until(&mut panel, |p| p.notice.is_some()));
         assert_eq!(names(&panel), ["Lab v2"]);
+        assert_read_problem(panel.notice.as_deref());
         let _ = panel.update(Message::DismissNotice, &Recorder::default());
         for _ in 0..10 {
             std::thread::sleep(FAST_POLL);
@@ -3260,6 +3286,104 @@ mod tests {
 
         assert!(panel.notice.is_some());
         assert_eq!(panel.assignments.default_bar, Some(lab.id));
+    }
+
+    fn assert_read_problem(notice: Option<&str>) {
+        let notice = notice.expect("a notice");
+        assert!(notice.contains("could not be read"), "{notice}");
+        assert!(!notice.contains("saved"), "{notice}");
+    }
+
+    #[test]
+    fn a_bar_store_that_cannot_open_says_it_could_not_be_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"").expect("blocker");
+        let mut panel = ButtonBarPanel::default();
+
+        panel.open_polling(dir.path(), &blocker, None, FAST_POLL);
+
+        assert_read_problem(panel.notice.as_deref());
+    }
+
+    #[test]
+    fn an_unreadable_bar_file_at_open_is_counted_as_a_read_problem() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let outside = outside_bars(&dir);
+        outside.save(&lab).expect("save bar");
+        AtomicWriter::write(
+            &outside.dir().join(format!("{}.toml", lab.id.0)),
+            b"not = [valid",
+        )
+        .expect("corrupt");
+        let mut panel = ButtonBarPanel::default();
+
+        panel.open_polling(dir.path(), dir.path(), None, FAST_POLL);
+
+        assert_read_problem(panel.notice.as_deref());
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("1 file(s)"))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_then_valid_bar_file_leaves_no_stale_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let outside = outside_bars(&dir);
+        AtomicWriter::write(
+            &outside.dir().join(format!("{}.toml", lab.id.0)),
+            b"not = [valid",
+        )
+        .expect("corrupt");
+        assert!(tick_until(&mut panel, |p| p.notice.is_some()));
+        assert_read_problem(panel.notice.as_deref());
+
+        let mut renamed = lab.clone();
+        renamed.name = "Lab v2".into();
+        outside.save(&renamed).expect("valid again");
+
+        assert!(tick_until(&mut panel, |p| {
+            names(p) == ["Lab v2"] && p.notice.is_none()
+        }));
+    }
+
+    #[test]
+    fn a_clean_poll_does_not_clear_a_notice_that_replaced_the_unreadable_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let outside = outside_bars(&dir);
+        AtomicWriter::write(
+            &outside.dir().join(format!("{}.toml", lab.id.0)),
+            b"not = [valid",
+        )
+        .expect("corrupt");
+        assert!(tick_until(&mut panel, |p| p.notice.is_some()));
+        panel.notice = Some(strings::BUTTON_BARS_EXPORTED.to_owned());
+
+        let mut renamed = lab.clone();
+        renamed.name = "Lab v2".into();
+        outside.save(&renamed).expect("valid again");
+
+        assert!(tick_until(&mut panel, |p| names(p) == ["Lab v2"]));
+        assert_eq!(panel.notice.as_deref(), Some(strings::BUTTON_BARS_EXPORTED));
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_saved_wording() {
+        let panel = ButtonBarPanel::default();
+
+        let error = panel
+            .save_bar(&bar("Lab", &[]))
+            .expect_err("no store is open");
+
+        assert!(error.contains("could not be saved"), "{error}");
     }
 
     /// Creates a bar called `name` and makes it the default through the profile editors dialog,

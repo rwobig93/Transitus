@@ -515,6 +515,11 @@ impl<'a> Receiver<'a> {
                 .map_err(|err| TransferError::local("cannot create the local folder", &err))?;
         }
         let part = paths::part_path(&dest);
+        let folder = part
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        self.options.space.ensure(folder, size).await?;
         // Never write through a leftover (or planted) file or link at the temporary name.
         match tokio::fs::remove_file(&part).await {
             Ok(()) => {}

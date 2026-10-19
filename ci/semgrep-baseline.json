@@ -98,6 +98,7 @@
         "crates/transitus-ssh/src/fido/windows_webauthn.rs": 8,
         "crates/transitus-ssh/src/gssapi/sspi.rs": 6,
         "crates/transitus-ssh/src/gssapi/system_gss.rs": 9,
+        "crates/transitus-ssh/src/scp/space.rs": 1,
         "crates/transitus-ssh/src/smartcard/windows_cng/native.rs": 21,
         "crates/transitus-term/benches/scrollback_memory.rs": 4,
         "crates/transitus-update/src/install/msi.rs": 11,

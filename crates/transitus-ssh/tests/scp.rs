@@ -19,7 +19,7 @@ use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::scp::wire::RemoteShell;
 use transitus_ssh::scp::{
-    ScpBackend, ScpOptions, SinkLimits, TransferSetupError, prepare_transfers,
+    ScpBackend, ScpOptions, SinkLimits, SpaceCheck, TransferSetupError, prepare_transfers,
 };
 use transitus_ssh::sftp::{EntryKind, SftpError};
 use transitus_ssh::transfer::{
@@ -552,6 +552,90 @@ async fn directories_are_refused_unless_recursion_is_enabled() {
         "{:?}",
         f.commands()
     );
+}
+
+fn assuming_space(bytes: u64) -> ScpOptions {
+    ScpOptions {
+        space: SpaceCheck::Assume(bytes),
+        ..ScpOptions::default()
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_larger_than_the_free_space_is_refused_before_anything_is_written() {
+    let f = Fixture::start_with(|server| server, assuming_space(1_000)).await;
+    std::fs::write(f.remote_file("/srv/big.bin"), noise(5_000, 11)).unwrap();
+
+    let job = f
+        .download("/srv/big.bin", &f.local("dl/big.bin"), overwrite())
+        .await;
+
+    let reason = failed_reason(&job);
+    assert!(reason.contains("not enough space on"), "{reason}");
+    assert!(reason.contains("needs 4.9 KiB, 1000 B free"), "{reason}");
+    assert!(!f.local("dl/big.bin").exists());
+    assert!(!f.local("dl/big.bin.transitus-part").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_download_stops_at_the_first_file_that_does_not_fit_and_keeps_earlier_ones() {
+    let f = Fixture::start_with(|server| server, assuming_space(1_000)).await;
+    let tree = f.remote_file("/srv/tree");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join("a.bin"), noise(100, 1)).unwrap();
+    std::fs::write(tree.join("b.bin"), noise(5_000, 2)).unwrap();
+    std::fs::write(tree.join("c.bin"), noise(200, 3)).unwrap();
+
+    let job = f
+        .download("/srv/tree", &f.local("dl/copy"), TransferOptions::default())
+        .await;
+
+    let reason = failed_reason(&job);
+    assert!(reason.contains("not enough space on"), "{reason}");
+    assert!(reason.contains("needs 4.9 KiB"), "{reason}");
+    assert_eq!(
+        std::fs::read(f.local("dl/copy/a.bin")).unwrap(),
+        noise(100, 1),
+        "the earlier finished file stays"
+    );
+    assert_eq!(
+        names_in(&f.local("dl/copy")),
+        ["a.bin"],
+        "nothing of the second or third file, not even a temporary one"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_fits_or_is_not_checked_goes_through() {
+    for space in [
+        SpaceCheck::Assume(5_000),
+        SpaceCheck::Off,
+        SpaceCheck::System,
+    ] {
+        let options = ScpOptions {
+            space,
+            ..ScpOptions::default()
+        };
+        let f = Fixture::start_with(|server| server, options).await;
+        std::fs::write(f.remote_file("/srv/ok.bin"), noise(5_000, 7)).unwrap();
+
+        let job = f
+            .download("/srv/ok.bin", &f.local("dl/ok.bin"), overwrite())
+            .await;
+
+        assert_eq!(job.state, TransferState::Completed, "{space:?}: {job:?}");
+        assert_eq!(
+            std::fs::read(f.local("dl/ok.bin")).unwrap(),
+            noise(5_000, 7)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -174,6 +174,7 @@ Up to two transfers run at a time. Each row shows the direction, the name, `done
 - A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name. A failed SFTP or FTP transfer keeps its `.transitus-part` file next to the destination so **Resume** can continue from it. Cancelling a transfer removes its temporary file, except for a transfer you resumed: that one keeps it. **Remove**, **Clear finished** and closing the tab delete the temporary file of a failed or cancelled transfer
 - Downloads never copy the server's permission bits, so a downloaded file is not executable unless you make it so. Uploads create files with the server's default mode. Changing a mode is always an explicit action
 - Names and error text from the server are shown with control characters replaced, and a downloaded name can never leave the folder you chose
+- An SCP download is refused, before any byte is written, when the file does not fit in the free space of the destination drive or folder: the error names the drive, the space needed and the space free. A folder download checks every file and stops at the first one that does not fit, leaving the files it already finished
 - On Windows the local pane shows only `read-only` or `read-write` and cannot change permissions
 
 ## SCP

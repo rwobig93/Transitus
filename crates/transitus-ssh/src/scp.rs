@@ -49,6 +49,7 @@ mod exec;
 mod shell;
 mod sink;
 mod source;
+mod space;
 pub mod wire;
 
 use std::fmt;
@@ -56,6 +57,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shell::CommandLines;
+pub use space::SpaceCheck;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use transitus_core::model::TransferMode;
 pub use wire::SinkLimits;
@@ -88,6 +90,8 @@ pub struct ScpOptions {
     pub target_is_directory: bool,
     /// Caps on what a server can make a download do.
     pub limits: SinkLimits,
+    /// How a download checks that each file fits in the free space of its destination.
+    pub space: SpaceCheck,
 }
 
 impl Default for ScpOptions {
@@ -97,6 +101,7 @@ impl Default for ScpOptions {
             preserve_times: true,
             target_is_directory: true,
             limits: SinkLimits::default(),
+            space: SpaceCheck::default(),
         }
     }
 }

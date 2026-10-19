@@ -191,13 +191,14 @@ impl Automation {
         self.host = Some(host);
         self.library = Some(library);
         self.data_dir = Some(data_dir.to_owned());
-        if let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) {
-            self.refresh(panel);
-        }
-        match self.events_rx.take() {
+        let listed = panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .map_or_else(Task::none, |panel| self.refresh(panel));
+        let events = match self.events_rx.take() {
             Some(rx) => Task::run(receiver_stream(rx), Message::Event),
             None => Task::none(),
-        }
+        };
+        Task::batch([listed, events])
     }
 
     /// The GUI's automation host; `None` before [`Automation::open`].
@@ -332,7 +333,10 @@ impl Automation {
             }
             Message::Panel(panel::Message::Refresh) => {
                 if let Some(panel) = panel {
-                    self.refresh(panel);
+                    return Outcome {
+                        task: self.refresh(panel),
+                        connect: None,
+                    };
                 }
             }
             Message::Panel(message) => {
@@ -399,14 +403,30 @@ impl Automation {
         }
     }
 
-    fn refresh(&self, panel: &mut ScriptsPanel) {
+    /// Lists the library into the panel at once; the returned task reads the manifests off the
+    /// UI thread and delivers them to the panel.
+    fn refresh(&self, panel: &mut ScriptsPanel) -> Task<Message> {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
-            return;
+            return Task::none();
         };
         match library.list(scripts.registry()) {
-            Ok(list) => panel.set_library(library.root(), list),
-            Err(err) => panel.set_notice(strings::scripts_list_error(&err)),
+            Ok(list) => {
+                let read = panel.set_library(library.root(), list);
+                if read.is_empty() {
+                    return Task::none();
+                }
+                Task::future(
+                    async move { tokio::task::spawn_blocking(move || read.load()).await.ok() },
+                )
+                .then(|loaded| {
+                    loaded.map_or_else(Task::none, |message| Task::done(Message::Panel(message)))
+                })
+            }
+            Err(err) => {
+                panel.set_notice(strings::scripts_list_error(&err));
+                Task::none()
+            }
         }
     }
 

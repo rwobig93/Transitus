@@ -10,7 +10,7 @@ use transitus_script::api::CancelToken;
 use transitus_script::host::{LibraryScript, LogStream};
 
 use super::RunEvent;
-use super::caps::ScriptCaps;
+use super::caps::{CapsRead, ScriptCaps};
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
 use crate::style;
@@ -39,6 +39,11 @@ pub enum Message {
     Cancel(RunId),
     Select(RunId),
     DismissNotice,
+    /// The manifests of list generation `generation`, in list order, were read.
+    CapsLoaded {
+        generation: u64,
+        caps: Vec<ScriptCaps>,
+    },
 }
 
 struct Run {
@@ -53,6 +58,8 @@ struct Run {
 pub struct ScriptsPanel {
     root: Option<PathBuf>,
     library: Vec<(LibraryScript, ScriptCaps)>,
+    /// Counts the lists set, so a late manifest read for an older list is dropped.
+    generation: u64,
     runs: Vec<Run>,
     selected: Option<RunId>,
     notice: Option<String>,
@@ -71,15 +78,25 @@ impl ScriptsPanel {
             .count()
     }
 
-    pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) {
+    /// Shows `scripts` with their manifests pending; the returned read fills them in.
+    pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) -> CapsRead {
         self.root = Some(root.to_owned());
+        self.generation += 1;
+        let read = CapsRead::new(self.generation, scripts.clone());
         self.library = scripts
             .into_iter()
-            .map(|script| {
-                let caps = ScriptCaps::load(&script);
-                (script, caps)
-            })
+            .map(|script| (script, ScriptCaps::pending()))
             .collect();
+        read
+    }
+
+    /// The first line under each script's name.
+    #[cfg(test)]
+    pub fn first_lines(&self) -> Vec<String> {
+        self.library
+            .iter()
+            .map(|(_, caps)| caps.lines().remove(0))
+            .collect()
     }
 
     pub fn set_notice(&mut self, notice: String) {
@@ -131,6 +148,14 @@ impl ScriptsPanel {
             }
             Message::Select(id) => self.selected = Some(id),
             Message::DismissNotice => self.notice = None,
+            Message::CapsLoaded { generation, caps }
+                if generation == self.generation && caps.len() == self.library.len() =>
+            {
+                for ((_, slot), caps) in self.library.iter_mut().zip(caps) {
+                    *slot = caps;
+                }
+            }
+            Message::CapsLoaded { .. } => {}
             // The app runs and refreshes; see `Automation::update`.
             Message::Refresh | Message::Run(_) => {}
         }
@@ -305,7 +330,7 @@ mod tests {
         use transitus_script::api::EngineId;
 
         let mut panel = ScriptsPanel::default();
-        panel.set_library(
+        let _ = panel.set_library(
             Path::new("scripts"),
             vec![LibraryScript {
                 name: "backup.lua".to_owned(),
@@ -336,6 +361,50 @@ mod tests {
         }
     }
 
+    fn library_script(dir: &Path, name: &str, source: &str) -> LibraryScript {
+        std::fs::write(dir.join(name), source).expect("script");
+        LibraryScript {
+            name: name.to_owned(),
+            path: dir.join(name),
+            engine: transitus_script::api::EngineId::Lua,
+        }
+    }
+
+    #[test]
+    fn rows_show_as_reading_until_their_manifests_arrive() {
+        let dir = tempfile::tempdir().expect("dir");
+        let scripts = vec![library_script(
+            dir.path(),
+            "api.lua",
+            "-- transitus:capabilities
+-- api = [\"sessions:read\"]
+",
+        )];
+        let mut panel = ScriptsPanel::default();
+
+        let read = panel.set_library(dir.path(), scripts);
+
+        assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
+        panel.update(read.load());
+        assert_eq!(panel.first_lines(), ["Asks for: sessions:read"]);
+    }
+
+    #[test]
+    fn manifests_read_for_an_older_list_are_ignored() {
+        let dir = tempfile::tempdir().expect("dir");
+        let old = vec![library_script(dir.path(), "old.lua", "")];
+        let new = vec![library_script(dir.path(), "new.lua", "")];
+        let mut panel = ScriptsPanel::default();
+
+        let stale = panel.set_library(dir.path(), old);
+        let fresh = panel.set_library(dir.path(), new);
+        panel.update(stale.load());
+
+        assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
+        panel.update(fresh.load());
+        assert_eq!(panel.first_lines(), ["Asks for no API access"]);
+    }
+
     #[test]
     fn each_library_row_carries_the_capabilities_its_script_declares() {
         use transitus_script::api::EngineId;
@@ -353,7 +422,7 @@ mod tests {
             }
         };
         let mut panel = ScriptsPanel::default();
-        panel.set_library(
+        let read = panel.set_library(
             dir.path(),
             vec![
                 script(
@@ -371,11 +440,9 @@ mod tests {
             ],
         );
 
-        let first_lines: Vec<String> = panel
-            .library
-            .iter()
-            .map(|(_, caps)| caps.lines().remove(0))
-            .collect();
+        panel.update(read.load());
+
+        let first_lines = panel.first_lines();
         assert_eq!(first_lines[0], "Asks for: sessions:read");
         assert_eq!(first_lines[1], "Asks for no API access");
         for error in &first_lines[2..] {

@@ -1,10 +1,13 @@
 //! What a library script's manifest asks for, shown beside its Run button before it runs.
 
-use transitus_script::api::EngineId;
-use transitus_script::host::{LibraryScript, Manifest, Script};
+use std::path::Path;
+
+use transitus_script::api::{ApiError, EngineId};
+use transitus_script::host::{Capabilities, LibraryScript, Manifest, Script};
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
+use super::panel;
 use crate::strings;
 
 /// The declared capabilities of one script, or why its manifest could not be read.
@@ -16,27 +19,45 @@ pub struct ScriptCaps {
     network: usize,
     vault: usize,
     error: Option<String>,
+    /// The manifest has not been read yet.
+    pending: bool,
 }
 
 impl ScriptCaps {
+    /// The row before its manifest is read.
+    pub fn pending() -> Self {
+        Self {
+            pending: true,
+            ..Self::default()
+        }
+    }
+
     /// Reads the script's file (up to the size the host loads); an unreadable file is an error.
     pub fn load(script: &LibraryScript) -> Self {
         match Script::load(&script.path) {
-            Ok(loaded) => Self::from_source(script.engine, loaded.source()),
+            Ok(loaded) => Self::from_source(script.engine, loaded.source(), loaded.folder()),
             Err(err) => Self::failed(err.message),
         }
     }
 
-    pub fn from_source(engine: EngineId, source: &str) -> Self {
+    /// What a run would be granted: a Lua or JavaScript manifest must also pass the grant a run
+    /// applies in the script's `folder`.
+    pub fn from_source(engine: EngineId, source: &str, folder: &Path) -> Self {
         let parsed = match engine {
-            EngineId::Lua => Manifest::parse(source, "--").map(Self::from_manifest),
-            EngineId::JavaScript => Manifest::parse(source, "//").map(Self::from_manifest),
+            EngineId::Lua => Self::granted(Manifest::parse(source, "--"), folder),
+            EngineId::JavaScript => Self::granted(Manifest::parse(source, "//"), folder),
             EngineId::Python => PythonManifest::parse(source).map(|manifest| Self {
                 scopes: manifest.scopes,
                 ..Self::default()
             }),
         };
         parsed.unwrap_or_else(|err| Self::failed(err.message))
+    }
+
+    fn granted(manifest: Result<Manifest, ApiError>, folder: &Path) -> Result<Self, ApiError> {
+        let manifest = manifest?;
+        Capabilities::grant(&manifest, folder)?;
+        Ok(Self::from_manifest(manifest))
     }
 
     fn from_manifest(manifest: Manifest) -> Self {
@@ -49,7 +70,7 @@ impl ScriptCaps {
             exec: manifest.exec.len(),
             network: manifest.network.len(),
             vault: manifest.vault.len(),
-            error: None,
+            ..Self::default()
         }
     }
 
@@ -62,6 +83,9 @@ impl ScriptCaps {
 
     /// The lines under the script's name: what it asks for, or the manifest error.
     pub fn lines(&self) -> Vec<String> {
+        if self.pending {
+            return vec![strings::SCRIPTS_CAPS_READING.to_owned()];
+        }
         if let Some(error) = &self.error {
             return vec![strings::scripts_manifest_error(error)];
         }
@@ -82,9 +106,41 @@ impl ScriptCaps {
     }
 }
 
+/// The manifests of one generation of the panel's list, to read off the UI thread.
+#[must_use]
+pub struct CapsRead {
+    generation: u64,
+    scripts: Vec<LibraryScript>,
+}
+
+impl CapsRead {
+    pub fn new(generation: u64, scripts: Vec<LibraryScript>) -> Self {
+        Self {
+            generation,
+            scripts,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.scripts.is_empty()
+    }
+
+    /// Reads every manifest (blocking); the message carries them in list order.
+    pub fn load(self) -> panel::Message {
+        panel::Message::CapsLoaded {
+            generation: self.generation,
+            caps: self.scripts.iter().map(ScriptCaps::load).collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lua_lines(source: &str, folder: &Path) -> Vec<String> {
+        ScriptCaps::from_source(EngineId::Lua, source, folder).lines()
+    }
 
     #[test]
     fn a_lua_manifest_lists_its_scopes_and_in_process_grants() {
@@ -94,10 +150,10 @@ mod tests {
             -- network = [\"10.0.0.1:22\"]\n\
             print('x')\n";
 
-        let caps = ScriptCaps::from_source(EngineId::Lua, source);
+        let lines = lua_lines(source, Path::new("."));
 
         assert_eq!(
-            caps.lines(),
+            lines,
             [
                 "Asks for: sessions:read, tabs:write",
                 "Also: runs programs, opens network connections"
@@ -107,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
-        let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n");
+        let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
 
         assert_eq!(caps.lines(), ["Asks for no API access"]);
     }
@@ -116,7 +172,7 @@ mod tests {
     fn a_manifest_with_a_typo_shows_the_error_and_nothing_else() {
         let source = "// transitus:capabilities\n// apy = [\"sessions:read\"]\n";
 
-        let lines = ScriptCaps::from_source(EngineId::JavaScript, source).lines();
+        let lines = ScriptCaps::from_source(EngineId::JavaScript, source, Path::new(".")).lines();
 
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
@@ -127,9 +183,54 @@ mod tests {
     fn a_python_manifest_with_in_process_keys_is_an_error() {
         let source = "# transitus:capabilities\n# exec = [\"ssh\"]\n";
 
-        let lines = ScriptCaps::from_source(EngineId::Python, source).lines();
+        let lines = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).lines();
 
         assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+
+    #[test]
+    fn a_filesystem_entry_that_does_not_exist_is_a_manifest_error_until_it_does() {
+        let dir = tempfile::tempdir().expect("dir");
+        let source = "-- transitus:capabilities\n-- filesystem = [\"data\"]\n";
+
+        let missing = lua_lines(source, dir.path());
+        std::fs::create_dir(dir.path().join("data")).expect("folder");
+        let present = lua_lines(source, dir.path());
+
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].starts_with("Manifest error: "), "{missing:?}");
+        assert!(missing[0].contains("data"), "{missing:?}");
+        assert_eq!(present[0], "Asks for no API access");
+        assert_eq!(present.len(), 2, "{present:?}");
+    }
+
+    #[test]
+    fn a_javascript_filesystem_entry_is_checked_too() {
+        let dir = tempfile::tempdir().expect("dir");
+        let source = "// transitus:capabilities\n// filesystem = [\"data\"]\n";
+
+        let lines = ScriptCaps::from_source(EngineId::JavaScript, source, dir.path()).lines();
+
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+
+    #[test]
+    fn a_bad_network_endpoint_is_a_manifest_error() {
+        let source = "-- transitus:capabilities\n-- network = [\"10.0.0.1:99999\"]\n";
+
+        let lines = lua_lines(source, Path::new("."));
+
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+
+    #[test]
+    fn a_python_script_is_not_checked_against_a_folder() {
+        let source = "# transitus:capabilities\n# api = [\"sessions:read\"]\n";
+
+        let caps = ScriptCaps::from_source(EngineId::Python, source, Path::new("no-such-folder"));
+
+        assert_eq!(caps.lines(), ["Asks for: sessions:read"]);
     }
 
     #[test]

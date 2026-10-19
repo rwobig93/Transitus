@@ -3945,6 +3945,7 @@ pub const SCRIPTS_DISMISS: &str = "Dismiss";
 pub const SCRIPTS_EMPTY_LIBRARY: &str =
     "No scripts yet: put .lua, .js or .py files in the scripts folder and press Refresh";
 pub const SCRIPTS_NO_RUNS: &str = "No script has run yet";
+pub const SCRIPTS_CAPS_READING: &str = "Reading the manifest";
 pub const SCRIPTS_UNAVAILABLE: &str =
     "Scripting is not available: the automation API could not be opened";
 pub const SCRIPTS_LOG_TRUNCATED: &str = "Further output of this run is not shown";

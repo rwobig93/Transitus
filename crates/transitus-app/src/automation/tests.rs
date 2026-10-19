@@ -714,3 +714,45 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
     }
     assert_eq!(missed + kept, 1_000);
 }
+
+/// Refreshing lists the library at once with its manifests pending and returns the task that
+/// reads them; delivering what that task reads shows each script's capabilities.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
+        .expect("register");
+    let _ = automation.open(h.dir.path(), LockedFields::default(), None, &mut panels);
+    let library = automation.library.clone().expect("library");
+    std::fs::write(
+        library.root().join("api.lua"),
+        "-- transitus:capabilities
+-- filesystem = [\"missing-dir\"]
+",
+    )
+    .expect("script");
+    std::fs::write(
+        library.root().join("plain.py"),
+        "print('x')
+",
+    )
+    .expect("script");
+    let mut rdp = RdpSessions::default();
+
+    let outcome = automation.update(
+        Message::Panel(panel::Message::Refresh),
+        &mut h.sessions,
+        &mut rdp,
+        &mut h.windows,
+        &mut panels,
+    );
+
+    assert!(outcome.task.units() > 0, "the manifests are read by a task");
+    let panel = panels
+        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        .expect("scripts panel");
+    assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING; 2]);
+}

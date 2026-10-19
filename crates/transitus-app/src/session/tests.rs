@@ -22,6 +22,7 @@ use transitus_ssh::transfer::{
     EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
 };
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 
 use super::connect::{ConnectionState, DisconnectReason};
 use super::prompt::PromptHub;
@@ -86,6 +87,7 @@ fn system_with(
             serial_ports: SerialPorts::Fake(ports),
             chain_probe: ResourceProbe::new(),
             rules,
+            x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     }
 }
@@ -106,6 +108,16 @@ fn system_harness_with(
         server_key.map(|server| server.host_key.clone()),
     ));
     Harness::new(system_with(verifier, hub, ports, rules)).answering(rx, Some(SSH_PASSWORD))
+}
+
+/// A harness like [`system_harness`] whose trusted X11 question gives up after `timeout`.
+fn system_harness_x11_timeout(server: &SshServer, timeout: Duration) -> Harness {
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut connector = system(verifier, hub, FakeBackend::new());
+    connector.env.x11_prompt_timeout = timeout;
+    Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
 }
 
 fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {

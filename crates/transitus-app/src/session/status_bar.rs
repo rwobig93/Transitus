@@ -72,6 +72,21 @@ impl Warning {
             _ => self == other,
         }
     }
+
+    /// Whether showing `self` makes `other` stale: the newest answer to the trusted X11
+    /// question is the only one that holds.
+    fn supersedes(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (
+                Self::Ssh(SshWarning::X11TrustedNotAllowed),
+                Self::Ssh(SshWarning::X11TrustedForwardingEnabled)
+            ) | (
+                Self::Ssh(SshWarning::X11TrustedForwardingEnabled),
+                Self::Ssh(SshWarning::X11TrustedNotAllowed)
+            )
+        )
+    }
 }
 
 /// One session's status bar state. Plain data; see the module docs.
@@ -162,8 +177,10 @@ impl SessionStatus {
     }
 
     /// Adds a warning unless the same one is already shown (a derived warning replaces its
-    /// previous value in place).
+    /// previous value in place, and a newer answer to the trusted X11 question removes the
+    /// older opposite one).
     pub fn warn(&mut self, warning: Warning) {
+        self.warnings.retain(|shown| !warning.supersedes(shown));
         match self.warnings.iter_mut().find(|w| w.same_slot(&warning)) {
             Some(existing) => *existing = warning,
             None => self.warnings.push(warning),
@@ -706,6 +723,52 @@ mod tests {
         };
         assert_eq!(*warning, Warning::Ssh(SshWarning::X11TrustedNotAllowed));
         assert!(warning.text().contains("X11 forwarding was not enabled"));
+    }
+
+    fn x11_warnings_after(events: &[SshWarning]) -> Vec<Warning> {
+        let mut status = SessionStatus::new(Protocol::Ssh, "router:22");
+        for warning in events {
+            status.on_ssh_event(&SshEvent::Warning(warning.clone()));
+        }
+        status.warnings().to_vec()
+    }
+
+    #[test]
+    fn a_later_allow_replaces_the_declined_x11_notice() {
+        let shown = x11_warnings_after(&[
+            SshWarning::X11TrustedNotAllowed,
+            SshWarning::X11TrustedForwardingEnabled,
+        ]);
+        assert_eq!(
+            shown,
+            [Warning::Ssh(SshWarning::X11TrustedForwardingEnabled)]
+        );
+    }
+
+    #[test]
+    fn a_later_decline_replaces_the_allowed_x11_notice() {
+        let shown = x11_warnings_after(&[
+            SshWarning::X11TrustedForwardingEnabled,
+            SshWarning::X11TrustedNotAllowed,
+            SshWarning::X11TrustedNotAllowed,
+        ]);
+        assert_eq!(shown, [Warning::Ssh(SshWarning::X11TrustedNotAllowed)]);
+    }
+
+    #[test]
+    fn a_new_x11_answer_keeps_every_other_warning() {
+        let shown = x11_warnings_after(&[
+            SshWarning::X11TrustedNotAllowed,
+            SshWarning::StrictKexNotNegotiated,
+            SshWarning::X11TrustedForwardingEnabled,
+        ]);
+        assert_eq!(
+            shown,
+            [
+                Warning::Ssh(SshWarning::StrictKexNotNegotiated),
+                Warning::Ssh(SshWarning::X11TrustedForwardingEnabled),
+            ]
+        );
     }
 
     #[test]

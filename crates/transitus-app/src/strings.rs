@@ -3132,6 +3132,10 @@ pub fn trusted_x11_title(host: &str, port: u16) -> String {
     format!("Allow trusted X11 forwarding to {host}:{port}?")
 }
 
+pub fn trusted_x11_timeout_note(seconds: u64) -> String {
+    format!("Without an answer in {seconds} seconds forwarding is not enabled.")
+}
+
 pub fn hostkey_unknown_intro(host: &str, port: u16) -> String {
     format!("The authenticity of {host} port {port} cannot be established.")
 }
@@ -4932,6 +4936,14 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_trusted_x11_note_names_the_wait_the_engine_applies() {
+        let seconds = transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT.as_secs();
+        let note = trusted_x11_timeout_note(seconds);
+        assert!(note.contains(&format!("{seconds} seconds")), "{note}");
+        assert_ne!(trusted_x11_timeout_note(seconds + 1), note);
+    }
 
     #[test]
     fn host_key_store_warnings_name_the_reason_on_one_line() {

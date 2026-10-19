@@ -19,6 +19,7 @@ use transitus_ssh::transfer::{
     EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
 };
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use transitus_update::{Activity, LinkState, SessionProtocol};
 
 use super::*;
@@ -61,6 +62,7 @@ fn harness(server: &SshServer) -> Harness {
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),
             rules: AlgorithmRules::default(),
+            x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     };
     Harness::new(connector).answering(rx, Some(SSH_PASSWORD))

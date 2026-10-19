@@ -38,6 +38,7 @@ fn ftp_harness(password: Option<&str>) -> Harness {
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),
             rules: AlgorithmRules::default(),
+            x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     };
     let mut h = Harness::new(connector).answering(rx, password);

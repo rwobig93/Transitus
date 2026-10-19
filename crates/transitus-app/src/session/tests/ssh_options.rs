@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -21,7 +22,7 @@ use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, MODERN_PROFILE_I
 use super::{
     BarAction, ConnectSpec, ConnectionState, Harness, SshServer, TabId, Warning, bar, close_tab,
     connect, is_connected, refusal, rules, saved, states_until, system_harness,
-    system_harness_with, wait_for_screen,
+    system_harness_with, system_harness_x11_timeout, wait_for_screen,
 };
 use transitus_ssh::x11::X11ForwardConfig;
 
@@ -479,6 +480,56 @@ async fn a_reconnect_asks_the_trusted_x11_question_again() {
         1,
         "nothing new was requested"
     );
+    assert_eq!(
+        warnings(&h, tab)
+            .iter()
+            .filter(|w| **w == X11_TRUSTED || **w == X11_NOT_ALLOWED)
+            .collect::<Vec<_>>(),
+        [&X11_NOT_ALLOWED],
+        "the old allow notice is gone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allowing_after_a_declined_reconnect_leaves_only_the_allowed_notice() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    h.x11_answer = Some(false);
+    let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
+
+    let tab = connected(&mut h, spec_with(&server, options)).await;
+    h.pump_until(|h| warnings(h, tab).contains(&X11_NOT_ALLOWED))
+        .await;
+
+    h.sessions.disconnect(tab);
+    h.x11_answer = Some(true);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    h.pump_until(|h| warnings(h, tab).contains(&X11_TRUSTED))
+        .await;
+
+    assert_eq!(trusted_x11_requests(&server), 1);
+    assert!(!warnings(&h, tab).contains(&X11_NOT_ALLOWED));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_trusted_x11_question_times_out_into_no_forwarding() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness_x11_timeout(&server, Duration::from_millis(100));
+    let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
+
+    // Nobody answers the dialog; the connection's own wait ends it.
+    let tab = connected(&mut h, spec_with(&server, options)).await;
+    h.pump_until(|h| warnings(h, tab).contains(&X11_NOT_ALLOWED))
+        .await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+
+    assert_eq!(h.x11_asked.len(), 1);
+    assert_eq!(trusted_x11_requests(&server), 0, "no x11-req was sent");
+    assert!(x.trust_levels().is_empty(), "the X server was not touched");
+    assert!(!warnings(&h, tab).contains(&X11_TRUSTED));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

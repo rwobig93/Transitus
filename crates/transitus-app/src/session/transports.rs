@@ -26,6 +26,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
@@ -1156,6 +1157,8 @@ pub struct ConnectEnv {
     pub chain_probe: ResourceProbe,
     /// The admin policy on SSH algorithm profiles and the host key policy of the verifier.
     pub rules: AlgorithmRules,
+    /// How long a trusted X11 question waits for an answer before it counts as a refusal.
+    pub x11_prompt_timeout: Duration,
 }
 
 /// Builds the real transports. See the module docs.
@@ -1261,11 +1264,10 @@ impl SystemConnector {
                 X11Forwarder::deferred(x11_config, X11Environment::from_process(), &config);
             if trusted {
                 // Trusted mode is never on by itself: every connection asks the user first.
-                x11 = x11.with_trusted_prompt(TrustedPrompt::new(
-                    shared.prompter.clone(),
-                    ssh.host.as_str(),
-                    ssh.port,
-                ));
+                x11 = x11.with_trusted_prompt(
+                    TrustedPrompt::new(shared.prompter.clone(), ssh.host.as_str(), ssh.port)
+                        .with_timeout(self.env.x11_prompt_timeout),
+                );
             }
             x11.attach(&mut config);
             destination.x11 = Some(x11);
@@ -1829,6 +1831,7 @@ mod tests {
                     profiles,
                     ..AlgorithmRules::default()
                 },
+                x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
             },
         }
     }

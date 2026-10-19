@@ -51,6 +51,7 @@ fn chains_asking(ssh: &SshServer, prompter: Arc<dyn AuthPrompter>) -> ChainSourc
         serial_ports: SerialPorts::Fake(FakeBackend::new()),
         chain_probe: ResourceProbe::new(),
         rules: Default::default(),
+        x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
     };
     Arc::new(move |username: &str, tab| {
         SystemConnector { env: env.clone() }.chain_connector(username, tab)

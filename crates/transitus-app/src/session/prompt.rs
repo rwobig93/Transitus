@@ -58,6 +58,7 @@ use transitus_ssh::hostkey::{
 use transitus_ssh::prompt::{
     AuthPrompter, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
 };
+use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
@@ -978,6 +979,10 @@ fn trusted_x11_view(request: &TrustedX11Request) -> Element<'_, Message> {
         ))
         .size(18),
         text(request.warning),
+        text(strings::trusted_x11_timeout_note(
+            TRUSTED_PROMPT_TIMEOUT.as_secs()
+        ))
+        .size(12),
         row![
             space::horizontal(),
             // Deny has focus and is what Escape answers; forwarding means moving focus to the

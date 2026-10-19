@@ -79,6 +79,7 @@ use transitus_ssh::hostkey::{
 use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
 use transitus_ssh::profile::AlgorithmPolicy;
 use transitus_ssh::resources::ResourceProbe;
+use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use transitus_term::parser::TermEvent;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
@@ -420,6 +421,7 @@ impl Sessions {
                 profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
                 host_keys: host_key_policy,
             },
+            x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         };
         self.chains = Some(Arc::new({
             let env = env.clone();

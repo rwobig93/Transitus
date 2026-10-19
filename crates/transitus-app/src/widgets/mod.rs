@@ -10,6 +10,7 @@ pub mod connecting;
 pub mod context_menu;
 pub mod failure_panel;
 pub mod focus_ops;
+pub mod hover_row;
 pub mod icon;
 pub mod key_button;
 pub mod key_check;

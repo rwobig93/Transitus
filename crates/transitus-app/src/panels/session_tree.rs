@@ -117,6 +117,7 @@ use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
+use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{named_icon, tip};
@@ -1870,18 +1871,24 @@ impl SessionTree {
             None => label,
         };
         // A selected row also carries a bar at its left edge, not only the fill.
-        let line_box = container(
-            row![row_cues::selection_bar(selected), indent]
-                .extend(marker)
-                .push(label)
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
+        // No hover fill during a drag: the drop highlight is the only fill then.
+        let hoverable = self.drag.pressed.is_none();
+        let line_box = hover_row(
+            container(
+                row![row_cues::selection_bar(selected), indent]
+                    .extend(marker)
+                    .push(label)
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
+            )
+            .height(ROW_HEIGHT)
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .clip(true),
         )
-        .height(ROW_HEIGHT)
-        .width(Length::Fill)
-        .align_y(Alignment::Center)
-        .clip(true)
-        .style(move |theme: &Theme| row_style(theme, selected, hint));
+        .style(move |theme: &Theme, hovered| {
+            row_style(theme, selected, hint, hovered && hoverable)
+        });
 
         let row_box = stack![line_box, row_cues::insertion_line(edge)]
             .width(Length::Fill)
@@ -1951,7 +1958,7 @@ impl SessionTree {
             .width(Length::Fill)
             .align_y(Alignment::Center)
             .padding([0.0, GAP])
-            .style(move |theme: &Theme| row_style(theme, false, hint)),
+            .style(move |theme: &Theme| row_style(theme, false, hint, false)),
         )
         .on_enter(Message::Entered(DropTarget::TopLevel))
         .on_exit(Message::Exited(DropTarget::TopLevel))
@@ -2054,15 +2061,16 @@ impl RowTip {
     }
 }
 
-/// The look of a row: selected, or highlighted as an accepted or refused drop target.
-fn row_style(theme: &Theme, selected: bool, drop: Option<bool>) -> container::Style {
+/// The look of a row: highlighted as an accepted or refused drop target, else selected, else
+/// under the pointer (`hovered`), else bare.
+fn row_style(theme: &Theme, selected: bool, drop: Option<bool>, hovered: bool) -> container::Style {
     let background = match drop {
-        Some(accepted) => Some(theme::Derived::drop_fill(theme, accepted)),
-        None if selected => Some(theme::Derived::selected_row(theme).color),
-        None => None,
+        Some(accepted) => theme::Derived::drop_fill(theme, accepted),
+        None if selected => theme::Derived::selected_row(theme).color,
+        None => return style::row(theme, hovered),
     };
     container::Style {
-        background: background.map(iced::Background::Color),
+        background: Some(iced::Background::Color(background)),
         ..container::Style::default()
     }
 }
@@ -2336,7 +2344,8 @@ mod tests {
     fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let Some(iced::Background::Color(fill)) = row_style(&theme, true, None).background
+            let Some(iced::Background::Color(fill)) =
+                row_style(&theme, true, None, false).background
             else {
                 panic!("a selected row has a color fill");
             };
@@ -2348,7 +2357,34 @@ mod tests {
                 "{}: selected row fill {ratio:.2}",
                 app_theme.id
             );
-            assert!(row_style(&theme, false, None).background.is_none());
+            assert!(row_style(&theme, false, None, false).background.is_none());
+        }
+    }
+
+    #[test]
+    fn a_drop_fill_beats_the_selected_fill_which_beats_the_hover_fill() {
+        let fill = |style: container::Style| style.background;
+        let color = |color| Some(iced::Background::Color(color));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let hover = color(theme::Derived::hover_fill(&theme));
+            let selected = color(theme::Derived::selected_row(&theme).color);
+
+            for accepted in [true, false] {
+                let drop = color(theme::Derived::drop_fill(&theme, accepted));
+                for (is_selected, hovered) in [(false, false), (true, false), (true, true)] {
+                    assert_eq!(
+                        fill(row_style(&theme, is_selected, Some(accepted), hovered)),
+                        drop,
+                        "{}: a drop target keeps its fill",
+                        app_theme.id
+                    );
+                }
+            }
+            assert_eq!(fill(row_style(&theme, true, None, true)), selected);
+            assert_eq!(fill(row_style(&theme, false, None, true)), hover);
+            assert_eq!(fill(row_style(&theme, false, None, false)), None);
+            assert_ne!(hover, selected, "{}: told apart", app_theme.id);
         }
     }
 
@@ -5811,19 +5847,95 @@ mod tests {
         theme: &Theme,
         scale: f32,
     ) -> crate::panels::row_cues::paint::Image {
+        paint_row_with(h, node, theme, scale, None)
+    }
+
+    /// [`paint_row_scaled`] with the pointer resting at `pointer`, in the row's coordinates.
+    fn paint_row_with(
+        h: &Harness,
+        node: NodeId,
+        theme: &Theme,
+        scale: f32,
+        pointer: Option<iced::Point>,
+    ) -> crate::panels::row_cues::paint::Image {
         let line = h
             .tree
             .rows
             .iter()
             .find(|r| r.node == node)
             .expect("the row exists");
-        crate::panels::row_cues::paint::render_scaled(
+        crate::panels::row_cues::paint::render_with_pointer(
             h.tree.row_view(line),
             theme,
             iced::Size::new(300, ROW_HEIGHT as u32),
             scale,
             theme.palette().background,
+            pointer,
         )
+    }
+
+    #[test]
+    fn the_pointer_over_an_idle_row_fills_it_and_leaving_clears_it() {
+        use crate::panels::row_cues::paint::rgb8;
+        let (h, _, _, _, a, _) = move_fixture();
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let hover = rgb8(theme::Derived::hover_fill(&theme));
+            let over = Some(iced::Point::new(150.0, 12.0));
+
+            let hovered = paint_row_with(&h, node_of(&a), &theme, 1.0, over);
+            let away = paint_row_with(&h, node_of(&a), &theme, 1.0, None);
+
+            assert_eq!(hovered.rgb(290, 12), hover, "{}: filled", app_theme.id);
+            assert_eq!(
+                away.rgb(290, 12),
+                rgb8(theme.palette().background),
+                "{}: cleared",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_row_keeps_its_fill_under_the_pointer() {
+        use crate::panels::row_cues::paint::rgb8;
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Released);
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let over = Some(iced::Point::new(150.0, 12.0));
+
+            let row = paint_row_with(&h, node_of(&a), &theme, 1.0, over);
+
+            assert_eq!(
+                row.rgb(290, 12),
+                rgb8(theme::Derived::selected_row(&theme).color),
+                "{}",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn no_row_takes_the_hover_fill_while_a_drag_is_in_progress() {
+        use crate::panels::row_cues::paint::rgb8;
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        assert!(h.tree.drag.pressed.is_some());
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let over = Some(iced::Point::new(150.0, 12.0));
+
+            let row = paint_row_with(&h, node_of(&a), &theme, 1.0, over);
+
+            assert_ne!(
+                row.rgb(290, 12),
+                rgb8(theme::Derived::hover_fill(&theme)),
+                "{}",
+                app_theme.id
+            );
+        }
     }
 
     #[test]

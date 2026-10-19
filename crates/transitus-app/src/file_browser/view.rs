@@ -19,6 +19,7 @@ use super::{
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::panels::row_cues;
+use crate::widgets::hover_row::hover_row;
 use crate::widgets::key_button::key_button;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::{strings, style, theme};
@@ -49,12 +50,17 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
     }
 }
 
-pub(super) fn row_style(theme: &Theme, selected: bool) -> container::Style {
-    container::Style {
-        background: selected.then_some(iced::Background::Color(
-            theme::Derived::selected_row(theme).color,
-        )),
-        ..container::Style::default()
+/// The look of a file row: the selected fill, else the hover fill under the pointer, else bare.
+pub(super) fn row_style(theme: &Theme, selected: bool, hovered: bool) -> container::Style {
+    if selected {
+        container::Style {
+            background: Some(iced::Background::Color(
+                theme::Derived::selected_row(theme).color,
+            )),
+            ..container::Style::default()
+        }
+    } else {
+        style::row(theme, hovered)
     }
 }
 
@@ -413,11 +419,13 @@ impl FileBrowser {
                 .align_y(Alignment::Center),
         ];
         let row = mouse_area(
-            container(line)
-                .height(ROW_HEIGHT)
-                .width(Length::Fill)
-                .clip(true)
-                .style(move |theme: &Theme| row_style(theme, selected)),
+            hover_row(
+                container(line)
+                    .height(ROW_HEIGHT)
+                    .width(Length::Fill)
+                    .clip(true),
+            )
+            .style(move |theme: &Theme, hovered| row_style(theme, selected, hovered)),
         )
         .on_press(Message::Pressed(side, entry.name.clone()))
         .on_double_click(Message::Activated(side, entry.name.clone()))

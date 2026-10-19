@@ -34,7 +34,7 @@ mod typed_keys;
 fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
     for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
         let theme = app_theme.iced();
-        let Some(iced::Background::Color(fill)) = row_style(&theme, true).background else {
+        let Some(iced::Background::Color(fill)) = row_style(&theme, true, false).background else {
             panic!("a selected row has a color fill");
         };
 
@@ -45,7 +45,29 @@ fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
             "{}: selected row fill {ratio:.2}",
             app_theme.id
         );
-        assert!(row_style(&theme, false).background.is_none());
+        assert!(row_style(&theme, false, false).background.is_none());
+    }
+}
+
+#[test]
+fn a_hovered_row_takes_the_hover_fill_unless_it_is_selected() {
+    for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+        let theme = app_theme.iced();
+        let hover = iced::Background::Color(crate::theme::Derived::hover_fill(&theme));
+
+        assert_eq!(
+            row_style(&theme, false, true).background,
+            Some(hover),
+            "{}",
+            app_theme.id
+        );
+        assert_eq!(
+            row_style(&theme, true, true).background,
+            row_style(&theme, true, false).background,
+            "{}: selection wins",
+            app_theme.id
+        );
+        assert_ne!(row_style(&theme, true, true).background, Some(hover));
     }
 }
 

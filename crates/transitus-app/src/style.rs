@@ -320,6 +320,15 @@ pub fn menu(theme: &Theme) -> menu::Style {
     }
 }
 
+/// A list row: the hover fill while the pointer is over it, no fill otherwise. A caller with its
+/// own selected or drop colors puts them above this one.
+pub fn row(theme: &Theme, hovered: bool) -> container::Style {
+    container::Style {
+        background: hovered.then(|| Background::Color(Derived::hover_fill(theme))),
+        ..container::Style::default()
+    }
+}
+
 /// One tab of a tab strip, rounded at the top; an inactive tab under the pointer takes the hover
 /// fill.
 pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {

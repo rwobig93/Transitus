@@ -207,6 +207,18 @@ pub(crate) mod paint {
         size: Size<u32>,
         at: iced::Point,
     ) -> Vec<M> {
+        let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+        pointer_events(view, size, at, &[moved]).0
+    }
+
+    /// The messages `view` publishes for `events` with the pointer resting at `at`, and whether
+    /// it asked for a redraw.
+    pub fn pointer_events<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        size: Size<u32>,
+        at: iced::Point,
+        events: &[iced::Event],
+    ) -> (Vec<M>, bool) {
         let mut renderer = software_renderer();
         let mut ui = UserInterface::build(
             view,
@@ -215,16 +227,21 @@ pub(crate) mod paint {
             &mut renderer,
         );
         let mut messages = Vec::new();
-        let _ = ui.update(
-            &[iced::Event::Mouse(mouse::Event::CursorMoved {
-                position: at,
-            })],
+        let (state, _) = ui.update(
+            events,
             mouse::Cursor::Available(at),
             &mut renderer,
             &mut iced::advanced::clipboard::Null,
             &mut messages,
         );
-        messages
+        let redraw = matches!(
+            state,
+            iced_runtime::user_interface::State::Updated {
+                redraw_request: iced::window::RedrawRequest::NextFrame,
+                ..
+            }
+        );
+        (messages, redraw)
     }
 
     /// The height `view` takes when laid out in `width` logical pixels.

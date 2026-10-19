@@ -141,7 +141,7 @@ mod tab_scroll;
 mod tabs;
 mod tiling;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -286,6 +286,8 @@ pub enum Message {
     /// The wheel turned over the tab bar of a tile and the bar did not use it: scroll the tabs
     /// by this many pixels (negative goes left).
     TabBarWheel(Pane, f32),
+    /// The tab bar of a tile was scrolled to this offset in pixels.
+    TabBarScrolled(Pane, f32),
     DragReleased,
     DragCancelled,
     DragCursorLeft(window::Id),
@@ -376,6 +378,8 @@ pub struct Workspace {
     /// A modal dialog is open somewhere in the app ([`set_modal`](Self::set_modal)): the
     /// workspace holds no keyboard and acts on no key, whatever `keyboard` says.
     modal: bool,
+    /// Where each tile's tab bar was last scrolled to, to scroll a tile shown again to it.
+    tab_offsets: HashMap<Pane, f32>,
 }
 
 impl Workspace {
@@ -422,6 +426,7 @@ impl Workspace {
             persistence: Persistence::default(),
             keyboard: true,
             modal: false,
+            tab_offsets: HashMap::new(),
         }
     }
 
@@ -772,6 +777,7 @@ impl Workspace {
                 | Message::DragOver(_)
                 | Message::DragLeave(_)
                 | Message::TabBarWheel(..)
+                | Message::TabBarScrolled(..)
                 | Message::DragCursorEntered
                 | Message::DragCursorLeft(_)
                 | Message::Resized(_)
@@ -785,6 +791,7 @@ impl Workspace {
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
+        let was_maximized = self.tiling.maximized().is_some();
         let mut task = Task::none();
         match message {
             Message::Terminal(message) => self.route_terminal(message),
@@ -847,6 +854,9 @@ impl Workspace {
                 }
             }
             Message::TabBarWheel(pane, step) => task = TabScroll::nudge(pane, step),
+            Message::TabBarScrolled(pane, offset) => {
+                self.tab_offsets.insert(pane, offset);
+            }
             Message::DragLeave(target) => {
                 if let Some(drag) = &mut self.drag {
                     drag.hover_left(target);
@@ -897,7 +907,23 @@ impl Workspace {
         if layout_changed || debounce_elapsed {
             self.persist();
         }
-        Task::batch([task, self.reveal_active()])
+        let restored = if was_maximized && self.tiling.maximized().is_none() {
+            self.restore_tab_offsets()
+        } else {
+            Task::none()
+        };
+        Task::batch([task, restored, self.reveal_active()])
+    }
+
+    /// Scrolls the tab bar of every tile that was scrolled before it was hidden by a maximized
+    /// tile back to where it was, as a bar shown again starts at its left end.
+    fn restore_tab_offsets(&self) -> Task<Message> {
+        Task::batch(
+            self.tab_offsets
+                .iter()
+                .filter(|(_, offset)| **offset > 0.0)
+                .map(|(pane, offset)| TabScroll::restore(*pane, *offset)),
+        )
     }
 
     /// Scrolls the tab bar of every tile whose active tab changed (by a click, a shortcut, a
@@ -935,6 +961,8 @@ impl Workspace {
     /// Keeps derived state valid after any change: a rename or drag that refers to something
     /// that no longer exists ends, and terminals learn whether they have focus.
     fn settle(&mut self) {
+        self.tab_offsets
+            .retain(|pane, _| self.tiling.tile(*pane).is_some());
         if self
             .rename
             .as_ref()
@@ -2710,6 +2738,57 @@ mod tests {
             1
         );
         assert_eq!(workspace.update(Message::TabBarWheel(pane, 0.0)).units(), 0);
+    }
+
+    #[test]
+    fn a_tile_shown_again_after_a_maximize_gets_its_tab_scroll_back() {
+        let (mut workspace, pane, _) = crowded(30);
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        let other = workspace.tiling.focus();
+        assert_ne!(other, pane);
+
+        let recorded = workspace.update(Message::TabBarScrolled(pane, 120.0));
+        assert_eq!(recorded.units(), 0, "recording an offset scrolls nothing");
+        assert_eq!(workspace.tab_offsets.get(&pane), Some(&120.0));
+
+        let hidden = workspace.update(Message::ToggleMaximize(other));
+        assert_eq!(workspace.tiling.maximized(), Some(other));
+        assert_eq!(
+            hidden.units(),
+            0,
+            "nothing to scroll while the tile is hidden"
+        );
+
+        let shown = workspace.update(Message::ToggleMaximize(other));
+        assert_eq!(workspace.tiling.maximized(), None);
+        assert_eq!(shown.units(), 1, "the scrolled tile is scrolled back");
+        assert_eq!(workspace.tab_offsets.get(&pane), Some(&120.0));
+    }
+
+    #[test]
+    fn restoring_a_maximize_scrolls_no_tile_that_was_never_scrolled() {
+        let (mut workspace, pane, _) = crowded(30);
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        let other = workspace.tiling.focus();
+        send(&mut workspace, Message::TabBarScrolled(pane, 0.0));
+
+        send(&mut workspace, Message::ToggleMaximize(other));
+        let shown = workspace.update(Message::ToggleMaximize(other));
+
+        assert_eq!(shown.units(), 0);
+    }
+
+    #[test]
+    fn a_closed_tile_forgets_its_tab_scroll() {
+        let (mut workspace, pane, _) = crowded(30);
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        let other = workspace.tiling.focus();
+        send(&mut workspace, Message::TabBarScrolled(other, 40.0));
+        assert!(workspace.tab_offsets.contains_key(&other));
+
+        workspace.close_tile(other);
+
+        assert!(!workspace.tab_offsets.contains_key(&other));
     }
 
     #[test]

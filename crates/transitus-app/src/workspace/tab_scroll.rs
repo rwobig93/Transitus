@@ -4,7 +4,8 @@
 //! (and so shows) only while the tabs overflow. A tab that becomes active, or that a dragged tab
 //! hovers, is brought into view by [`TabScroll::reveal`]: it measures the laid out bar and the
 //! tab, so tabs of any width work, and scrolls the least that shows the whole tab. The vertical
-//! wheel scrolls the strip too, which iced's horizontal scrollable ignores.
+//! wheel scrolls the strip too, which iced's horizontal scrollable ignores, but only while the
+//! tabs overflow: a bar with nothing to scroll leaves the wheel to whatever is beneath it.
 //!
 //! [`inset`] keeps the title bar's content clear of the tile controls: `pane_grid` lays the
 //! title out with the full width, so a wide strip would run under the controls and, because the
@@ -18,7 +19,7 @@ use iced::advanced::widget::{Id, Operation, Tree, Widget, operate, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::widget::operation::{AbsoluteOffset, scroll_by, scroll_to};
 use iced::widget::pane_grid::Pane;
-use iced::widget::{Row, mouse_area, scrollable};
+use iced::widget::{Row, scrollable};
 use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, mouse};
 
 use crate::style;
@@ -59,10 +60,29 @@ impl TabScroll {
             .spacing(RAIL_GAP);
         let strip = style::scroll(tabs)
             .id(Self::bar_id(pane))
-            .direction(scrollable::Direction::Horizontal(rail));
-        mouse_area(strip)
-            .on_scroll(move |delta| Message::TabBarWheel(pane, Self::wheel_step(delta)))
-            .into()
+            .direction(scrollable::Direction::Horizontal(rail))
+            .on_scroll(move |viewport| Message::TabBarScrolled(pane, viewport.absolute_offset().x));
+        Element::new(WheelGate {
+            content: strip.into(),
+            on_wheel: Box::new(move |delta| Message::TabBarWheel(pane, Self::wheel_step(delta))),
+        })
+    }
+
+    /// Whether a strip showing `content` pixels of tabs through a `viewport` that wide has
+    /// anything to scroll.
+    pub fn can_scroll(viewport: f32, content: f32) -> bool {
+        content > viewport
+    }
+
+    /// Scrolls the strip of `pane` to `offset`, which a bar that was just shown again lost.
+    pub fn restore(pane: Pane, offset: f32) -> Task<Message> {
+        scroll_to(
+            Self::bar_id(pane),
+            AbsoluteOffset {
+                x: Some(offset),
+                y: None,
+            },
+        )
     }
 
     /// The horizontal distance a wheel turn that the strip itself did not use scrolls: the
@@ -84,16 +104,9 @@ impl TabScroll {
 
     /// Scrolls the strip of `pane` just far enough to show all of `tab`.
     pub fn reveal(pane: Pane, tab: TabId) -> Task<Message> {
-        let bar = Self::bar_id(pane);
-        operate(Measure::new(bar.clone(), Self::tab_id(tab))).then(move |seen: Placement| {
+        operate(Measure::new(Self::bar_id(pane), Self::tab_id(tab))).then(move |seen: Placement| {
             match Self::offset_for(seen.slot, seen.viewport, seen.content, seen.offset) {
-                Some(x) => scroll_to(
-                    bar.clone(),
-                    AbsoluteOffset {
-                        x: Some(x),
-                        y: None,
-                    },
-                ),
+                Some(x) => Self::restore(pane, x),
                 None => Task::none(),
             }
         })
@@ -196,6 +209,135 @@ impl Operation<Placement> for Measure {
 
     fn finish(&self) -> Outcome<Placement> {
         self.placement().map_or(Outcome::None, Outcome::Some)
+    }
+}
+
+/// Wraps the tab strip and turns a wheel turn the strip did not use into a message, capturing
+/// the event only while the tabs overflow.
+struct WheelGate<'a, Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    on_wheel: Box<dyn Fn(mouse::ScrollDelta) -> Message + 'a>,
+}
+
+impl<Renderer> Widget<Message, Theme, Renderer> for WheelGate<'_, Renderer>
+where
+    Renderer: iced::advanced::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event else {
+            return;
+        };
+        let bounds = layout.bounds();
+        let content = layout
+            .children()
+            .next()
+            .map_or(0.0, |content| content.bounds().width);
+        if cursor.is_over(bounds) && TabScroll::can_scroll(bounds.width, content) {
+            shell.publish((self.on_wheel)(*delta));
+            shell.capture_event();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
     }
 }
 
@@ -385,6 +527,55 @@ mod tests {
         assert_eq!(
             TabScroll::wheel_step(mouse::ScrollDelta::Pixels { x: 0.0, y: -12.0 }),
             12.0
+        );
+    }
+
+    #[test]
+    fn a_strip_scrolls_only_when_its_content_is_wider_than_the_viewport() {
+        assert!(!TabScroll::can_scroll(300.0, 250.0));
+        assert!(!TabScroll::can_scroll(300.0, 300.0));
+        assert!(TabScroll::can_scroll(300.0, 300.5));
+    }
+
+    fn wheel() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        })
+    }
+
+    fn wheel_over_the_bar(count: usize) -> Vec<Message> {
+        let tracker = LiveTracker::default();
+        let tile = crowded(&tracker, count);
+        let pane = pane();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+            closable: true,
+        };
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+        let first = placement(&mut probe, pane, tile.tabs()[0].id());
+        let over = iced::Point::new(first.viewport / 2.0, 5.0);
+        let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ));
+        probe.send_at(&[redraw], over);
+        probe.send_at(&[wheel()], over)
+    }
+
+    #[test]
+    fn the_wheel_over_overflowing_tabs_is_taken_and_over_tabs_that_fit_is_left_alone() {
+        assert!(
+            matches!(
+                wheel_over_the_bar(40).as_slice(),
+                [Message::TabBarWheel(_, step)] if *step == WHEEL_LINE
+            ),
+            "crowded tabs take the wheel"
+        );
+        assert!(
+            wheel_over_the_bar(1).is_empty(),
+            "a bar with nothing to scroll leaves the wheel alone"
         );
     }
 

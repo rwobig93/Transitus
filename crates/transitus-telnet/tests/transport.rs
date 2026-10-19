@@ -472,6 +472,18 @@ async fn custom_keepalive_with_an_unknown_key_sends_nothing_and_keeps_the_sessio
     drop(scheduler);
 }
 
+#[tokio::test]
+async fn custom_keepalive_hook_reports_an_unknown_key_as_a_keepalive_error() {
+    let session = connect().await;
+    let error = session
+        .transport
+        .custom_keepalive_hook()
+        .call(KeepaliveSequence::Keys(vec!["Hyper".into()]))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, TransportError::Keepalive(message) if message.contains("Hyper")));
+}
+
 #[tokio::test(start_paused = true)]
 async fn keepalive_without_a_connection_counts_as_a_miss() {
     let transport = TelnetTransport::new(config());

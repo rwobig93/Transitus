@@ -105,7 +105,8 @@ impl CustomKeepaliveHook {
         Self(Arc::new(move |seq| Box::pin(hook(seq))))
     }
 
-    async fn call(&self, payload: KeepaliveSequence) -> Result<(), TransportError> {
+    /// Runs the hook once for `payload`, returning the transport's error if it cannot send.
+    pub async fn call(&self, payload: KeepaliveSequence) -> Result<(), TransportError> {
         (self.0)(payload).await
     }
 }

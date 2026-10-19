@@ -430,7 +430,10 @@ mod tests {
             .unwrap(),
             b"\r\x03\x1bx"
         );
-        assert!(keepalive_bytes(&KeepaliveSequence::Keys(vec!["Hyper".into()])).is_err());
+        assert!(matches!(
+            keepalive_bytes(&KeepaliveSequence::Keys(vec!["Hyper".into()])),
+            Err(TransportError::Keepalive(message)) if message.contains("Hyper")
+        ));
     }
 
     #[test]

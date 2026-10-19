@@ -33,6 +33,13 @@ pub trait LocalFs: Send + Sync {
     /// What is at `path` with links not followed, or `None` when nothing is.
     fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>>;
 
+    /// [`kind`](Self::kind) of every path in one call: one answer per path, in order.
+    fn kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<io::Result<Option<EntryKind>>>>;
+
+    /// What is at each path with links followed, as a transfer plan sees it: one answer per path,
+    /// in order, `None` when it cannot be told (missing, a broken link, no access).
+    fn followed_kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<Option<EntryKind>>>;
+
     fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>>;
 
     /// Renames `from` to `to`. Like the OS call this may replace what is at `to`, so callers
@@ -51,6 +58,14 @@ pub trait LocalFs: Send + Sync {
 pub struct OsFs;
 
 impl OsFs {
+    fn stat(path: &Path) -> io::Result<Option<EntryKind>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(browser::local_kind(meta.file_type()))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     fn blocking<'a, T: Send + 'static>(
         work: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> BoxFuture<'a, io::Result<T>> {
@@ -82,10 +97,39 @@ impl LocalFs for OsFs {
 
     fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
         let path = path.to_owned();
-        Self::blocking(move || match std::fs::symlink_metadata(path) {
-            Ok(meta) => Ok(Some(browser::local_kind(meta.file_type()))),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err),
+        Self::blocking(move || Self::stat(&path))
+    }
+
+    fn kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<io::Result<Option<EntryKind>>>> {
+        Box::pin(async move {
+            let count = paths.len();
+            let look = move || paths.iter().map(|path| Self::stat(path)).collect();
+            tokio::task::spawn_blocking(look)
+                .await
+                .unwrap_or_else(|err| {
+                    let reason = err.to_string();
+                    (0..count)
+                        .map(|_| Err(io::Error::other(reason.clone())))
+                        .collect()
+                })
+        })
+    }
+
+    fn followed_kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<Option<EntryKind>>> {
+        Box::pin(async move {
+            let count = paths.len();
+            let look = move || {
+                paths
+                    .iter()
+                    .map(|path| {
+                        let meta = std::fs::metadata(path).ok()?;
+                        Some(browser::local_kind(meta.file_type()))
+                    })
+                    .collect()
+            };
+            tokio::task::spawn_blocking(look)
+                .await
+                .unwrap_or_else(|_| vec![None; count])
         })
     }
 
@@ -479,6 +523,22 @@ mod memory {
             Self::now(Ok(self.kind_of(path)))
         }
 
+        fn kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<io::Result<Option<EntryKind>>>> {
+            let kinds = paths.iter().map(|path| Ok(self.kind_of(path))).collect();
+            Box::pin(async move { kinds })
+        }
+
+        fn followed_kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<Option<EntryKind>>> {
+            let kinds = paths
+                .iter()
+                .map(|path| {
+                    self.kind_of(path)
+                        .filter(|kind| *kind != EntryKind::Symlink)
+                })
+                .collect();
+            Box::pin(async move { kinds })
+        }
+
         fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
             let result = if self.exists(path) {
                 Err(io::ErrorKind::AlreadyExists.into())
@@ -626,6 +686,104 @@ mod tests {
         assert_eq!(report.removed, 0);
         assert!(report.stopped.unwrap().contains("changed"));
         assert!(fs.exists(root().join("moved/c")));
+    }
+
+    #[tokio::test]
+    async fn kinds_keep_the_order_and_report_nothing_for_a_missing_path() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("a"));
+        fs.add_dir(root().join("d"));
+        fs.add_link(root().join("l"));
+
+        let kinds = fs
+            .kinds(vec![
+                root().join("d"),
+                root().join("gone"),
+                root().join("l"),
+                root().join("a"),
+            ])
+            .await;
+
+        let kinds: Vec<_> = kinds.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some(EntryKind::Dir),
+                None,
+                Some(EntryKind::Symlink),
+                Some(EntryKind::File)
+            ]
+        );
+        let real = tempfile::tempdir().unwrap();
+        std::fs::write(real.path().join("f"), b"f").unwrap();
+        let kinds = OsFs
+            .kinds(vec![real.path().join("gone"), real.path().join("f")])
+            .await;
+        assert_eq!(kinds[0].as_ref().unwrap(), &None);
+        assert_eq!(kinds[1].as_ref().unwrap(), &Some(EntryKind::File));
+    }
+
+    #[tokio::test]
+    async fn followed_kinds_cannot_tell_a_link_or_a_missing_path() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("a"));
+        fs.add_link(root().join("l"));
+
+        let kinds = fs
+            .followed_kinds(vec![
+                root().join("a"),
+                root().join("l"),
+                root().join("gone"),
+            ])
+            .await;
+
+        assert_eq!(kinds, [Some(EntryKind::File), None, None]);
+    }
+
+    #[tokio::test]
+    async fn followed_kinds_follow_a_real_link_and_give_none_for_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"f").unwrap();
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        let link = |target: &str, name: &str, is_dir: bool| {
+            let (target, link) = (dir.path().join(target), dir.path().join(name));
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&target, &link);
+            #[cfg(windows)]
+            let made = if is_dir {
+                std::os::windows::fs::symlink_dir(&target, &link)
+            } else {
+                std::os::windows::fs::symlink_file(&target, &link)
+            };
+            #[cfg(unix)]
+            let _ = is_dir;
+            made.is_ok()
+        };
+        // Making a link can need a privilege (Windows); without it there is nothing to look at.
+        if !(link("f", "to-file", false)
+            && link("d", "to-dir", true)
+            && link("missing", "broken", false))
+        {
+            return;
+        }
+
+        let kinds = OsFs
+            .followed_kinds(
+                ["to-file", "to-dir", "broken", "f"]
+                    .map(|name| dir.path().join(name))
+                    .to_vec(),
+            )
+            .await;
+
+        assert_eq!(
+            kinds,
+            [
+                Some(EntryKind::File),
+                Some(EntryKind::Dir),
+                None,
+                Some(EntryKind::File)
+            ]
+        );
     }
 
     #[tokio::test]

@@ -1,8 +1,9 @@
 //! Looking at the destinations of a transfer action before anything is planned: what is already
 //! there, on this computer or on the server, and the kind of what is being sent.
 //!
-//! Every look is a single `stat`; a look that fails is reported as an error for that item, and
-//! the caller treats it as nothing being there (the job itself still refuses to overwrite).
+//! A look at the server is one `stat` per item; the local looks of one action are one batched
+//! call to [`LocalFs`] per kind of look. A look that fails is reported as an error for that item,
+//! and the caller treats it as nothing being there (the job itself still refuses to overwrite).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use transitus_ssh::transfer::DestinationProbe;
 use transitus_ssh::transfer::paths::display_safe;
 
 use super::action::{Folder, free_name};
-use super::browser::local_kind;
+use super::local_fs::{LocalFs, io_message};
 use crate::strings;
 
 /// A path a transfer would write.
@@ -39,10 +40,11 @@ pub struct Found {
     pub incoming: Option<EntryKind>,
 }
 
-/// What the looks can reach: the server's file system, or for a server without SFTP only the
-/// probe of its SCP backend.
+/// What the looks can reach: this computer's file system, the server's file system, or for a
+/// server without SFTP only the probe of its SCP backend.
 #[derive(Clone)]
 pub struct Lookup {
+    local: Arc<dyn LocalFs>,
     remote: Option<Arc<dyn RemoteFs>>,
     probe: Option<Arc<dyn DestinationProbe>>,
 }
@@ -58,22 +60,41 @@ impl std::fmt::Debug for Lookup {
 
 impl Lookup {
     pub fn new(
+        local: Arc<dyn LocalFs>,
         remote: Option<Arc<dyn RemoteFs>>,
         probe: Option<Arc<dyn DestinationProbe>>,
     ) -> Self {
-        Self { remote, probe }
+        Self {
+            local,
+            remote,
+            probe,
+        }
     }
 
     /// Looks at every target, in order.
     pub async fn check(&self, targets: Vec<CheckTarget>) -> Vec<Found> {
+        let destinations = targets
+            .iter()
+            .filter_map(|target| match &target.destination {
+                Some(DestinationRef::Local(path)) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let sources = targets
+            .iter()
+            .filter_map(|target| target.source.clone())
+            .collect();
+        let mut local = self.local_kinds(destinations).await.into_iter();
+        let mut incoming = self.followed_kinds(sources).await.into_iter();
         let mut found = Vec::with_capacity(targets.len());
         for target in targets {
             let existing = match &target.destination {
-                Some(destination) => self.kind(destination).await,
+                Some(DestinationRef::Local(_)) => local.next().unwrap_or(Ok(None)),
+                Some(DestinationRef::Remote(path)) => self.remote_kind(path).await,
                 None => Ok(None),
             };
             let incoming = match target.source {
-                Some(source) => local_item_kind(source).await,
+                Some(_) => incoming.next().flatten(),
                 None => None,
             };
             found.push(Found { existing, incoming });
@@ -104,43 +125,49 @@ impl Lookup {
 
     async fn kind(&self, destination: &DestinationRef) -> Result<Option<EntryKind>, String> {
         match destination {
-            DestinationRef::Local(path) => local_destination_kind(path.clone()).await,
-            DestinationRef::Remote(path) => match (&self.remote, &self.probe) {
-                (Some(remote), _) => remote
-                    .stat(path)
-                    .await
-                    .map(|entry| entry.map(|entry| entry.kind))
-                    .map_err(|err| display_safe(&err.to_string())),
-                (None, Some(probe)) => probe
-                    .probe_destination(path)
-                    .await
-                    .map_err(|err| display_safe(&err.to_string())),
-                (None, None) => Err(strings::SFTP_TYPED_DISABLED.to_owned()),
-            },
+            DestinationRef::Local(path) => self
+                .local_kinds(vec![path.clone()])
+                .await
+                .pop()
+                .unwrap_or(Ok(None)),
+            DestinationRef::Remote(path) => self.remote_kind(path).await,
         }
     }
-}
 
-/// What is at a local path, links not followed.
-async fn local_destination_kind(path: PathBuf) -> Result<Option<EntryKind>, String> {
-    let look = move || match std::fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(local_kind(meta.file_type()))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(display_safe(&err.to_string())),
-    };
-    tokio::task::spawn_blocking(look)
-        .await
-        .unwrap_or_else(|err| Err(err.to_string()))
-}
+    /// What is at each local path, links not followed; one call however many paths.
+    async fn local_kinds(&self, paths: Vec<PathBuf>) -> Vec<Result<Option<EntryKind>, String>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let kinds = self.local.kinds(paths).await;
+        kinds
+            .into_iter()
+            .map(|kind| kind.map_err(|err| io_message(&err)))
+            .collect()
+    }
 
-/// The kind of a local item about to be sent, links followed as the planner does. `None` when it
-/// cannot be told.
-async fn local_item_kind(path: PathBuf) -> Option<EntryKind> {
-    tokio::task::spawn_blocking(move || std::fs::metadata(path).ok())
-        .await
-        .ok()
-        .flatten()
-        .map(|meta| local_kind(meta.file_type()))
+    /// The kind of each local item about to be sent, links followed as the planner does.
+    async fn followed_kinds(&self, paths: Vec<PathBuf>) -> Vec<Option<EntryKind>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        self.local.followed_kinds(paths).await
+    }
+
+    async fn remote_kind(&self, path: &str) -> Result<Option<EntryKind>, String> {
+        match (&self.remote, &self.probe) {
+            (Some(remote), _) => remote
+                .stat(path)
+                .await
+                .map(|entry| entry.map(|entry| entry.kind))
+                .map_err(|err| display_safe(&err.to_string())),
+            (None, Some(probe)) => probe
+                .probe_destination(path)
+                .await
+                .map_err(|err| display_safe(&err.to_string())),
+            (None, None) => Err(strings::SFTP_TYPED_DISABLED.to_owned()),
+        }
+    }
 }
 
 /// A probe that answers from a table instead of asking a server, and remembers what it was asked.
@@ -189,9 +216,157 @@ impl DestinationProbe for FakeProbe {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use transitus_ssh::BoxFuture;
     use transitus_ssh::sftp::MemoryFs;
 
+    use super::super::browser::Listing;
+    use super::super::local_fs::{MemoryLocalFs, OsFs};
     use super::*;
+
+    fn os() -> Arc<dyn LocalFs> {
+        Arc::new(OsFs)
+    }
+
+    /// A memory file system that counts how many batched calls reach it.
+    #[derive(Clone, Default)]
+    struct CountingFs {
+        inner: MemoryLocalFs,
+        kinds: Arc<AtomicUsize>,
+        followed: Arc<AtomicUsize>,
+    }
+
+    impl LocalFs for CountingFs {
+        fn home(&self) -> Option<PathBuf> {
+            self.inner.home()
+        }
+
+        fn canonicalize<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<PathBuf>> {
+            self.inner.canonicalize(path)
+        }
+
+        fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>> {
+            self.inner.list(path)
+        }
+
+        fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
+            self.inner.kind(path)
+        }
+
+        fn kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<io::Result<Option<EntryKind>>>> {
+            self.kinds.fetch_add(1, Ordering::SeqCst);
+            self.inner.kinds(paths)
+        }
+
+        fn followed_kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'_, Vec<Option<EntryKind>>> {
+            self.followed.fetch_add(1, Ordering::SeqCst);
+            self.inner.followed_kinds(paths)
+        }
+
+        fn create_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            self.inner.create_dir(path)
+        }
+
+        fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            self.inner.rename(from, to)
+        }
+
+        fn remove_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            self.inner.remove_file(path)
+        }
+
+        fn remove_dir<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<()>> {
+            self.inner.remove_dir(path)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_local_looks_of_an_action_are_one_call_of_each_kind() {
+        let fs = CountingFs::default();
+        let mut targets = Vec::new();
+        for i in 0..6 {
+            let up = PathBuf::from(format!("/src/f{i}"));
+            let dest = PathBuf::from(format!("/dest/f{i}"));
+            match i % 3 {
+                0 => fs.inner.add_file(&dest),
+                1 => fs.inner.add_dir(&dest),
+                _ => {}
+            }
+            match i % 2 {
+                0 => fs.inner.add_file(&up),
+                _ => fs.inner.add_dir(&up),
+            }
+            targets.push(target(DestinationRef::Local(dest), Some(up)));
+        }
+        fs.inner.add_link("/src/f5");
+        let remote = MemoryFs::new();
+        remote.add_file("/srv/there", b"x");
+        targets.push(target(
+            DestinationRef::Remote("/srv/there".to_owned()),
+            None,
+        ));
+        let lookup = Lookup::new(Arc::new(fs.clone()), Some(Arc::new(remote)), None);
+
+        let found = lookup.check(targets).await;
+
+        assert_eq!(fs.kinds.load(Ordering::SeqCst), 1, "destinations");
+        assert_eq!(fs.followed.load(Ordering::SeqCst), 1, "sources");
+        let kind = |kind| Some(kind);
+        let expected = [
+            (Ok(kind(EntryKind::File)), kind(EntryKind::File)),
+            (Ok(kind(EntryKind::Dir)), kind(EntryKind::Dir)),
+            (Ok(None), kind(EntryKind::File)),
+            (Ok(kind(EntryKind::File)), kind(EntryKind::Dir)),
+            (Ok(kind(EntryKind::Dir)), kind(EntryKind::File)),
+            (Ok(None), None),
+            (Ok(kind(EntryKind::File)), None),
+        ];
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|found| (found.existing, found.incoming))
+            .collect();
+        assert_eq!(found, expected);
+    }
+
+    #[tokio::test]
+    async fn a_check_with_nothing_local_makes_no_local_call() {
+        let fs = CountingFs::default();
+        let lookup = Lookup::new(Arc::new(fs.clone()), None, None);
+
+        lookup
+            .check(vec![target(DestinationRef::Remote("/x".to_owned()), None)])
+            .await;
+
+        assert_eq!(fs.kinds.load(Ordering::SeqCst), 0);
+        assert_eq!(fs.followed.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn free_names_on_a_memory_file_system_skip_what_exists_and_what_was_claimed() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file("/dl/a (2).txt");
+        let lookup = Lookup::new(Arc::new(fs), None, None);
+        let folder = Folder::Local(PathBuf::from("/dl"));
+
+        let names = lookup
+            .free_names(
+                &folder,
+                vec![(0, "a.txt".to_owned()), (3, "a.txt".to_owned())],
+                vec!["a (4).txt".to_owned()],
+            )
+            .await;
+
+        assert_eq!(
+            names,
+            [
+                (0, Some("a (3).txt".to_owned())),
+                (3, Some("a (5).txt".to_owned()))
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn without_a_file_system_the_probe_answers_and_its_failure_is_an_error() {
@@ -199,7 +374,7 @@ mod tests {
         probe.set("/up/file", Ok(Some(EntryKind::File)));
         probe.set("/up/dir", Ok(Some(EntryKind::Dir)));
         probe.set("/up/denied", Err("Permission denied"));
-        let lookup = Lookup::new(None, Some(probe.clone()));
+        let lookup = Lookup::new(os(), None, Some(probe.clone()));
         let at = |path: &str| target(DestinationRef::Remote(path.to_owned()), None);
 
         let found = lookup
@@ -244,7 +419,7 @@ mod tests {
         let fs = MemoryFs::new();
         fs.add_file("/srv/there", b"x");
         fs.add_dir("/srv/dir");
-        let lookup = Lookup::new(Some(Arc::new(fs)), None);
+        let lookup = Lookup::new(os(), Some(Arc::new(fs)), None);
 
         let found = lookup
             .check(vec![
@@ -281,7 +456,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), b"f").unwrap();
         std::fs::create_dir(dir.path().join("folder")).unwrap();
-        let lookup = Lookup::new(None, None);
+        let lookup = Lookup::new(os(), None, None);
         let at = |name: &str| {
             target(
                 DestinationRef::Local(dir.path().join("none")),
@@ -302,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_remote_destination_with_no_server_file_system_is_an_error_not_a_conflict() {
-        let lookup = Lookup::new(None, None);
+        let lookup = Lookup::new(os(), None, None);
 
         let found = lookup
             .check(vec![target(DestinationRef::Remote("/x".to_owned()), None)])
@@ -315,7 +490,7 @@ mod tests {
     async fn free_names_skip_what_exists_and_what_earlier_items_took() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a (2).txt"), b"x").unwrap();
-        let lookup = Lookup::new(None, None);
+        let lookup = Lookup::new(os(), None, None);
         let folder = Folder::Local(dir.path().to_owned());
 
         let names = lookup

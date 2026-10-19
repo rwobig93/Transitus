@@ -159,7 +159,11 @@ impl FileBrowser {
         let effect = Effect::CheckDestinations {
             ticket: action.ticket,
             targets: action.targets(),
-            lookup: Lookup::new(self.remote.clone(), self.probe.clone()),
+            lookup: Lookup::new(
+                self.local_fs.clone(),
+                self.remote.clone(),
+                self.probe.clone(),
+            ),
         };
         self.action = Some(PendingAction {
             action,
@@ -210,7 +214,11 @@ impl FileBrowser {
             folder: pending.action.dest.clone(),
             claimed: pending.action.claimed(&renames),
             wanted: renames,
-            lookup: Lookup::new(self.remote.clone(), self.probe.clone()),
+            lookup: Lookup::new(
+                self.local_fs.clone(),
+                self.remote.clone(),
+                self.probe.clone(),
+            ),
         };
         pending.phase = ActionPhase::Renaming;
         vec![effect]

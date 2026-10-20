@@ -48,6 +48,7 @@ pub const PASTE_FALLBACK: Duration = Duration::from_secs(1);
 pub struct TabChannels {
     clipboard: ClipboardSharing,
     drive: bool,
+    drive_read_only: bool,
     smartcard: bool,
     /// 7-12: the session turns NLA off to sign in with the card.
     card_sign_in: bool,
@@ -227,6 +228,7 @@ impl TabChannels {
         let channels = Self {
             clipboard: allowed.clipboard,
             drive: drive.is_some(),
+            drive_read_only: drive.as_ref().is_some_and(DriveShare::is_read_only),
             smartcard: smartcard.is_some(),
             card_sign_in: smartcard
                 .as_ref()
@@ -244,6 +246,11 @@ impl TabChannels {
     /// Whether a local folder is shared (a standing warning).
     pub fn shares_drive(&self) -> bool {
         self.drive
+    }
+
+    /// Whether the shared local folder is read-only (false when no folder is shared).
+    pub fn shares_drive_read_only(&self) -> bool {
+        self.drive_read_only
     }
 
     /// Whether a local smart card reader is redirected (a standing warning, 7-11).
@@ -519,14 +526,16 @@ mod tests {
     fn a_read_only_folder_is_shared_read_only_and_the_admin_gate_still_applies() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut wanted = settings(Some(dir.path().to_owned()));
-        let (config, _, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
+        let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
         assert!(!config.drive.expect("shared").is_read_only());
+        assert!(channels.shares_drive() && !channels.shares_drive_read_only());
 
         if let Some(drive) = wanted.drive.as_mut() {
             drive.read_only = true;
         }
         let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
         assert!(config.drive.expect("shared").is_read_only() && channels.shares_drive());
+        assert!(channels.shares_drive_read_only());
 
         let no_drive = RdpChannelGate {
             drive_redirection: false,
@@ -534,6 +543,7 @@ mod tests {
         };
         let (config, channels, _) = TabChannels::plan(&wanted, no_drive);
         assert!(config.drive.is_none() && !channels.shares_drive());
+        assert!(!channels.shares_drive_read_only());
     }
 
     #[test]

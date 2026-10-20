@@ -4036,6 +4036,8 @@ pub const EDITOR_RDP_DRIVE_NOT_ACCEPTED: &str =
     "Confirm that the server may use this folder, or clear it";
 pub const RDP_DRIVE_SHARED_WARNING: &str = "A local folder is shared with the server as a \
      drive: the server can read, change and delete the files in it.";
+pub const RDP_DRIVE_SHARED_READ_ONLY_WARNING: &str = "A local folder is shared with the server as a \
+     read-only drive: the server can read the files in it but not change them.";
 
 pub fn rdp_drive_unavailable(error: &dyn Display) -> String {
     format!("The shared folder was not shared: {error}")

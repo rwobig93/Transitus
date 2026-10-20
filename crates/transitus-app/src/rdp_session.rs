@@ -1764,7 +1764,9 @@ impl Entry {
         if self.channels.signs_in_with_card() {
             warnings.push(strings::RDP_SMARTCARD_SIGN_IN_WARNING);
         }
-        if self.channels.shares_drive() {
+        if self.channels.shares_drive_read_only() {
+            warnings.push(strings::RDP_DRIVE_SHARED_READ_ONLY_WARNING);
+        } else if self.channels.shares_drive() {
             warnings.push(strings::RDP_DRIVE_SHARED_WARNING);
         }
         if self.channels.shares_smartcard() {

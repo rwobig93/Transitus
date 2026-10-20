@@ -1112,6 +1112,46 @@ fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
     );
 }
 
+/// A saved session on a closed local port sharing `folder`, read-only when `read_only` is set.
+fn shared_folder_session(dir: &Path, folder: &Path, read_only: bool) -> RdpTarget {
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = 1;
+        let mut share = transitus_core::model::RdpDriveShare::new(folder);
+        share.read_only = read_only;
+        config.channels.drive = Some(share);
+    }
+    TypedStore::<Session>::open(dir, STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable")
+}
+
+/// The standing warning of a shared folder says what the server may do with it: a read-only
+/// share is not described as one the server can change.
+#[test]
+fn the_drive_warning_follows_the_share_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+
+    let read_only = shared_folder_session(dir.path(), folder.path(), true);
+    let tab = start_saved(&mut rdp, &mut windows, read_only, Some("pw"));
+    let (_, warnings) = rdp.status(tab).expect("status");
+    assert_eq!(warnings, [strings::RDP_DRIVE_SHARED_READ_ONLY_WARNING]);
+
+    let read_write = shared_folder_session(dir.path(), folder.path(), false);
+    let tab = start_saved(&mut rdp, &mut windows, read_write, Some("pw"));
+    let (_, warnings) = rdp.status(tab).expect("status");
+    assert_eq!(warnings, [strings::RDP_DRIVE_SHARED_WARNING]);
+}
+
 fn tls_only_forbidden() -> RdpChannelGate {
     RdpChannelGate {
         tls_only: false,

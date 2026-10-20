@@ -65,7 +65,7 @@
 use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iced::futures::future::BoxFuture;
@@ -85,7 +85,7 @@ use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     VariableResolver,
 };
-use transitus_vault::{EntryKind, Vault, VaultError};
+use transitus_vault::{EntryKind, VaultError};
 use zeroize::Zeroizing;
 
 use super::command_panel::{OpenTabs, PREFS_FILE};
@@ -95,7 +95,7 @@ use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
-use crate::session_lock::UnlockHub;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
@@ -127,7 +127,8 @@ const GAP: f32 = 4.0;
 
 /// Reads passwords and usernames from the app's vault, one credential at a time, at the moment
 /// of writing.
-pub struct VaultSecrets(Option<Arc<Mutex<Vault>>>);
+#[derive(Default)]
+pub struct VaultSecrets(VaultSlot);
 
 impl VaultSecrets {
     fn read_error(err: &VaultError) -> SecretError {
@@ -141,7 +142,7 @@ impl VaultSecrets {
 
 impl SecretSource for VaultSecrets {
     fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
-        let vault = self.0.as_ref().ok_or(SecretError::Unavailable)?;
+        let vault = self.0.get().ok_or(SecretError::Unavailable)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = vault
             .get_entry(credential)
@@ -154,7 +155,7 @@ impl SecretSource for VaultSecrets {
     }
 
     fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
-        let vault = self.0.as_ref().ok_or(SecretError::Unavailable)?;
+        let vault = self.0.get().ok_or(SecretError::Unavailable)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         vault
             .username(credential)
@@ -164,7 +165,7 @@ impl SecretSource for VaultSecrets {
     }
 
     fn exists(&self, credential: CredentialRef) -> Option<bool> {
-        let vault = self.0.as_ref()?;
+        let vault = self.0.get()?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         vault
             .list_entries()
@@ -621,7 +622,7 @@ impl Default for ButtonBarPanel {
             open: OpenTabs::default(),
             groups: Vec::new(),
             send_to: SendChoice::default(),
-            secrets: Box::new(VaultSecrets(None)),
+            secrets: Box::new(VaultSecrets::default()),
             unlock: None,
             hooks: Box::new(NoScriptEngine),
             pending: None,
@@ -647,7 +648,7 @@ impl ButtonBarPanel {
     /// Opens the bar stores under `data_dir` and reads every bar; `vault` is where vault
     /// references resolve. The send panel's groups (`data_dir`) and confirmation threshold
     /// (`config_dir`) are read for sends to a group.
-    pub fn open(&mut self, config_dir: &Path, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+    pub fn open(&mut self, config_dir: &Path, data_dir: &Path, vault: VaultSlot) {
         self.open_polling(config_dir, data_dir, vault, WATCH_POLL);
     }
 
@@ -655,7 +656,7 @@ impl ButtonBarPanel {
         &mut self,
         config_dir: &Path,
         data_dir: &Path,
-        vault: Option<Arc<Mutex<Vault>>>,
+        vault: VaultSlot,
         poll: Duration,
     ) {
         self.secrets = Box::new(VaultSecrets(vault));
@@ -715,8 +716,8 @@ impl ButtonBarPanel {
     }
 
     /// Where a click asks the user to unlock the vault; without it a locked vault just says so.
-    pub fn set_unlock(&mut self, hub: Option<UnlockHub>) {
-        self.unlock = hub.map(|hub| Arc::new(hub) as Arc<dyn UnlockAsk>);
+    pub fn set_unlock(&mut self, hub: UnlockHub) {
+        self.unlock = Some(Arc::new(hub));
     }
 
     /// Replaces the script engine (8-2's library hooks, set by `Automation::open`).
@@ -1566,11 +1567,13 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use transitus_core::button_bar::{Piece, ScriptHookId};
     use transitus_core::model::Button;
     use transitus_core::storage::AtomicWriter;
+    use transitus_vault::Vault;
 
     use super::*;
 
@@ -1816,7 +1819,7 @@ mod tests {
 
     fn panel_with(dir: &tempfile::TempDir, bars: Vec<ButtonBar>) -> ButtonBarPanel {
         let mut panel = ButtonBarPanel::default();
-        panel.open(dir.path(), dir.path(), None);
+        panel.open(dir.path(), dir.path(), VaultSlot::default());
         for bar in bars {
             panel.save_bar(&bar).expect("save bar");
             panel.bars.push(bar);
@@ -1840,7 +1843,7 @@ mod tests {
         vault.put_entry(&entry).expect("put");
         vault.put_entry(&key).expect("put");
         let vault = Arc::new(Mutex::new(vault));
-        let secrets = VaultSecrets(Some(vault.clone()));
+        let secrets = VaultSecrets(VaultSlot::filled(vault.clone()));
 
         let password = secrets.password(entry_id).expect("password");
         assert_eq!(password.expose_secret(), PASSWORD);
@@ -1873,10 +1876,10 @@ mod tests {
         );
         assert_eq!(secrets.exists(CredentialRef::random()), Some(false));
         assert_eq!(
-            VaultSecrets(None).password(entry_id).err(),
+            VaultSecrets::default().password(entry_id).err(),
             Some(SecretError::Unavailable)
         );
-        assert_eq!(VaultSecrets(None).exists(entry_id), None);
+        assert_eq!(VaultSecrets::default().exists(entry_id), None);
     }
 
     #[test]
@@ -1896,6 +1899,54 @@ mod tests {
 
         assert_eq!(sink.written(), format!("{USERNAME}\r").into_bytes());
         assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_vault_created_after_the_panel_opened_resolves_a_vault_reference() {
+        use transitus_vault::{MasterPasswordKek, VaultEntry};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault_dir = tempfile::tempdir().expect("tempdir");
+        let kek =
+            MasterPasswordKek::for_tests(Secret::new("correct horse".to_owned())).expect("kek");
+        let mut vault = Vault::create(vault_dir.path(), &kek).expect("create vault");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())));
+        vault.put_entry(&entry).expect("put");
+        let login = bar(
+            "Login",
+            &[("Password", send(&format!("{{vault:{}}}\\r", entry.id.0)))],
+        );
+        let slot = VaultSlot::default();
+        let mut panel = ButtonBarPanel::default();
+        panel.open(dir.path(), dir.path(), slot.clone());
+        panel.save_bar(&login).expect("save bar");
+        panel.bars.push(login);
+        let asked = Arc::new(AtomicUsize::new(0));
+        panel.unlock = Some(Arc::new(FakeAsk {
+            locked: Arc::default(),
+            answer: true,
+            unlocks: false,
+            asked: Arc::clone(&asked),
+        }));
+        panel.set_active(Some(active(None)));
+
+        let sink = Recorder::default();
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(sink.written().is_empty(), "no vault, nothing written");
+        assert!(panel.notice.is_some(), "the press says why");
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            0,
+            "no vault, no unlock dialog"
+        );
+
+        assert!(slot.fill(Arc::new(Mutex::new(vault))));
+        panel.notice = None;
+        let sink = Recorder::default();
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written(), format!("{PASSWORD}\r").into_bytes());
+        assert_eq!(panel.notice, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2038,7 +2089,8 @@ mod tests {
         ];
         let login = rig.panel.bars.clone();
         let mut group = group_panel(&dir, login, &members, &ids);
-        group.secrets = std::mem::replace(&mut rig.panel.secrets, Box::new(VaultSecrets(None)));
+        group.secrets =
+            std::mem::replace(&mut rig.panel.secrets, Box::new(VaultSecrets::default()));
         group.unlock = rig.panel.unlock.take();
         let sink = Recorder::with_sessions(members.to_vec());
 
@@ -2482,7 +2534,7 @@ mod tests {
         panel.save_assignments();
 
         let mut reopened = ButtonBarPanel::default();
-        reopened.open(dir.path(), dir.path(), None);
+        reopened.open(dir.path(), dir.path(), VaultSlot::default());
         reopened.set_active(Some(active(Some(session))));
 
         assert_eq!(reopened.shown().map(|bar| bar.id), Some(lab_id));
@@ -3256,7 +3308,7 @@ mod tests {
             outside.save(bar).expect("save bar");
         }
         let mut panel = ButtonBarPanel::default();
-        panel.open_polling(dir.path(), dir.path(), None, FAST_POLL);
+        panel.open_polling(dir.path(), dir.path(), VaultSlot::default(), FAST_POLL);
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
         panel
     }
@@ -3443,7 +3495,7 @@ mod tests {
         std::fs::write(&blocker, b"").expect("blocker");
         let mut panel = ButtonBarPanel::default();
 
-        panel.open_polling(dir.path(), &blocker, None, FAST_POLL);
+        panel.open_polling(dir.path(), &blocker, VaultSlot::default(), FAST_POLL);
 
         assert_read_problem(panel.notice.as_deref());
     }
@@ -3461,7 +3513,7 @@ mod tests {
         .expect("corrupt");
         let mut panel = ButtonBarPanel::default();
 
-        panel.open_polling(dir.path(), dir.path(), None, FAST_POLL);
+        panel.open_polling(dir.path(), dir.path(), VaultSlot::default(), FAST_POLL);
 
         assert_read_problem(panel.notice.as_deref());
         assert!(
@@ -3639,7 +3691,7 @@ mod tests {
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
         assert_eq!(panel.subscription().units(), 0, "no stores");
 
-        panel.open(dir.path(), dir.path(), None);
+        panel.open(dir.path(), dir.path(), VaultSlot::default());
         assert_eq!(panel.subscription().units(), 1, "shown");
 
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, false);

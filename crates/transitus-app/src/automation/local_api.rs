@@ -224,10 +224,11 @@ mod tests {
     use super::test_support::{TestEndpoint, client_token, runtime, settings};
     use super::*;
     use crate::automation::GuiHost;
+    use crate::session_lock::VaultSlot;
 
     fn api(dir: &Path) -> Arc<Api> {
         let (events, _rx) = mpsc::unbounded_channel();
-        let host = Arc::new(GuiHost::new(events, None));
+        let host = Arc::new(GuiHost::new(events, VaultSlot::default()));
         Arc::new(Api::open(dir, LockedFields::default(), host).expect("api"))
     }
 

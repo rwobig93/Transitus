@@ -14,7 +14,7 @@ Transitus uses the vault in the `vault` folder of its [data folder](settings.md#
    - **With the system keyring**: the vault's key is kept in Windows Credential Manager or the Secret Service on Linux, and the vault opens without a password whenever you are signed in. If the keyring cannot keep the key, a message says why and the dialog switches to a master password
 3. Choose **Create**. Deriving the key from a password takes a moment
 
-The new vault is unlocked. The credential manager and the session dialog's **Credential** list use it at once. Connections, button bars and scripts were set up when Transitus started, so they use the new vault after you restart Transitus; until then they ask for passwords as before
+The new vault is unlocked and in use at once: the credential manager, the session dialog's **Credential** list, new connections, button bars and scripts all read it without a restart. Connections that are already open keep the sign-in they started with
 
 **Show** displays the typed passwords for 20 seconds, until you turn it off, or until you choose **Create**. If the `vault` folder already holds a vault, or the entries of one whose `vault.toml` is gone, the dialog says so and creates nothing: Transitus never replaces a vault
 
@@ -114,7 +114,7 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Password dialog although a credential is chosen | No vault exists, the unlock was skipped, or the vault was created after Transitus started | Type the password, or choose **Vault: locked** in the toolbar and unlock first; see [Unlocking](#unlocking). After creating a vault, restart Transitus |
+| Password dialog although a credential is chosen | No vault exists, or the unlock was skipped | Type the password, or choose **Vault: locked** in the toolbar and unlock first; see [Unlocking](#unlocking) |
 | **Create vault** says the folder already holds a vault | `vault.toml` or entry files are in the `vault` folder, for example a vault Transitus could not open | Restore the vault, or move the folder away by hand to start over |
 | `That is not a private key Transitus can read` | The pasted text or file is not an OpenSSH, PuTTY or PEM private key, for example a public key | Copy the private key file's whole text, or give the private key file's path |
 | `The vault is locked or not available` from a button or script | The vault is locked or does not exist, or you skipped the unlock a button asked for | Choose **Vault: locked** in the toolbar and unlock it, then click again. A button asks to unlock by itself; a script that clicks a button does not |

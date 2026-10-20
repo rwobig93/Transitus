@@ -45,6 +45,7 @@ use crate::panels::sftp_panel::{
     Message as PanelMessage, SftpHost, SftpKey, SftpPanel, Side, run_effect,
 };
 use crate::panels::{PanelId, Panels};
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::workspace::{self, Content, TabId};
 
@@ -79,7 +80,7 @@ fn system_with(
             prompter: Arc::new(hub),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
-                vault: None,
+                vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
@@ -784,8 +785,8 @@ async fn an_unattended_ssh_connect_with_a_stored_credential_never_asks_to_unlock
     let vault = transitus_vault::Vault::create(dir.path(), &kek).expect("create vault");
     let mut lock = crate::session_lock::SessionLock::new(Some(vault));
     lock.lock();
-    connector.env.auth.vault = lock.vault();
-    connector.env.auth.unlock = lock.unlock_hub();
+    connector.env.auth.vault = lock.vault_slot();
+    connector.env.auth.unlock = Some(lock.unlock_hub());
     let mut h = Harness::new(connector).answering(rx, Some(SSH_PASSWORD));
     let mut spec = ssh_spec(&server).unattended();
     if let Target::Ssh(ssh) = &mut spec.target {

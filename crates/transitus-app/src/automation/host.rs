@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
@@ -32,6 +32,7 @@ use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session::connect::ConnectionState;
 use crate::session::spec::SessionKey;
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::vnc::Reply;
 use crate::vnc::tab::{self as vnc_tab, VncTab};
@@ -391,11 +392,11 @@ impl Live<'_> {
 /// [`Host`] for the GUI. Build it once (`Automation::open`) and share it as `Arc<dyn Host>`.
 pub struct GuiHost {
     calls: mpsc::UnboundedSender<Event>,
-    vault: Option<Arc<Mutex<Vault>>>,
+    vault: VaultSlot,
 }
 
 impl GuiHost {
-    pub fn new(calls: mpsc::UnboundedSender<Event>, vault: Option<Arc<Mutex<Vault>>>) -> Self {
+    pub fn new(calls: mpsc::UnboundedSender<Event>, vault: VaultSlot) -> Self {
         Self { calls, vault }
     }
 
@@ -414,12 +415,17 @@ impl GuiHost {
         })
     }
 
-    fn vault(&self) -> Result<std::sync::MutexGuard<'_, Vault>, ApiError> {
+    /// Runs `read` on the vault the app has now; an error without one.
+    fn with_vault<T>(
+        &self,
+        read: impl FnOnce(&Vault) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
         let vault = self
             .vault
-            .as_ref()
+            .get()
             .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
-        Ok(vault.lock().unwrap_or_else(PoisonError::into_inner))
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        read(&vault)
     }
 }
 
@@ -502,7 +508,7 @@ impl Host for GuiHost {
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
-        let entries = self.vault().and_then(|vault| {
+        let entries = self.with_vault(|vault| {
             vault
                 .list_entries()
                 .map_err(|err| ApiError::new(ErrorKind::Unavailable, err.to_string()))
@@ -515,9 +521,9 @@ impl Host for GuiHost {
         ids: Vec<CredentialRef>,
     ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
         let summaries = self
-            .vault()
+            .with_vault(|vault| Ok(vault.list_summaries().ok()))
             .ok()
-            .and_then(|vault| vault.list_summaries().ok())
+            .flatten()
             .unwrap_or_default();
         let names = summaries
             .into_iter()
@@ -528,7 +534,7 @@ impl Host for GuiHost {
     }
 
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
-        let password = self.vault().and_then(|vault| match vault.get_entry(id) {
+        let password = self.with_vault(|vault| match vault.get_entry(id) {
             Ok(loaded) => match &loaded.into_value().kind {
                 EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
                 EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {

@@ -72,7 +72,7 @@ use super::prompt::{TabPrompter, TabVerifier};
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
 use super::status_bar::Warning;
-use crate::session_lock::UnlockHub;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::workspace::TabId;
 
 // ---------------------------------------------------------------------------------------------
@@ -426,8 +426,8 @@ impl DelegationLog {
 #[derive(Clone)]
 pub struct AuthFactory {
     pub sources: AuthSources,
-    /// The vault, when there is one (locked or not).
-    pub vault: Option<Arc<Mutex<Vault>>>,
+    /// The app's vault, read each time a registry is built: empty without one.
+    pub vault: VaultSlot,
     /// Where a stored credential read while the vault is locked asks the user to unlock it.
     pub unlock: Option<UnlockHub>,
     /// Shared by every session so FIDO counter checks span connections (5-13).
@@ -561,7 +561,7 @@ impl AuthFactory {
 
     /// Reads the vault; an unlock it asks for holds `pause` (an authentication's) meanwhile.
     fn credentials(&self, pause: Option<&AuthPause>) -> Option<Arc<dyn CredentialProvider>> {
-        let vault = self.vault.clone()?;
+        let vault = self.vault.get()?;
         Some(match &self.unlock {
             Some(unlock) => {
                 let provider = UnlockingCredentials::new(vault, unlock.clone());
@@ -1354,7 +1354,7 @@ impl SystemConnector {
             tap: tap.clone(),
             specs: options.forwards.clone(),
             policy: ssh.forward_policy,
-            logins: SocksLogins::new(self.env.auth.vault.clone()),
+            logins: SocksLogins::new(self.env.auth.vault.get()),
         });
         launch.ssh_client = Some(tap);
         launch.legacy = Some(legacy);
@@ -1581,7 +1581,7 @@ mod tests {
     fn factory(sources: AuthSources) -> AuthFactory {
         AuthFactory {
             sources,
-            vault: None,
+            vault: VaultSlot::default(),
             unlock: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
             pkcs11_module: None,
@@ -2065,8 +2065,8 @@ mod tests {
         let mut lock = crate::session_lock::SessionLock::new(Some(vault));
         lock.lock();
         let mut connector = connector(false, AlgorithmPolicy::default());
-        connector.env.auth.vault = lock.vault();
-        connector.env.auth.unlock = lock.unlock_hub();
+        connector.env.auth.vault = lock.vault_slot();
+        connector.env.auth.unlock = Some(lock.unlock_hub());
         (connector, lock)
     }
 
@@ -2096,7 +2096,7 @@ mod tests {
             .without_unlock_prompts(&quick_spec().unattended())
             .expect("automation drops the prompt");
         assert!(quiet.env.auth.unlock.is_none());
-        assert!(quiet.env.auth.vault.is_some(), "the vault is still read");
+        assert!(quiet.env.auth.vault.is_filled(), "the vault is still read");
 
         // With the prompt in place this read would wait for a dialog nobody answers.
         let credentials = quiet.env.auth.credentials(None).expect("vault credentials");
@@ -2170,7 +2170,7 @@ mod tests {
         let file_ref = EntryKind::KeyFileRef(dir.path().join("id_ed25519"));
         let (vault, ids) = vault_with(dir.path(), vec![stored_key(&random_key()), file_ref]);
         let mut factory = factory(AuthSources::prompts_only());
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
         for credential in ids {
             for method in [
                 SshAuthMethod::Password,
@@ -2197,7 +2197,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (vault, ids) = vault_with(dir.path(), vec![stored_password("pw")]);
         let mut factory = factory(AuthSources::prompts_only());
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
 
         let registry = factory.registry(&SshAuthMethod::PublicKey, Some(ids[0]), false, None);
         assert_eq!(
@@ -2216,11 +2216,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_vault_created_after_the_connector_was_built_supplies_the_stored_password() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock = crate::session_lock::SessionLock::new(None);
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.auth.vault = lock.vault_slot();
+        connector.env.auth.unlock = Some(lock.unlock_hub());
+        let built = connector.env.auth.clone();
+        assert!(
+            built.credentials(None).is_none(),
+            "no vault: nothing to read and no unlock to ask for"
+        );
+
+        let (vault, ids) = vault_with(dir.path(), vec![stored_password("pw")]);
+        assert!(connector.env.auth.vault.fill(vault));
+
+        let credentials = built.credentials(None).expect("the new vault");
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            credentials.resolve(ids[0]),
+        )
+        .await
+        .expect("the unlocked vault is read without an unlock");
+        let Ok(EntryKind::Password(password)) = read else {
+            panic!("the stored password");
+        };
+        assert_eq!(password.expose_secret(), "pw");
+        let registry = built.registry(&SshAuthMethod::PublicKey, Some(ids[0]), false, None);
+        assert_eq!(
+            decided_kinds(&registry).await[..2],
+            [AuthMethodKind::None, AuthMethodKind::Password],
+            "the credential decides the method"
+        );
+    }
+
+    #[tokio::test]
     async fn a_credential_that_cannot_be_read_leaves_the_sessions_method_first() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (vault, _) = vault_with(dir.path(), Vec::new());
         let mut factory = factory(AuthSources::prompts_only());
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
 
         let deleted = CredentialRef::random();
         let registry = factory.registry(
@@ -2242,7 +2277,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (vault, _) = vault_with(dir.path(), Vec::new());
         let mut factory = factory(AuthSources::prompts_only());
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
 
         let expected = [
             (
@@ -2326,7 +2361,7 @@ mod tests {
             key_dir: Some(dir.path().to_owned()),
             ..AuthSources::prompts_only()
         });
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
 
         let registry = factory.registry(&SshAuthMethod::Agent, Some(ids[0]), false, None);
         assert_eq!(
@@ -2350,7 +2385,7 @@ mod tests {
             key_dir: Some(dir.path().to_owned()),
             ..AuthSources::prompts_only()
         });
-        factory.vault = Some(vault);
+        factory.vault = VaultSlot::filled(vault);
 
         let registry = factory.registry(&SshAuthMethod::PublicKey, None, false, None);
         assert_eq!(
@@ -2367,7 +2402,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (vault, ids) = vault_with(dir.path(), vec![stored_key(&random_key())]);
         let mut connector = connector(false, AlgorithmPolicy::default());
-        connector.env.auth.vault = Some(vault);
+        connector.env.auth.vault = VaultSlot::filled(vault);
         let mut hop = saved_hop(SshSessionOptions::default());
         assert_eq!(
             hop.ssh_config().map(|ssh| ssh.auth_method.clone()),
@@ -2409,7 +2444,7 @@ mod tests {
         let mut connector = connector(false, AlgorithmPolicy::default());
         connector.env.verifier = Arc::new(PinnedHostKeys::new([server_key.clone()]));
         connector.env.prompter = prompter.clone();
-        connector.env.auth.vault = Some(vault);
+        connector.env.auth.vault = VaultSlot::filled(vault);
         let dialer = connector
             .ssh_dialer(target, None)
             .unwrap_or_else(|err| panic!("{err}"));
@@ -2580,7 +2615,7 @@ mod tests {
 
     fn proxy_env(vault: Option<Arc<Mutex<Vault>>>) -> AppChainEnv {
         let mut connector = connector(false, AlgorithmPolicy::default());
-        connector.env.auth.vault = vault;
+        connector.env.auth.vault = vault.into();
         AppChainEnv(connector.shared("alice", connector.profiles(None), None))
     }
 

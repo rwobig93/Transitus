@@ -282,6 +282,6 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
 | The error on the failed tab is cut short | The tab shows one line of at most 300 characters | Choose **Show detail** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
-| Password asked although a credential is chosen | No vault exists, its unlock was skipped, or the vault was created after Transitus started | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. After creating a vault, restart Transitus. See [Vault](vault.md#unlocking) |
+| Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

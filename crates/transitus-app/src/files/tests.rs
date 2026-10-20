@@ -37,6 +37,7 @@ use crate::session::test_support::{
 use crate::session::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, SystemConnector,
 };
+use crate::session_lock::VaultSlot;
 use crate::updates::OpenWork;
 
 /// The saved layout name of a file-manager tab (`workspace::content::KIND_FILES`).
@@ -54,7 +55,7 @@ fn harness(server: &SshServer) -> Harness {
             prompter: Arc::new(hub),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
-                vault: None,
+                vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,

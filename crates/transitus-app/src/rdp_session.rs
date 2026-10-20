@@ -52,7 +52,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use iced::widget::{column, container, row, text};
@@ -75,7 +75,7 @@ use transitus_rdp::{
     TrustPrompter, UntrustedCertificate, sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
-use transitus_vault::{EntryKind, Vault};
+use transitus_vault::EntryKind;
 
 use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
@@ -95,6 +95,7 @@ use crate::session::spec::{
 use crate::session::status_bar::{
     BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
 };
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
@@ -441,7 +442,7 @@ struct Entry {
 /// The RDP session registry. See the module docs.
 pub struct RdpSessions {
     data_dir: Option<PathBuf>,
-    vault: Option<Arc<Mutex<Vault>>>,
+    vault: VaultSlot,
     trust: Option<Arc<CertificateTrust>>,
     trust_asks: mpsc::UnboundedSender<TrustAsk>,
     asks: Option<mpsc::UnboundedReceiver<TrustAsk>>,
@@ -485,7 +486,7 @@ impl Default for RdpSessions {
         let (tab_actions, tab_action_rx) = mpsc::unbounded_channel();
         Self {
             data_dir: None,
-            vault: None,
+            vault: VaultSlot::default(),
             trust: None,
             trust_asks: tx,
             asks: Some(rx),
@@ -513,7 +514,7 @@ impl RdpSessions {
     pub fn open_system(
         &mut self,
         data_dir: &Path,
-        vault: Option<Arc<Mutex<Vault>>>,
+        vault: VaultSlot,
         forbid_changed_identity_update: bool,
     ) {
         let pins = FilePinStore::new(FilePinStore::default_path(data_dir));
@@ -748,7 +749,7 @@ impl RdpSessions {
             !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
         let key = target.key.to_string();
         let credential_username =
-            CredentialUsername::read(self.vault.as_deref(), target.credential).found();
+            CredentialUsername::read(self.vault.get().as_deref(), target.credential).found();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         let request = AccountRequest {
@@ -779,7 +780,7 @@ impl RdpSessions {
 
     /// The password of `credential` from the unlocked vault.
     fn vault_password(&self, credential: Option<CredentialRef>) -> Option<Secret<String>> {
-        let vault = self.vault.as_ref()?;
+        let vault = self.vault.get()?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = vault.get_entry(credential?).ok()?.into_value();
         match entry.kind {

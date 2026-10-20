@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use transitus_core::model::{
     Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SocksVersion, SshAuthMethod,
     SshSessionConfig, TerminalSettings,
@@ -6,6 +8,7 @@ use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
+use transitus_vault::Vault;
 
 use super::tab::Body;
 use super::*;
@@ -469,7 +472,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
     // Real trust store so the session starts (it dials a closed local port and fails).
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     rdp.monitor_source = two_monitors;
     let mut windows = windows();
     let target = RdpTarget::quick(
@@ -579,7 +582,7 @@ fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run
         .expect("connectable");
 
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     rdp.monitor_source = two_monitors;
     let mut windows = windows();
     let account = |rdp: &mut RdpSessions, windows: &mut WindowModes, more: Vec<prompt::Message>| {
@@ -647,7 +650,7 @@ fn a_saved_monitor_choice_beyond_the_limits_starts_the_dialog_on_a_tab() {
         .save(&session)
         .expect("save");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     assert_eq!(
         rdp.saved_monitors(&RdpKey::Saved(session.id)),
         RdpMonitorChoice::default()
@@ -683,7 +686,7 @@ fn stored_session(dir: &Path) -> (Session, TypedStore<Session>, RdpSessions) {
     let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).expect("store");
     store.save(&session).expect("save");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir, None, false);
+    rdp.open_system(dir, VaultSlot::default(), false);
     (session, store, rdp)
 }
 
@@ -1028,7 +1031,7 @@ fn start_saved(
 fn smart_card_sign_in_turns_nla_off_for_that_session_only_unless_the_policy_forbids_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let signing_in = smartcard_session(dir.path(), true);
     let plain = smartcard_session(dir.path(), false);
@@ -1088,7 +1091,7 @@ fn smart_card_sign_in_turns_nla_off_for_that_session_only_unless_the_policy_forb
 fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     rdp.gate = RdpChannelGate {
         smartcard_nla_fallback: false,
         ..RdpChannelGate::default()
@@ -1138,7 +1141,7 @@ fn the_drive_warning_follows_the_share_mode() {
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = tempfile::tempdir().expect("folder");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
 
     let read_only = shared_folder_session(dir.path(), folder.path(), true);
@@ -1519,7 +1522,7 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
     let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let window = windows.main_window();
     let regained = |rdp: &mut RdpSessions, windows: &mut WindowModes, tab| {
@@ -1568,7 +1571,7 @@ fn a_click_that_also_refocuses_a_monitor_window_offers_the_clipboard_once() {
     let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let window = windows.main_window();
     let tab = start_saved(
@@ -1613,7 +1616,7 @@ fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
     };
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let input = |rdp: &mut RdpSessions, windows: &mut WindowModes, tab, events| {
         rdp.on_display(tab, remote_display::Event::Input(events), windows)
@@ -1715,7 +1718,7 @@ fn asks_for_password(rdp: &RdpSessions) -> bool {
 fn the_display_stays_until_the_start_and_shows_again_once_a_frame_arrived() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
     let body = |windows: &mut WindowModes| body_of(windows, tab).expect("an RDP tab body").body();
@@ -1776,7 +1779,7 @@ fn the_display_stays_until_the_start_and_shows_again_once_a_frame_arrived() {
 fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_display() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
     report_size(&mut rdp, &mut windows, tab);
@@ -1824,7 +1827,11 @@ fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_a
         config.credential = Some(entry.id);
     }
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), Some(Arc::new(Mutex::new(vault))), false);
+    rdp.open_system(
+        dir.path(),
+        VaultSlot::filled(Arc::new(Mutex::new(vault))),
+        false,
+    );
     let mut windows = windows();
     TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
         .expect("store")
@@ -1889,7 +1896,7 @@ fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_a
 fn a_tab_that_is_not_shown_is_not_started_at_the_default_size() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), None, false);
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
     let mut windows = windows();
     let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
     let main = windows.main_window();
@@ -2032,7 +2039,7 @@ fn the_account_dialog_prefills_the_credential_username_before_a_name_typed_this_
     vault.put_entry(&bare).expect("store the bare credential");
     let vault = Arc::new(Mutex::new(vault));
     let mut rdp = RdpSessions::default();
-    rdp.open_system(dir.path(), Some(vault.clone()), false);
+    rdp.open_system(dir.path(), VaultSlot::filled(vault.clone()), false);
     let mut windows = windows();
     let base = local(target(RdpSecurity::Nla));
     let using = |credential: CredentialRef| RdpTarget {
@@ -2145,7 +2152,11 @@ impl VaultFixture {
 
     fn sessions(&self) -> RdpSessions {
         let mut rdp = RdpSessions::default();
-        rdp.open_system(self.dir.path(), Some(self.vault.clone()), false);
+        rdp.open_system(
+            self.dir.path(),
+            VaultSlot::filled(self.vault.clone()),
+            false,
+        );
         rdp
     }
 }
@@ -2205,6 +2216,35 @@ fn a_credential_with_a_username_and_a_password_connects_without_the_account_dial
         .expect("waiting to start");
     assert_eq!(waiting.username(), "alice");
     assert_eq!(rdp.usernames[&base.key.to_string()], "alice");
+}
+
+#[test]
+fn a_vault_created_after_the_registry_opened_answers_the_account_dialog() {
+    let fixture = VaultFixture::new();
+    let slot = VaultSlot::default();
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(fixture.dir.path(), slot.clone(), false);
+    let mut windows = windows();
+    let base = local(target(RdpSecurity::Nla));
+
+    let _ = rdp.ask_account(Ok(with_credential(&base, Some(fixture.named))), None, false);
+    assert!(asks_for_password(&rdp), "no vault yet");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    assert!(slot.fill(Arc::clone(&fixture.vault)));
+    connect_with(
+        &mut rdp,
+        &mut windows,
+        with_credential(&base, Some(fixture.named)),
+        false,
+    );
+
+    assert!(rdp.prompts.account_request().is_none(), "no account dialog");
+    let waiting = rdp.entries[&first_tab(&windows)]
+        .waiting
+        .as_ref()
+        .expect("waiting to start");
+    assert_eq!(waiting.username(), "alice");
 }
 
 #[test]

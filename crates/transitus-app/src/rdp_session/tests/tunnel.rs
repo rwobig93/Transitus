@@ -43,7 +43,7 @@ fn chains_asking(ssh: &SshServer, prompter: Arc<dyn AuthPrompter>) -> ChainSourc
         prompter,
         auth: AuthFactory {
             sources: AuthSources::prompts_only(),
-            vault: None,
+            vault: VaultSlot::default(),
             unlock: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
             pkcs11_module: None,

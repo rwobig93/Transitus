@@ -38,8 +38,8 @@ pub mod python;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use iced::Task;
 use tokio::sync::mpsc;
@@ -51,7 +51,6 @@ use transitus_script::host::{
     EngineRegistry, LogSink, LogStream, RunRequest, ScriptHost, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
-use transitus_vault::Vault;
 
 pub use self::host::{GuiHost, HostCall, Live};
 use self::local_api::LocalApi;
@@ -62,6 +61,7 @@ use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::window_modes::WindowModes;
 
@@ -159,7 +159,7 @@ impl Automation {
         &mut self,
         data_dir: &Path,
         locked: LockedFields,
-        vault: Option<Arc<Mutex<Vault>>>,
+        vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
         let host = Arc::new(GuiHost::new(self.events.clone(), vault));

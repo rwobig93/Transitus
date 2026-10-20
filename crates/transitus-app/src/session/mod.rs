@@ -103,7 +103,7 @@ use self::transports::{
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::QuickConnect;
-use crate::session_lock::UnlockHub;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
@@ -271,7 +271,7 @@ pub struct Sessions {
     /// username beats them.
     usernames: HashMap<String, String>,
     /// Where credential usernames are read and where a locked vault asks to be unlocked.
-    vault: Option<Arc<Mutex<Vault>>>,
+    vault: VaultSlot,
     unlock: Option<UnlockHub>,
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
@@ -312,7 +312,7 @@ impl Sessions {
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
-            vault: None,
+            vault: VaultSlot::default(),
             unlock: None,
             tracker: None,
             data_dir: None,
@@ -383,7 +383,7 @@ impl Sessions {
         &mut self,
         data_dir: &Path,
         effective: &EffectiveSettings,
-        vault: Option<Arc<Mutex<Vault>>>,
+        vault: VaultSlot,
         unlock: Option<UnlockHub>,
     ) {
         let (hub, rx) = PromptHub::new();
@@ -651,19 +651,24 @@ impl Sessions {
     }
 
     /// The vault a file session of `spec` reads its credential from, and where a locked read
-    /// asks to unlock it: nowhere for a connect started by automation (`spec.unattended`).
+    /// asks to unlock it: nowhere for a connect started by automation (`spec.unattended`) or
+    /// without a vault.
     pub fn vault_access(
         &self,
         spec: &ConnectSpec,
     ) -> (Option<Arc<Mutex<Vault>>>, Option<UnlockHub>) {
-        let unlock = self.unlock.clone().filter(|_| !spec.unattended);
-        (self.vault.clone(), unlock)
+        let vault = self.vault.get();
+        let unlock = self
+            .unlock
+            .clone()
+            .filter(|_| !spec.unattended && vault.is_some());
+        (vault, unlock)
     }
 
     /// Tests: file sessions read credentials from `vault`, asking `unlock` while it is locked.
     #[cfg(test)]
     pub fn set_vault(&mut self, vault: Arc<Mutex<Vault>>, unlock: Option<UnlockHub>) {
-        self.vault = Some(vault);
+        self.vault = VaultSlot::filled(vault);
         self.unlock = unlock;
     }
 
@@ -837,7 +842,7 @@ impl Sessions {
             }
             return Resolution::Ready(spec);
         }
-        match CredentialUsername::read(self.vault.as_deref(), spec.credential()) {
+        match CredentialUsername::read(self.vault.get().as_deref(), spec.credential()) {
             CredentialUsername::Found(name) => return Resolution::Ready(spec.with_username(name)),
             CredentialUsername::Locked if !asked_unlock && !spec.unattended => {
                 if let Some(hub) = self.unlock.clone() {

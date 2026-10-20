@@ -208,7 +208,7 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
     let api = Api::open(
         h.dir.path(),
         LockedFields::default(),
-        Arc::new(GuiHost::new(events, None)),
+        Arc::new(GuiHost::new(events, VaultSlot::default())),
     )
     .expect("api");
     let scripts = ScriptHost::new(Arc::new(api), EngineRegistry::builtin());
@@ -281,7 +281,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
     let api = Api::open(
         h.dir.path(),
         LockedFields::default(),
-        Arc::new(GuiHost::new(events, None)),
+        Arc::new(GuiHost::new(events, VaultSlot::default())),
     )
     .expect("api");
     let scripts = ScriptHost::new(Arc::new(api), EngineRegistry::builtin());
@@ -309,7 +309,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
     panels
         .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         .expect("panel")
-        .open(h.dir.path(), h.dir.path(), None);
+        .open(h.dir.path(), h.dir.path(), VaultSlot::default());
     let script = h.dir.path().join("click.lua");
     std::fs::write(
         &script,
@@ -558,7 +558,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
     panels
         .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         .expect("panel")
-        .open(h.dir.path(), h.dir.path(), None);
+        .open(h.dir.path(), h.dir.path(), VaultSlot::default());
     let mut automation = Automation::default();
     let mut rdp = RdpSessions::default();
     let mut invoke = |tab: TabId, h: &mut Harness| {
@@ -614,7 +614,12 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
     let mut automation = Automation::default();
     let mut rx = automation.events_rx.take().expect("events");
     let mut panels = Panels::default();
-    let _ = automation.open(h.dir.path(), LockedFields::default(), None, &mut panels);
+    let _ = automation.open(
+        h.dir.path(),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
     let fixture = TestEndpoint::new();
     automation.set_local_api(fixture.local_api());
     let notice = automation.sync_local_api(&h.effective, &h.locked);
@@ -667,7 +672,7 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
     let api = Api::open(
         dir.path(),
         LockedFields::default(),
-        Arc::new(GuiHost::new(events.clone(), None)),
+        Arc::new(GuiHost::new(events.clone(), VaultSlot::default())),
     )
     .expect("api");
     let library = ScriptLibrary::in_data_dir(dir.path());
@@ -698,7 +703,7 @@ fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
     let api = Api::open(
         dir.path(),
         LockedFields::default(),
-        Arc::new(GuiHost::new(events.clone(), None)),
+        Arc::new(GuiHost::new(events.clone(), VaultSlot::default())),
     )
     .expect("api");
     let library = ScriptLibrary::in_data_dir(dir.path());
@@ -734,7 +739,7 @@ fn an_empty_library_lists_no_scripts_where_a_missing_one_lists_none() {
     let api = Api::open(
         dir.path(),
         LockedFields::default(),
-        Arc::new(GuiHost::new(events, None)),
+        Arc::new(GuiHost::new(events, VaultSlot::default())),
     )
     .expect("api");
     let library = ScriptLibrary::in_data_dir(dir.path());
@@ -792,7 +797,12 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut automation = Automation::default();
     let mut panels = Panels::default();
-    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let _ = automation.open(
+        dir.path(),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
     let fixture = TestEndpoint::new();
     automation.set_local_api(fixture.local_api());
     let script = dir.path().join("job.py");
@@ -875,7 +885,12 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
     let dir = tempfile::tempdir().expect("tempdir");
     let mut automation = Automation::default();
     let mut panels = Panels::default();
-    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let _ = automation.open(
+        dir.path(),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
     let api = automation.api.clone().expect("api");
     let mut tree = SessionTree::new();
     tree.open_loaded(dir.path());
@@ -927,7 +942,12 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut automation = Automation::default();
     let mut panels = Panels::default();
-    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let _ = automation.open(
+        dir.path(),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
     let mut events = automation.api.as_ref().expect("api").events().subscribe();
 
     // Nobody drains the subscriber, so a publisher that waited for it would never return: getting
@@ -963,7 +983,12 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
     panels
         .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
         .expect("register");
-    let _ = automation.open(h.dir.path(), LockedFields::default(), None, &mut panels);
+    let _ = automation.open(
+        h.dir.path(),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
     let library = automation.library.clone().expect("library");
     std::fs::write(
         library.root().join("api.lua"),
@@ -1013,7 +1038,7 @@ async fn the_gui_host_names_the_asked_entries_only_while_the_vault_is_unlocked()
     let (asked, other) = (stored("svc"), stored("root"));
     let vault = Arc::new(Mutex::new(vault));
     let (events, _rx) = mpsc::unbounded_channel();
-    let host = GuiHost::new(events, Some(vault.clone()));
+    let host = GuiHost::new(events, VaultSlot::filled(vault.clone()));
 
     let unlocked = host.vault_usernames(vec![asked]).await.expect("names");
     vault.lock().expect("lock").lock();
@@ -1024,4 +1049,31 @@ async fn the_gui_host_names_the_asked_entries_only_while_the_vault_is_unlocked()
 
     assert_eq!(unlocked, [(asked, "svc".to_owned())].into());
     assert!(locked.is_empty());
+}
+
+#[tokio::test]
+async fn the_gui_host_reads_a_vault_created_after_it_was_built() {
+    use transitus_core::logging::Secret;
+    use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+    let slot = VaultSlot::default();
+    let (events, _rx) = mpsc::unbounded_channel();
+    let host = GuiHost::new(events, slot.clone());
+    let not_open = host.vault_entries().await.expect_err("no vault yet");
+    assert_eq!(not_open.kind, ErrorKind::Unavailable);
+    assert_eq!(not_open.message, "the vault is not open");
+
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("s3cret".to_owned())));
+    vault.put_entry(&entry).expect("entry");
+    assert!(slot.fill(Arc::new(Mutex::new(vault))));
+
+    assert_eq!(
+        host.vault_entries().await.expect("the new vault"),
+        [entry.id]
+    );
+    let password = host.resolve_password(entry.id).await.expect("password");
+    assert_eq!(password.expose_secret(), "s3cret");
 }

@@ -10,7 +10,7 @@ use super::{Harness, Message, QuickProtocol, Recording, RecordingTransport, Targ
 use crate::session::prompt;
 use crate::session::spec::ConnectSpec;
 use crate::session::{Resolution, Sessions};
-use crate::session_lock::SessionLock;
+use crate::session_lock::{SessionLock, VaultSlot};
 use crate::workspace::TabId;
 
 /// A vault holding one password credential, attached to a registry as the app does.
@@ -40,8 +40,8 @@ impl CredentialVault {
     }
 
     fn attach(&self, sessions: &mut Sessions) {
-        sessions.vault = self.lock.vault();
-        sessions.unlock = self.lock.unlock_hub();
+        sessions.vault = self.lock.vault_slot();
+        sessions.unlock = Some(self.lock.unlock_hub());
     }
 
     fn with_vault<T>(&self, read: impl FnOnce(&mut Vault) -> T) -> T {
@@ -228,7 +228,7 @@ async fn a_locked_vault_nobody_can_unlock_goes_straight_to_the_prompt() {
     vault.lock.lock();
 
     let mut h = harness();
-    h.sessions.vault = vault.lock.vault();
+    h.sessions.vault = vault.lock.vault_slot();
     assert!(matches!(
         h.sessions.resolve_username(vault.spec(), false),
         Resolution::Prompt(_)
@@ -244,4 +244,31 @@ async fn a_locked_vault_nobody_can_unlock_goes_straight_to_the_prompt() {
         ),
         "a connect for automation never opens the unlock dialog"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vault_created_after_the_registry_opened_supplies_the_username() {
+    let created = CredentialVault::new(Some("alice"));
+    let slot = VaultSlot::default();
+    let mut h = harness();
+    h.sessions.vault = slot.clone();
+    h.sessions.unlock = Some(created.lock.unlock_hub());
+
+    assert!(matches!(
+        h.sessions.resolve_username(created.spec(), false),
+        Resolution::Prompt(_)
+    ));
+    let (vault, unlock) = h.sessions.vault_access(&created.spec());
+    assert!(vault.is_none());
+    assert!(unlock.is_none(), "no vault, no unlock dialog");
+
+    assert!(slot.fill(created.lock.vault().expect("vault")));
+
+    assert_eq!(
+        connect_username(&mut h, created.spec()).as_deref(),
+        Some("alice")
+    );
+    assert!(!h.sessions.has_prompt());
+    let (vault, unlock) = h.sessions.vault_access(&created.spec());
+    assert!(vault.is_some() && unlock.is_some());
 }

@@ -25,9 +25,10 @@
 //! # Creating and managing
 //!
 //! Without a vault the toolbar offers "Create vault" (`dialogs::vault_setup`); the new vault is
-//! adopted unlocked. Connections, button bars and scripts were handed the vault (or none) at
-//! start, so they use a vault created later after a restart; the session editor's picker and
-//! the credential manager use it at once. While the vault is unlocked the toolbar offers the
+//! adopted unlocked. Connections, button bars and scripts hold the app's [`VaultSlot`] and look
+//! the vault up each time they read a credential, so they, the session editor's picker and the
+//! credential manager all use the new vault at once; open connections keep what they signed in
+//! with. While the vault is unlocked the toolbar offers the
 //! credential manager (`dialogs::vault_manager`, in a window of its own); opened from the
 //! session editor while the vault is locked, the manager asks for the unlock first. Any lock
 //! closes the manager (and the app its window) and wipes what was typed in it.
@@ -82,6 +83,10 @@ use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod,
 use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
 use crate::{layout, strings, style};
+
+mod slot;
+
+pub use slot::VaultSlot;
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -518,7 +523,7 @@ pub enum Deferred {
 /// Owns the vault handle and its unlock dialog. The handle is shared with the session
 /// integration (5-11) and the other credential readers, which read through it.
 pub struct SessionLock {
-    vault: Option<Arc<Mutex<Vault>>>,
+    vault: VaultSlot,
     method: UnlockMethod,
     /// Read from the vault after every change; the view never waits for the vault's lock.
     state: VaultState,
@@ -546,7 +551,7 @@ impl SessionLock {
             .map_or(UnlockMethod::Unavailable, UnlockMethod::of);
         let (hub, hub_rx) = UnlockHub::new();
         let mut lock = Self {
-            vault: vault.map(|vault| Arc::new(Mutex::new(vault))),
+            vault: VaultSlot::from(vault.map(|vault| Arc::new(Mutex::new(vault)))),
             method,
             state: VaultState::Missing,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
@@ -630,11 +635,11 @@ impl SessionLock {
 
     /// Takes a vault created while the app runs. Only when there was none.
     fn adopt(&mut self, vault: Arc<Mutex<Vault>>) {
-        if self.vault.is_some() {
+        let method = UnlockMethod::of(&guard(&vault));
+        if !self.vault.fill(vault) {
             return;
         }
-        self.method = UnlockMethod::of(&guard(&vault));
-        self.vault = Some(vault);
+        self.method = method;
         self.refresh_state();
         tracing::info!("a new vault is in use");
     }
@@ -653,8 +658,8 @@ impl SessionLock {
     }
 
     fn open_manager_now(&mut self) -> Task<vault_manager::Message> {
-        match self.vault.as_deref() {
-            Some(vault) => self.manager.open(vault),
+        match self.vault.get() {
+            Some(vault) => self.manager.open(&vault),
             None => Task::none(),
         }
     }
@@ -683,7 +688,7 @@ impl SessionLock {
         &mut self,
         message: vault_manager::Message,
     ) -> Task<vault_manager::Message> {
-        let Some(vault) = self.vault.clone() else {
+        let Some(vault) = self.vault.get() else {
             message.wipe();
             return Task::none();
         };
@@ -701,14 +706,20 @@ impl SessionLock {
         task
     }
 
-    /// The shared vault handle for credential lookups, if a vault is attached.
+    /// The shared vault handle for credential lookups, if a vault is attached now.
     pub fn vault(&self) -> Option<Arc<Mutex<Vault>>> {
+        self.vault.get()
+    }
+
+    /// The slot that holds the vault, for holders that outlive a vault created later.
+    pub fn vault_slot(&self) -> VaultSlot {
         self.vault.clone()
     }
 
-    /// Where connections ask for an unlock; `None` without a vault.
-    pub fn unlock_hub(&self) -> Option<UnlockHub> {
-        self.vault.as_ref().map(|_| self.hub.clone())
+    /// Where connections ask for an unlock. Without a vault an ask is refused at once; holders
+    /// ask only after a read through [`Self::vault_slot`] found the vault locked.
+    pub fn unlock_hub(&self) -> UnlockHub {
+        self.hub.clone()
     }
 
     /// The task that delivers [`UnlockHub`] requests; start it once at boot.
@@ -824,7 +835,7 @@ impl SessionLock {
         password: Option<Secret<String>>,
         min_time: Duration,
     ) -> Task<vault_unlock::Message> {
-        let Some(vault) = self.vault.clone() else {
+        let Some(vault) = self.vault.get() else {
             return Task::done(vault_unlock::Message::Finished(Err(Failure::Other(
                 strings::VAULT_UNLOCK_NO_VAULT.to_owned(),
             ))));
@@ -898,11 +909,11 @@ impl SessionLock {
 
     /// Locks the vault when the user has been idle for the configured time at `now`.
     pub fn check_idle_at(&mut self, now: Instant) -> bool {
-        let (Some(vault), Some(threshold)) = (self.vault.as_ref(), self.idle) else {
+        let (Some(vault), Some(threshold)) = (self.vault.get(), self.idle) else {
             return false;
         };
         // An unlock attempt holds the vault: check again on the next tick.
-        let Some(mut vault) = try_guard(vault) else {
+        let Some(mut vault) = try_guard(&vault) else {
             return false;
         };
         let locked = vault.check_idle_at(now, threshold);
@@ -915,15 +926,17 @@ impl SessionLock {
 
     /// Records user input at `now` for the idle lock.
     pub fn touch_at(&mut self, now: Instant) {
-        if let Some(mut vault) = self.vault.as_deref().and_then(try_guard) {
+        if let Some(vault) = self.vault.get()
+            && let Some(mut vault) = try_guard(&vault)
+        {
             vault.touch_at(now);
         }
     }
 
     /// Locks the vault if one is attached; locking an already locked vault is a no-op.
     pub fn lock(&mut self) {
-        if let Some(vault) = self.vault.as_ref() {
-            guard(vault).lock();
+        if let Some(vault) = self.vault.get() {
+            guard(&vault).lock();
         }
         self.refresh_state();
     }
@@ -931,7 +944,7 @@ impl SessionLock {
     /// Reads the state from the vault. Only called when no unlock attempt runs, so the wait is
     /// at most one entry read. A vault that is not unlocked closes the credential manager.
     fn refresh_state(&mut self) {
-        self.state = match self.vault.as_deref() {
+        self.state = match self.vault.get().as_deref() {
             None => VaultState::Missing,
             Some(vault) if guard(vault).is_unlocked() => VaultState::Unlocked,
             Some(_) => VaultState::Locked,
@@ -945,10 +958,10 @@ impl SessionLock {
     /// unlocked (only the labels are decrypted), ids alone while it is locked. Empty without a
     /// vault.
     pub fn credential_names(&self) -> Vec<CredentialName> {
-        let Some(vault) = self.vault.as_ref() else {
+        let Some(vault) = self.vault.get() else {
             return Vec::new();
         };
-        CredentialName::list(&guard(vault)).unwrap_or_else(|err| {
+        CredentialName::list(&guard(&vault)).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's credentials could not be listed");
             Vec::new()
         })
@@ -1039,8 +1052,8 @@ impl SessionLock {
     #[cfg(test)]
     pub fn vault_is_unlocked(&self) -> bool {
         self.vault
-            .as_ref()
-            .is_some_and(|vault| guard(vault).is_unlocked())
+            .get()
+            .is_some_and(|vault| guard(&vault).is_unlocked())
     }
 }
 

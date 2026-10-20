@@ -33,6 +33,7 @@ use transitus_ssh::x11::X11ForwardConfig;
 use crate::session::prompt::Message as PromptMessage;
 use crate::session::test_support::{ClosedPort, FakeXServer, bounded, wait_until};
 use crate::session::transports::AlgorithmRules;
+use crate::session_lock::VaultSlot;
 
 /// A saved SSH session on `server` with `options`, optionally behind `proxy`.
 fn ssh_session(
@@ -818,7 +819,7 @@ fn vault_harness(server: &SshServer, vault: Arc<Mutex<Vault>>) -> Harness {
     let verifier: Arc<dyn HostKeyVerifier> =
         Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
     let mut connector = system_with(verifier, hub, FakeBackend::new(), AlgorithmRules::default());
-    connector.env.auth.vault = Some(vault);
+    connector.env.auth.vault = VaultSlot::filled(vault);
     Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
 }
 

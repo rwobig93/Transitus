@@ -40,6 +40,7 @@ use crate::session::test_support::{PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::WindowModes;
@@ -251,7 +252,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             prompter: Arc::new(desk.hub.clone()),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
-                vault: None,
+                vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,

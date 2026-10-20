@@ -351,7 +351,7 @@ impl App {
             bars.open(
                 paths.config_dir(),
                 paths.data_dir(),
-                app.session_lock.vault(),
+                app.session_lock.vault_slot(),
             );
             bars.set_unlock(app.session_lock.unlock_hub());
         }
@@ -375,13 +375,13 @@ impl App {
         app.sessions.open_system(
             paths.data_dir(),
             app.settings.effective(),
-            app.session_lock.vault(),
-            app.session_lock.unlock_hub(),
+            app.session_lock.vault_slot(),
+            Some(app.session_lock.unlock_hub()),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
         app.rdp.open_system(
             paths.data_dir(),
-            app.session_lock.vault(),
+            app.session_lock.vault_slot(),
             app.settings.effective().forbid_changed_identity_update,
         );
         app.rdp.use_chains(app.sessions.chain_source());
@@ -391,7 +391,7 @@ impl App {
             .open(
                 paths.data_dir(),
                 *app.settings.locked(),
-                app.session_lock.vault(),
+                app.session_lock.vault_slot(),
                 &mut app.panels,
             )
             .map(Message::Automation);
@@ -856,8 +856,7 @@ impl App {
                 let had_vault = self.session_lock.vault().is_some();
                 let task = self.session_lock.setup_update(message);
                 if !had_vault && self.session_lock.vault().is_some() {
-                    self.sessions
-                        .notify(strings::VAULT_CREATED_RESTART.to_owned());
+                    self.sessions.notify(strings::VAULT_CREATED.to_owned());
                     self.refresh_editor_credentials();
                 }
                 return task.map(Message::VaultSetup);
@@ -3300,6 +3299,7 @@ mod tests {
     use transitus_core::settings::{LockedFields, Osc52Policy, ThemeChoice};
 
     use super::*;
+    use crate::session_lock::VaultSlot;
 
     fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
         let loaded = SettingsModel::load(dir.path());
@@ -4678,6 +4678,31 @@ mod tests {
         app
     }
 
+    #[test]
+    fn a_vault_created_while_running_is_announced_as_in_use_without_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_editors(&dir);
+        let vault_dir = dir.path().join("vault");
+        app.session_lock
+            .set_dirs(dir.path(), dir.path(), vault_dir.clone());
+        let handed_out = app.session_lock.vault_slot();
+        assert!(!app.sessions.has_prompt());
+
+        let created = vault_setup::CreateAttempt {
+            dir: vault_dir,
+            chosen: vault_setup::Chosen::Password(transitus_core::logging::Secret::new(
+                "master password".to_owned(),
+            )),
+            keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        }
+        .run();
+        let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));
+
+        assert_eq!(app.session_lock.state(), session_lock::VaultState::Unlocked);
+        assert!(handed_out.is_filled(), "holders made at start see it");
+        assert!(app.sessions.has_prompt(), "the notice that it is in use");
+    }
+
     fn manage(app: &mut App) -> Task<Message> {
         app.update(Message::SessionLock(session_lock::Message::Manage))
     }
@@ -4893,7 +4918,7 @@ mod tests {
             app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
             app.sessions.set_data_dir(dir.path());
             app.rdp
-                .open_system(dir.path(), app.session_lock.vault(), false);
+                .open_system(dir.path(), app.session_lock.vault_slot(), false);
             (app, entry.id)
         }
 
@@ -6942,7 +6967,7 @@ mod tests {
         app.panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
             .expect("panel")
-            .open(dir.path(), dir.path(), None);
+            .open(dir.path(), dir.path(), VaultSlot::default());
 
         let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBars));
         assert!(app.profile_editors.is_open());
@@ -8498,7 +8523,7 @@ mod tests {
         .0;
         let _ = app
             .automation
-            .open(dir.path(), locked, None, &mut app.panels);
+            .open(dir.path(), locked, VaultSlot::default(), &mut app.panels);
         app.automation.set_local_api(local_api);
         app.sync_local_api();
         app

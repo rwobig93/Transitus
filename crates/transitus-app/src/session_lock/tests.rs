@@ -198,7 +198,7 @@ fn without_a_vault_nothing_locks_asks_or_shows() {
     assert_eq!(lock.state(), VaultState::Missing);
     assert!(!lock.vault_is_unlocked());
     assert!(!lock.is_dialog_open());
-    assert!(lock.unlock_hub().is_none());
+    assert!(!lock.vault_slot().is_filled());
     assert!(lock.toolbar().is_none());
     let _ = lock.open_at_start();
     assert!(!lock.is_dialog_open());
@@ -721,7 +721,7 @@ async fn an_ssh_credential_read_while_locked_asks_to_unlock_and_reads_after_it()
     let (mut lock, credential, mut requests) = hub_setup(dir.path());
     let provider = Arc::new(UnlockingCredentials::new(
         lock.vault().expect("vault"),
-        lock.unlock_hub().expect("hub"),
+        lock.unlock_hub(),
     ));
     let reading = tokio::spawn({
         let provider = provider.clone();
@@ -746,11 +746,8 @@ async fn an_unlock_asked_for_during_authentication_pauses_its_timeout_while_it_w
     let (mut lock, credential, mut requests) = hub_setup(dir.path());
     let pause = AuthPause::new();
     let provider = Arc::new(
-        UnlockingCredentials::new(
-            lock.vault().expect("vault"),
-            lock.unlock_hub().expect("hub"),
-        )
-        .with_pause(pause.clone()),
+        UnlockingCredentials::new(lock.vault().expect("vault"), lock.unlock_hub())
+            .with_pause(pause.clone()),
     );
     let reading = tokio::spawn({
         let provider = provider.clone();
@@ -772,7 +769,7 @@ async fn skipping_the_unlock_lets_ssh_go_on_to_the_password_prompt_and_asks_once
     let (mut lock, credential, mut requests) = hub_setup(dir.path());
     let provider = Arc::new(UnlockingCredentials::new(
         lock.vault().expect("vault"),
-        lock.unlock_hub().expect("hub"),
+        lock.unlock_hub(),
     ));
     let reading = tokio::spawn({
         let provider = provider.clone();
@@ -799,7 +796,7 @@ async fn skipping_the_unlock_lets_ssh_go_on_to_the_password_prompt_and_asks_once
 async fn a_request_that_finds_the_vault_unlocked_or_nobody_waiting_opens_no_dialog() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut lock, _credential, mut requests) = hub_setup(dir.path());
-    let hub = lock.unlock_hub().expect("hub");
+    let hub = lock.unlock_hub();
 
     // The asking task gave up before the UI saw the request.
     let gave_up = tokio::spawn({
@@ -830,10 +827,7 @@ async fn read_without_waiting(
     lock: &SessionLock,
     credential: CredentialRef,
 ) -> Result<EntryKind, CredentialError> {
-    let provider = UnlockingCredentials::new(
-        lock.vault().expect("vault"),
-        lock.unlock_hub().expect("hub"),
-    );
+    let provider = UnlockingCredentials::new(lock.vault().expect("vault"), lock.unlock_hub());
     tokio::time::timeout(Duration::from_secs(5), provider.resolve(credential))
         .await
         .expect("the read waited for an unlock")
@@ -844,10 +838,7 @@ async fn after_a_skip_a_new_connect_does_not_bring_the_dialog_back() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut lock, credential, mut requests) = hub_setup(dir.path());
     let first = tokio::spawn({
-        let provider = UnlockingCredentials::new(
-            lock.vault().expect("vault"),
-            lock.unlock_hub().expect("hub"),
-        );
+        let provider = UnlockingCredentials::new(lock.vault().expect("vault"), lock.unlock_hub());
         async move { provider.resolve(credential).await }
     });
     requests.recv().await.expect("an unlock request");
@@ -875,7 +866,7 @@ async fn after_a_skip_a_new_connect_does_not_bring_the_dialog_back() {
 async fn a_skip_refuses_asks_for_a_minute_and_an_unlock_ends_that_at_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (lock, _credential, mut requests) = hub_setup(dir.path());
-    let hub = lock.unlock_hub().expect("hub");
+    let hub = lock.unlock_hub();
     let start = Instant::now();
 
     // A skip nobody waited for starts nothing.
@@ -911,7 +902,7 @@ async fn a_skip_refuses_asks_for_a_minute_and_an_unlock_ends_that_at_once() {
 async fn asks_are_allowed_again_when_the_cool_down_is_over() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (lock, _credential, mut requests) = hub_setup(dir.path());
-    let hub = lock.unlock_hub().expect("hub");
+    let hub = lock.unlock_hub();
     let start = Instant::now();
     let asking = tokio::spawn({
         let hub = hub.clone();
@@ -1049,7 +1040,7 @@ fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_
     assert!(!lock.is_dialog_open());
     assert_eq!(lock.state(), VaultState::Unlocked);
     assert_eq!(lock.method, UnlockMethod::Password);
-    assert!(lock.unlock_hub().is_some());
+    assert!(lock.vault_slot().is_filled());
     assert!(dir.path().join("vault").join(VAULT_FILE).is_file());
     assert_eq!(toolbar_buttons(&lock), 2, "Credentials and Lock vault");
     assert_eq!(toolbar_icons(&lock), [Icon::KeyRound, Icon::LockOpen]);
@@ -1061,6 +1052,40 @@ fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_
     let (result, _) = unlock_with(&mut lock, PASSWORD);
     assert_eq!(result, Ok(()));
     assert_eq!(lock.state(), VaultState::Unlocked);
+}
+
+#[test]
+fn a_vault_created_while_running_reaches_slots_handed_out_before_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    let handed_out = lock.vault_slot();
+    assert!(handed_out.get().is_none());
+
+    create_through_the_dialog(&mut lock, PASSWORD);
+
+    let vault = handed_out.get().expect("the created vault");
+    assert!(Arc::ptr_eq(&vault, &lock.vault().expect("vault")));
+    assert!(guard(&vault).is_unlocked());
+    lock.lock();
+    assert!(
+        !guard(&vault).is_unlocked(),
+        "one vault, locked for every holder"
+    );
+}
+
+#[tokio::test]
+async fn without_a_vault_an_unlock_ask_is_refused_without_a_dialog() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    let mut requests = lock.hub_rx.take().expect("requests");
+    let hub = lock.unlock_hub();
+
+    let asking = tokio::spawn(async move { hub.ask().await });
+    requests.recv().await.expect("request");
+    let _ = lock.update(Message::Requested);
+
+    assert!(!lock.is_dialog_open());
+    assert!(!asking.await.expect("task"));
 }
 
 #[test]

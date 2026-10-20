@@ -1,0 +1,10 @@
+# Golden lines for the Common profile; {{role:text}} must be coloured with that role.
+{{muted:2026-10-17T12:34:56Z}} {{err:ERROR}} service {{err:failed}} to reach {{link:https://api.example.com/v1/health}} ({{addr:10.0.0.9:443}})
+{{warn:WARN}} {{warn:retrying}} in 5s: connection {{err:refused}}
+{{info:INFO}} server {{ok:started}} on [{{addr:::1}}]:8080 pid 4321
+see {{link:/var/log/app/error.log}} or {{link:C:\logs\app.log}}
+just plain words and the number 42 stay uncoloured
+version 1.2.3 build 7 is not an address
+info and debug in lower case are not level words
+a {{err:failure}} while {{ok:ready}} but unreadyx and failurex are no words
+{{err:Error}}: {{err:denied}} for {{addr:192.168.1.10/24}} and {{mac:00:1a:2b:3c:4d:5e}}

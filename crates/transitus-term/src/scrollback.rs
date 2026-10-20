@@ -24,6 +24,30 @@ pub struct ScrollbackConfig {
     pub max_bytes: usize,
 }
 
+impl ScrollbackConfig {
+    /// Byte budget per line used by [`Self::for_lines`]; close to the measured
+    /// cost of a soft-wrapped line (about 2.6 KiB) and well above a typical
+    /// 120-column line (about 0.7 KiB).
+    const BYTES_PER_LINE: usize = 2_688;
+    /// Floor of the scaled byte cap; the cap of the default 10,000 lines.
+    const MIN_BYTES: usize = 32 * 1024 * 1024;
+    /// Ceiling of the scaled byte cap, so a hostile stream stays bounded.
+    const MAX_BYTES: usize = 256 * 1024 * 1024;
+
+    /// Limits for `lines` logical lines with a byte cap scaled to match, so a
+    /// larger line count is not silently held back by the byte cap. The cap is
+    /// clamped to 32..=256 MiB: 10,000 lines gives 32 MiB and 100,000 lines
+    /// (and anything above) gives 256 MiB. 0 lines disables history.
+    pub fn for_lines(lines: usize) -> Self {
+        Self {
+            max_lines: lines,
+            max_bytes: lines
+                .saturating_mul(Self::BYTES_PER_LINE)
+                .clamp(Self::MIN_BYTES, Self::MAX_BYTES),
+        }
+    }
+}
+
 impl Default for ScrollbackConfig {
     fn default() -> Self {
         Self {
@@ -336,6 +360,50 @@ mod tests {
         });
         assert_eq!(sb.len(), 1);
         assert_eq!(sb.get(0).expect("row").text(), "d");
+    }
+
+    #[test]
+    fn for_lines_scales_and_clamps_the_byte_cap() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(
+            ScrollbackConfig::for_lines(10_000),
+            ScrollbackConfig::default()
+        );
+        assert_eq!(ScrollbackConfig::for_lines(1).max_bytes, 32 * MIB);
+        assert_eq!(
+            ScrollbackConfig::for_lines(20_000).max_bytes,
+            20_000 * ScrollbackConfig::BYTES_PER_LINE
+        );
+        assert_eq!(ScrollbackConfig::for_lines(100_000).max_bytes, 256 * MIB);
+        assert_eq!(ScrollbackConfig::for_lines(usize::MAX).max_bytes, 256 * MIB);
+        assert_eq!(
+            ScrollbackConfig::for_lines(usize::MAX).max_lines,
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn for_lines_zero_disables_history() {
+        let mut grid = Grid::new(1, 10);
+        let mut sb = Scrollback::new(ScrollbackConfig::for_lines(0));
+        feed_lines(&mut grid, &mut sb, &["a", "b"]);
+        assert!(sb.is_empty());
+        assert_eq!(sb.byte_size(), 0);
+    }
+
+    #[test]
+    fn for_lines_shrink_evicts_oldest_and_counts_wrapped_line_once() {
+        let mut grid = Grid::new(1, 5);
+        let mut sb = Scrollback::new(ScrollbackConfig::for_lines(100_000));
+        let names: Vec<String> = (0..100_000).map(|i| format!("{:04}", i % 10_000)).collect();
+        let lines: Vec<&str> = names.iter().map(String::as_str).collect();
+        feed_lines(&mut grid, &mut sb, &lines);
+        feed_lines(&mut grid, &mut sb, &["wrappedwrapped", "tail"]);
+        assert!(sb.line_count() > 1_000);
+        sb.set_config(ScrollbackConfig::for_lines(1_000));
+        assert_eq!(sb.line_count(), 1_000);
+        assert!(sb.len() > 1_000, "the wrapped line holds several rows");
+        assert_eq!(sb.iter().last().expect("row").text(), "tail");
     }
 
     /// Target from the brief: under 20 bytes/char amortized for a full

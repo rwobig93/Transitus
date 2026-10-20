@@ -10,6 +10,11 @@ use crate::rpc::Scope;
 
 /// The line that opens a capability manifest, after the language's comment prefix.
 pub const MANIFEST_MARKER: &str = "transitus:capabilities";
+/// The line that opens a parameter declaration block, after the language's comment prefix.
+pub const PARAMETERS_MARKER: &str = "transitus:parameters";
+
+/// Every marker a header block can start with; a block also ends where another one starts.
+const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 
 /// What a script asks for, as written in its manifest: the comment lines right after a
 /// `transitus:capabilities` line at the top of the script, before any code, read as TOML.
@@ -81,9 +86,21 @@ impl Manifest {
 }
 
 /// The TOML text of the manifest block in `source`, a script whose line comments start with
-/// `comment`: the comment lines right after the marker line, in the comment header before any
-/// code (a shebang and blank lines allowed). `None` when there is no marker.
+/// `comment`; see [`marked_block`].
 pub(crate) fn manifest_block(source: &str, comment: &str) -> Result<Option<String>, ApiError> {
+    marked_block(source, comment, MANIFEST_MARKER).map_err(|err| invalid(err.message))
+}
+
+/// The TOML text of the block that starts with `marker` in `source`, a script whose line
+/// comments start with `comment`: the comment lines right after the marker line, in the comment
+/// header before any code (a shebang and blank lines allowed), up to the first line that is not
+/// a comment or that opens another block. `None` when there is no marker; a marker twice is an
+/// error.
+pub(crate) fn marked_block(
+    source: &str,
+    comment: &str,
+    marker: &str,
+) -> Result<Option<String>, ApiError> {
     let mut lines = source.lines().enumerate().peekable();
     let mut body = None;
     while let Some((index, line)) = lines.next() {
@@ -94,16 +111,19 @@ pub(crate) fn manifest_block(source: &str, comment: &str) -> Result<Option<Strin
         let Some(text) = trimmed.strip_prefix(comment) else {
             break;
         };
-        if text.trim() != MANIFEST_MARKER {
+        if text.trim() != marker {
             continue;
         }
         if body.is_some() {
-            return Err(invalid("the script has more than one capability manifest"));
+            return Err(ApiError::invalid(format!(
+                "the script has more than one `{marker}` block"
+            )));
         }
         let mut toml = String::new();
         while let Some(text) = lines
             .peek()
             .and_then(|(_, line)| line.trim().strip_prefix(comment))
+            .filter(|text| !BLOCK_MARKERS.contains(&text.trim()))
         {
             toml.push_str(text);
             toml.push('\n');

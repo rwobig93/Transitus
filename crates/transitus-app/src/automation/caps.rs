@@ -3,7 +3,8 @@
 
 use transitus_script::api::{ApiError, EngineId};
 use transitus_script::host::{
-    Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Script, ScriptGrants,
+    Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters, Script,
+    ScriptGrants,
 };
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
@@ -50,6 +51,8 @@ pub struct ScriptCaps {
     exec: usize,
     network: usize,
     vault: usize,
+    /// Names of the declared parameters, in declaration order.
+    parameters: Vec<String>,
     origin: Origin,
     error: Option<String>,
     /// The manifest has not been read yet.
@@ -76,12 +79,20 @@ impl ScriptCaps {
     /// What a run of `script` would be granted, by its manifest or else by `grants`: a Lua or
     /// JavaScript grant must also pass the check a run applies in the script's folder.
     pub fn of(engine: EngineId, script: &Script, grants: &LoadedGrants) -> Self {
-        let parsed = match engine {
-            EngineId::Lua => Self::in_process(script, "--", grants),
-            EngineId::JavaScript => Self::in_process(script, "//", grants),
-            EngineId::Python => Self::python(script, grants),
+        let (comment, parsed) = match engine {
+            EngineId::Lua => ("--", Self::in_process(script, "--", grants)),
+            EngineId::JavaScript => ("//", Self::in_process(script, "//", grants)),
+            EngineId::Python => ("#", Self::python(script, grants)),
         };
-        parsed.unwrap_or_else(|err| Self::failed(err.message))
+        let declared = Parameters::parse(script.source(), comment).map_err(|err| err.message);
+        match (parsed, declared) {
+            (Ok(caps), Ok(declared)) => Self {
+                parameters: declared.names().map(str::to_owned).collect(),
+                ..caps
+            },
+            (Err(err), _) => Self::failed(err.message),
+            (_, Err(message)) => Self::failed(message),
+        }
     }
 
     fn in_process(script: &Script, comment: &str, grants: &LoadedGrants) -> Result<Self, ApiError> {
@@ -159,6 +170,9 @@ impl ScriptCaps {
         .collect();
         if !extras.is_empty() {
             lines.push(strings::scripts_also(&extras));
+        }
+        if !self.parameters.is_empty() {
+            lines.push(strings::scripts_prompts_for(&self.parameters));
         }
         match &self.origin {
             Origin::Manifest => {}
@@ -279,6 +293,38 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
         assert!(lines[0].contains("apy"), "{lines:?}");
+    }
+
+    #[test]
+    fn declared_parameters_are_listed_by_name_after_the_scopes() {
+        let source = "-- transitus:capabilities\n\
+            -- api = [\"tabs:read\"]\n\
+            -- transitus:parameters\n\
+            -- [[parameter]]\n\
+            -- name = \"folder\"\n\
+            -- type = \"string\"\n\
+            -- [[parameter]]\n\
+            -- name = \"mode\"\n\
+            -- type = \"boolean\"\n\
+            print('x')\n";
+
+        let lines = lua_lines(source, Path::new("."));
+
+        assert_eq!(lines, ["Asks for: tabs:read", "Prompts for: folder, mode"]);
+    }
+
+    #[test]
+    fn a_bad_parameter_block_is_shown_like_a_manifest_error() {
+        let source = "# transitus:parameters\n\
+            # [[parameter]]\n\
+            # name = \"a\"\n\
+            # type = \"date\"\n";
+
+        let lines = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).lines();
+
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        assert!(lines[0].contains("date"), "{lines:?}");
     }
 
     #[test]

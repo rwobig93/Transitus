@@ -499,7 +499,9 @@ impl HookArg {
         &self.value
     }
 
-    fn looks_like_credential(name: &str) -> bool {
+    /// Whether `name` marks a credential; the one rule script arguments and declared script
+    /// parameters share.
+    pub fn looks_like_credential(name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         Self::CREDENTIAL_WORDS
             .iter()

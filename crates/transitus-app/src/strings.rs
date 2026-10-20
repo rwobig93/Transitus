@@ -4359,6 +4359,11 @@ pub fn scripts_also(extras: &[&str]) -> String {
     format!("Also: {}", extras.join(", "))
 }
 
+/// The parameters a script asks the user for before it runs.
+pub fn scripts_prompts_for(names: &[String]) -> String {
+    format!("Prompts for: {}", names.join(", "))
+}
+
 pub fn scripts_manifest_error(message: &str) -> String {
     format!("Manifest error: {message}")
 }

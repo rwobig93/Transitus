@@ -1,0 +1,781 @@
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as DeError, StrDeserializer};
+use transitus_core::button_bar::HookArg;
+
+use super::capabilities::{PARAMETERS_MARKER, marked_block};
+use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue};
+
+/// When a run asks the user for parameter values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskMode {
+    /// Only when a required parameter has no value and no default.
+    #[default]
+    Missing,
+    /// On every interactive run, with the current values filled in.
+    Always,
+    /// Never; a required parameter without a value fails the run.
+    Never,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawChoice {
+    Bare(String),
+    Full(FormChoice),
+}
+
+impl RawChoice {
+    fn into_choice(self) -> FormChoice {
+        match self {
+            Self::Bare(value) => FormChoice { value, label: None },
+            Self::Full(choice) => choice,
+        }
+    }
+}
+
+/// One `[[parameter]]` table as written; becomes a [`FormField`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawParameter {
+    name: String,
+    #[serde(rename = "type")]
+    field_type: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    default: Option<FormValue>,
+    #[serde(default)]
+    required: Option<bool>,
+    #[serde(default)]
+    choices: Option<Vec<RawChoice>>,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default)]
+    pattern: Option<String>,
+    #[serde(default)]
+    max_length: Option<usize>,
+    #[serde(default)]
+    multiline: Option<bool>,
+    #[serde(default)]
+    secret: Option<bool>,
+}
+
+impl RawParameter {
+    fn into_field(self) -> Result<FormField, ApiError> {
+        let name = &self.name;
+        if self.secret == Some(true) || self.field_type == "secret" {
+            return Err(ApiError::invalid(format!(
+                "`{name}`: secret parameters need the secret handles feature"
+            )));
+        }
+        if HookArg::looks_like_credential(name) {
+            return Err(ApiError::invalid(format!(
+                "`{name}` looks like a credential; secrets belong in the vault, not in a parameter"
+            )));
+        }
+        let kind: StrDeserializer<'_, DeError> = self.field_type.as_str().into_deserializer();
+        let field_type = FormFieldType::deserialize(kind).map_err(|_| {
+            ApiError::invalid(format!(
+                "`{name}`: unknown type `{}` (string, integer, number, boolean, choice or \
+                 multichoice)",
+                self.field_type
+            ))
+        })?;
+        Ok(FormField {
+            name: self.name,
+            field_type,
+            label: self.label,
+            description: self.description,
+            default: self.default,
+            required: self.required,
+            choices: self
+                .choices
+                .map(|choices| choices.into_iter().map(RawChoice::into_choice).collect()),
+            min: self.min,
+            max: self.max,
+            pattern: self.pattern,
+            max_length: self.max_length,
+            multiline: self.multiline,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBlock {
+    #[serde(default)]
+    ask: AskMode,
+    #[serde(default)]
+    parameter: Vec<RawParameter>,
+}
+
+/// Why parameter values could not be resolved; the text names the parameter.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ParamError {
+    #[error("{message}")]
+    Invalid { name: String, message: String },
+    #[error("the script needs `{name}`; pass it with --arg {name}=value")]
+    Missing { name: String },
+}
+
+/// The values a run resolved: the `args` map the script reads, and the required parameters that
+/// still have no value (always empty when the run asks for none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resolved {
+    pub args: BTreeMap<String, String>,
+    pub missing: Vec<String>,
+}
+
+/// The typed parameters a script declares in a `transitus:parameters` comment block, read as
+/// TOML right after the marker line, next to (not inside) the capability manifest:
+///
+/// ```lua
+/// -- transitus:parameters
+/// -- ask = "missing"
+/// -- [[parameter]]
+/// -- name = "folder"
+/// -- type = "string"
+/// -- required = true
+/// -- [[parameter]]
+/// -- name = "mode"
+/// -- type = "choice"
+/// -- choices = ["fast", "safe"]
+/// -- default = "safe"
+/// ```
+///
+/// Values reach the script as the string `args` map it already reads. Each parameter is a
+/// [`FormField`], so the form, the checks and the answers are the ones prompts use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parameters {
+    ask: AskMode,
+    fields: Vec<FormField>,
+}
+
+impl Parameters {
+    /// The declarations in `source`, a script whose line comments start with `comment`; none
+    /// when the script has no block.
+    pub fn parse(source: &str, comment: &str) -> Result<Self, ApiError> {
+        let Some(body) =
+            marked_block(source, comment, PARAMETERS_MARKER).map_err(|err| invalid(err.message))?
+        else {
+            return Ok(Self::default());
+        };
+        let raw: RawBlock = toml::from_str(&body).map_err(|err| invalid(err.message()))?;
+        let fields = raw
+            .parameter
+            .into_iter()
+            .map(RawParameter::into_field)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| invalid(err.message))?;
+        if !fields.is_empty() {
+            FormField::validate_form(&fields).map_err(|err| invalid(err.message))?;
+        }
+        Ok(Self {
+            ask: raw.ask,
+            fields,
+        })
+    }
+
+    pub fn ask(&self) -> AskMode {
+        self.ask
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    /// The parameter names, in declaration order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().map(|field| field.name.as_str())
+    }
+
+    /// The declarations as form fields, in declaration order.
+    pub fn fields(&self) -> Vec<FormField> {
+        self.fields.clone()
+    }
+
+    /// Whether an interactive run should show the form: always for `ask = "always"`, never for
+    /// `ask = "never"`, else when a required parameter has neither a value in `provided` nor a
+    /// default.
+    pub fn needs_form(&self, provided: &BTreeMap<String, String>) -> bool {
+        match self.ask {
+            AskMode::Never => false,
+            AskMode::Always => !self.fields.is_empty(),
+            AskMode::Missing => self.fields.iter().any(|field| {
+                field.required == Some(true)
+                    && field.default.is_none()
+                    && !provided.contains_key(&field.name)
+            }),
+        }
+    }
+
+    /// The `args` map of a run. Per parameter a value in `provided` (`--arg` or button
+    /// arguments, as text) wins over one in `answers` (the form), which wins over the default;
+    /// names that are not parameters pass through unchanged. Every value is checked against its
+    /// declaration and written in canonical form ([`FormValue::to_arg`]).
+    ///
+    /// A required parameter without a value is listed in [`Resolved::missing`], or fails the
+    /// run when the script declares `ask = "never"`.
+    pub fn resolve(
+        &self,
+        provided: &BTreeMap<String, String>,
+        answers: Option<&BTreeMap<String, FormValue>>,
+    ) -> Result<Resolved, ParamError> {
+        let mut resolved = Resolved {
+            args: provided.clone(),
+            missing: Vec::new(),
+        };
+        for field in &self.fields {
+            let value = match (
+                provided.get(&field.name),
+                answers.and_then(|answers| answers.get(&field.name)),
+                &field.default,
+            ) {
+                (Some(text), _, _) => Some(Self::provided_value(field, text)?),
+                (None, Some(answer), _) | (None, None, Some(answer)) => Some(answer.clone()),
+                (None, None, None) => None,
+            };
+            let Some(value) = value else {
+                if field.required == Some(true) {
+                    if self.ask == AskMode::Never {
+                        return Err(ParamError::Missing {
+                            name: field.name.clone(),
+                        });
+                    }
+                    resolved.missing.push(field.name.clone());
+                }
+                continue;
+            };
+            let value = field
+                .check_answer(&value)
+                .map_err(|err| ParamError::Invalid {
+                    name: field.name.clone(),
+                    message: err.message,
+                })?;
+            resolved.args.insert(field.name.clone(), value.to_arg());
+        }
+        Ok(resolved)
+    }
+
+    /// Reads a command-line value back into the field's type.
+    fn provided_value(field: &FormField, text: &str) -> Result<FormValue, ParamError> {
+        let wrong = |expected: &str| ParamError::Invalid {
+            name: field.name.clone(),
+            message: format!("`{}`: expected {expected}, got `{text}`", field.name),
+        };
+        Ok(match field.field_type {
+            FormFieldType::String | FormFieldType::Choice => FormValue::Text(text.to_owned()),
+            FormFieldType::Integer => {
+                FormValue::Integer(text.parse().map_err(|_| wrong("a whole number"))?)
+            }
+            FormFieldType::Number => {
+                FormValue::Number(text.parse().map_err(|_| wrong("a number"))?)
+            }
+            FormFieldType::Boolean => match text {
+                "true" => FormValue::Bool(true),
+                "false" => FormValue::Bool(false),
+                _ => return Err(wrong("true or false")),
+            },
+            FormFieldType::Multichoice => FormValue::List(if text.is_empty() {
+                Vec::new()
+            } else {
+                text.split(',').map(str::to_owned).collect()
+            }),
+        })
+    }
+}
+
+fn invalid(detail: impl std::fmt::Display) -> ApiError {
+    ApiError::invalid(format!("invalid parameter declarations: {detail}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lua(body: &str) -> String {
+        format!(
+            "-- transitus:parameters\n{}print('x')\n",
+            body.lines()
+                .map(|line| format!("-- {line}\n"))
+                .collect::<String>()
+        )
+    }
+
+    fn parse(body: &str) -> Result<Parameters, ApiError> {
+        Parameters::parse(&lua(body), "--")
+    }
+
+    fn params(body: &str) -> Parameters {
+        parse(body).expect("parameters")
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn rejected(body: &str) -> String {
+        parse(body).expect_err("rejected").message
+    }
+
+    const ALL_TYPES: &str = r#"
+[[parameter]]
+name = "folder"
+type = "string"
+label = "Folder"
+description = "Where to look"
+required = true
+pattern = "^/"
+max_length = 40
+multiline = false
+[[parameter]]
+name = "count"
+type = "integer"
+default = 3
+min = 1
+max = 9
+[[parameter]]
+name = "ratio"
+type = "number"
+default = 0.5
+[[parameter]]
+name = "dry"
+type = "boolean"
+default = false
+[[parameter]]
+name = "mode"
+type = "choice"
+choices = ["fast", { value = "safe", label = "Safe" }]
+default = "safe"
+[[parameter]]
+name = "tags"
+type = "multichoice"
+choices = ["a", "b", "c"]
+default = ["a", "c"]
+"#;
+
+    #[test]
+    fn every_type_parses_from_each_comment_style() {
+        for comment in ["--", "//", "#"] {
+            let source = format!(
+                "{comment} transitus:parameters\n{}x()\n",
+                ALL_TYPES
+                    .lines()
+                    .map(|line| format!("{comment} {line}\n"))
+                    .collect::<String>()
+            );
+
+            let parameters = Parameters::parse(&source, comment).expect(comment);
+
+            assert_eq!(
+                parameters.names().collect::<Vec<_>>(),
+                ["folder", "count", "ratio", "dry", "mode", "tags"],
+                "{comment}"
+            );
+        }
+    }
+
+    #[test]
+    fn declarations_become_form_fields() {
+        let fields = params(ALL_TYPES).fields();
+
+        assert_eq!(fields[0].label.as_deref(), Some("Folder"));
+        assert_eq!(fields[0].required, Some(true));
+        assert_eq!(fields[1].field_type, FormFieldType::Integer);
+        assert_eq!(fields[1].default, Some(FormValue::Integer(3)));
+        assert_eq!(fields[2].default, Some(FormValue::Number(0.5)));
+        assert_eq!(
+            fields[4].choices,
+            Some(vec![
+                FormChoice {
+                    value: "fast".into(),
+                    label: None
+                },
+                FormChoice {
+                    value: "safe".into(),
+                    label: Some("Safe".into())
+                },
+            ])
+        );
+        assert_eq!(
+            fields[5].default,
+            Some(FormValue::List(vec!["a".into(), "c".into()]))
+        );
+    }
+
+    #[test]
+    fn a_script_may_carry_either_block_both_or_neither() {
+        let caps = "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n";
+        let declared =
+            "-- transitus:parameters\n-- [[parameter]]\n-- name = \"a\"\n-- type = \"string\"\n";
+
+        let only_caps = Parameters::parse(caps, "--").expect("caps only");
+        let only_params = Parameters::parse(declared, "--").expect("params only");
+        let neither = Parameters::parse("print('x')\n", "--").expect("neither");
+        let both = format!("{caps}{declared}print('x')\n");
+        let both_manifest = crate::host::Manifest::parse(&both, "--").expect("manifest");
+        let both_params = Parameters::parse(&both, "--").expect("params");
+        let reversed = format!("{declared}{caps}print('x')\n");
+        let reversed_manifest = crate::host::Manifest::parse(&reversed, "--").expect("manifest");
+
+        assert!(only_caps.is_empty() && neither.is_empty());
+        assert_eq!(only_params.names().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(both_params.names().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(both_manifest.api.len(), 1);
+        assert_eq!(reversed_manifest.api.len(), 1);
+        assert_eq!(
+            Parameters::parse(&reversed, "--")
+                .expect("params")
+                .names()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_python_header_after_a_shebang_and_the_capabilities_parses() {
+        let source = "#!/usr/bin/env python3\n# transitus:capabilities\n# api = [\"tabs:read\"]\n\
+                      # transitus:parameters\n# [[parameter]]\n# name = \"n\"\n# type = \"integer\"\n\nimport x\n";
+
+        assert_eq!(
+            Parameters::parse(source, "#")
+                .expect("parameters")
+                .names()
+                .collect::<Vec<_>>(),
+            ["n"]
+        );
+        assert!(crate::python::PythonManifest::parse(source).is_ok());
+    }
+
+    #[test]
+    fn ask_defaults_to_missing_and_takes_the_three_modes() {
+        assert_eq!(params("").ask(), AskMode::Missing);
+        for (text, mode) in [
+            ("missing", AskMode::Missing),
+            ("always", AskMode::Always),
+            ("never", AskMode::Never),
+        ] {
+            assert_eq!(params(&format!("ask = \"{text}\"")).ask(), mode);
+        }
+        assert!(rejected("ask = \"sometimes\"").contains("sometimes"));
+    }
+
+    #[test]
+    fn duplicate_names_are_rejected() {
+        let message = rejected(
+            "[[parameter]]\nname = \"a\"\ntype = \"string\"\n[[parameter]]\nname = \"a\"\ntype = \"string\"\n",
+        );
+
+        assert!(message.contains("`a` appears twice"), "{message}");
+    }
+
+    #[test]
+    fn unknown_keys_and_types_are_rejected() {
+        assert!(
+            rejected("[[parameter]]\nname = \"a\"\ntype = \"string\"\nlable = \"x\"\n")
+                .contains("lable")
+        );
+        assert!(rejected("colour = 1\n").contains("colour"));
+        assert!(
+            rejected("[[parameter]]\nname = \"a\"\ntype = \"date\"\n").contains("unknown type")
+        );
+    }
+
+    #[test]
+    fn bad_defaults_are_rejected() {
+        let not_a_choice = rejected(
+            "[[parameter]]\nname = \"m\"\ntype = \"choice\"\nchoices = [\"a\"]\ndefault = \"z\"\n",
+        );
+        let out_of_range =
+            rejected("[[parameter]]\nname = \"n\"\ntype = \"integer\"\nmax = 5\ndefault = 6\n");
+        let wrong_type = rejected("[[parameter]]\nname = \"n\"\ntype = \"string\"\ndefault = 6\n");
+
+        assert!(
+            not_a_choice.contains("not one of the choices"),
+            "{not_a_choice}"
+        );
+        assert!(out_of_range.contains("out of range"), "{out_of_range}");
+        assert!(wrong_type.contains("expected a string"), "{wrong_type}");
+    }
+
+    #[test]
+    fn a_choice_value_with_a_comma_is_rejected() {
+        let message = rejected(
+            "[[parameter]]\nname = \"t\"\ntype = \"multichoice\"\nchoices = [\"a,b\", \"c\"]\n",
+        );
+
+        assert!(message.contains("contains a comma"), "{message}");
+    }
+
+    #[test]
+    fn more_than_32_parameters_are_rejected() {
+        let many = |count: usize| {
+            (0..count)
+                .map(|n| format!("[[parameter]]\nname = \"p{n}\"\ntype = \"string\"\n"))
+                .collect::<String>()
+        };
+
+        assert_eq!(params(&many(32)).names().count(), 32);
+        assert!(rejected(&many(33)).contains("1 to 32"));
+    }
+
+    #[test]
+    fn secret_parameters_wait_for_the_secret_handles_feature() {
+        let by_type = rejected("[[parameter]]\nname = \"key\"\ntype = \"secret\"\n");
+        let by_flag = rejected("[[parameter]]\nname = \"key\"\ntype = \"string\"\nsecret = true\n");
+
+        for message in [by_type, by_flag] {
+            assert!(
+                message.contains("secret parameters need the secret handles feature"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_parameters_marker_is_rejected() {
+        let source = "-- transitus:parameters\n-- ask = \"never\"\n\n-- transitus:parameters\n-- ask = \"always\"\n";
+
+        let message = Parameters::parse(source, "--").expect_err("twice").message;
+
+        assert!(message.contains("more than one"), "{message}");
+    }
+
+    #[test]
+    fn provided_beats_answers_and_answers_beat_defaults() {
+        let parameters = params(
+            "[[parameter]]\nname = \"n\"\ntype = \"integer\"\ndefault = 1\n\
+             [[parameter]]\nname = \"m\"\ntype = \"integer\"\ndefault = 1\n\
+             [[parameter]]\nname = \"k\"\ntype = \"integer\"\ndefault = 1\n",
+        );
+        let answers = BTreeMap::from([
+            ("n".to_owned(), FormValue::Integer(2)),
+            ("m".to_owned(), FormValue::Integer(2)),
+        ]);
+
+        let resolved = parameters
+            .resolve(&map(&[("n", "3")]), Some(&answers))
+            .expect("resolved");
+
+        assert_eq!(resolved.args, map(&[("n", "3"), ("m", "2"), ("k", "1")]));
+        assert!(resolved.missing.is_empty());
+    }
+
+    #[test]
+    fn every_type_is_written_in_its_canonical_form() {
+        let parameters = params(
+            "[[parameter]]\nname = \"s\"\ntype = \"string\"\n\
+             [[parameter]]\nname = \"i\"\ntype = \"integer\"\n\
+             [[parameter]]\nname = \"x\"\ntype = \"number\"\n\
+             [[parameter]]\nname = \"b\"\ntype = \"boolean\"\n\
+             [[parameter]]\nname = \"c\"\ntype = \"choice\"\nchoices = [\"p\", \"q\"]\n\
+             [[parameter]]\nname = \"t\"\ntype = \"multichoice\"\nchoices = [\"p\", \"q\"]\n",
+        );
+        let answers = BTreeMap::from([
+            ("s".to_owned(), FormValue::Text("hi there".into())),
+            ("i".to_owned(), FormValue::Number(7.0)),
+            ("x".to_owned(), FormValue::Integer(2)),
+            ("b".to_owned(), FormValue::Bool(true)),
+            ("c".to_owned(), FormValue::Text("q".into())),
+            (
+                "t".to_owned(),
+                FormValue::List(vec!["p".into(), "q".into()]),
+            ),
+        ]);
+
+        let from_answers = parameters
+            .resolve(&BTreeMap::new(), Some(&answers))
+            .expect("answers");
+        let from_text = parameters
+            .resolve(
+                &map(&[
+                    ("s", "hi there"),
+                    ("i", "007"),
+                    ("x", "2.50"),
+                    ("b", "false"),
+                    ("c", "q"),
+                    ("t", "p,q"),
+                ]),
+                None,
+            )
+            .expect("text");
+
+        assert_eq!(
+            from_answers.args,
+            map(&[
+                ("s", "hi there"),
+                ("i", "7"),
+                ("x", "2"),
+                ("b", "true"),
+                ("c", "q"),
+                ("t", "p,q"),
+            ])
+        );
+        assert_eq!(
+            from_text.args,
+            map(&[
+                ("s", "hi there"),
+                ("i", "7"),
+                ("x", "2.5"),
+                ("b", "false"),
+                ("c", "q"),
+                ("t", "p,q"),
+            ])
+        );
+    }
+
+    #[test]
+    fn unknown_names_pass_through_unchanged() {
+        let parameters = params("[[parameter]]\nname = \"a\"\ntype = \"string\"\n");
+
+        let resolved = parameters
+            .resolve(&map(&[("other", " 007 ")]), None)
+            .expect("resolved");
+
+        assert_eq!(resolved.args, map(&[("other", " 007 ")]));
+    }
+
+    #[test]
+    fn a_bad_provided_value_names_the_parameter() {
+        let parameters = params(
+            "[[parameter]]\nname = \"n\"\ntype = \"integer\"\nmax = 5\n\
+             [[parameter]]\nname = \"flag\"\ntype = \"boolean\"\n\
+             [[parameter]]\nname = \"m\"\ntype = \"choice\"\nchoices = [\"a\"]\n\
+             [[parameter]]\nname = \"s\"\ntype = \"string\"\nmax_length = 3\npattern = \"^a\"\n",
+        );
+
+        for (name, value, detail) in [
+            ("n", "x", "whole number"),
+            ("n", "9", "out of range"),
+            ("flag", "yes", "true or false"),
+            ("m", "z", "not one of the choices"),
+            ("s", "abcd", "too long"),
+            ("s", "bcd", "pattern"),
+        ] {
+            let err = parameters
+                .resolve(&map(&[(name, value)]), None)
+                .expect_err(value);
+
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!("`{name}`")) && message.contains(detail),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn needs_form_follows_the_ask_mode() {
+        let block = |ask: &str| {
+            params(&format!(
+                "ask = \"{ask}\"\n[[parameter]]\nname = \"a\"\ntype = \"string\"\nrequired = true\n\
+                 [[parameter]]\nname = \"b\"\ntype = \"string\"\nrequired = true\ndefault = \"x\"\n"
+            ))
+        };
+        let nothing = BTreeMap::new();
+        let given = map(&[("a", "1")]);
+
+        assert!(block("missing").needs_form(&nothing));
+        assert!(!block("missing").needs_form(&given));
+        assert!(block("always").needs_form(&given));
+        assert!(!block("never").needs_form(&nothing));
+        assert!(!params("ask = \"always\"").needs_form(&nothing));
+    }
+
+    #[test]
+    fn missing_required_values_are_listed_unless_the_script_never_asks() {
+        let body = "[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n";
+        let asking = params(body);
+        let never = params(&format!("ask = \"never\"\n{body}"));
+
+        let listed = asking.resolve(&BTreeMap::new(), None).expect("resolved");
+        let err = never.resolve(&BTreeMap::new(), None).expect_err("never");
+
+        assert_eq!(listed.missing, ["folder"]);
+        assert!(listed.args.is_empty());
+        let message = err.to_string();
+        assert!(
+            message.contains("`folder`") && message.contains("--arg folder=value"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_optional_parameter_without_a_value_is_left_out() {
+        let parameters = params("[[parameter]]\nname = \"a\"\ntype = \"string\"\n");
+
+        let resolved = parameters
+            .resolve(&BTreeMap::new(), None)
+            .expect("resolved");
+
+        assert!(resolved.args.is_empty() && resolved.missing.is_empty());
+    }
+
+    #[test]
+    fn credential_looking_names_are_rejected_like_script_arguments() {
+        for name in [
+            "password",
+            "api_key",
+            "my-token",
+            "pin",
+            "db_pwd",
+            "Passphrase",
+        ] {
+            let message = rejected(&format!(
+                "[[parameter]]\nname = \"{name}\"\ntype = \"string\"\n"
+            ));
+
+            assert!(
+                message.contains("looks like a credential"),
+                "{name}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_rules_match_the_button_arguments() {
+        let declares = |name: &str| {
+            parse(&format!(
+                "[[parameter]]\nname = \"{name}\"\ntype = \"string\"\n"
+            ))
+            .is_ok()
+        };
+        let long = "a".repeat(HookArg::MAX_NAME_CHARS);
+        let too_long = "a".repeat(HookArg::MAX_NAME_CHARS + 1);
+        let names = [
+            "folder",
+            "a-b",
+            "a_b",
+            "x1",
+            "password",
+            "token",
+            "has space",
+            "a.b",
+            "pin",
+            "mode2",
+            "pass",
+            "my_pwd",
+            &long,
+            &too_long,
+        ];
+
+        for name in names {
+            assert_eq!(
+                declares(name),
+                HookArg::new(name, "v").is_ok(),
+                "`{name}` differs from a button argument name"
+            );
+        }
+    }
+}

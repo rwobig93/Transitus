@@ -11,7 +11,10 @@
 //! sign-in) is `Failed` at once; a server refusing the account (`ServerSetErrorInfo`, see
 //! [`RdpError::denial_from_reason`]) ends as `Failed(Auth)`, never retried. An untrusted server
 //! certificate stops the attempt and goes to the [`TrustPrompter`]; only an explicit
-//! acceptance retries. Dropping the [`RdpSession`] cancels everything.
+//! acceptance retries. A session spawned with a [`RetryRefresh`]
+//! ([`RdpSession::spawn_refreshing`]) asks it after each backoff where the reconnect goes; a
+//! stop ends the session as `Failed(Connect)` with the hook's reason, without another attempt.
+//! Dropping the [`RdpSession`] cancels everything.
 //!
 //! # Connection sequence
 //!
@@ -50,7 +53,7 @@ use transitus_display::{
     CursorImage, DesktopSurfaces, DisplayRequest, Rect, RemoteInputEvent, TARGET_FRAME_RATE,
 };
 use transitus_proto::lifecycle::ReconnectPolicy;
-use transitus_proto::transport::TransportState;
+use transitus_proto::transport::{ErrorKind, TransportState};
 
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::RdpConfig;
@@ -60,7 +63,7 @@ use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
 use crate::pins::Fingerprint;
-use crate::reconnect::{Next, Reconnector};
+use crate::reconnect::{Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
 use crate::stream::{Dialer, RdpStream};
 use crate::tls::{CertificateTrust, RDP_PROMPT_TIMEOUT, TrustPrompter, public_key};
 
@@ -149,6 +152,26 @@ impl RdpSession {
         env: SessionEnv,
         surfaces: impl Into<DesktopSurfaces>,
     ) -> std::io::Result<(Self, mpsc::Receiver<RdpEvent>)> {
+        Self::spawn_with(config, env, surfaces.into(), None)
+    }
+
+    /// [`spawn`](Self::spawn), with `refresh` asked before every automatic reconnect where it
+    /// goes (see [`RetryRefresh`]).
+    pub fn spawn_refreshing(
+        config: RdpConfig,
+        env: SessionEnv,
+        surfaces: impl Into<DesktopSurfaces>,
+        refresh: Box<dyn RetryRefresh>,
+    ) -> std::io::Result<(Self, mpsc::Receiver<RdpEvent>)> {
+        Self::spawn_with(config, env, surfaces.into(), Some(refresh))
+    }
+
+    fn spawn_with(
+        config: RdpConfig,
+        env: SessionEnv,
+        surfaces: DesktopSurfaces,
+        refresh: Option<Box<dyn RetryRefresh>>,
+    ) -> std::io::Result<(Self, mpsc::Receiver<RdpEvent>)> {
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (events, event_rx) = mpsc::channel(EVENT_CAPACITY);
         let close = CancellationToken::new();
@@ -170,13 +193,14 @@ impl RdpSession {
             shown: false,
         };
         let name = format!("rdp {}", config.endpoint());
-        let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces.into());
+        let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces);
         let supervisor = Supervisor {
             trust: env.trust,
             prompter: env.prompter,
             prompt_timeout: RDP_PROMPT_TIMEOUT,
             connect_timeout: RDP_CONNECT_TIMEOUT,
             reconnector: Reconnector::new(env.reconnect),
+            refresh,
         };
         let stop = cancel.clone();
         let thread = std::thread::Builder::new().name(name).spawn(move || {
@@ -306,6 +330,8 @@ pub(crate) trait Driver {
     async fn connect(&mut self, cx: &mut Context) -> Result<(), RdpError>;
     /// Runs the connected session until it ends.
     async fn run(&mut self, cx: &mut Context) -> Ended;
+    /// Points the next attempts at `target`'s endpoint, security and dialer.
+    fn retarget(&mut self, target: RetryTarget);
 }
 
 /// Connect, prompt, reconnect: the session's state machine (see the module docs).
@@ -317,6 +343,8 @@ struct Supervisor {
     /// Bound on one connect, certificate questions excluded.
     connect_timeout: Duration,
     reconnector: Reconnector,
+    /// Asked before every automatic reconnect.
+    refresh: Option<Box<dyn RetryRefresh>>,
 }
 
 impl Supervisor {
@@ -404,6 +432,13 @@ impl Supervisor {
                         }
                         () = tokio::time::sleep(delay) => {}
                     }
+                    if let Some(reason) = self.refresh(&mut driver) {
+                        tracing::info!(%reason, "RDP reconnect stopped");
+                        cx.emit(RdpEvent::Error(reason)).await;
+                        return cx
+                            .emit(RdpEvent::State(TransportState::Failed(ErrorKind::Connect)))
+                            .await;
+                    }
                     cx.emit(RdpEvent::State(TransportState::Connecting)).await;
                 }
                 Next::GiveUp => {
@@ -414,6 +449,21 @@ impl Supervisor {
                         .await;
                 }
             }
+        }
+    }
+
+    /// Asks the refresh hook where the coming reconnect goes and applies its answer; the
+    /// reason when it stops the session instead. The hook runs on this session's own thread,
+    /// so a short blocking read there holds up no other session.
+    fn refresh<D: Driver>(&mut self, driver: &mut D) -> Option<String> {
+        match self.refresh.as_mut()?.refresh() {
+            Refreshed::Keep => None,
+            Refreshed::Update(target) => {
+                self.reconnector.set_policy(target.reconnect.clone());
+                driver.retarget(target);
+                None
+            }
+            Refreshed::Stop(reason) => Some(reason),
         }
     }
 }
@@ -874,6 +924,13 @@ impl Driver for RdpDriver {
         };
         self.active_loop(&mut active, cx).await
     }
+
+    fn retarget(&mut self, target: RetryTarget) {
+        self.config.host = target.host;
+        self.config.port = target.port;
+        self.config.security = target.security;
+        self.dialer = target.dialer;
+    }
 }
 
 /// Whether `frame` is a Server Deactivate All PDU cut down to its 6-byte share control header
@@ -1048,7 +1105,6 @@ mod tests {
     use std::sync::Mutex;
 
     use transitus_display::{Framebuffer, SharedFramebuffer};
-    use transitus_proto::transport::ErrorKind;
 
     use super::*;
     use crate::pins::MemoryPinStore;
@@ -1064,11 +1120,32 @@ mod tests {
         delays: VecDeque<Duration>,
         runs: VecDeque<Run>,
         attempts: Arc<Mutex<Vec<Instant>>>,
+        /// The endpoint the attempts go to, as `retarget` sets it.
+        endpoint: String,
+        /// The endpoint of each attempt.
+        endpoints: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeDriver {
+        fn new(connects: Vec<Result<(), RdpError>>, delays: Vec<Duration>, runs: Vec<Run>) -> Self {
+            Self {
+                connects: connects.into(),
+                delays: delays.into(),
+                runs: runs.into(),
+                attempts: Arc::default(),
+                endpoint: "h:3389".into(),
+                endpoints: Arc::default(),
+            }
+        }
     }
 
     impl Driver for FakeDriver {
         async fn connect(&mut self, _cx: &mut Context) -> Result<(), RdpError> {
             self.attempts.lock().expect("attempts").push(Instant::now());
+            self.endpoints
+                .lock()
+                .expect("endpoints")
+                .push(self.endpoint.clone());
             if let Some(delay) = self.delays.pop_front() {
                 tokio::time::sleep(delay).await;
             }
@@ -1084,6 +1161,10 @@ mod tests {
             });
             cx.shown = run.shown;
             run.ended
+        }
+
+        fn retarget(&mut self, target: RetryTarget) {
+            self.endpoint = format!("{}:{}", target.host, target.port);
         }
     }
 
@@ -1157,12 +1238,7 @@ mod tests {
         delays: Vec<Duration>,
         prompter: Arc<dyn TrustPrompter>,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
-        let driver = FakeDriver {
-            connects: connects.into(),
-            delays: delays.into(),
-            runs: vec![drawn(Ended::Closed)].into(),
-            attempts: Arc::default(),
-        };
+        let driver = FakeDriver::new(connects, delays, vec![drawn(Ended::Closed)]);
         run_supervisor(driver, 0, prompter, RDP_PROMPT_TIMEOUT).await
     }
 
@@ -1174,12 +1250,7 @@ mod tests {
         prompter: Arc<dyn TrustPrompter>,
         prompt_timeout: Duration,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
-        let driver = FakeDriver {
-            connects: connects.into(),
-            delays: VecDeque::new(),
-            runs: runs.into(),
-            attempts: Arc::default(),
-        };
+        let driver = FakeDriver::new(connects, Vec::new(), runs);
         run_supervisor(driver, max_attempts, prompter, prompt_timeout).await
     }
 
@@ -1188,6 +1259,17 @@ mod tests {
         max_attempts: u32,
         prompter: Arc<dyn TrustPrompter>,
         prompt_timeout: Duration,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        run_refreshing(driver, max_attempts, prompter, prompt_timeout, None).await
+    }
+
+    /// [`run_supervisor`] with `refresh` asked before every reconnect.
+    async fn run_refreshing(
+        driver: FakeDriver,
+        max_attempts: u32,
+        prompter: Arc<dyn TrustPrompter>,
+        prompt_timeout: Duration,
+        refresh: Option<Box<dyn RetryRefresh>>,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
         let attempts = driver.attempts.clone();
         let (_commands, command_rx) = mpsc::channel(8);
@@ -1207,6 +1289,7 @@ mod tests {
             prompt_timeout,
             connect_timeout: RDP_CONNECT_TIMEOUT,
             reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
+            refresh,
         };
         supervisor.run(driver, &mut cx).await;
         drop(cx);
@@ -1226,6 +1309,122 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Answers each reconnect with the next of `answers` (then `Keep`) and counts the calls.
+    struct ScriptedRefresh {
+        answers: VecDeque<Refreshed>,
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl RetryRefresh for ScriptedRefresh {
+        fn refresh(&mut self) -> Refreshed {
+            *self.calls.lock().expect("calls") += 1;
+            self.answers.pop_front().unwrap_or(Refreshed::Keep)
+        }
+    }
+
+    /// Runs the supervisor with `answers` as its refresh hook; returns the events, the endpoint
+    /// of each attempt and the number of refreshes.
+    async fn supervise_refreshing(
+        connects: Vec<Result<(), RdpError>>,
+        runs: Vec<Run>,
+        max_attempts: u32,
+        answers: Vec<Refreshed>,
+    ) -> (Vec<RdpEvent>, Vec<String>, usize) {
+        let driver = FakeDriver::new(connects, Vec::new(), runs);
+        let endpoints = driver.endpoints.clone();
+        let calls = Arc::new(Mutex::new(0));
+        let refresh = ScriptedRefresh {
+            answers: answers.into(),
+            calls: calls.clone(),
+        };
+        let (events, _) = run_refreshing(
+            driver,
+            max_attempts,
+            Arc::new(RejectUntrusted),
+            RDP_PROMPT_TIMEOUT,
+            Some(Box::new(refresh)),
+        )
+        .await;
+        let endpoints = endpoints.lock().expect("endpoints").clone();
+        let calls = *calls.lock().expect("calls");
+        (events, endpoints, calls)
+    }
+
+    fn edited(max_attempts: u32) -> Refreshed {
+        Refreshed::Update(RetryTarget {
+            host: "edited".into(),
+            port: 3391,
+            security: RdpSecurity::Nla,
+            dialer: Dialer::tcp("edited", 3391),
+            reconnect: Reconnector::policy(max_attempts),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_sends_the_reconnect_to_the_new_endpoint_under_the_new_policy() {
+        let (events, endpoints, calls) = supervise_refreshing(
+            vec![Ok(()), Err(refused()), Err(refused())],
+            vec![drawn(Ended::Lost(lost()))],
+            5,
+            vec![edited(1)],
+        )
+        .await;
+
+        assert_eq!(endpoints, ["h:3389", "edited:3391"]);
+        assert_eq!(
+            calls, 1,
+            "asked once per reconnect, never for the first connect"
+        );
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect)),
+            "the new policy allows one attempt, which was made"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_asks_before_every_reconnect_and_leaves_the_endpoint() {
+        let (_, endpoints, calls) = supervise_refreshing(
+            vec![Ok(()), Err(refused()), Err(refused())],
+            vec![drawn(Ended::Lost(lost()))],
+            2,
+            Vec::new(),
+        )
+        .await;
+
+        assert_eq!(endpoints, ["h:3389", "h:3389", "h:3389"]);
+        assert_eq!(calls, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_fails_the_session_with_its_reason_and_no_further_attempt() {
+        let (events, endpoints, calls) = supervise_refreshing(
+            vec![Ok(()), Ok(())],
+            vec![drawn(Ended::Lost(lost())), drawn(Ended::Closed)],
+            5,
+            vec![Refreshed::Stop("the session was deleted".into())],
+        )
+        .await;
+
+        assert_eq!(endpoints.len(), 1, "no attempt after the stop");
+        assert_eq!(calls, 1);
+        use TransportState::*;
+        assert_eq!(
+            states(&events),
+            [
+                Connecting,
+                Connected,
+                Reconnecting,
+                Failed(ErrorKind::Connect)
+            ]
+        );
+        let last_error = events.iter().rev().find_map(|event| match event {
+            RdpEvent::Error(reason) => Some(reason.as_str()),
+            _ => None,
+        });
+        assert_eq!(last_error, Some("the session was deleted"));
     }
 
     #[tokio::test(start_paused = true)]

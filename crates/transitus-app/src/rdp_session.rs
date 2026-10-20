@@ -22,7 +22,9 @@
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
 //! in `Secret`s and are never logged; manual reconnects ask again, and after a refused sign-in
-//! they ask for the password even when the vault has one. Sessions with a proxy or
+//! they ask for the password even when the vault has one. Automatic reconnects ask nothing: a
+//! saved session is read again before each and stops them when an edit needs the user
+//! ([`retry`]). Sessions with a proxy or
 //! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
 //! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
 //! the tunnel, and a session whose chain cannot be opened never falls back to a direct
@@ -45,6 +47,7 @@
 pub mod channels;
 pub mod monitor_picker;
 pub mod prompt;
+pub mod retry;
 pub mod tab;
 
 use std::collections::{BTreeMap, HashMap};
@@ -79,6 +82,7 @@ use transitus_vault::EntryKind;
 use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
+use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -88,8 +92,8 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, pars
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
-    CredentialUsername, SavedSession, SharedTabTitle, folder_for_title, local_username,
-    quick_chain, session_chain,
+    CredentialUsername, SavedResolver, SavedSession, SharedTabTitle, folder_for_title,
+    local_username, quick_chain, session_chain,
 };
 use crate::session::status_bar::{
     BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
@@ -296,6 +300,26 @@ impl RdpTarget {
     pub fn route(&self) -> Option<String> {
         self.chain.as_deref().map(ProxyChain::describe)
     }
+
+    /// Whether `other` connects the same way: the same endpoint, security mode, route and
+    /// reconnect count.
+    pub fn connects_like(&self, other: &Self) -> bool {
+        self.host == other.host
+            && self.port == other.port
+            && self.security == other.security
+            && self.chain == other.chain
+            && self.reconnect_attempts == other.reconnect_attempts
+    }
+
+    /// Takes `other`'s endpoint, security mode, route and reconnect count (what an automatic
+    /// reconnect applies); the names, the credential and the display scale stay.
+    pub fn follow(&mut self, other: &Self) {
+        self.host.clone_from(&other.host);
+        self.port = other.port;
+        self.security = other.security;
+        self.chain.clone_from(&other.chain);
+        self.reconnect_attempts = other.reconnect_attempts;
+    }
 }
 
 /// Every event of the RDP integration. Routed by `App::update` to [`RdpSessions::update`].
@@ -431,6 +455,8 @@ struct Entry {
     /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
     /// asks for the password then.
     auth_failed: bool,
+    /// Where an automatic reconnect of a saved session went ([`retry`]).
+    retargeted: Retargeted,
     /// What the tab body shows ([`RdpTab`]).
     chrome: SharedSnapshot,
     _guard: Option<LiveGuard>,
@@ -652,6 +678,27 @@ impl RdpSessions {
             target.folder = folder_for_title(dir, &session, &self.tab_title_default.get());
         }
         Some(target)
+    }
+
+    /// The hook that reads the saved session of `tab` again before each automatic reconnect of
+    /// the session starting now (its channels planned from `channels`), and points the tab at
+    /// where that reconnect goes; `None` for a quick tab, which keeps its target.
+    fn saved_retry(&mut self, tab: TabId, channels: RdpChannelSettings) -> Option<SavedRetry> {
+        let entry = self.entries.get_mut(&tab)?;
+        let saved =
+            SavedResolver::for_key(self.data_dir.as_deref(), &entry.target.key.to_string())?;
+        entry.retargeted = Retargeted::default();
+        Some(SavedRetry {
+            saved,
+            tab,
+            running: entry.target.clone(),
+            channels,
+            gate: self.gate,
+            proxy: self.proxy.clone(),
+            locked_proxy: self.locked_proxy,
+            chains: self.chains.clone(),
+            retargeted: entry.retargeted.clone(),
+        })
     }
 
     fn load(&self, id: SessionId) -> Option<Session> {
@@ -894,11 +941,12 @@ impl RdpSessions {
         let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
             return Effects::none();
         };
-        let (channel_config, channels, channel_notice) =
-            TabChannels::plan(&self.channel_settings(&key), self.gate);
+        let settings = self.channel_settings(&key);
+        let (channel_config, channels, channel_notice) = TabChannels::plan(&settings, self.gate);
         if let Some(notice) = channel_notice {
             self.prompts.notice(notice);
         }
+        let retry = self.saved_retry(tab, settings);
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -952,7 +1000,13 @@ impl RdpSessions {
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,
         };
-        let (session, events) = match RdpSession::spawn(config, env, surfaces.clone()) {
+        let started = match retry {
+            Some(retry) => {
+                RdpSession::spawn_refreshing(config, env, surfaces.clone(), Box::new(retry))
+            }
+            None => RdpSession::spawn(config, env, surfaces.clone()),
+        };
+        let (session, events) = match started {
             Ok(started) => started,
             Err(err) => {
                 entry.connection.not_started(strings::rdp_not_started(&err));
@@ -1294,6 +1348,7 @@ impl RdpSessions {
         let group = entry.group;
         match event {
             RdpEvent::State(state) => {
+                entry.follow_retarget();
                 entry.connection.on_state(state);
                 match entry.connection.state() {
                     ConnectionState::Connected => {
@@ -1647,8 +1702,16 @@ impl Entry {
             channels: TabChannels::default(),
             first_frame: false,
             auth_failed: false,
+            retargeted: Retargeted::default(),
             chrome,
             _guard: guard,
+        }
+    }
+
+    /// Shows the target an automatic reconnect switched the session to, if it did.
+    fn follow_retarget(&mut self) {
+        if let Some(target) = self.retargeted.take() {
+            self.target.follow(&target);
         }
     }
 

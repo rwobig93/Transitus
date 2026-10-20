@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
     CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig, ProtocolConfig,
-    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate,
-    SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfileId,
+    SshForwardingGate, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
 use transitus_core::storage::{LoadError, TypedStore};
@@ -870,6 +870,14 @@ impl SavedSession {
             ));
         }
         Ok(serial)
+    }
+
+    /// The RDP settings to connect with: the session must still be an RDP session.
+    pub fn rdp(&self) -> Result<&RdpSessionConfig, SavedStop> {
+        match &self.session.protocol {
+            ProtocolConfig::Rdp(rdp) => Ok(rdp),
+            other => Err(SavedStop::ProtocolChanged(other.kind_label())),
+        }
     }
 }
 

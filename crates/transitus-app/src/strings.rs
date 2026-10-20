@@ -3263,6 +3263,22 @@ pub fn saved_stop(stop: &SavedStop) -> String {
     }
 }
 
+/// Why an RDP tab stopped reconnecting on its own: its saved session now signs in with another
+/// credential, which only a manual reconnect asks for.
+pub const RDP_RETRY_STOP_CREDENTIAL: &str =
+    "The saved session now signs in with another credential, so the tab stopped reconnecting";
+/// Why an RDP tab stopped reconnecting on its own: the clipboard, shared folder or smart card
+/// settings of its saved session changed, which apply on a manual reconnect.
+pub const RDP_RETRY_STOP_CHANNELS: &str = "The clipboard, shared folder or smart card settings of the saved session changed, so the tab stopped reconnecting";
+
+/// Why an RDP tab stopped reconnecting on its own: the route of its saved session (jump hosts,
+/// proxy) cannot be opened.
+pub fn rdp_retry_stop_route(reason: &str) -> String {
+    format!(
+        "The jump host or proxy of the saved session cannot be used, so the tab stopped reconnecting: {reason}"
+    )
+}
+
 // Sessions (5-11): prompts
 pub const PROMPT_OK: &str = "OK";
 pub const PROMPT_CANCEL: &str = "Cancel";

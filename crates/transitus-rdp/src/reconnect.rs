@@ -2,12 +2,46 @@
 //! link is retried with exponential backoff (`transitus_proto`'s [`ReconnectPolicy`]), up to
 //! the policy's attempt limit. A first connect that fails, a user disconnect, a server that
 //! ends the session, and any trust, security or authentication failure are never retried.
+//!
+//! A session spawned with a [`RetryRefresh`] asks it before every such retry where the retry
+//! goes ([`Refreshed`]): the owner may point it at another endpoint or stop retrying.
 
 use std::time::Duration;
 
+use transitus_core::model::RdpSecurity;
 use transitus_proto::lifecycle::ReconnectPolicy;
 
 use crate::error::RdpError;
+use crate::stream::Dialer;
+
+/// Where the next automatic reconnect goes. The credentials, the channels, the display and the
+/// certificate trust stay the session's; the certificate is checked on the new endpoint as on
+/// any connect.
+#[derive(Clone, Debug)]
+pub struct RetryTarget {
+    pub host: String,
+    pub port: u16,
+    pub security: RdpSecurity,
+    pub dialer: Dialer,
+    /// Applies from the next failure on; the attempts made so far still count.
+    pub reconnect: ReconnectPolicy,
+}
+
+/// What a [`RetryRefresh`] decided for the next automatic reconnect.
+#[derive(Clone, Debug)]
+pub enum Refreshed {
+    /// Retry as before.
+    Keep,
+    Update(RetryTarget),
+    /// Stop retrying: the session fails with this reason.
+    Stop(String),
+}
+
+/// Asked on the session's thread after each reconnect backoff, before the attempt. It must not
+/// ask the user anything: what needs the user is a [`Refreshed::Stop`].
+pub trait RetryRefresh: Send {
+    fn refresh(&mut self) -> Refreshed;
+}
 
 /// What to do after a connection attempt or a session failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +82,11 @@ impl Reconnector {
 
     pub fn max_attempts(&self) -> u32 {
         self.policy.max_attempts
+    }
+
+    /// Replaces the policy and keeps the count of attempts made.
+    pub fn set_policy(&mut self, policy: ReconnectPolicy) {
+        self.policy = policy;
     }
 
     /// A connection came up and showed the desktop: the attempt count starts over.
@@ -144,5 +183,23 @@ mod tests {
         let mut off = Reconnector::new(Reconnector::policy(0));
         off.connected();
         assert_eq!(off.on_failure(&lost()), Next::GiveUp);
+    }
+
+    #[test]
+    fn a_new_policy_keeps_the_attempts_already_made() {
+        let mut r = Reconnector::new(Reconnector::policy(5));
+        r.connected();
+        assert!(matches!(
+            r.on_failure(&lost()),
+            Next::Retry { attempt: 1, .. }
+        ));
+
+        r.set_policy(Reconnector::policy(2));
+        assert_eq!(r.max_attempts(), 2);
+        assert!(matches!(
+            r.on_failure(&lost()),
+            Next::Retry { attempt: 2, .. }
+        ));
+        assert_eq!(r.on_failure(&lost()), Next::GiveUp, "two made of two");
     }
 }

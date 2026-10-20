@@ -63,7 +63,7 @@ pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;
 pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
-pub use reconnect::Reconnector;
+pub use reconnect::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
 pub use session::{ConnectionInfo, RDP_CONNECT_TIMEOUT, RdpEvent, RdpSession, SessionEnv};
 pub use stream::{Connection, Dialer, RdpStream, sync_stream};
 pub use tls::{

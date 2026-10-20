@@ -6,11 +6,14 @@
 //! A tunnel built by [`ChainConnector::open`](crate::jump::ChainConnector::open) owns every
 //! SSH hop of its chain. Dropping it closes the stream first, then disconnects the hops in
 //! reverse order (last hop first) on a background task; [`TunnelStream::close`] does the same
-//! and waits for it.
+//! and waits for it. A tunnel from [`ChainSession::open`](crate::jump::ChainSession::open)
+//! shares its hops with the session and the session's other tunnels: closing or dropping it
+//! tears them down only when it is the last of them.
 
 use std::fmt;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -31,12 +34,12 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> TunnelIo for T {}
 
 pub(crate) type BoxedIo = Box<dyn TunnelIo>;
 
-/// A byte stream to `target_host:target_port`, optionally owning the SSH hops it runs
-/// through. `Send + Unpin + 'static`, with no russh type in its API.
+/// A byte stream to `target_host:target_port`, optionally owning (or sharing) the SSH hops it
+/// runs through. `Send + Unpin + 'static`, with no russh type in its API.
 pub struct TunnelStream {
     // Field order matters: the stream is dropped before the hops it runs over.
     io: BoxedIo,
-    hops: Option<ConnectedHops>,
+    hops: Option<Arc<ConnectedHops>>,
     host: String,
     port: u16,
     _guard: Option<ResourceGuard>,
@@ -59,7 +62,7 @@ impl TunnelStream {
 
     pub(crate) fn chained(
         io: BoxedIo,
-        hops: ConnectedHops,
+        hops: Arc<ConnectedHops>,
         target_host: String,
         target_port: u16,
         guard: ResourceGuard,
@@ -97,14 +100,15 @@ impl TunnelStream {
         self.port
     }
 
-    /// Number of SSH hops this tunnel owns (proxy hops hold no state once connected).
+    /// Number of SSH hops this tunnel runs over (proxy hops hold no state once connected).
     pub fn hop_count(&self) -> usize {
-        self.hops.as_ref().map_or(0, ConnectedHops::len)
+        self.hops.as_deref().map_or(0, ConnectedHops::len)
     }
 
-    /// Shuts the stream down (bounded), drops it, then disconnects the owned SSH hops in
-    /// reverse order, waiting for each to close (bounded by the connector's teardown
-    /// timeout per hop). Everything the tunnel held is released when this returns.
+    /// Shuts the stream down (bounded), drops it, then disconnects the SSH hops in reverse
+    /// order, waiting for each to close (bounded by the connector's teardown timeout per hop),
+    /// unless a [`ChainSession`](crate::jump::ChainSession) or another of its tunnels still
+    /// uses them. Everything the tunnel alone held is released when this returns.
     pub async fn close(self) {
         let TunnelStream {
             mut io,
@@ -114,7 +118,7 @@ impl TunnelStream {
         } = self;
         let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, io.shutdown()).await;
         drop(io);
-        if let Some(hops) = hops {
+        if let Some(hops) = hops.and_then(Arc::into_inner) {
             hops.close().await;
         }
     }

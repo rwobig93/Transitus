@@ -14,6 +14,11 @@
 //! reached it. Hop types mix freely in configuration order. The result is a [`TunnelStream`]
 //! to the destination that owns the SSH hops.
 //!
+//! Reuse ([`ChainSession`], from [`ChainConnector::session`]) keeps the hops up to the last
+//! SSH hop connected and opens one `direct-tcpip` channel per tunnel on it, so a protocol with
+//! many connections (FTP data connections) logs in to each hop once. Proxy hops after the
+//! last SSH hop still run their handshake for every tunnel.
+//!
 //! Isolation: the environment is asked for each hop separately, immediately before that hop
 //! connects; a hop's auth registry and proxy credentials are used for that hop only and
 //! dropped once it has authenticated, and every SSH hop verifies its own host key against its
@@ -22,12 +27,13 @@
 //! Nothing here logs credentials.
 //!
 //! Teardown: closing or dropping the tunnel disconnects the hops last-to-first, so each
-//! hop's `SSH_MSG_DISCONNECT` still travels over the hops below it.
+//! hop's `SSH_MSG_DISCONNECT` still travels over the hops below it. Hops shared by a
+//! [`ChainSession`] go once the session and every tunnel it opened are gone.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::net::TcpStream;
@@ -751,21 +757,63 @@ impl ChainConnector {
         let mut hops = ConnectedHops::new(self.probe.clone(), self.teardown_timeout);
         match self.connect_hops(chain, &mut hops).await {
             Ok(io) => {
-                let destination = chain.destination();
                 tracing::debug!(hops = chain.hops().len(), "proxy chain connected");
-                Ok(TunnelStream::chained(
-                    io,
-                    hops,
-                    destination.host.clone(),
-                    destination.port,
-                    self.probe.track(Resource::Channel),
-                ))
+                Ok(self.tunnel(io, Arc::new(hops), chain))
             }
             Err(err) => {
                 hops.close().await;
                 Err(err)
             }
         }
+    }
+
+    /// A [`ChainSession`] through `hops` (dial order) that connects its SSH hops on the first
+    /// [`ChainSession::open`] and keeps them for later ones.
+    pub fn session(&self, hops: Vec<JumpHop>) -> ChainSession {
+        ChainSession::new(self.clone(), hops)
+    }
+
+    fn tunnel(&self, io: BoxedIo, hops: Arc<ConnectedHops>, chain: &ProxyChain) -> TunnelStream {
+        let destination = chain.destination();
+        TunnelStream::chained(
+            io,
+            hops,
+            destination.host.clone(),
+            destination.port,
+            self.probe.track(Resource::Channel),
+        )
+    }
+
+    /// Connects the first `count` hops of `chain`, the last of which is an SSH hop. On failure
+    /// the hops connected so far are disconnected before the error returns.
+    async fn connect_prefix(
+        &self,
+        chain: &ProxyChain,
+        count: usize,
+    ) -> Result<ConnectedHops, ChainError> {
+        let mut hops = ConnectedHops::new(self.probe.clone(), self.teardown_timeout);
+        match self.walk(chain, 0, count - 1, None, &mut hops).await {
+            Ok(_) => Ok(hops),
+            Err(err) => {
+                hops.close().await;
+                Err(err)
+            }
+        }
+    }
+
+    /// The rest of `chain` from endpoint `from`, reached through `base`, the last SSH hop of
+    /// connected hops shared with other tunnels (no SSH hop follows it).
+    async fn open_over(
+        &self,
+        chain: &ProxyChain,
+        from: usize,
+        base: Option<&SshClient>,
+    ) -> Result<BoxedIo, ChainError> {
+        let mut none = ConnectedHops::new(self.probe.clone(), self.teardown_timeout);
+        let io = self
+            .walk(chain, from, chain.hops().len(), base, &mut none)
+            .await?;
+        Ok(io.unwrap_or_else(|| unreachable!("the walk to the destination ends there")))
     }
 
     /// Opens the chain and runs an SSH handshake and authentication with `target` (the
@@ -806,6 +854,21 @@ impl ChainConnector {
         chain: &ProxyChain,
         hops: &mut ConnectedHops,
     ) -> Result<BoxedIo, ChainError> {
+        let io = self.walk(chain, 0, chain.hops().len(), None, hops).await?;
+        Ok(io.unwrap_or_else(|| unreachable!("the walk to the destination ends there")))
+    }
+
+    /// Reaches endpoints `from..=to` of `chain` in turn, the first through `base` when given,
+    /// pushing every SSH hop it connects to `hops`. Returns the stream to the destination
+    /// when `to` is the destination, `None` when the walk ends at an SSH hop.
+    async fn walk(
+        &self,
+        chain: &ProxyChain,
+        from: usize,
+        to: usize,
+        base: Option<&SshClient>,
+        hops: &mut ConnectedHops,
+    ) -> Result<Option<BoxedIo>, ChainError> {
         let at = |index: usize, failure: HopFailure| {
             let (host, port) = chain.endpoint_at(index);
             ChainError::hop(index, endpoint(host, port), failure)
@@ -813,14 +876,14 @@ impl ChainConnector {
         // How the next endpoint is reached: through the stream to a proxy hop (with that
         // hop's index), else through the last SSH hop, else directly.
         let mut via: Option<(BoxedIo, usize, &ProxyHop)> = None;
-        for index in 0..=chain.hops().len() {
+        for index in from..=to {
             let (host, port) = chain.endpoint_at(index);
             let hop = chain.hops().get(index);
             let stream = if let Some((stream, proxy_index, proxy)) = via.take() {
                 self.proxy_handshake(proxy, stream, host, port)
                     .await
                     .map_err(|source| at(proxy_index, source))?
-            } else if let Some(previous) = hops.last() {
+            } else if let Some(previous) = hops.last().or(base) {
                 open_direct_tcpip(previous, host, port, self.connect_timeout)
                     .await
                     .map_err(|source| at(index, source.into()))?
@@ -838,7 +901,7 @@ impl ChainConnector {
                     .map_err(|source| at(index, source))?
             };
             match hop {
-                None => return Ok(stream),
+                None => return Ok(Some(stream)),
                 Some(JumpHop::Ssh(ssh)) => {
                     let client = self
                         .connect_ssh_hop(ssh, Some(stream))
@@ -850,7 +913,7 @@ impl ChainConnector {
             }
             tracing::debug!(hop = index + 1, "proxy chain hop reached");
         }
-        unreachable!("the loop returns at the destination")
+        Ok(None)
     }
 
     async fn tcp_connect(&self, host: &str, port: u16) -> Result<BoxedIo, HopFailure> {
@@ -926,6 +989,135 @@ impl fmt::Debug for ChainConnector {
         f.debug_struct("ChainConnector")
             .field("connect_timeout", &self.connect_timeout)
             .field("teardown_timeout", &self.teardown_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A chain whose SSH hops are shared by the tunnels it opens: each hop is connected and
+/// authenticated once, then every [`ChainSession::open`] is one `direct-tcpip` channel on the
+/// last SSH hop (plus the handshakes of proxy hops after it). Hops that closed are connected
+/// again on the next open. Cheap to clone; clones share the hops. The hops are disconnected,
+/// last first, once the session and every tunnel it opened are gone.
+#[derive(Clone)]
+pub struct ChainSession(Arc<SessionState>);
+
+struct SessionState {
+    connector: ChainConnector,
+    hops: Vec<JumpHop>,
+    /// Hops up to and including the last SSH hop, the part that stays connected; 0 when the
+    /// chain has no SSH hop.
+    shared: usize,
+    live: Mutex<Option<Arc<ConnectedHops>>>,
+    /// Held while the shared hops connect, so concurrent opens wait for one login per hop.
+    connecting: tokio::sync::Mutex<()>,
+}
+
+impl ChainSession {
+    fn new(connector: ChainConnector, hops: Vec<JumpHop>) -> Self {
+        let shared = hops
+            .iter()
+            .rposition(|hop| matches!(hop, JumpHop::Ssh(_)))
+            .map_or(0, |last| last + 1);
+        Self(Arc::new(SessionState {
+            connector,
+            hops,
+            shared,
+            live: Mutex::default(),
+            connecting: tokio::sync::Mutex::const_new(()),
+        }))
+    }
+
+    /// A tunnel to `host:port` through the session's hops, connecting the shared SSH hops
+    /// first when they are not up. A chain without SSH hops connects in full for every tunnel.
+    /// When the channel cannot be opened because the shared hops closed, or the channel open
+    /// timed out (a connection that went silent), the hops are connected anew and the open is
+    /// retried once.
+    pub async fn open(&self, host: &str, port: u16) -> Result<TunnelStream, ChainError> {
+        let state = &*self.0;
+        let chain = ProxyChain::new(state.hops.clone(), host, port)?;
+        if state.shared == 0 {
+            return state.connector.open(&chain).await;
+        }
+        let mut retry = true;
+        loop {
+            let hops = self.connected(&chain).await?;
+            match state
+                .connector
+                .open_over(&chain, state.shared, hops.last())
+                .await
+            {
+                Ok(io) => return Ok(state.connector.tunnel(io, hops, &chain)),
+                Err(err) if retry && self.lost(&hops, &err) => {
+                    tracing::debug!(error = %err, "shared chain hops lost, connecting again");
+                    self.discard(&hops);
+                    retry = false;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// Whether the shared SSH hops are connected and none of them has closed.
+    pub fn is_connected(&self) -> bool {
+        self.live().is_some()
+    }
+
+    async fn connected(&self, chain: &ProxyChain) -> Result<Arc<ConnectedHops>, ChainError> {
+        if let Some(hops) = self.live() {
+            return Ok(hops);
+        }
+        let _connecting = self.0.connecting.lock().await;
+        // Another open may have connected them while this one waited.
+        if let Some(hops) = self.live() {
+            return Ok(hops);
+        }
+        let stale = self.slot().take();
+        drop(stale);
+        let hops = Arc::new(
+            self.0
+                .connector
+                .connect_prefix(chain, self.0.shared)
+                .await?,
+        );
+        *self.slot() = Some(hops.clone());
+        Ok(hops)
+    }
+
+    fn lost(&self, hops: &ConnectedHops, err: &ChainError) -> bool {
+        let timed_out = err.hop_index() == Some(self.0.shared)
+            && matches!(
+                err.hop_failure(),
+                Some(HopFailure::Ssh(SshError::Timeout { .. }))
+            );
+        timed_out || !hops.is_alive()
+    }
+
+    /// Stops handing out `hops`; tunnels already open on them keep them.
+    fn discard(&self, hops: &Arc<ConnectedHops>) {
+        let stale = {
+            let mut live = self.slot();
+            match live.as_ref() {
+                Some(current) if Arc::ptr_eq(current, hops) => live.take(),
+                _ => None,
+            }
+        };
+        drop(stale);
+    }
+
+    fn live(&self) -> Option<Arc<ConnectedHops>> {
+        self.slot().as_ref().filter(|hops| hops.is_alive()).cloned()
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<Arc<ConnectedHops>>> {
+        self.0.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for ChainSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainSession")
+            .field("hops", &self.0.hops.len())
+            .field("connected", &self.is_connected())
             .finish_non_exhaustive()
     }
 }
@@ -1017,6 +1209,11 @@ impl ConnectedHops {
 
     pub(crate) fn len(&self) -> usize {
         self.clients.len()
+    }
+
+    /// No hop's connection has ended.
+    fn is_alive(&self) -> bool {
+        !self.clients.iter().any(SshClient::is_closed)
     }
 
     pub(crate) async fn close(mut self) {

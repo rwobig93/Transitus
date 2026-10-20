@@ -1,7 +1,8 @@
 //! Where the byte streams come from. FTP opens a control connection and then one data
 //! connection per listing or transfer, so a session needs a [`Dialer`] that can reach any port
 //! of the server again: direct TCP ([`TcpDialer`]) or the session's proxy or jump chain
-//! ([`ChainDialer`], one tunnel per connection).
+//! ([`ChainDialer`], one tunnel per connection over SSH hops that stay logged in between
+//! connections).
 
 use std::fmt;
 use std::io;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use transitus_ssh::BoxFuture;
-use transitus_ssh::jump::{ChainConnector, JumpHop, ProxyChain};
+use transitus_ssh::jump::{ChainConnector, ChainSession, JumpHop, ProxyChain};
 
 /// TCP keepalive idle time, so a silently dead control connection surfaces as an error.
 pub const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
@@ -77,25 +78,20 @@ impl Dialer for TcpDialer {
     }
 }
 
-/// Every connection through the same proxy or jump hops (a fresh tunnel each time; SSH hops
-/// connect anew for every data connection).
-#[derive(Clone)]
+/// Every connection through the same proxy or jump hops: the SSH hops log in on the first
+/// connection and stay up for the later ones, each of which is one `direct-tcpip` channel
+/// (see [`ChainSession`]); a chain of proxies alone is dialled anew for every connection.
+/// Clones share the hops, which are disconnected once the dialer and its connections are gone.
+#[derive(Clone, Debug)]
 pub struct ChainDialer {
-    connector: ChainConnector,
-    hops: Vec<JumpHop>,
-}
-
-impl fmt::Debug for ChainDialer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ChainDialer")
-            .field("hops", &self.hops.len())
-            .finish_non_exhaustive()
-    }
+    session: ChainSession,
 }
 
 impl ChainDialer {
     pub fn new(connector: ChainConnector, hops: Vec<JumpHop>) -> Self {
-        Self { connector, hops }
+        Self {
+            session: connector.session(hops),
+        }
     }
 
     /// The hops of a chain resolved for the session (its destination is replaced per
@@ -108,10 +104,9 @@ impl ChainDialer {
 impl Dialer for ChainDialer {
     fn dial<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Dialed>> {
         Box::pin(async move {
-            let chain = ProxyChain::new(self.hops.clone(), host, port).map_err(io::Error::other)?;
             let tunnel = self
-                .connector
-                .open(&chain)
+                .session
+                .open(host, port)
                 .await
                 .map_err(io::Error::other)?;
             Ok(Dialed::tunnelled(Box::new(tunnel)))

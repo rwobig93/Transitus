@@ -5,22 +5,33 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, USER, bounded, noise};
 use transitus_core::logging::Secret;
 use transitus_ftp::{
-    CertificateTrust, DataMode, Dialed, Dialer, FtpConnectConfig, FtpError, FtpFs, FtpSecurity,
-    MemoryPinStore, PinStore, RejectUntrusted, TcpDialer, TrustDecision, TrustProblem,
+    CertificateTrust, ChainDialer, DataMode, Dialed, Dialer, FtpConnectConfig, FtpError, FtpFs,
+    FtpSecurity, MemoryPinStore, PinStore, RejectUntrusted, TcpDialer, TrustDecision, TrustProblem,
     TrustPrompter, UNENCRYPTED_WARNING, UntrustedCertificate,
 };
 use transitus_ssh::BoxFuture;
+use transitus_ssh::auth::{AuthOrder, AuthRegistry, PasswordSource};
+use transitus_ssh::client::SshConnectConfig;
+use transitus_ssh::jump::{
+    ChainConnector, ChainEnvironment, HopSetupError, JumpHop, SshHop, SshHopSetup,
+};
+use transitus_ssh::prompt::{AuthPrompter, PromptRequest, PromptResponse};
+use transitus_ssh::russh;
+use transitus_ssh::russh::keys::ssh_key::private::Ed25519Keypair;
+use transitus_ssh::russh::server::Auth;
 use transitus_ssh::sftp::{EntryKind, RemoteFs, SftpError};
 use transitus_ssh::transfer::{
     ConflictPolicy, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
     TransferState,
 };
+use transitus_ssh::verifier::PinnedHostKeys;
 
 /// Answers every certificate question with `answer` and remembers what it was asked.
 struct Prompter {
@@ -682,4 +693,196 @@ async fn a_refused_sign_in_after_a_drop_is_a_lost_session() {
     bounded(fs.keepalive()).await;
     let reason = bounded(fs.lost()).await;
     assert!(reason.contains("sign-in failed"), "{reason}");
+}
+
+const JUMP_PASSWORD: &str = "jump-s3cret";
+
+/// An SSH jump host on 127.0.0.1: password sign-in, `direct-tcpip` channels relayed to TCP,
+/// counting both.
+struct JumpHost {
+    addr: std::net::SocketAddr,
+    host_key: russh::keys::PublicKey,
+    sign_ins: Arc<AtomicUsize>,
+    channels: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl JumpHost {
+    async fn start() -> Self {
+        let key = russh::keys::PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
+        let host_key = key.public_key().clone();
+        let config = Arc::new(russh::server::Config {
+            methods: russh::MethodSet::from(&[russh::MethodKind::Password][..]),
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            keys: vec![key],
+            inactivity_timeout: None,
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let handler = JumpHandler::default();
+        let (sign_ins, channels) = (handler.sign_ins.clone(), handler.channels.clone());
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                if let Ok(running) =
+                    russh::server::run_stream(config.clone(), socket, handler.clone()).await
+                {
+                    tokio::spawn(running);
+                }
+            }
+        });
+        Self {
+            addr,
+            host_key,
+            sign_ins,
+            channels,
+            task,
+        }
+    }
+}
+
+impl Drop for JumpHost {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Clone, Default)]
+struct JumpHandler {
+    sign_ins: Arc<AtomicUsize>,
+    channels: Arc<AtomicUsize>,
+}
+
+impl russh::server::Handler for JumpHandler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.sign_ins.fetch_add(1, Ordering::SeqCst);
+        Ok(if password == JUMP_PASSWORD {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: russh::Channel<russh::server::Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.fetch_add(1, Ordering::SeqCst);
+        let port = u16::try_from(port_to_connect).unwrap_or(0);
+        match tokio::net::TcpStream::connect((host_to_connect, port)).await {
+            Ok(mut target) => {
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+}
+
+/// Answers the jump host's password prompt and counts how often it was asked.
+#[derive(Default)]
+struct JumpPrompter {
+    asked: AtomicUsize,
+}
+
+impl AuthPrompter for JumpPrompter {
+    fn prompt<'a>(&'a self, _request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { PromptResponse::Answers(vec![Secret::new(JUMP_PASSWORD.to_owned())]) })
+    }
+}
+
+/// The jump host's settings: its pinned host key and a password asked through the prompter.
+struct JumpEnv {
+    host_key: russh::keys::PublicKey,
+    prompter: Arc<JumpPrompter>,
+}
+
+impl ChainEnvironment for JumpEnv {
+    fn ssh_hop<'a>(&'a self, hop: &'a SshHop) -> BoxFuture<'a, Result<SshHopSetup, HopSetupError>> {
+        let mut config = SshConnectConfig::new(&hop.host, hop.port, "jumper");
+        config.connect_timeout = Duration::from_secs(10);
+        let mut registry = AuthRegistry::standard(AuthOrder::default());
+        registry.register_password(PasswordSource::Prompt);
+        let setup = SshHopSetup::new(
+            config,
+            Arc::new(PinnedHostKeys::new([self.host_key.clone()])),
+            registry,
+            self.prompter.clone(),
+        );
+        Box::pin(async move { Ok(setup) })
+    }
+}
+
+#[tokio::test]
+async fn a_session_behind_an_ssh_jump_host_signs_in_to_it_once() {
+    let server = FtpServer::start(Options::plain()).await;
+    server.fs.add_dir("/srv/sub");
+    server.fs.add_file("/srv/a.txt", b"hello ftp");
+    let jump = JumpHost::start().await;
+    let prompter = Arc::new(JumpPrompter::default());
+    let connector = ChainConnector::new(Arc::new(JumpEnv {
+        host_key: jump.host_key.clone(),
+        prompter: prompter.clone(),
+    }));
+    let probe = connector.probe();
+    let hops = vec![JumpHop::Ssh(SshHop::ad_hoc("127.0.0.1", jump.addr.port()))];
+    let fs = bounded(FtpFs::connect(
+        config(&server, FtpSecurity::Plain),
+        Arc::new(ChainDialer::new(connector, hops)),
+        pinned(&server, None),
+        Arc::new(RejectUntrusted),
+    ))
+    .await
+    .expect("connects through the jump host");
+
+    // A download holds one control connection, so the listing signs in on a second one.
+    let mut reader = bounded(fs.open_read("/srv/a.txt", 0)).await.expect("open");
+    let listed = bounded(fs.list("/srv")).await.expect("list");
+    assert_eq!(listed.len(), 2);
+    let mut content = Vec::new();
+    bounded(tokio::io::AsyncReadExt::read_to_end(
+        &mut reader,
+        &mut content,
+    ))
+    .await
+    .expect("read");
+    assert_eq!(content, b"hello ftp");
+    drop(reader);
+
+    assert_eq!(server.count("USER"), 2, "two FTP connections");
+    assert_eq!(jump.sign_ins.load(Ordering::SeqCst), 1, "one SSH sign-in");
+    assert_eq!(
+        prompter.asked.load(Ordering::SeqCst),
+        1,
+        "one password prompt"
+    );
+    assert!(
+        jump.channels.load(Ordering::SeqCst) >= 4,
+        "two control and two data connections, each a channel"
+    );
+
+    bounded(fs.close()).await;
+    drop(fs);
+    bounded(async {
+        while !probe.is_idle() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }

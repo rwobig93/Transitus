@@ -1,8 +1,9 @@
 //! Jump-host and proxy chaining (5-4) against nested in-process russh servers and fake
 //! HTTP CONNECT / SOCKS5 proxies: end-to-end data through three SSH servers, cycle rejection
 //! before any connection, independent per-hop host key checks and credentials, proxy
-//! authentication success/failure without hangs, mixed hop types, and teardown to zero live
-//! resources.
+//! authentication success/failure without hangs, mixed hop types, teardown to zero live
+//! resources, and hops shared by the tunnels of a `ChainSession` (one login per hop,
+//! reconnect after a hop closed or went silent).
 
 mod common;
 
@@ -32,6 +33,7 @@ use transitus_ssh::jump::{
 use transitus_ssh::prompt::NoPrompter;
 use transitus_ssh::proxy::{ProxyCredentials, ProxyError, ProxyProtocol};
 use transitus_ssh::pty::SessionRequest;
+use transitus_ssh::resources::Resource;
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 // ---------------------------------------------------------------------------------------
@@ -956,4 +958,340 @@ async fn an_app_wide_socks4_proxy_sends_its_user_id_and_reaches_the_target() {
         drop(client);
         wait_idle(&probe).await;
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Shared hops (ChainSession)
+// ---------------------------------------------------------------------------------------
+
+fn ssh_hops(ports: &[u16]) -> Vec<JumpHop> {
+    ports
+        .iter()
+        .map(|port| JumpHop::Ssh(SshHop::ad_hoc("127.0.0.1", *port)))
+        .collect()
+}
+
+/// The `TestEnv` calls of one setup per hop at `ports`.
+fn setups(ports: &[u16]) -> Vec<String> {
+    ports
+        .iter()
+        .map(|port| format!("ssh:127.0.0.1:{port}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chain_session_logs_in_to_each_hop_once_for_many_tunnels() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let b = TestServer::start(server_with_password("bravo")).await;
+    let echo = EchoServer::start().await;
+    let env = Arc::new(
+        TestEnv::default()
+            .with_server(&a, "alpha")
+            .with_server(&b, "bravo"),
+    );
+    let connector = ChainConnector::new(env.clone());
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[a.addr.port(), b.addr.port()]));
+    assert!(
+        !session.is_connected(),
+        "nothing connects before the first open"
+    );
+
+    // Three opens at once share one login per hop.
+    let port = echo.addr.port();
+    let (first, second, third) = bounded(async {
+        tokio::join!(
+            session.open("127.0.0.1", port),
+            session.open("127.0.0.1", port),
+            session.open("127.0.0.1", port),
+        )
+    })
+    .await;
+    let mut tunnels = [first.unwrap(), second.unwrap(), third.unwrap()];
+    assert!(session.is_connected());
+    for (index, tunnel) in tunnels.iter_mut().enumerate() {
+        assert_eq!(tunnel.hop_count(), 2);
+        let payload = format!("tunnel {index}").into_bytes();
+        assert_eq!(bounded(echo_roundtrip(tunnel, &payload)).await, payload);
+    }
+    let [first, second, third] = tunnels;
+
+    // Closing one tunnel leaves the hops up for the others and for the next open.
+    bounded(first.close()).await;
+    let mut fourth = bounded(session.open("127.0.0.1", port)).await.unwrap();
+    assert_eq!(
+        bounded(echo_roundtrip(&mut fourth, b"again")).await,
+        b"again"
+    );
+
+    assert_eq!(env.calls(), setups(&[a.addr.port(), b.addr.port()]));
+    for server in [&a, &b] {
+        assert_eq!(server.log_with("auth:password").len(), 1);
+    }
+    assert_eq!(
+        a.log_with("direct-tcpip"),
+        [format!("direct-tcpip:127.0.0.1:{}", b.addr.port())]
+    );
+    assert_eq!(
+        b.log_with("direct-tcpip").len(),
+        4,
+        "one channel per tunnel"
+    );
+
+    drop((second, third, fourth));
+    assert!(session.is_connected(), "the session keeps the hops");
+    drop(session);
+    wait_idle(&probe).await;
+    a.wait_for_log("close").await;
+}
+
+#[tokio::test]
+async fn a_tunnel_outlives_its_chain_session_and_then_takes_the_hops_down() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let b = TestServer::start(server_with_password("bravo")).await;
+    let echo = EchoServer::start().await;
+    let env = Arc::new(
+        TestEnv::default()
+            .with_server(&a, "alpha")
+            .with_server(&b, "bravo"),
+    );
+    let connector = ChainConnector::new(env);
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[a.addr.port(), b.addr.port()]));
+    let mut tunnel = bounded(session.open("127.0.0.1", echo.addr.port()))
+        .await
+        .unwrap();
+
+    drop(session);
+    assert_eq!(
+        bounded(echo_roundtrip(&mut tunnel, b"still")).await,
+        b"still"
+    );
+    assert_eq!(probe.count(Resource::Client), 2, "{probe:?}");
+
+    // The last holder closes the hops itself and waits for them.
+    bounded(tunnel.close()).await;
+    assert!(probe.is_idle(), "{probe:?}");
+}
+
+#[tokio::test]
+async fn a_chain_session_reconnects_closed_hops_once_for_concurrent_opens() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let b = TestServer::start(server_with_password("bravo")).await;
+    let echo = EchoServer::start().await;
+    let env = Arc::new(
+        TestEnv::default()
+            .with_server(&a, "alpha")
+            .with_server(&b, "bravo"),
+    );
+    let connector = ChainConnector::new(env.clone());
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[a.addr.port(), b.addr.port()]));
+    let port = echo.addr.port();
+    let mut tunnel = bounded(session.open("127.0.0.1", port)).await.unwrap();
+    assert_eq!(bounded(echo_roundtrip(&mut tunnel, b"one")).await, b"one");
+    drop(tunnel);
+
+    // The last hop's server ends the connection.
+    b.last_handle()
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            "maintenance".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+    bounded(async {
+        while session.is_connected() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    let (first, second) = bounded(async {
+        tokio::join!(
+            session.open("127.0.0.1", port),
+            session.open("127.0.0.1", port),
+        )
+    })
+    .await;
+    let (mut first, mut second) = (first.unwrap(), second.unwrap());
+    assert_eq!(bounded(echo_roundtrip(&mut first, b"two")).await, b"two");
+    assert_eq!(
+        bounded(echo_roundtrip(&mut second, b"three")).await,
+        b"three"
+    );
+    let hops = [a.addr.port(), b.addr.port()];
+    assert_eq!(env.calls(), [setups(&hops), setups(&hops)].concat());
+    for server in [&a, &b] {
+        assert_eq!(server.log_with("auth:password").len(), 2);
+    }
+
+    drop((first, second, session));
+    wait_idle(&probe).await;
+}
+
+/// TCP relay to `target` whose current connections can be frozen: no byte moves either way
+/// while the sockets stay open, like a connection that went silent. Later connections flow.
+/// Dropping the relay closes every connection.
+struct FreezableRelay {
+    addr: SocketAddr,
+    freezers: Arc<Mutex<Vec<tokio::sync::watch::Sender<bool>>>>,
+    _cut: tokio::sync::watch::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FreezableRelay {
+    async fn start(target: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let freezers = Arc::new(Mutex::new(Vec::new()));
+        let (cut, _) = tokio::sync::watch::channel(());
+        let accept_freezers = freezers.clone();
+        let accept_cut = cut.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (freeze, mut frozen) = tokio::sync::watch::channel(false);
+                accept_freezers.lock().unwrap().push(freeze);
+                let mut cut = accept_cut.subscribe();
+                tokio::spawn(async move {
+                    let Ok(mut upstream) = TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let hold = tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream) => false,
+                        _ = frozen.wait_for(|frozen| *frozen) => true,
+                    };
+                    if hold {
+                        // Resolves once the relay is dropped.
+                        let _ = cut.changed().await;
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            freezers,
+            _cut: cut,
+            task,
+        }
+    }
+
+    fn freeze(&self) {
+        for freeze in self.freezers.lock().unwrap().iter() {
+            freeze.send_replace(true);
+        }
+    }
+}
+
+impl Drop for FreezableRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_chain_session_replaces_a_hop_whose_channel_open_times_out() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let echo = EchoServer::start().await;
+    let relay = FreezableRelay::start(a.addr).await;
+    let env = TestEnv::default();
+    env.ssh.lock().unwrap().insert(
+        relay.addr.port(),
+        HopAuth {
+            password: "alpha",
+            verifier: a.verifier(),
+        },
+    );
+    let env = Arc::new(env);
+    let connector = ChainConnector::new(env.clone())
+        .with_connect_timeout(Duration::from_secs(2))
+        .with_teardown_timeout(Duration::from_millis(200));
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[relay.addr.port()]));
+    let port = echo.addr.port();
+    let mut tunnel = bounded(session.open("127.0.0.1", port)).await.unwrap();
+    assert_eq!(bounded(echo_roundtrip(&mut tunnel, b"one")).await, b"one");
+    drop(tunnel);
+
+    // The hop's connection goes silent without closing: the channel open times out and is
+    // retried over a new connection.
+    relay.freeze();
+    let mut tunnel = bounded(session.open("127.0.0.1", port))
+        .await
+        .expect("retried over a new connection");
+    assert_eq!(bounded(echo_roundtrip(&mut tunnel, b"two")).await, b"two");
+    let hop = setups(&[relay.addr.port()]);
+    assert_eq!(env.calls(), [hop.clone(), hop].concat());
+    assert_eq!(a.log_with("auth:password").len(), 2);
+
+    drop((tunnel, session));
+    drop(relay);
+    wait_idle(&probe).await;
+}
+
+#[tokio::test]
+async fn a_chain_session_dials_a_proxy_only_chain_anew_for_every_tunnel() {
+    let echo = EchoServer::start().await;
+    let proxy = FakeHttpProxy::start(None).await;
+    let connector = ChainConnector::new(Arc::new(TestEnv::default()));
+    let probe = connector.probe();
+    let session = connector.session(vec![JumpHop::Proxy(ProxyHop::new(
+        ProxyProtocol::HttpConnect,
+        "127.0.0.1",
+        proxy.addr.port(),
+    ))]);
+    for payload in [&b"one"[..], b"two"] {
+        let mut tunnel = bounded(session.open("127.0.0.1", echo.addr.port()))
+            .await
+            .unwrap();
+        assert_eq!(tunnel.hop_count(), 0);
+        assert_eq!(bounded(echo_roundtrip(&mut tunnel, payload)).await, payload);
+    }
+    assert!(!session.is_connected());
+    assert_eq!(proxy.log().len(), 2, "one CONNECT per tunnel");
+    drop(session);
+    wait_idle(&probe).await;
+}
+
+#[tokio::test]
+async fn a_chain_session_runs_the_proxy_after_its_ssh_hop_for_every_tunnel() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let echo = EchoServer::start().await;
+    let proxy = FakeHttpProxy::start(None).await;
+    let env = Arc::new(TestEnv::default().with_server(&a, "alpha"));
+    let connector = ChainConnector::new(env.clone());
+    let probe = connector.probe();
+    let session = connector.session(vec![
+        JumpHop::Ssh(SshHop::ad_hoc("127.0.0.1", a.addr.port())),
+        JumpHop::Proxy(ProxyHop::new(
+            ProxyProtocol::HttpConnect,
+            "127.0.0.1",
+            proxy.addr.port(),
+        )),
+    ]);
+    for payload in [&b"one"[..], b"two"] {
+        let mut tunnel = bounded(session.open("127.0.0.1", echo.addr.port()))
+            .await
+            .unwrap();
+        assert_eq!(tunnel.hop_count(), 1);
+        assert_eq!(bounded(echo_roundtrip(&mut tunnel, payload)).await, payload);
+    }
+    assert_eq!(a.log_with("auth:password").len(), 1);
+    assert_eq!(
+        a.log_with("direct-tcpip"),
+        vec![format!("direct-tcpip:127.0.0.1:{}", proxy.addr.port()); 2]
+    );
+    assert_eq!(
+        proxy.log(),
+        vec![format!("CONNECT 127.0.0.1:{} auth=false", echo.addr.port()); 2]
+    );
+    let calls = env.calls();
+    let ssh_calls: Vec<&String> = calls.iter().filter(|c| c.starts_with("ssh:")).collect();
+    assert_eq!(
+        ssh_calls,
+        setups(&[a.addr.port()]).iter().collect::<Vec<_>>()
+    );
+    drop(session);
+    wait_idle(&probe).await;
 }

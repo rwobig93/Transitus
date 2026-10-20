@@ -26,7 +26,7 @@ pub const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_SCROLLBACK_LINES: u32 = 10_000;
 
 /// Compiled-size cap for a wait-for regex, so a pattern cannot make matching expensive.
-const REGEX_SIZE_LIMIT: usize = 1 << 20;
+pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
 /// Parameters of a method that takes none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

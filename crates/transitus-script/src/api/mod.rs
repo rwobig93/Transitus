@@ -23,6 +23,7 @@ mod schema;
 mod service;
 mod store;
 mod typings;
+pub mod ui;
 mod validators;
 mod version;
 
@@ -50,5 +51,10 @@ pub use schema::ApiSchema;
 pub use service::Api;
 pub use store::ApiStore;
 pub use typings::{Typings, TypingsError, TypingsTarget};
+pub use ui::{
+    CheckOption, ChoiceOption, ChooseButton, FormChoice, FormField, FormFieldType, FormValue,
+    MAX_ANSWER_BYTES, MAX_BUTTONS, MAX_FORM_FIELDS, MAX_LABEL, MAX_MESSAGE, MAX_OPTIONS,
+    MAX_TIMEOUT_MS, MAX_TITLE, MIN_BUTTONS, PlainText, SecretHandle, UiOption,
+};
 pub use validators::{ProfileValidators, SharedValidator};
 pub use version::ApiVersion;

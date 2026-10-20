@@ -51,7 +51,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 - The rest of Transitus keeps working while the window is open, and you can have several open at once
 - Each saved session has one properties window: choosing **Properties...** again brings it to the front. Every **New session** opens a new window
 - **Save** and **Cancel** close the window. Closing it with unsaved changes, with **Cancel**, Esc or the window's close button, first asks whether to discard them
-- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with until you choose **Reconnect**, and the window says so while the session has open tabs
+- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with until they reconnect, and the window says so while the session has open tabs. Every reconnect, manual or automatic, uses the session as it is saved at that moment, except that a quick connection keeps its target
 - If the session is deleted while its window is open, the window closes and a notice says why
 
 | Field | Applies to | Notes |
@@ -100,6 +100,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 - Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
 - **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu). In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
+- RDP, VNC and serial tabs also reconnect by themselves, and each automatic attempt reads the saved session again like **Reconnect** does. The retry stops, shows the reason and leaves **Reconnect** when the session was deleted or changed its protocol, no longer validates, or an edit needs you (a changed credential, a locked vault, a password to type). Unlike a manual **Reconnect** on a deleted session, which reconnects with the settings the tab had, an automatic retry does not continue
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 - When a connection fails, the tab shows the reason and **Retry**. **Show detail** opens a window with the session, protocol, server, time and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward
@@ -194,7 +195,7 @@ Telnet sends everything, including passwords, unencrypted. A warning that cannot
 
 ## Serial
 
-Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns
+Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns, with the serial settings saved at that moment. If the session was deleted, changed its protocol or lost its port, the retry stops and the tab shows why
 
 ## File sessions
 

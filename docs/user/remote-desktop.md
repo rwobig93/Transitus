@@ -53,7 +53,7 @@ Ctrl+Alt+Enter in a desktop puts its window in full screen, and in full screen t
 | --- | --- | --- |
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
-| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown. 0 turns auto-reconnect off |
+| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown, each attempt using the session as saved at that moment. 0 turns auto-reconnect off |
 | Clipboard | Both | Off, to the server only, from the server only, or both. Text only. Sessions saved without a choice and imported sessions share both ways |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
@@ -69,7 +69,7 @@ Until the desktop appears, the tab shows the connection state. When the session 
 - **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; after a refused sign-in it opens the connect dialog and asks for the password
 - **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
 
-While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Tab moves between the buttons and Enter or Space presses the focused one
+While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Each attempt reads the saved session again, so edits made while disconnected apply. When an edit needs your input (a changed credential, a locked vault, a password to type, a setting the policy forbids) or the session was deleted or changed protocol, the tab stops and offers **Reconnect**. A retry to an edited server can still ask the certificate or identity question. Tab moves between the buttons and Enter or Space presses the focused one
 
 Transitus never retries a refused sign-in on its own, so a wrong password cannot lock your account through repeated attempts:
 
@@ -129,7 +129,7 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 | Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |
 | Clipboard | Off | Off, to the server only, from the server only, or both |
 
-The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch, and it reconnects with backoff after a transient loss. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
+The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch, and it reconnects with backoff after a transient loss, each attempt using the session as saved at that moment. The tab stops and offers **Reconnect** when an edit needs your input or the session was deleted. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
 
 ### Server identities
 

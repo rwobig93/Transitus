@@ -16,7 +16,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 ## How policy is applied
 
 - Precedence is policy, then the user's setting, then the built-in default. A setting present in policy is locked, whatever the user's settings file says
-- Policy is read when Transitus starts and again each time a user saves a setting in the Settings window. Restart Transitus after changing policy to be sure all of it applies, because other parts of the app only read it at start-up
+- Policy is read when Transitus starts and again each time a user saves a setting in the Settings window. Saving applies the changed policy to the sessions that start afterwards, new tabs and reconnects, with no restart; a tab that is already connected keeps what it connected with. The log level is the exception: it is only read at start-up
 - Absent means unmanaged: the user stays free to choose. Several settings are allow switches (`RdpClipboard`, `ForbidChangedIdentityUpdate` and similar): only the restricting value changes behaviour, the other value leaves the choice to the user
 - An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings window and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
 - Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is rejected and listed as a problem like any other invalid value, so create string values as `REG_SZ` and flags as `REG_DWORD`
@@ -69,7 +69,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
 | Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
 | Log level | Sets the diagnostic log verbosity. There is no off value | Yes, applied at start-up (restart to change) |
-| PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes |
+| PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
 | RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
@@ -79,11 +79,11 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
 | Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window on chosen days of the week, see below | Yes |
 | Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings window then shows a locked "Strict escapes" row | Yes |
-| SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
-| SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
-| SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
-| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applied at start-up (restart to change) |
-| SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applied at start-up (restart to change) |
+| SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applies to the next connection |
+| SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applies to the next connection |
+| SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applies to the next connection |
+| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
+| SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
 
 ### Allowed SSH profiles
 

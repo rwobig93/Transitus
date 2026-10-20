@@ -551,6 +551,15 @@ impl RdpSessions {
         self.vault = vault;
     }
 
+    /// Applies the admin policy of 7-16 to the certificates decided and the prompts shown from now
+    /// on; the pins and certificates accepted so far stay.
+    pub fn set_forbid_changed_update(&mut self, forbid: bool) {
+        if let Some(trust) = &self.trust {
+            trust.set_forbid_changed_update(forbid);
+        }
+        self.prompts.set_forbid_changed_update(forbid);
+    }
+
     /// Connects sessions with a jump host or proxy through `chains`, which shares the terminal
     /// sessions' host key checks and prompts.
     pub fn use_chains(&mut self, chains: Option<ChainSource>) {

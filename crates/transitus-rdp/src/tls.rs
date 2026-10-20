@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -111,14 +112,14 @@ pub struct CertificateTrust {
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
     /// Admin policy (7-16): a changed certificate is never accepted, whatever the user answers.
-    forbid_changed_update: bool,
+    forbid_changed_update: AtomicBool,
 }
 
 impl fmt::Debug for CertificateTrust {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CertificateTrust")
             .field("os_store", &self.os.is_some())
-            .field("forbid_changed_update", &self.forbid_changed_update)
+            .field("forbid_changed_update", &self.forbid_changed_update())
             .finish_non_exhaustive()
     }
 }
@@ -140,7 +141,7 @@ impl CertificateTrust {
             os,
             pins,
             accepted: Mutex::default(),
-            forbid_changed_update: false,
+            forbid_changed_update: AtomicBool::new(false),
         }
     }
 
@@ -151,7 +152,7 @@ impl CertificateTrust {
             os: None,
             pins,
             accepted: Mutex::default(),
-            forbid_changed_update: false,
+            forbid_changed_update: AtomicBool::new(false),
         }
     }
 
@@ -159,9 +160,18 @@ impl CertificateTrust {
     /// decision except the rejection it already is fails closed for a
     /// [`TrustProblem::Changed`] certificate, and the old pin is kept. Unknown certificates
     /// are unaffected.
-    pub fn with_forbid_changed_update(mut self, forbid: bool) -> Self {
-        self.forbid_changed_update = forbid;
+    pub fn with_forbid_changed_update(self, forbid: bool) -> Self {
+        self.set_forbid_changed_update(forbid);
         self
+    }
+
+    /// Changes that admin policy for the certificates decided from now on.
+    pub fn set_forbid_changed_update(&self, forbid: bool) {
+        self.forbid_changed_update.store(forbid, Ordering::Relaxed);
+    }
+
+    fn forbid_changed_update(&self) -> bool {
+        self.forbid_changed_update.load(Ordering::Relaxed)
     }
 
     /// Applies the user's decision about `certificate`.
@@ -182,7 +192,7 @@ impl CertificateTrust {
             TrustDecision::Reject => Err(RdpError::CertificateRejected),
             TrustDecision::AcceptOnce if changed => Err(RdpError::CertificateRejected),
             // 7-16: the policy overrides an update; the old pin stays.
-            TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update => {
+            TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update() => {
                 Err(RdpError::CertificateRejected)
             }
             TrustDecision::AcceptOnce => {
@@ -605,6 +615,37 @@ mod tests {
         assert!(
             handshake(&trust, acceptor).await.is_err(),
             "a reconnect is refused too"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_admin_policy_can_turn_on_after_the_trust_was_built() {
+        let (acceptor, der) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let old = Fingerprint::of(b"the certificate seen before");
+        pins.pin(ENDPOINT, old).expect("pin");
+        let trust = CertificateTrust::pins_only(pins.clone());
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+
+        trust.set_forbid_changed_update(true);
+        assert!(matches!(
+            trust
+                .decide(&untrusted, TrustDecision::AcceptAndRemember)
+                .await,
+            Err(RdpError::CertificateRejected)
+        ));
+        assert_eq!(pins.pinned(ENDPOINT).expect("pins"), Some(old));
+
+        trust.set_forbid_changed_update(false);
+        trust
+            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .await
+            .expect("the update is allowed again");
+        assert_eq!(
+            pins.pinned(ENDPOINT).expect("pins"),
+            Some(Fingerprint::of(&der))
         );
     }
 

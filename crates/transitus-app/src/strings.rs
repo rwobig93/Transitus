@@ -4403,8 +4403,8 @@ pub const fn open_on_label(open_on: crate::panels::state::OpenOn) -> &'static st
     }
 }
 pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
-pub const NOTE_HOST_KEYS_RESTART: &str =
-    "Host key settings apply to sessions opened after Transitus restarts";
+pub const NOTE_HOST_KEYS_NEXT_SESSION: &str =
+    "Host key settings apply to sessions opened or reconnected after you save";
 pub const LABEL_HOST_KEY_TOFU: &str = "Confirm new hosts";
 pub const DESC_HOST_KEY_TOFU: &str =
     "Default: Yes. No refuses hosts that are not in the known hosts list";

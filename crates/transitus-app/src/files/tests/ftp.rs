@@ -33,11 +33,11 @@ fn ftp_harness(password: Option<&str>) -> Harness {
                 vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-                pkcs11_module: None,
+                pkcs11_module: Shared::default(),
             },
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),
-            rules: AlgorithmRules::default(),
+            rules: AlgorithmRules::default().into(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     };

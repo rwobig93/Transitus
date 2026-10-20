@@ -36,7 +36,7 @@ use crate::session::test_support::{
     ClosedPort, Harness, SSH_PASSWORD, SftpFiles, SshServer, bounded, wait_until,
 };
 use crate::session::transports::{
-    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, Shared, SystemConnector,
 };
 use crate::session_lock::VaultSlot;
 use crate::updates::OpenWork;
@@ -59,11 +59,11 @@ fn harness(server: &SshServer) -> Harness {
                 vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-                pkcs11_module: None,
+                pkcs11_module: Shared::default(),
             },
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),
-            rules: AlgorithmRules::default(),
+            rules: AlgorithmRules::default().into(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     };

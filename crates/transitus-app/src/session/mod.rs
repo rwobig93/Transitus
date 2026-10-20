@@ -99,7 +99,7 @@ use self::spec::{
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
-    SerialPorts, SshDialer, SystemConnector,
+    SerialPorts, Shared, SshDialer, SystemConnector,
 };
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -251,6 +251,12 @@ pub struct FileOpen {
 pub type ChainSource =
     Arc<dyn Fn(&str, Option<TabId>) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
 
+/// The policy-derived values the connector reads when a connection starts.
+struct LivePolicy {
+    rules: Shared<AlgorithmRules>,
+    pkcs11_module: Shared<Option<PathBuf>>,
+}
+
 /// The session registry. See the module docs.
 pub struct Sessions {
     escape_policy: SharedEscapePolicy,
@@ -260,6 +266,8 @@ pub struct Sessions {
     chains: Option<ChainSource>,
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
+    /// The policy cells the connector reads at connect time, for [`Self::refresh_policy`].
+    live_policy: Option<LivePolicy>,
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
     /// The connection side of [`Self::prompts`], for file sessions that ask outside SSH (FTP).
     prompt_hub: Option<PromptHub>,
@@ -305,6 +313,7 @@ impl Sessions {
             connector: None,
             chains: None,
             verifier: None,
+            live_policy: None,
             hub_rx: None,
             prompt_hub: None,
             prompts: PromptQueue::default(),
@@ -374,6 +383,13 @@ impl Sessions {
         )
     }
 
+    fn algorithm_rules(effective: &EffectiveSettings) -> AlgorithmRules {
+        AlgorithmRules {
+            profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
+            host_keys: Self::host_key_policy(effective),
+        }
+    }
+
     /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
     /// connection and hop (5-2), one FIDO counter store (5-13), the vault and where a locked
     /// vault asks to be unlocked.
@@ -400,6 +416,8 @@ impl Sessions {
             verifier = verifier.with_read_only(Arc::new(openssh));
         }
         let verifier = Arc::new(verifier);
+        let rules = Shared::new(Self::algorithm_rules(effective));
+        let pkcs11_module = Shared::new(effective.pkcs11_module_path.clone());
         self.vault.clone_from(&vault);
         self.unlock.clone_from(&unlock);
         let env = ConnectEnv {
@@ -411,14 +429,11 @@ impl Sessions {
                 vault,
                 unlock,
                 counters: Arc::new(FileCounterStore::new(data_dir)),
-                pkcs11_module: effective.pkcs11_module_path.clone(),
+                pkcs11_module: pkcs11_module.clone(),
             },
             serial_ports: SerialPorts::System,
             chain_probe: ResourceProbe::new(),
-            rules: AlgorithmRules {
-                profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
-                host_keys: host_key_policy,
-            },
+            rules: rules.clone(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         };
         self.chains = Some(Arc::new({
@@ -429,12 +444,42 @@ impl Sessions {
         }));
         self.connector = Some(Box::new(SystemConnector { env }));
         self.verifier = Some(verifier);
+        self.live_policy = Some(LivePolicy {
+            rules,
+            pkcs11_module,
+        });
         self.hub_rx = Some(rx);
         self.data_dir = Some(data_dir.to_owned());
         drop(Self::sweep_session_logs(
             data_dir,
             effective.session_log_retention_days,
         ));
+    }
+
+    /// Applies the policy and host key choices in `effective` to the connections that start from
+    /// now on (new tabs and reconnects); open connections keep what they connected with. The host
+    /// key policy and the changed-key rule go to the one shared verifier, the algorithm rules and
+    /// the PKCS#11 module to the cells the connectors read. Returns whether anything changed;
+    /// unchanged values are left alone, so saving an unrelated setting rebuilds nothing.
+    pub fn refresh_policy(&mut self, effective: &EffectiveSettings) -> bool {
+        let (Some(verifier), Some(live)) = (&self.verifier, &self.live_policy) else {
+            return false;
+        };
+        let host_keys = Self::host_key_policy(effective);
+        let forbid_changed = effective.forbid_changed_identity_update;
+        let mut changed = false;
+        if verifier.policy() != host_keys {
+            verifier.set_policy(host_keys);
+            changed = true;
+        }
+        if verifier.forbids_changed_key_override() != forbid_changed {
+            verifier.set_forbid_changed_key_override(forbid_changed);
+            self.prompts.set_forbid_changed_update(forbid_changed);
+            changed = true;
+        }
+        changed |= live.rules.set(Self::algorithm_rules(effective));
+        changed |= live.pkcs11_module.set(effective.pkcs11_module_path.clone());
+        changed
     }
 
     /// Deletes the session logs older than `days` from the session log folder under `data_dir`

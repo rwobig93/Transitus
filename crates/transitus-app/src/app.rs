@@ -807,6 +807,11 @@ impl App {
                     .set(self.settings.effective().terminal_input.into());
                 self.tab_title
                     .set(self.settings.effective().tab_title.clone());
+                // New tabs and reconnects use the policy and host key choices saved now.
+                self.sessions.refresh_policy(self.settings.effective());
+                self.rdp.set_forbid_changed_update(
+                    self.settings.effective().forbid_changed_identity_update,
+                );
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
                 ActionBarSetting::set_global(self.settings.effective().remote_action_bar);
                 chrome_keys::ConnectBarChordSetting::set_global(

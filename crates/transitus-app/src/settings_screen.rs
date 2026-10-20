@@ -2606,7 +2606,7 @@ impl SettingsModel {
             SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
             SettingsSection::PanelOpening => rows_card(&RowId::PANEL_OPENING),
             SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
-                text(strings::NOTE_HOST_KEYS_RESTART)
+                text(strings::NOTE_HOST_KEYS_NEXT_SESSION)
                     .size(12)
                     .style(secondary_text),
             ),

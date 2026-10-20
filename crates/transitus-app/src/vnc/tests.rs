@@ -44,7 +44,7 @@ use crate::rdp_session::RdpKey;
 use crate::session::spec::{SavedStop, SessionKey};
 use crate::session::test_support::{ClosedPort, PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
-    AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
+    AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, Shared, SystemConnector,
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
@@ -261,7 +261,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
                 vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-                pkcs11_module: None,
+                pkcs11_module: Shared::default(),
             },
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),

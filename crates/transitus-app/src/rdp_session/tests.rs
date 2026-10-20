@@ -1345,6 +1345,46 @@ fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
     assert!(!rdp.has_prompt(), "the abandoned dialog is withdrawn");
 }
 
+/// The answer a changed-certificate question gets when the user presses "update the pin".
+fn answer_to_update(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) -> TrustDecision {
+    let (mut ask, mut rx) = trust_ask(tab);
+    ask.certificate.problem = transitus_rdp::TrustProblem::Changed {
+        pinned: transitus_rdp::Fingerprint::of(b"old"),
+    };
+    let _ = rdp.update(Message::Trust(ask), windows);
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::AcceptAndRemember)),
+        windows,
+    );
+    rx.try_recv().expect("the question was answered")
+}
+
+#[test]
+fn the_changed_certificate_policy_applies_to_the_questions_asked_after_it_changes() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    assert_eq!(
+        answer_to_update(&mut rdp, &mut windows, tab),
+        TrustDecision::AcceptAndRemember,
+        "allowed at first"
+    );
+
+    rdp.set_forbid_changed_update(true);
+    assert_eq!(
+        answer_to_update(&mut rdp, &mut windows, tab),
+        TrustDecision::Reject,
+        "the update is refused after the policy turned on"
+    );
+
+    rdp.set_forbid_changed_update(false);
+    assert_eq!(
+        answer_to_update(&mut rdp, &mut windows, tab),
+        TrustDecision::AcceptAndRemember,
+        "and offered again when it turns off"
+    );
+}
+
 fn sync_clocks(rdp: &mut RdpSessions) {
     rdp.sync_connect_clocks(std::time::Instant::now(), |_| false);
 }

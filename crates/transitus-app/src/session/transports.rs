@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
@@ -461,6 +461,56 @@ impl DelegationLog {
     }
 }
 
+/// A value every clone shares and a connection reads when it starts: changing it reaches the
+/// connections that follow and leaves the ones already running as they are.
+#[derive(Debug)]
+pub struct Shared<T>(Arc<RwLock<T>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: Default> Default for Shared<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(RwLock::new(value)))
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    pub fn get(&self) -> T {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl<T: PartialEq> Shared<T> {
+    /// Stores `value`; false, with nothing written, when it is what the cell holds already.
+    pub fn set(&self, value: T) -> bool {
+        let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if *held == value {
+            return false;
+        }
+        *held = value;
+        true
+    }
+}
+
 /// Builds a session's (or a jump hop's) [`AuthRegistry`] from its configuration.
 #[derive(Clone)]
 pub struct AuthFactory {
@@ -471,8 +521,8 @@ pub struct AuthFactory {
     pub unlock: Option<UnlockHub>,
     /// Shared by every session so FIDO counter checks span connections (5-13).
     pub counters: Arc<dyn CounterStore>,
-    /// The effective `pkcs11_module_path` setting.
-    pub pkcs11_module: Option<PathBuf>,
+    /// The effective `pkcs11_module_path` setting, read each time a registry is built.
+    pub pkcs11_module: Shared<Option<PathBuf>>,
 }
 
 /// Reads stored credentials from the vault; when it is locked, asks the user to unlock it (at
@@ -710,8 +760,8 @@ impl AuthFactory {
     /// The PKCS#11 signer, only when a module is configured: loading a discovered module for
     /// every connection would slow down everyone without a card.
     fn pkcs11_signer(&self, filter: &KeyFilter) -> Option<SmartCardSigner> {
-        let module = self.pkcs11_module.as_deref()?;
-        match SmartCardSigner::pkcs11(Some(module)) {
+        let module = self.pkcs11_module.get()?;
+        match SmartCardSigner::pkcs11(Some(&module)) {
             Ok(signer) => Some(signer.with_filter(filter.clone())),
             Err(err) => {
                 tracing::info!(error = %err, "PKCS#11 smart card signer unavailable");
@@ -747,7 +797,7 @@ fn existing_files<'a>(
 
 /// What limits the algorithms an SSH connection may use: which profiles the admin allows, and
 /// whether the host key policy lets legacy host key algorithms into the offer.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlgorithmRules {
     pub profiles: AlgorithmPolicy,
     pub host_keys: HostKeyPolicy,
@@ -1216,8 +1266,9 @@ pub struct ConnectEnv {
     pub serial_ports: SerialPorts,
     /// Probe for chains, so a leak test sees every hop.
     pub chain_probe: ResourceProbe,
-    /// The admin policy on SSH algorithm profiles and the host key policy of the verifier.
-    pub rules: AlgorithmRules,
+    /// The admin policy on SSH algorithm profiles and the host key policy of the verifier, read
+    /// when a connection starts.
+    pub rules: Shared<AlgorithmRules>,
     /// How long a trusted X11 question waits for an answer before it counts as a refusal.
     pub x11_prompt_timeout: Duration,
 }
@@ -1236,7 +1287,7 @@ impl SystemConnector {
             .as_deref()
             .map(|dir| ProfileSet::load(dir, keepalive))
             .unwrap_or_default();
-        profiles.rules = self.env.rules.clone();
+        profiles.rules = self.env.rules.get();
         profiles
     }
 
@@ -1653,7 +1704,7 @@ mod tests {
             vault: VaultSlot::default(),
             unlock: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-            pkcs11_module: None,
+            pkcs11_module: Shared::default(),
         }
     }
 
@@ -1787,7 +1838,7 @@ mod tests {
     #[test]
     fn the_sessions_smart_card_key_restricts_the_card_signer() {
         let mut factory = factory(AuthSources::prompts_only());
-        factory.pkcs11_module = Some(PathBuf::from("no-such-module.so"));
+        factory.pkcs11_module = Some(PathBuf::from("no-such-module.so")).into();
         let choice = SmartCardKeyChoice {
             token_label: Some("work card".into()),
             key_label: Some("PIV AUTH".into()),
@@ -1814,7 +1865,7 @@ mod tests {
             .expect("a module");
         assert!(!any.filter().is_set(), "no choice offers every key");
 
-        factory.pkcs11_module = None;
+        factory.pkcs11_module = None.into();
         assert!(factory.pkcs11_signer(&chosen).is_none());
     }
 
@@ -1929,7 +1980,8 @@ mod tests {
                 rules: AlgorithmRules {
                     profiles,
                     ..AlgorithmRules::default()
-                },
+                }
+                .into(),
                 x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
             },
         }
@@ -2081,6 +2133,49 @@ mod tests {
         assert!(
             refused.0.contains("does not allow SSH algorithm profile"),
             "{refused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chain_connector_source_built_earlier_reads_the_rules_set_later() {
+        let open = connector(false, AlgorithmPolicy::default());
+        // What the chain source of the registry holds: a clone of the environment.
+        let earlier = SystemConnector {
+            env: open.env.clone(),
+        };
+        let legacy = saved_hop(SshSessionOptions {
+            algorithm_override: Some(custom(&AlgorithmProfile::legacy_network_gear())),
+            ..SshSessionOptions::default()
+        });
+        assert!(hop_setup(&earlier, &legacy).await.is_ok(), "allowed first");
+
+        assert!(open.env.rules.set(AlgorithmRules {
+            profiles: AlgorithmPolicy {
+                forbid_legacy: true,
+                allowed_profiles: None,
+            },
+            ..AlgorithmRules::default()
+        }));
+
+        let Err(refused) = hop_setup(&earlier, &legacy).await else {
+            panic!("the earlier source must see the new rule");
+        };
+        assert!(
+            refused.0.contains("forbids legacy SSH algorithms"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_registry_built_before_the_pkcs11_module_changed_reads_the_new_one() {
+        let first = factory(AuthSources::prompts_only());
+        let clone = first.clone();
+        assert!(clone.pkcs11_module.get().is_none());
+        assert!(first.pkcs11_module.set(Some(PathBuf::from("card.so"))));
+        assert_eq!(clone.pkcs11_module.get(), Some(PathBuf::from("card.so")));
+        assert!(
+            !first.pkcs11_module.set(Some(PathBuf::from("card.so"))),
+            "the same value is not a change"
         );
     }
 

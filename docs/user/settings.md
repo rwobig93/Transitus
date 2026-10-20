@@ -48,7 +48,7 @@ The three **Terminal input** settings apply at once to every open and new sessio
 
 The **Session tab text** settings are read when a tab connects or reconnects, so tabs that are already open keep their text. No administrator policy governs them
 
-The **Panels and sending** and **Panel opening** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
+The **Panels and sending** and **Panel opening** settings apply at once. The **SSH host keys** settings apply to the sessions that start afterwards (new tabs and reconnects); a tab that is already connected keeps what it connected with. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
 If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored. That section appears first in the list, with a warning mark, only while there are such values, and the window opens on it. Values of your own `settings.toml` that were not used (a custom proxy that breaks the rules, see [Network](#network)) are listed the same way under **Settings problems**, right after it. Load and save errors are shown above the selected section
 

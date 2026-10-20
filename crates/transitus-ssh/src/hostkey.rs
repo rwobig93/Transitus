@@ -44,7 +44,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use russh::keys::ssh_key::public::KeyData;
@@ -550,7 +551,7 @@ fn warning_reason(text: &str) -> String {
 pub struct KnownHostsVerifier {
     store: Arc<KnownHostsStore>,
     read_only: Vec<Arc<ReadOnlyKnownHosts>>,
-    policy: HostKeyPolicy,
+    policy: RwLock<HostKeyPolicy>,
     prompter: Arc<dyn HostKeyPrompter>,
     prompt_timeout: Duration,
     /// One TOFU prompt at a time; a second connection to the same new host re-checks the
@@ -559,7 +560,7 @@ pub struct KnownHostsVerifier {
     pending: Mutex<HashMap<HostName, ChangedHostKey>>,
     clock: fn() -> u64,
     /// Admin policy (7-16): [`Self::override_changed_key`] always refuses.
-    forbid_changed_key_override: bool,
+    forbid_changed_key_override: AtomicBool,
 }
 
 impl KnownHostsVerifier {
@@ -567,32 +568,44 @@ impl KnownHostsVerifier {
         Self {
             store,
             read_only: Vec::new(),
-            policy: HostKeyPolicy::default(),
+            policy: RwLock::new(HostKeyPolicy::default()),
             prompter,
             prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
             prompt_turn: tokio::sync::Mutex::new(()),
             pending: Mutex::new(HashMap::new()),
             clock: unix_now,
-            forbid_changed_key_override: false,
+            forbid_changed_key_override: AtomicBool::new(false),
         }
     }
 
     /// Applies the admin policy that forbids accepting a changed host key (7-16):
     /// [`Self::override_changed_key`] then refuses with [`OverrideError::Forbidden`] whatever
     /// the caller passes. Unknown hosts (TOFU) are unaffected.
-    pub fn with_forbid_changed_key_override(mut self, forbid: bool) -> Self {
-        self.forbid_changed_key_override = forbid;
+    pub fn with_forbid_changed_key_override(self, forbid: bool) -> Self {
+        self.set_forbid_changed_key_override(forbid);
         self
+    }
+
+    /// Changes that admin policy for the connections that follow.
+    pub fn set_forbid_changed_key_override(&self, forbid: bool) {
+        self.forbid_changed_key_override
+            .store(forbid, Ordering::Relaxed);
     }
 
     /// Whether the admin policy forbids the changed-key override (7-16), for the UI.
     pub fn forbids_changed_key_override(&self) -> bool {
-        self.forbid_changed_key_override
+        self.forbid_changed_key_override.load(Ordering::Relaxed)
     }
 
-    pub fn with_policy(mut self, policy: HostKeyPolicy) -> Self {
-        self.policy = policy;
+    pub fn with_policy(self, policy: HostKeyPolicy) -> Self {
+        self.set_policy(policy);
         self
+    }
+
+    /// Changes the host key policy for the connections that follow; a connection already past
+    /// its host key check keeps the answer it got.
+    pub fn set_policy(&self, policy: HostKeyPolicy) {
+        *self.policy.write().unwrap_or_else(PoisonError::into_inner) = policy;
     }
 
     /// Also consult `source` (for example [`ReadOnlyKnownHosts::openssh_user`]) for lookups,
@@ -614,7 +627,7 @@ impl KnownHostsVerifier {
     }
 
     pub fn policy(&self) -> HostKeyPolicy {
-        self.policy
+        *self.policy.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn store(&self) -> &Arc<KnownHostsStore> {
@@ -656,7 +669,7 @@ impl KnownHostsVerifier {
         change: &ChangedHostKey,
         confirmed_fingerprint: &str,
     ) -> Result<OverrideOutcome, OverrideError> {
-        if self.forbid_changed_key_override {
+        if self.forbids_changed_key_override() {
             return Err(OverrideError::Forbidden);
         }
         if self.pending_lock().get(&change.name) != Some(change) {
@@ -759,7 +772,7 @@ impl KnownHostsVerifier {
             name,
             cas.iter(),
             (self.clock)(),
-            self.policy.allow_legacy_hostkey_algos,
+            self.policy().allow_legacy_hostkey_algos,
         ) {
             CertificateCheck::Trusted { ca } => {
                 tracing::info!(host = %name, %ca, key_id = certificate.key_id(), "host certificate accepted");
@@ -781,7 +794,7 @@ impl KnownHostsVerifier {
         snapshot: Snapshot,
         warnings: &mut Vec<SshWarning>,
     ) -> HostKeyDecision {
-        if !self.policy.allow_legacy_hostkey_algos && is_legacy_key(key) {
+        if !self.policy().allow_legacy_hostkey_algos && is_legacy_key(key) {
             return reject(format!(
                 "{name} presented a legacy {} host key; policy does not allow legacy host key algorithms",
                 key.algorithm()
@@ -933,7 +946,7 @@ impl KnownHostsVerifier {
                 malformed.join(", ")
             )));
         }
-        if !self.policy.tofu {
+        if !self.policy().tofu {
             return Some(reject(format!(
                 "{name} is not a known host and policy does not allow trusting new host keys"
             )));
@@ -988,7 +1001,7 @@ impl HostKeyVerifier for KnownHostsVerifier {
             }
             if !snapshot.trusted_cas(&name).is_empty() && preferred.host_key_certificates.is_empty()
             {
-                let allow_legacy = self.policy.allow_legacy_hostkey_algos;
+                let allow_legacy = self.policy().allow_legacy_hostkey_algos;
                 preferred.host_key_certificates = preferred
                     .key
                     .iter()
@@ -1006,7 +1019,8 @@ impl HostKeyVerifier for KnownHostsVerifier {
         context: &HostKeyContext,
         negotiated: &NegotiatedAlgorithms,
     ) -> KexVerdict {
-        if self.policy.strict_kex_required && !negotiated.strict_kex {
+        let policy = self.policy();
+        if policy.strict_kex_required && !negotiated.strict_kex {
             return KexVerdict::Refuse {
                 reason: format!(
                     "{}:{} does not support strict key exchange (kex-strict-s-v00@openssh.com) and \
@@ -1015,8 +1029,7 @@ impl HostKeyVerifier for KnownHostsVerifier {
                 ),
             };
         }
-        if !self.policy.allow_legacy_hostkey_algos
-            && is_legacy_host_key_algorithm(&negotiated.host_key)
+        if !policy.allow_legacy_hostkey_algos && is_legacy_host_key_algorithm(&negotiated.host_key)
         {
             return KexVerdict::Refuse {
                 reason: format!(
@@ -1229,6 +1242,50 @@ mod tests {
             legacy.review_kex(&context, &negotiated("ssh-rsa", true)),
             KexVerdict::Proceed
         );
+    }
+
+    #[test]
+    fn a_policy_change_reaches_the_next_review_of_the_same_verifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let verifier = KnownHostsVerifier::new(store, Arc::new(NoHostKeyPrompter));
+        let context = HostKeyContext {
+            host: "h".into(),
+            port: 22,
+        };
+        let without_strict_kex = negotiated("ssh-ed25519", false);
+        assert_eq!(
+            verifier.review_kex(&context, &without_strict_kex),
+            KexVerdict::Proceed
+        );
+
+        verifier.set_policy(HostKeyPolicy {
+            strict_kex_required: true,
+            ..HostKeyPolicy::default()
+        });
+        assert!(verifier.policy().strict_kex_required);
+        assert!(matches!(
+            verifier.review_kex(&context, &without_strict_kex),
+            KexVerdict::Refuse { .. }
+        ));
+
+        verifier.set_policy(HostKeyPolicy::default());
+        assert_eq!(
+            verifier.review_kex(&context, &without_strict_kex),
+            KexVerdict::Proceed
+        );
+    }
+
+    #[test]
+    fn the_changed_key_rule_can_be_switched_on_a_shared_verifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let verifier = KnownHostsVerifier::new(store, Arc::new(NoHostKeyPrompter));
+        assert!(!verifier.forbids_changed_key_override());
+        verifier.set_forbid_changed_key_override(true);
+        assert!(verifier.forbids_changed_key_override());
+        verifier.set_forbid_changed_key_override(false);
+        assert!(!verifier.forbids_changed_key_override());
     }
 
     #[tokio::test]

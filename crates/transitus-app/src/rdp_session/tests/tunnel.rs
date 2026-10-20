@@ -13,7 +13,7 @@ use transitus_ssh::verifier::PinnedHostKeys;
 use super::*;
 use crate::session::test_support::{PasswordDesk, SSH_PASSWORD, SshServer, bounded};
 use crate::session::transports::{
-    AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
+    AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, Shared, SystemConnector,
 };
 
 const GREETING: &[u8] = b"rdp-server-bytes";
@@ -46,7 +46,7 @@ fn chains_asking(ssh: &SshServer, prompter: Arc<dyn AuthPrompter>) -> ChainSourc
             vault: VaultSlot::default(),
             unlock: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-            pkcs11_module: None,
+            pkcs11_module: Shared::default(),
         },
         serial_ports: SerialPorts::Fake(FakeBackend::new()),
         chain_probe: ResourceProbe::new(),

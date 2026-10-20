@@ -34,7 +34,7 @@ use super::test_support::{
     wait_until,
 };
 use super::transports::{
-    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts,
+    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, Shared,
     SystemConnector,
 };
 use super::{Message, Sessions};
@@ -52,6 +52,7 @@ use crate::workspace::{self, Content, TabId};
 mod credential_username;
 mod forward_policy;
 mod keepalive;
+mod policy_refresh;
 mod prompt_origin;
 mod reconnect_properties;
 mod saved_reread;
@@ -84,11 +85,11 @@ fn system_with(
                 vault: VaultSlot::default(),
                 unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
-                pkcs11_module: None,
+                pkcs11_module: Shared::default(),
             },
             serial_ports: SerialPorts::Fake(ports),
             chain_probe: ResourceProbe::new(),
-            rules,
+            rules: rules.into(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     }

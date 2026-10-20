@@ -7,12 +7,14 @@
 //! that do not compile are left out (and logged by position, never by pattern) and the others
 //! still apply.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use transitus_core::model::{HighlightProfile, TerminalSettings};
-use transitus_core::profiles::Profiles;
+use transitus_core::model::{HighlightProfile, HighlightProfileId, TerminalSettings};
+use transitus_core::profiles::{Profiles, builtin};
 use transitus_core::storage::LoadError;
+use transitus_term::highlight::CompiledProfile;
 
 use crate::widgets::terminal::Terminal;
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
@@ -47,29 +49,71 @@ impl<'a> HighlightProfiles<'a> {
     }
 
     /// Gives `terminal` the highlight rules of the profile `settings` selects; with none, the
-    /// terminal highlights nothing.
+    /// terminal highlights nothing. A built-in profile is compiled once per process, any other
+    /// profile at each call.
     pub fn apply(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
-        let rules = self
+        let compiled = self
             .for_session(settings)
-            .map(|profile| CompiledRules::new(&profile.name, &profile.rules));
-        if let Some(rules) = &rules {
-            match &rules.failure {
-                Some(ProfileFailure::TooManyRules { count }) => {
-                    tracing::warn!(count, "highlight profile has too many rules, not applied");
-                }
-                Some(ProfileFailure::Engine(_)) => {
-                    tracing::warn!("highlight profile is too large for the engine, not applied");
-                }
-                None => {}
-            }
-            let skipped: Vec<usize> = rules.skipped().into_iter().map(|at| at + 1).collect();
-            if !skipped.is_empty() {
-                tracing::warn!(rules = ?skipped, "highlight rules that do not compile are skipped");
-            }
+            .and_then(|profile| BuiltinCompileCache::shared().get_or_compile(&profile));
+        terminal.highlight_mut().set_session_override(compiled);
+    }
+}
+
+/// The compiled form of each built-in highlight profile, kept for the life of the process so a
+/// tab open or a reconnect does not compile it again.
+pub struct BuiltinCompileCache {
+    entries: Mutex<HashMap<HighlightProfileId, Arc<CompiledProfile>>>,
+}
+
+impl BuiltinCompileCache {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
         }
-        terminal
-            .highlight_mut()
-            .set_session_override(rules.and_then(|rules| rules.compiled).map(Arc::new));
+    }
+
+    pub fn shared() -> &'static Self {
+        static SHARED: OnceLock<BuiltinCompileCache> = OnceLock::new();
+        SHARED.get_or_init(Self::new)
+    }
+
+    /// The compiled `profile`. The cache serves a profile that is the built-in of its id with
+    /// the built-in's own rules; any other profile (a file shadowing a built-in id included)
+    /// is compiled on every call. A compile with failures is not cached.
+    pub fn get_or_compile(&self, profile: &HighlightProfile) -> Option<Arc<CompiledProfile>> {
+        let is_builtin = builtin::get(profile.id).is_some_and(|b| b.profile.rules == profile.rules);
+        if !is_builtin {
+            return Self::compile(profile).0;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = entries.get(&profile.id) {
+            return Some(Arc::clone(cached));
+        }
+        let (compiled, clean) = Self::compile(profile);
+        if let (Some(compiled), true) = (&compiled, clean) {
+            entries.insert(profile.id, Arc::clone(compiled));
+        }
+        compiled
+    }
+
+    /// Compiles `profile` and logs what did not compile; the flag tells whether all of it did.
+    fn compile(profile: &HighlightProfile) -> (Option<Arc<CompiledProfile>>, bool) {
+        let rules = CompiledRules::new(&profile.name, &profile.rules);
+        match &rules.failure {
+            Some(ProfileFailure::TooManyRules { count }) => {
+                tracing::warn!(count, "highlight profile has too many rules, not applied");
+            }
+            Some(ProfileFailure::Engine(_)) => {
+                tracing::warn!("highlight profile is too large for the engine, not applied");
+            }
+            None => {}
+        }
+        let skipped: Vec<usize> = rules.skipped().into_iter().map(|at| at + 1).collect();
+        if !skipped.is_empty() {
+            tracing::warn!(rules = ?skipped, "highlight rules that do not compile are skipped");
+        }
+        let clean = rules.failure.is_none() && skipped.is_empty();
+        (rules.compiled.map(Arc::new), clean)
     }
 }
 
@@ -264,5 +308,55 @@ mod tests {
 
         assert_eq!(active(&mut open), Some(("live".to_owned(), 1)));
         assert_eq!(active(&mut next), Some(("live".to_owned(), 2)));
+    }
+
+    fn shared_profile(terminal: &mut Terminal) -> Arc<CompiledProfile> {
+        Arc::clone(terminal.highlight_mut().active_profile().expect("applied"))
+    }
+
+    #[test]
+    fn a_built_in_is_compiled_once_and_shared_by_every_tab_and_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = choosing(Some(builtin::all()[0].profile.id));
+
+        let mut one = applied(dir.path(), &settings);
+        let mut two = applied(dir.path(), &settings);
+        let first = shared_profile(&mut one);
+        assert!(Arc::ptr_eq(&first, &shared_profile(&mut two)));
+
+        HighlightProfiles::new(Some(dir.path())).apply(&mut one, &settings);
+        assert!(Arc::ptr_eq(&first, &shared_profile(&mut one)));
+    }
+
+    #[test]
+    fn a_user_profile_with_a_built_ins_rules_gets_its_own_compile_each_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let built_in = &builtin::all()[0].profile;
+        let copy = profile("copy", built_in.rules.clone());
+        store(dir.path(), &copy);
+        let settings = choosing(Some(copy.id));
+
+        let mut one = applied(dir.path(), &settings);
+        let mut two = applied(dir.path(), &settings);
+        let mut shipped = applied(dir.path(), &choosing(Some(built_in.id)));
+
+        let (one, two) = (shared_profile(&mut one), shared_profile(&mut two));
+        assert!(!Arc::ptr_eq(&one, &two));
+        assert!(!Arc::ptr_eq(&one, &shared_profile(&mut shipped)));
+    }
+
+    #[test]
+    fn a_profile_reusing_a_built_in_id_with_other_rules_is_compiled_from_its_own_rules() {
+        let built_in = &builtin::all()[0].profile;
+        let mut shadow = profile(&built_in.name, vec![rule("only-this")]);
+        shadow.id = built_in.id;
+
+        let cache = BuiltinCompileCache::shared();
+        let compiled = cache.get_or_compile(&shadow).expect("compiles");
+        let shipped = cache.get_or_compile(built_in).expect("compiles");
+
+        assert_eq!(compiled.rule_count(), 1);
+        assert!(shipped.rule_count() > 1);
+        assert!(!Arc::ptr_eq(&compiled, &shipped));
     }
 }

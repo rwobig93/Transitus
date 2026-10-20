@@ -20,22 +20,36 @@
 //! (ASCII rows scanned without a byte-to-column table, no literal prefilter
 //! on per-rule searches, early exit of the pattern-set walk). Lines without
 //! any match cost 0.155 s / 0.200 s before and 0.085 s after.
+//!
+//! Built-in profiles (34-11): `compile/<slug>` times `CompiledRules::new` over the built-in
+//! rules and `builtin_throughput/<slug>/{ascii,mixed}` runs 200 000 lines built from the
+//! profile's sample (ASCII, then with a CJK and box-drawing tail); each run is the grid path
+//! plus highlight (`grid_plus_highlight`), not the highlight pass alone. Measured on the
+//! Windows 11 dev host on 2026-10-20 (release, criterion median, 10 samples, the 12 built-ins
+//! of 34-05..34-09): compile 8.6 ms (serial-console) to 23.9 ms (linux-servers), 12.5 to
+//! 14.9 ms for most; 200 000 ASCII lines 0.65 s (app-logs) to 1.59 s (firewall-security),
+//! 200 000 mixed lines 0.85 s (serial-console) to 1.84 s (firewall-security); about 13 to 15
+//! MiB/s for every profile.
 
 use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use transitus_core::profiles::builtin;
 use transitus_term::grid::Grid;
 use transitus_term::highlight::{
     CompiledProfile, FrameBudget, HighlightEngine, HighlightProfile, HighlightRule, Overlay,
     ProfileSelection,
 };
 use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
+use transitus_term::stored_rules::CompiledRules;
 
 const ROWS: usize = 24;
 const COLS: usize = 120;
 const LINES: usize = 8_000;
 const RULES: usize = 100;
+/// Lines per built-in profile run.
+const BUILTIN_LINES: usize = 200_000;
 /// Lines fed between highlight passes (roughly one frame of output).
 const FRAME_LINES: usize = 24;
 
@@ -164,5 +178,46 @@ fn highlight_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, highlight_throughput);
+/// The sample lines of a built-in profile, cycled to `count` lines that all differ by a number;
+/// `tail` is appended to each (empty for the ASCII mix).
+fn sample_corpus(sample: &str, count: usize, tail: &str) -> Vec<String> {
+    let lines: Vec<&str> = sample.lines().filter(|l| !l.trim().is_empty()).collect();
+    (0..count)
+        .map(|i| format!("{} #{i}{tail}", lines[i % lines.len()]))
+        .collect()
+}
+
+/// Compile time and throughput of every built-in profile, through the stored-rules path a
+/// session takes.
+fn builtin_profiles(c: &mut Criterion) {
+    let mut compile = c.benchmark_group("compile");
+    for built_in in builtin::all() {
+        let rules = &built_in.profile.rules;
+        compile.bench_function(built_in.slug, |b| {
+            b.iter(|| black_box(CompiledRules::new(&built_in.profile.name, rules)))
+        });
+    }
+    compile.finish();
+
+    let mut group = c.benchmark_group("builtin_throughput");
+    group.sample_size(10);
+    for built_in in builtin::all() {
+        let compiled = Arc::new(
+            CompiledRules::new(&built_in.profile.name, &built_in.profile.rules)
+                .compiled
+                .expect("built-in compiles"),
+        );
+        for (kind, tail) in [("ascii", ""), ("mixed", " 日本語 │ ├─")] {
+            let lines = sample_corpus(&built_in.sample, BUILTIN_LINES, tail);
+            let bytes: usize = lines.iter().map(String::len).sum();
+            group.throughput(Throughput::Bytes(bytes as u64));
+            group.bench_function(format!("{}/{kind}", built_in.slug), |b| {
+                b.iter(|| grid_plus_highlight(&lines, &compiled))
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, highlight_throughput, builtin_profiles);
 criterion_main!(benches);

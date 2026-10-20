@@ -29,9 +29,9 @@
 //! # Tab inside the content
 //!
 //! Dialogs drawn through `dialogs::modal` get Tab and Shift+Tab from the app (`dialogs::focus`).
-//! A question drawn inside a tab (the VNC identity question) is not a modal, so the app leaves
-//! Tab to the remote display; [`ModalKeys::with_tab_traversal`] makes the wrapper move focus
-//! between the focusable widgets of its own content instead.
+//! Content that is not a modal (the Settings and editor windows) gets no Tab from the app;
+//! [`ModalKeys::with_tab_traversal`] makes the wrapper move focus between the focusable widgets
+//! of its own content instead.
 
 use std::slice;
 

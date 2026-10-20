@@ -1,7 +1,8 @@
 //! What a VNC tab connects to ([`VncTarget`]) and how ([`Recipe`]): the route (direct TCP or a
-//! 5-4 proxy chain), the credentials (vault reference, or a password typed into the tab), the
-//! security types the session's preference allows, the server identity trust (pins on disk,
-//! prompts in the tab) and the framebuffer the session decodes into.
+//! 5-4 proxy chain), the credentials (vault reference, or a password typed into the password
+//! dialog), the security types the session's preference allows, the server identity trust (pins
+//! on disk, questions as dialogs over the tab's window) and the framebuffer the session decodes
+//! into.
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};

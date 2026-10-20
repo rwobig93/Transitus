@@ -11,7 +11,7 @@ With `RdpAllowTlsOnly` set to `0` (Linux: `rdp_allow_tls_only = false`) no sessi
 - The session editor locks the choice to NLA and shows the lock badge. A session already stored as TLS only opens with the choice locked and a notice that it will not connect until it is saved; saving it sets NLA
 - Scripts and the automation API cannot save a TLS-only session: the write is refused with "RDP without NLA is locked by the administrator policy". Saving a session with NLA is always accepted
 - A TLS-only session is refused when it connects, whatever way it got there (an import, a copied session file, a hand-edited file). The tab shows "The administrator policy requires NLA for RDP" and Transitus neither connects with TLS only nor falls back to NLA. Quick connects always use NLA
-- Sessions that already run are not touched; the policy applies from the next connect and policy changes are read at start-up
+- Sessions that already run are not touched; the policy applies from the next connect, and a policy change reaches new tabs and reconnects once a setting is saved in Settings, with no restart
 
 Unmanaged, `1` or `true` leaves the choice to each session, as before
 

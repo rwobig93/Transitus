@@ -23,7 +23,7 @@ An SSH session can forward ports, forward the local SSH agent and forward X11. E
   - "X11 forwarding is turned off by your administrator"
   - a forward beyond loopback is refused on its own with the reason, and the session's other forwards still start
 - Quick connects never use forwarding
-- Sessions that already run are not touched; the policy applies from the next connect and policy changes are read at start-up
+- Sessions that already run are not touched; the policy applies from the next connect, and a policy change reaches new tabs and reconnects once a setting is saved in Settings, with no restart
 
 ## Setting it
 

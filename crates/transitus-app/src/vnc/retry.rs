@@ -5,9 +5,9 @@
 //! follows the edit (endpoint, standing warnings, title, scaling, view-only). What only a manual
 //! Reconnect may do stops the retries instead, with the reason as the tab's failure: a deleted,
 //! retyped or unreadable session, another credential, a credential the vault cannot give now,
-//! a password typed into the tab for another server, a jump host login the tab did not open.
+//! a password typed in the dialog for another server, a jump host login the tab did not open.
 //! The server identity is checked on every attempt as on any connect, so a new or changed
-//! identity is still asked about in the tab.
+//! identity is still asked about in a dialog over the tab's window.
 
 use std::sync::Arc;
 

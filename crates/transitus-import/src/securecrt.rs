@@ -347,6 +347,7 @@ impl Collector {
             schema_version: Session::SCHEMA_VERSION,
             description: mapped.description,
             notes: mapped.notes,
+            protocol_profile: None,
             terminal: TerminalSettings::default(),
             order: None,
         });

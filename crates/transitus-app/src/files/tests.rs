@@ -98,6 +98,7 @@ fn scp_spec(server: &SshServer) -> ConnectSpec {
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal: TerminalSettings::default(),
         order: None,
     };
@@ -556,6 +557,7 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal: TerminalSettings::default(),
         order: None,
     };

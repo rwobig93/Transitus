@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
-    terminal_settings::TerminalSettings,
+    ProtocolProfileId, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -55,6 +55,9 @@ pub struct Session {
     /// Free-form notes; may span several lines.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// The protocol profile this session inherits from; `None` is the protocol default profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_profile: Option<ProtocolProfileId>,
 }
 
 impl Session {
@@ -843,6 +846,7 @@ mod tests {
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
             notes: String::new(),
+            protocol_profile: None,
             terminal: TerminalSettings::default(),
             order: None,
         }

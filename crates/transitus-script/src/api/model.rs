@@ -88,6 +88,7 @@ impl Session {
             order: None,
             description: String::new(),
             notes: self.notes,
+            protocol_profile: None,
         };
         session.set_description(&self.description);
         session
@@ -498,6 +499,7 @@ mod tests {
             order: None,
             description: "Core switch".into(),
             notes: "Rack 4\nvia the lab jump".into(),
+            protocol_profile: None,
         }
     }
 

@@ -7,16 +7,42 @@ use std::path::Path;
 
 use super::MAX_BACKUPS;
 use super::kind::ProfileKind;
+use super::protocol::ProtocolStores;
 use super::store::DeleteError;
 use crate::button_bar::BarAssignments;
-use crate::model::{ButtonBar, ButtonBarId, Session, SessionId};
+use crate::model::{
+    ButtonBar, ButtonBarId, ProfileProtocol, ProtocolProfile, ProtocolProfileId, Session, SessionId,
+};
 use crate::storage::{LoadError, Loaded, SingletonStore, TypedStore};
 
-/// A saved session that uses a profile.
+/// Something that uses a profile: a saved session, or a protocol profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Referrer {
+    /// The session; the nil id when the referrer is a protocol profile.
     pub id: SessionId,
+    /// The session name, or for a protocol profile its name with the protocol (`Default (SSH profile)`).
     pub name: String,
+    /// Set when the referrer is a protocol profile.
+    pub protocol_profile: Option<(ProfileProtocol, ProtocolProfileId)>,
+}
+
+impl Referrer {
+    pub fn session(id: SessionId, name: String) -> Self {
+        Self {
+            id,
+            name,
+            protocol_profile: None,
+        }
+    }
+
+    fn of_profile(profile: &dyn ProtocolProfile) -> Self {
+        let protocol = profile.protocol();
+        Self {
+            id: SessionId(uuid::Uuid::nil()),
+            name: format!("{} ({} profile)", profile.profile_name(), protocol.label()),
+            protocol_profile: Some((protocol, profile.profile_id())),
+        }
+    }
 }
 
 /// Who uses the profiles of a kind, and how to point them somewhere else.
@@ -66,10 +92,7 @@ impl<P: ProfileKind> Usage<P> for SessionUsage<P> {
         Ok(self
             .referencing(id)?
             .into_iter()
-            .map(|session| Referrer {
-                id: session.id,
-                name: session.name,
-            })
+            .map(|session| Referrer::session(session.id, session.name))
             .collect())
     }
 
@@ -82,6 +105,55 @@ impl<P: ProfileKind> Usage<P> for SessionUsage<P> {
             }
         }
         Ok(changed)
+    }
+}
+
+/// A profile kind that protocol profiles also point at (a unit of their terminal, keepalive or
+/// SSH group), next to the session fields of [`ProfileKind::referenced_by`].
+pub trait ProtocolReferences: ProfileKind {
+    /// The profile of this kind that `profile` names; a unit that is unset or says "none"
+    /// names no profile.
+    fn referenced_in(profile: &dyn ProtocolProfile) -> Option<Self::Id>;
+
+    /// Points the unit of `profile` that names a profile of this kind at `to` (`None` unsets the
+    /// unit, so it inherits); returns whether anything changed.
+    fn reassign_in(profile: &mut dyn ProtocolProfile, to: Option<Self::Id>) -> bool;
+}
+
+/// [`SessionUsage`] plus the stored protocol profiles that name the profile.
+pub struct ReferencedUsage<P> {
+    sessions: SessionUsage<P>,
+    profiles: ProtocolStores,
+}
+
+impl<P: ProtocolReferences> Usage<P> for ReferencedUsage<P> {
+    fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            sessions: SessionUsage::open(data_root)?,
+            profiles: ProtocolStores::open(data_root)?,
+        })
+    }
+
+    fn users(&self, id: P::Id) -> Result<Vec<Referrer>, DeleteError> {
+        let mut users = self.sessions.users(id)?;
+        let mut profiles = Vec::new();
+        self.profiles.visit(&mut |profile| {
+            if P::referenced_in(profile) == Some(id) {
+                profiles.push(Referrer::of_profile(profile));
+            }
+            false
+        })?;
+        profiles.sort_by_cached_key(|referrer| referrer.name.to_lowercase());
+        users.extend(profiles);
+        Ok(users)
+    }
+
+    fn reassign(&self, id: P::Id, to: Option<P::Id>) -> Result<usize, DeleteError> {
+        let sessions = self.sessions.reassign(id, to)?;
+        let profiles = self.profiles.visit(&mut |profile| {
+            P::referenced_in(profile) == Some(id) && P::reassign_in(profile, to)
+        })?;
+        Ok(sessions + profiles)
     }
 }
 
@@ -120,10 +192,7 @@ impl Usage<ButtonBar> for BarUsage {
         let mut found = Vec::new();
         for session in self.overrides_of(id)? {
             match self.sessions.load(session) {
-                Ok(loaded) => found.push(Referrer {
-                    id: session,
-                    name: loaded.into_value().name,
-                }),
+                Ok(loaded) => found.push(Referrer::session(session, loaded.into_value().name)),
                 Err(LoadError::NotFound(_)) => {}
                 Err(_) => return Err(DeleteError::SessionsUnreadable),
             }

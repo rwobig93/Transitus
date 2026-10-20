@@ -204,6 +204,7 @@ impl SessionMapper {
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
             notes: String::new(),
+            protocol_profile: None,
             terminal,
             order: None,
         });

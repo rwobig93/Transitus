@@ -85,6 +85,7 @@ impl ApiStore {
             order: None,
             description: String::new(),
             notes: request.notes,
+            protocol_profile: None,
         };
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;
@@ -100,9 +101,10 @@ impl ApiStore {
     pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
         let previous = self.load_session(session.id)?;
         let mut next = session.into_domain();
-        // The API does not carry these two, so an update keeps what the GUI stored.
+        // The API does not carry these three, so an update keeps what the GUI stored.
         next.terminal = previous.terminal.clone();
         next.order = previous.order;
+        next.protocol_profile = previous.protocol_profile;
         next.name = valid_name(next.name)?;
         valid_protocol(&next.protocol)?;
         self.policy.check(Some(&previous), &next)?;

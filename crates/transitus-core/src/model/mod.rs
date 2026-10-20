@@ -11,6 +11,7 @@ mod credential_ref;
 mod highlight_profile;
 mod inherit;
 mod keepalive_profile;
+mod protocol_profile;
 mod protocol_settings;
 mod proxy_ref;
 mod resolve;
@@ -32,6 +33,12 @@ pub use inherit::{
 };
 pub use keepalive_profile::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
+};
+pub use protocol_profile::{
+    BuiltinOverlay, FtpProtocolProfile, OverlayCheck, ProfileProtocol, ProtocolProfile,
+    ProtocolProfileId, RDP_MAX_RECONNECT_ATTEMPTS, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 pub use protocol_settings::{
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,

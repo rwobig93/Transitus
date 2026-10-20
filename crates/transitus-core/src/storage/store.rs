@@ -473,8 +473,10 @@ macro_rules! impl_stored_entity {
 
 use crate::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, Folder,
-    FolderId, HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, Session,
-    SessionId, SshConfigProfile, SshConfigProfileId,
+    FolderId, FtpProtocolProfile, HighlightProfile, HighlightProfileId, KeepaliveProfile,
+    KeepaliveProfileId, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
+    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 
 impl_stored_entity!(Session, SessionId, "sessions");
@@ -485,6 +487,46 @@ impl_stored_entity!(KeepaliveProfile, KeepaliveProfileId, "profiles/keepalive");
 impl_stored_entity!(SshConfigProfile, SshConfigProfileId, "profiles/ssh-config");
 impl_stored_entity!(ButtonBar, ButtonBarId, "button-bars");
 impl_stored_entity!(BroadcastGroup, BroadcastGroupId, "broadcast-groups");
+impl_stored_entity!(
+    SshProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/ssh"
+);
+impl_stored_entity!(
+    SftpProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/sftp"
+);
+impl_stored_entity!(
+    ScpProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/scp"
+);
+impl_stored_entity!(
+    TelnetProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/telnet"
+);
+impl_stored_entity!(
+    SerialProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/serial"
+);
+impl_stored_entity!(
+    RdpProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/rdp"
+);
+impl_stored_entity!(
+    VncProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/vnc"
+);
+impl_stored_entity!(
+    FtpProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/ftp"
+);
 
 #[cfg(test)]
 mod tests {

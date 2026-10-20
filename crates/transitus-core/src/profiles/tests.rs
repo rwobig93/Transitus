@@ -21,6 +21,7 @@ fn session(name: &str, protocol: ProtocolConfig, terminal: TerminalSettings) -> 
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal,
         order: None,
     }
@@ -130,10 +131,10 @@ fn an_ssh_profile_a_session_uses_needs_a_replacement_and_stays_when_refused() {
 
     assert_eq!(
         refused,
-        Err(DeleteError::Referenced(vec![Referrer {
-            id: user.id,
-            name: "core-sw".to_owned()
-        }]))
+        Err(DeleteError::Referenced(vec![Referrer::session(
+            user.id,
+            "core-sw".to_owned()
+        )]))
     );
     assert!(
         ssh.store.load(used.id).is_ok(),
@@ -316,10 +317,7 @@ fn a_bar_is_used_by_the_sessions_that_override_to_it_and_reassigned_there() {
     let users = bars.store.referrers(used.id).expect("users");
     assert_eq!(
         users,
-        [Referrer {
-            id: first.id,
-            name: "a".to_owned()
-        }],
+        [Referrer::session(first.id, "a".to_owned())],
         "a session that no longer exists is not a user"
     );
     assert!(matches!(

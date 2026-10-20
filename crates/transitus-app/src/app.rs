@@ -5120,6 +5120,7 @@ mod tests {
                 schema_version: Session::SCHEMA_VERSION,
                 description: String::new(),
                 notes: String::new(),
+                protocol_profile: None,
                 terminal: TerminalSettings::default(),
                 order: None,
             };
@@ -7337,6 +7338,7 @@ mod tests {
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
             notes: String::new(),
+            protocol_profile: None,
             terminal: TerminalSettings::default(),
             order: None,
         };

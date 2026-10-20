@@ -38,7 +38,8 @@ use transitus_core::model::{
     VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::model::{
-    InlineAlgorithms, SmartCardKeyChoice, VncClipboard, VncScaleMode, VncSecurityPreference,
+    InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SmartCardKeyChoice,
+    VncClipboard, VncScaleMode, VncSecurityPreference,
 };
 use transitus_display::Monitor;
 
@@ -647,7 +648,7 @@ impl DriveForm {
 }
 
 /// The most auto-reconnect attempts a session may ask for.
-const MAX_RDP_RECONNECTS: u32 = 20;
+const MAX_RDP_RECONNECTS: u32 = transitus_core::model::RDP_MAX_RECONNECT_ATTEMPTS;
 
 /// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
 /// the desktop scale override and the auto-reconnect attempts.
@@ -741,7 +742,9 @@ impl RdpForm {
             return Ok(None);
         }
         match text.trim_end_matches('%').trim().parse::<u32>() {
-            Ok(scale) if (100..=500).contains(&scale) => Ok(Some(scale)),
+            Ok(scale) if (RDP_MIN_SCALE_PERCENT..=RDP_MAX_SCALE_PERCENT).contains(&scale) => {
+                Ok(Some(scale))
+            }
             _ => Err(()),
         }
     }

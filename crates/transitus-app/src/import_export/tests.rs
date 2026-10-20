@@ -66,6 +66,7 @@ fn ssh_session(name: &str, folder: Option<FolderId>) -> Session {
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal: TerminalSettings::default(),
         order: None,
     }

@@ -163,6 +163,7 @@ fn serial_spec() -> ConnectSpec {
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal: TerminalSettings::default(),
         order: None,
     };
@@ -410,6 +411,7 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
         terminal: TerminalSettings::default(),
         order: None,
     }

@@ -99,6 +99,7 @@ fn session(
         order: None,
         description: String::new(),
         notes: String::new(),
+        protocol_profile: None,
     };
     session.set_description(description);
     session

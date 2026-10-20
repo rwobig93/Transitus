@@ -1,0 +1,517 @@
+//! Protocol profiles: one stored kind per protocol, each a set of the overlay groups of
+//! [`protocol_settings`](super::protocol_settings) that apply to the protocol.
+//!
+//! A profile holds only the units it sets; a session that names it (or the protocol's default
+//! profile) inherits the rest, down to the built-in baseline. The kinds do not share a generic
+//! struct so their schema names stay readable.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::model::{
+    ConnectThroughOverrides, ConnectThroughSettings, EndpointOverrides, EndpointSettings,
+    FtpOverrides, FtpSettings, KeepaliveOverrides, KeepaliveSettings, LoginOverrides,
+    LoginSettings, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale, RdpSettings,
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
+    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
+    TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
+    TerminalOverrides, VncOverrides, VncSettings, id_type,
+};
+
+id_type!(
+    ProtocolProfileId,
+    "Unique id of a protocol profile; shared by the eight kinds, whose store directories keep them apart."
+);
+
+/// The most auto-reconnect attempts an RDP session or profile may ask for.
+pub const RDP_MAX_RECONNECT_ATTEMPTS: u32 = 20;
+/// The smallest and largest RDP desktop scale, in percent.
+pub const RDP_MIN_SCALE_PERCENT: u32 = 100;
+pub const RDP_MAX_SCALE_PERCENT: u32 = 500;
+
+/// The protocol a profile kind serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileProtocol {
+    Ssh,
+    Sftp,
+    Scp,
+    Telnet,
+    Serial,
+    Rdp,
+    Vnc,
+    /// FTP and FTPS (the security is a unit of the profile).
+    Ftp,
+}
+
+impl ProfileProtocol {
+    pub const ALL: [Self; 8] = [
+        Self::Ssh,
+        Self::Sftp,
+        Self::Scp,
+        Self::Telnet,
+        Self::Serial,
+        Self::Rdp,
+        Self::Vnc,
+        Self::Ftp,
+    ];
+
+    /// The protocol a session of `config` belongs to.
+    pub fn of(config: &ProtocolConfig) -> Self {
+        match config {
+            ProtocolConfig::Ssh(_) => Self::Ssh,
+            ProtocolConfig::Sftp(_) => Self::Sftp,
+            ProtocolConfig::Scp(_) => Self::Scp,
+            ProtocolConfig::Telnet(_) => Self::Telnet,
+            ProtocolConfig::Serial(_) => Self::Serial,
+            ProtocolConfig::Rdp(_) => Self::Rdp,
+            ProtocolConfig::Vnc(_) => Self::Vnc,
+            ProtocolConfig::Ftp(_) => Self::Ftp,
+        }
+    }
+
+    /// A stable lowercase name, also the store directory of the kind.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Sftp => "sftp",
+            Self::Scp => "scp",
+            Self::Telnet => "telnet",
+            Self::Serial => "serial",
+            Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+            Self::Ftp => "ftp",
+        }
+    }
+
+    /// The name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Sftp => "SFTP",
+            Self::Scp => "SCP",
+            Self::Telnet => "Telnet",
+            Self::Serial => "Serial",
+            Self::Rdp => "RDP",
+            Self::Vnc => "VNC",
+            Self::Ftp => "FTP",
+        }
+    }
+
+    /// The name of this protocol's built-in profile.
+    pub fn builtin_name(self) -> String {
+        format!("Built-in ({})", self.label())
+    }
+
+    /// The pinned id of this protocol's built-in profile (UUIDv5, namespace URL, name
+    /// `urn:transitus:protocol-profile:<slug>`). Never change one: sessions and defaults name it.
+    pub fn builtin_id(self) -> ProtocolProfileId {
+        let id = match self {
+            Self::Ssh => "1c0cddbf-21d5-5e7f-98ea-d9cfea072fc0",
+            Self::Sftp => "9b1b8330-c085-56d0-adb3-b426d903aa8f",
+            Self::Scp => "75252c7e-b984-5f4c-859f-af8c5964655b",
+            Self::Telnet => "b845254c-66c4-5547-89a5-fda49e8eccf5",
+            Self::Serial => "3fd823fb-4cde-5c7b-830d-38d25d5bd136",
+            Self::Rdp => "993aab69-4ba2-5e77-adda-1262ab07c5d4",
+            Self::Vnc => "c31007bf-ceb9-539b-af00-bcee3cc0651f",
+            Self::Ftp => "32a26b9d-fa33-5c00-8529-084fa2004860",
+        };
+        ProtocolProfileId(Uuid::parse_str(id).expect("pinned ids are valid UUIDs"))
+    }
+
+    /// The protocol whose built-in profile is `id`.
+    pub fn of_builtin(id: ProtocolProfileId) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.builtin_id() == id)
+    }
+}
+
+/// What a profile of any kind offers without knowing its groups: the delete guard follows the
+/// profile references in the terminal, keepalive and SSH groups through it, and the validator
+/// asks it for its problems.
+pub trait ProtocolProfile {
+    fn protocol(&self) -> ProfileProtocol;
+
+    fn profile_id(&self) -> ProtocolProfileId;
+
+    fn profile_name(&self) -> &str;
+
+    /// Every problem with the units this profile sets, worded for the user.
+    fn problems(&self) -> Vec<String>;
+
+    fn terminal(&self) -> Option<&TerminalOverrides> {
+        None
+    }
+
+    fn terminal_mut(&mut self) -> Option<&mut TerminalOverrides> {
+        None
+    }
+
+    fn keepalive(&self) -> Option<&KeepaliveOverrides> {
+        None
+    }
+
+    fn keepalive_mut(&mut self) -> Option<&mut KeepaliveOverrides> {
+        None
+    }
+
+    fn ssh(&self) -> Option<&SshConnectionOverrides> {
+        None
+    }
+
+    fn ssh_mut(&mut self) -> Option<&mut SshConnectionOverrides> {
+        None
+    }
+}
+
+/// The check one group makes of the units it holds. A group with nothing to check keeps the
+/// empty default.
+pub trait OverlayCheck {
+    fn check(&self, problems: &mut Vec<String>) {
+        let _ = problems;
+    }
+}
+
+/// A group's complete overlay of the built-in baseline of `protocol`.
+pub trait BuiltinOverlay {
+    fn builtin_overlay(protocol: ProfileProtocol) -> Self;
+}
+
+macro_rules! builtin_overlay {
+    ($($overrides:ident, $settings:ident;)*) => {
+        $(
+            impl BuiltinOverlay for $overrides {
+                fn builtin_overlay(_: ProfileProtocol) -> Self {
+                    Self::complete(&$settings::builtin())
+                }
+            }
+        )*
+    };
+}
+
+builtin_overlay! {
+    SshConnectionOverrides, SshConnectionSettings;
+    SshExtrasOverrides, SshExtrasSettings;
+    LoginOverrides, LoginSettings;
+    ConnectThroughOverrides, ConnectThroughSettings;
+    TerminalOverrides, TerminalGroupSettings;
+    KeepaliveOverrides, KeepaliveSettings;
+    TabTitleOverrides, TabTitleSettings;
+    TelnetOverrides, TelnetSettings;
+    SerialLineOverrides, SerialLineSettings;
+    RdpOverrides, RdpSettings;
+    VncOverrides, VncSettings;
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings;
+    FtpOverrides, FtpSettings;
+}
+
+impl BuiltinOverlay for EndpointOverrides {
+    fn builtin_overlay(protocol: ProfileProtocol) -> Self {
+        Self::complete(&match protocol {
+            ProfileProtocol::Ssh | ProfileProtocol::Sftp | ProfileProtocol::Scp => {
+                EndpointSettings::SSH
+            }
+            ProfileProtocol::Telnet => EndpointSettings::TELNET,
+            ProfileProtocol::Rdp => EndpointSettings::RDP,
+            ProfileProtocol::Vnc => EndpointSettings::VNC,
+            ProfileProtocol::Ftp | ProfileProtocol::Serial => EndpointSettings::FTP,
+        })
+    }
+}
+
+impl OverlayCheck for EndpointOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        if self.port == Some(0) {
+            problems.push("the port must not be 0".to_owned());
+        }
+    }
+}
+
+impl OverlayCheck for LoginOverrides {
+    // An empty name is "explicitly no user name" and passes.
+    fn check(&self, problems: &mut Vec<String>) {
+        if let Some(name) = &self.user_name
+            && let Err(err) = crate::model::FtpSessionConfig::validate_username(name)
+        {
+            problems.push(err.to_string());
+        }
+    }
+}
+
+impl OverlayCheck for ConnectThroughOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        if let Some(ProxyChoice::Via(proxy)) = &self.connect_through
+            && let Err(err) = proxy.validate()
+        {
+            problems.push(err.to_string());
+        }
+    }
+}
+
+impl OverlayCheck for SshExtrasOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        for (index, forward) in self.forwards.iter().flatten().enumerate() {
+            if let Err(err) = forward.validate() {
+                problems.push(format!("port forward {}: {err}", index + 1));
+            }
+        }
+    }
+}
+
+impl OverlayCheck for TelnetOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        if let Some(terminal_type) = &self.terminal_type
+            && (terminal_type.is_empty() || !terminal_type.chars().all(|c| c.is_ascii_graphic()))
+        {
+            problems.push(
+                "the terminal type must not be empty and may only use printable characters \
+                 without spaces"
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+impl OverlayCheck for RdpOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        if let Some(RdpScale::Percent(percent)) = self.scale
+            && !(RDP_MIN_SCALE_PERCENT..=RDP_MAX_SCALE_PERCENT).contains(&percent)
+        {
+            problems.push(format!(
+                "the scale must be between {RDP_MIN_SCALE_PERCENT}% and {RDP_MAX_SCALE_PERCENT}%"
+            ));
+        }
+        if let Some(attempts) = self.reconnect_attempts
+            && attempts > RDP_MAX_RECONNECT_ATTEMPTS
+        {
+            problems.push(format!(
+                "the reconnect attempts must be at most {RDP_MAX_RECONNECT_ATTEMPTS}"
+            ));
+        }
+    }
+}
+
+macro_rules! no_checks {
+    ($($group:ident),* $(,)?) => { $(impl OverlayCheck for $group {})* };
+}
+
+no_checks!(
+    SshConnectionOverrides,
+    KeepaliveOverrides,
+    TerminalOverrides,
+    TabTitleOverrides,
+    SerialLineOverrides,
+    VncOverrides,
+    RemoteDesktopUiOverrides,
+    FtpOverrides,
+);
+
+fn is_unset<T: Default + PartialEq>(group: &T) -> bool {
+    *group == T::default()
+}
+
+/// Group accessors the delete guard needs, emitted for the groups a kind has.
+macro_rules! group_accessors {
+    (terminal) => {
+        fn terminal(&self) -> Option<&TerminalOverrides> {
+            Some(&self.terminal)
+        }
+        fn terminal_mut(&mut self) -> Option<&mut TerminalOverrides> {
+            Some(&mut self.terminal)
+        }
+    };
+    (keepalive) => {
+        fn keepalive(&self) -> Option<&KeepaliveOverrides> {
+            Some(&self.keepalive)
+        }
+        fn keepalive_mut(&mut self) -> Option<&mut KeepaliveOverrides> {
+            Some(&mut self.keepalive)
+        }
+    };
+    (ssh) => {
+        fn ssh(&self) -> Option<&SshConnectionOverrides> {
+            Some(&self.ssh)
+        }
+        fn ssh_mut(&mut self) -> Option<&mut SshConnectionOverrides> {
+            Some(&mut self.ssh)
+        }
+    };
+    ($other:ident) => {};
+}
+
+macro_rules! protocol_profile {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $protocol:ident {
+            $($field:ident : $group:ident),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+        pub struct $name {
+            pub id: ProtocolProfileId,
+            pub name: String,
+            $(
+                #[serde(default, skip_serializing_if = "is_unset")]
+                pub $field: $group,
+            )*
+            pub schema_version: u32,
+        }
+
+        impl $name {
+            /// Current schema version, consumed by storage migrations.
+            pub const SCHEMA_VERSION: u32 = 1;
+
+            /// A profile that sets nothing: every unit inherits.
+            pub fn empty(name: String) -> Self {
+                Self::with_id(ProtocolProfileId::random(), name)
+            }
+
+            fn with_id(id: ProtocolProfileId, name: String) -> Self {
+                Self {
+                    id,
+                    name,
+                    $($field: $group::default(),)*
+                    schema_version: Self::SCHEMA_VERSION,
+                }
+            }
+
+            /// The read-only profile that holds the built-in baseline of the protocol.
+            pub fn builtin_profile() -> Self {
+                let protocol = ProfileProtocol::$protocol;
+                Self {
+                    $($field: <$group as BuiltinOverlay>::builtin_overlay(protocol),)*
+                    ..Self::with_id(protocol.builtin_id(), protocol.builtin_name())
+                }
+            }
+
+            /// A copy with a fresh id and `name`; the units this profile does not set stay unset.
+            pub fn copy_named(&self, name: String) -> Self {
+                Self {
+                    id: ProtocolProfileId::random(),
+                    name,
+                    ..self.clone()
+                }
+            }
+        }
+
+        impl ProtocolProfile for $name {
+            fn protocol(&self) -> ProfileProtocol {
+                ProfileProtocol::$protocol
+            }
+
+            fn profile_id(&self) -> ProtocolProfileId {
+                self.id
+            }
+
+            fn profile_name(&self) -> &str {
+                &self.name
+            }
+
+            fn problems(&self) -> Vec<String> {
+                let mut problems = Vec::new();
+                $(OverlayCheck::check(&self.$field, &mut problems);)*
+                problems
+            }
+
+            $(group_accessors!($field);)*
+        }
+    };
+}
+
+protocol_profile! {
+    /// The defaults of SSH terminal sessions.
+    SshProtocolProfile, Ssh {
+        endpoint: EndpointOverrides,
+        ssh: SshConnectionOverrides,
+        ssh_extras: SshExtrasOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        terminal: TerminalOverrides,
+        keepalive: KeepaliveOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of SFTP file sessions (independent of the SSH profiles).
+    SftpProtocolProfile, Sftp {
+        endpoint: EndpointOverrides,
+        ssh: SshConnectionOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        keepalive: KeepaliveOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of SCP file sessions (independent of the SSH profiles).
+    ScpProtocolProfile, Scp {
+        endpoint: EndpointOverrides,
+        ssh: SshConnectionOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        keepalive: KeepaliveOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of Telnet sessions.
+    TelnetProtocolProfile, Telnet {
+        endpoint: EndpointOverrides,
+        telnet: TelnetOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        terminal: TerminalOverrides,
+        keepalive: KeepaliveOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of serial sessions.
+    SerialProtocolProfile, Serial {
+        serial: SerialLineOverrides,
+        login: LoginOverrides,
+        terminal: TerminalOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of RDP sessions.
+    RdpProtocolProfile, Rdp {
+        endpoint: EndpointOverrides,
+        rdp: RdpOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        remote_desktop: RemoteDesktopUiOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of VNC sessions.
+    VncProtocolProfile, Vnc {
+        endpoint: EndpointOverrides,
+        vnc: VncOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        remote_desktop: RemoteDesktopUiOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of FTP and FTPS sessions.
+    FtpProtocolProfile, Ftp {
+        endpoint: EndpointOverrides,
+        ftp: FtpOverrides,
+        login: LoginOverrides,
+        connect_through: ConnectThroughOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}

@@ -13,6 +13,7 @@
 pub mod builtin;
 pub mod defaults;
 pub mod kind;
+pub mod protocol;
 pub mod store;
 pub mod usage;
 pub mod validate;
@@ -31,7 +32,7 @@ pub use store::{
     AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,
     ProfileEntry, ProfileStore, ProfileValidator, SaveError, check_name,
 };
-pub use usage::{BarUsage, Referrer, SessionUsage, Usage};
+pub use usage::{BarUsage, ProtocolReferences, ReferencedUsage, Referrer, SessionUsage, Usage};
 pub use validate::{
     KeepaliveValidator, MAX_INTERVAL, MAX_KEY_CHARS, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES,
     MIN_INTERVAL, valid_key,

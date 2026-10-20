@@ -7,10 +7,11 @@ use std::fmt::Debug;
 
 use super::builtin;
 use super::defaults::{BarDefaults, DefaultFor, FileDefaults, ProfileDefaults};
-use super::usage::{BarUsage, SessionUsage, Usage};
+use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, Usage};
 use crate::model::{
-    ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId,
-    KeepaliveProfile, KeepaliveProfileId, Rgb, Session, SshConfigProfile, SshConfigProfileId,
+    AlgorithmChoice, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProtocolProfile, Rgb,
+    Session, SshConfigProfile, SshConfigProfileId,
 };
 use crate::storage::StoredEntity;
 
@@ -84,7 +85,7 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
 
 impl ProfileKind for ColorProfile {
     type Defaults = FileDefaults;
-    type Usage = SessionUsage<Self>;
+    type Usage = ReferencedUsage<Self>;
 
     fn name(&self) -> &str {
         &self.name
@@ -147,7 +148,7 @@ impl ProfileKind for ColorProfile {
 
 impl ProfileKind for HighlightProfile {
     type Defaults = FileDefaults;
-    type Usage = SessionUsage<Self>;
+    type Usage = ReferencedUsage<Self>;
 
     const DUPLICABLE: bool = true;
 
@@ -209,7 +210,7 @@ impl ProfileKind for HighlightProfile {
 
 impl ProfileKind for KeepaliveProfile {
     type Defaults = FileDefaults;
-    type Usage = SessionUsage<Self>;
+    type Usage = ReferencedUsage<Self>;
 
     fn name(&self) -> &str {
         &self.name
@@ -307,7 +308,7 @@ pub const MODERN: ModernAlgorithms = ModernAlgorithms {
 /// against its catalog), so it validates as it is.
 impl ProfileKind for SshConfigProfile {
     type Defaults = FileDefaults;
-    type Usage = SessionUsage<Self>;
+    type Usage = ReferencedUsage<Self>;
 
     fn name(&self) -> &str {
         &self.name
@@ -389,5 +390,53 @@ impl ProfileKind for ButtonBar {
             name,
             ..self.clone()
         }
+    }
+}
+
+/// A unit of a protocol profile that holds a [`ProfileChoice`] of this kind; unset (`to` of
+/// `None`) inherits.
+macro_rules! profile_choice_reference {
+    ($ty:ty, $group:ident, $group_mut:ident, $unit:ident) => {
+        impl ProtocolReferences for $ty {
+            fn referenced_in(profile: &dyn ProtocolProfile) -> Option<Self::Id> {
+                match profile.$group()?.$unit {
+                    Some(ProfileChoice::Use(id)) => Some(id),
+                    _ => None,
+                }
+            }
+
+            fn reassign_in(profile: &mut dyn ProtocolProfile, to: Option<Self::Id>) -> bool {
+                let Some(group) = profile.$group_mut() else {
+                    return false;
+                };
+                let next = to.map(ProfileChoice::Use);
+                let changed = group.$unit != next;
+                group.$unit = next;
+                changed
+            }
+        }
+    };
+}
+
+profile_choice_reference!(ColorProfile, terminal, terminal_mut, color_profile);
+profile_choice_reference!(HighlightProfile, terminal, terminal_mut, highlight_profile);
+profile_choice_reference!(KeepaliveProfile, keepalive, keepalive_mut, keepalive);
+
+impl ProtocolReferences for SshConfigProfile {
+    fn referenced_in(profile: &dyn ProtocolProfile) -> Option<Self::Id> {
+        match profile.ssh()?.algorithms {
+            Some(AlgorithmChoice::Profile(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn reassign_in(profile: &mut dyn ProtocolProfile, to: Option<Self::Id>) -> bool {
+        let Some(group) = profile.ssh_mut() else {
+            return false;
+        };
+        let next = to.map(AlgorithmChoice::Profile);
+        let changed = group.algorithms != next;
+        group.algorithms = next;
+        changed
     }
 }

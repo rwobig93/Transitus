@@ -590,7 +590,7 @@ impl FileSessions {
                 .and_then(|window| self.drop_target(window, windows))
                 .into_iter()
                 .collect(),
-            HostEvent::Tick | HostEvent::Released => {
+            HostEvent::Tick | HostEvent::Released | HostEvent::ModifiersChanged(_) => {
                 windows.files_tabs().map(|(tab, _)| tab).collect()
             }
         };

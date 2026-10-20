@@ -51,7 +51,7 @@ impl FileBrowser {
             return self.transfer_typed(from);
         }
         let Some(entry) = self.pane(from).selected_entry().cloned() else {
-            self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+            self.notice = Some(self.needs_one_notice(from));
             return Vec::new();
         };
         // Until the server folder is known there is nothing to upload into (the Upload button
@@ -89,7 +89,7 @@ impl FileBrowser {
                     self.local.child(&name),
                 ))]),
                 None => {
-                    self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+                    self.notice = Some(self.needs_one_notice(Side::Local));
                     Vec::new()
                 }
             },
@@ -365,8 +365,12 @@ impl FileBrowser {
                 }
                 Vec::new()
             }
+            Message::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+                Vec::new()
+            }
             Message::Pressed(side, name) => {
-                self.select_row(side, &name);
+                self.press_row(side, &name);
                 self.drag = Some(Drag {
                     from: side,
                     hover: None,
@@ -374,7 +378,12 @@ impl FileBrowser {
                 Vec::new()
             }
             Message::ContextOpen(side, Some(name), at) => {
-                self.select_row(side, &name);
+                // A right press inside the selection keeps it and acts on all of it.
+                if self.pane(side).is_selected(&name) {
+                    self.pane_mut(side).point_at(&name);
+                } else {
+                    self.select_row(side, &name);
+                }
                 self.menu
                     .open_at(MenuTarget::Row(side), self.list_id(side), at);
                 Vec::new()
@@ -385,7 +394,7 @@ impl FileBrowser {
                 Vec::new()
             }
             Message::ContextKey(side) => {
-                if self.pane(side).selected().is_some() {
+                if self.pane_mut(side).focus_menu_row() {
                     self.menu
                         .open_on_content(MenuTarget::Row(side), self.list_id(side));
                     self.reveal = Some(side);
@@ -399,18 +408,34 @@ impl FileBrowser {
             Message::ChmodFocus => Vec::new(),
             Message::Activated(side, name) => {
                 self.drag = None;
+                self.collapse_on_release = None;
                 self.open_entry(side, &name)
             }
             Message::Moved(side, step) => {
-                if self.pane_mut(side).move_selection(step, MAX_ROWS) {
-                    if side == Side::Remote {
-                        self.sync_chmod_field();
-                    }
-                    self.reveal = Some(side);
-                }
+                let changed = self.pane_mut(side).move_selection(step, MAX_ROWS);
+                self.selection_moved(side, changed);
+                Vec::new()
+            }
+            Message::Extend(side, step) => {
+                let changed = self.pane_mut(side).extend(step, MAX_ROWS);
+                self.selection_moved(side, changed);
+                Vec::new()
+            }
+            Message::SelectAll(side) => {
+                let changed = self.pane_mut(side).select_all(MAX_ROWS);
+                self.selection_moved(side, changed);
+                Vec::new()
+            }
+            Message::Collapse(side) => {
+                let changed = self.pane_mut(side).collapse();
+                self.selection_moved(side, changed);
                 Vec::new()
             }
             Message::OpenSelected(side) => {
+                if self.pane(side).selection_len() > 1 {
+                    self.notice = Some(strings::SFTP_SELECT_ONE.to_owned());
+                    return Vec::new();
+                }
                 match self.pane(side).selected().map(ToOwned::to_owned) {
                     Some(name) => self.open_entry(side, &name),
                     None => Vec::new(),
@@ -448,15 +473,24 @@ impl FileBrowser {
                 }
                 Vec::new()
             }
-            Message::DragReleased => match self.drag.take() {
-                Some(Drag {
-                    from,
-                    hover: Some(over),
-                }) if over != from => self.transfer_selected(from),
-                _ => Vec::new(),
-            },
+            Message::DragReleased => {
+                let collapse = self.collapse_on_release.take();
+                match self.drag.take() {
+                    Some(Drag {
+                        from,
+                        hover: Some(over),
+                    }) if over != from => self.transfer_selected(from),
+                    _ => {
+                        if let Some((side, name)) = collapse {
+                            self.select_row(side, &name);
+                        }
+                        Vec::new()
+                    }
+                }
+            }
             Message::DragCancelled => {
                 self.drag = None;
+                self.collapse_on_release = None;
                 Vec::new()
             }
             Message::Dropped(path) => {
@@ -521,7 +555,7 @@ impl FileBrowser {
                         let text = display_safe(&name);
                         self.start_edit(side, EditKind::Rename(name), text);
                     }
-                    None => self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned()),
+                    None => self.notice = Some(self.needs_one_notice(side)),
                 }
                 Vec::new()
             }
@@ -634,12 +668,57 @@ impl FileBrowser {
         }
     }
 
-    /// Selects the row of `name` in the pane.
+    /// Selects only the row of `name` in the pane.
     pub(super) fn select_row(&mut self, side: Side, name: &str) {
         self.pane_mut(side).select(name);
         if side == Side::Remote {
             self.sync_chmod_field();
         }
+    }
+
+    /// A press on the row of `name`: Ctrl toggles it, Shift selects the range from the anchor, a
+    /// plain press selects it alone. A plain press on a row of a multi-selection keeps the
+    /// selection so a drag can take all of it; the release collapses it unless a drag left the
+    /// pane.
+    pub(super) fn press_row(&mut self, side: Side, name: &str) {
+        self.collapse_on_release = None;
+        let modifiers = self.modifiers;
+        let pane = self.pane_mut(side);
+        let in_many = pane.is_selected(name) && pane.selection_len() > 1;
+        if modifiers.command() {
+            pane.toggle(name);
+        } else if modifiers.shift() {
+            pane.select_range(name);
+        } else if in_many {
+            pane.point_at(name);
+            self.collapse_on_release = Some((side, name.to_owned()));
+        } else {
+            pane.select(name);
+        }
+        if side == Side::Remote {
+            self.sync_chmod_field();
+        }
+    }
+
+    /// The keyboard changed the selection of the pane: the chmod field follows it and the list
+    /// scrolls to the cursor.
+    pub(super) fn selection_moved(&mut self, side: Side, changed: bool) {
+        if changed {
+            if side == Side::Remote {
+                self.sync_chmod_field();
+            }
+            self.reveal = Some(side);
+        }
+    }
+
+    /// What to tell the user when an action needs exactly one selected row of `side`.
+    pub(super) fn needs_one_notice(&self, side: Side) -> String {
+        if self.pane(side).selection_len() > 1 {
+            strings::SFTP_SELECT_ONE
+        } else {
+            strings::SFTP_NOTHING_SELECTED
+        }
+        .to_owned()
     }
 
     /// Opens `name` in the pane when it is a folder (or a link, which may lead to one); a file
@@ -674,7 +753,7 @@ impl FileBrowser {
 
     pub(super) fn apply_chmod(&mut self) -> Vec<Effect> {
         let Some(name) = self.server.selected().map(ToOwned::to_owned) else {
-            self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+            self.notice = Some(self.needs_one_notice(Side::Remote));
             return Vec::new();
         };
         match mode::parse_mode(&self.chmod) {
@@ -713,7 +792,7 @@ impl FileBrowser {
         }
         let pane = self.pane(side);
         let Some(entry) = pane.selected_entry() else {
-            self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+            self.notice = Some(self.needs_one_notice(side));
             return Vec::new();
         };
         let (name, kind) = (entry.name.clone(), entry.kind);

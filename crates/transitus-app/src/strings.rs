@@ -950,6 +950,7 @@ pub const SFTP_REMOVE: &str = "Remove";
 pub const SFTP_DISMISS: &str = "Dismiss";
 pub const SFTP_NO_TRANSFER_BACKEND: &str = "Transfers are not available for this session";
 pub const SFTP_NOTHING_SELECTED: &str = "Select a file or folder first";
+pub const SFTP_SELECT_ONE: &str = "Select just one item for this";
 
 pub fn sftp_title(session: &str) -> String {
     format!("SFTP - {session}")
@@ -960,6 +961,11 @@ pub fn sftp_item_count(count: usize) -> String {
         1 => "1 item".to_owned(),
         n => format!("{n} items"),
     }
+}
+
+/// The status line of a pane with several rows selected: `status` and how many.
+pub fn sftp_with_selected(status: &str, selected: usize) -> String {
+    format!("{status}, {selected} selected")
 }
 
 pub fn sftp_rows_hidden(count: usize) -> String {
@@ -4539,6 +4545,7 @@ pub const SFTP_MENU_NO_SERVER_FOLDER: &str = "No server folder yet";
 pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
 pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";
 pub const SFTP_MENU_NEEDS_LOCAL_ITEM: &str = "Select a local item";
+pub const SFTP_MENU_SELECT_ONE: &str = "Needs a single item";
 pub const TERMINAL_MENU_COPY: &str = "Copy";
 pub const TERMINAL_MENU_PASTE: &str = "Paste";
 pub const TERMINAL_MENU_SELECT_ALL: &str = "Select all";

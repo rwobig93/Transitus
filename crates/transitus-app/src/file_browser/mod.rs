@@ -13,9 +13,9 @@
 //!   so the host must give the browser the keyboard.
 //! - [`FileBrowser::popup`] is the blocking question (delete, name already exists) as data; the
 //!   host draws it over whatever it wants to block.
-//! - [`HostEvent::subscription`] gives the timer, drag-release and file-drop events for any set
-//!   of browsers; [`HostEvent::message`] is what a browser gets for one, and [`pick_drop_target`]
-//!   chooses which browser receives a drop from the file manager.
+//! - [`HostEvent::subscription`] gives the timer, drag-release, modifier and file-drop events for
+//!   any set of browsers; [`HostEvent::message`] is what a browser gets for one, and
+//!   [`pick_drop_target`] chooses which browser receives a drop from the file manager.
 //! - [`FileBrowser::focus_first`], [`FileBrowser::set_visible`] and [`FileBrowser::is_busy`] are
 //!   for the host's focus, visibility and close decisions.
 //!
@@ -55,6 +55,20 @@
 //! F7 (New folder), F2 (Rename) and Delete work on both lists. F7 and F2 open a name row under
 //! the list; Enter applies it and Escape cancels it. They are the messages the **New folder**,
 //! **Rename** and **Delete** buttons under each list send.
+//!
+//! # Several rows
+//!
+//! A pane holds a set of selected rows with an anchor and a cursor (`selection`). Ctrl+click
+//! toggles a row, Shift+click selects the rows from the anchor, and a plain click collapses to one
+//! row; a plain press on a row of a multi-selection keeps the set for a drag and collapses on the
+//! release unless the drag left the pane. On the keyboard Shift+Up, Down, Home and End extend
+//! from the anchor, Ctrl+A selects every drawn row, Escape reduces several rows to the cursor row
+//! and a plain arrow collapses to the row it moves to. The browser reads the modifiers from
+//! [`HostEvent::ModifiersChanged`], since a row press carries none. While several rows are
+//! selected, Open, Open with, View, Rename and Permissions are disabled with a reason (and their
+//! keys say to select one item); New folder stays, and transfer and delete act on one row only
+//! until they take the whole selection. Rows the filter hides or the row cap leaves out are never
+//! selected.
 //!
 //! # Context menu
 //!
@@ -141,6 +155,7 @@ mod lookup;
 mod menu;
 mod message;
 mod open;
+mod selection;
 mod state;
 mod typed;
 mod view;
@@ -154,6 +169,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::Task;
+use iced::keyboard::Modifiers;
 use transitus_ssh::sftp::mode::ModeError;
 use transitus_ssh::sftp::{DeletePlan, EntryKind, RemoteFs};
 use transitus_ssh::transfer::paths::display_safe;
@@ -429,6 +445,11 @@ pub struct FileBrowser {
     /// Files dropped from the file manager since the burst began; they become one action.
     drop_batch: Vec<PathBuf>,
     drag: Option<Drag>,
+    /// The keyboard modifiers as the host last reported them; a row press reads them.
+    modifiers: Modifiers,
+    /// A plain press landed on a row of a multi-selection: the selection collapses to that row on
+    /// the release unless the drag took it to the other pane.
+    collapse_on_release: Option<(Side, String)>,
     chmod: String,
     chmod_problem: Option<ModeError>,
     edit: Option<NameEdit>,
@@ -483,6 +504,8 @@ impl FileBrowser {
             notes: Vec::new(),
             drop_batch: Vec::new(),
             drag: None,
+            modifiers: Modifiers::empty(),
+            collapse_on_release: None,
             chmod: String::new(),
             chmod_problem: None,
             edit: None,

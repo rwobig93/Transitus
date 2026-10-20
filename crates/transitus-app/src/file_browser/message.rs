@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use iced::Point;
+use iced::keyboard::Modifiers;
 use transitus_ssh::sftp::{DeleteReport, PlanSkip};
 use transitus_ssh::transfer::{CancelToken, TransferId, TransferRequest};
 
@@ -37,12 +38,21 @@ pub enum Message {
     Refresh(Side),
     /// A listing finished: the pane, the load's ticket and the result.
     Listed(Side, u64, Result<Listing, String>),
-    /// A row was pressed (selects it and starts a drag).
+    /// The keyboard modifiers changed (from the host's subscription); a row press reads them.
+    ModifiersChanged(Modifiers),
+    /// A row was pressed: Ctrl toggles it, Shift selects the range from the anchor, otherwise it
+    /// becomes the selection; starts a drag.
     Pressed(Side, String),
     /// A row was double-clicked (opens a folder, or a file with its default application).
     Activated(Side, String),
-    /// The keyboard moved the selection of this pane.
+    /// The keyboard moved the selection of this pane to one row.
     Moved(Side, SelectMove),
+    /// Shift+arrows: the keyboard extended the selection of this pane from its anchor.
+    Extend(Side, SelectMove),
+    /// Ctrl+A: select every row of this pane.
+    SelectAll(Side),
+    /// Escape: reduce several selected rows of this pane to one.
+    Collapse(Side),
     /// The keyboard opened the selected entry of this pane (a folder opens, a file opens with its
     /// default application).
     OpenSelected(Side),
@@ -155,6 +165,9 @@ impl Message {
                 | Self::Pressed(Side::Remote, _)
                 | Self::Activated(Side::Remote, _)
                 | Self::Moved(Side::Remote, _)
+                | Self::Extend(Side::Remote, _)
+                | Self::SelectAll(Side::Remote)
+                | Self::Collapse(Side::Remote)
                 | Self::OpenSelected(Side::Remote)
                 | Self::File(Side::Remote, _)
                 | Self::ChmodEdited(_)

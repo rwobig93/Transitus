@@ -121,22 +121,22 @@ fn gated(item: MenuItem<Message>, reason: Option<&'static str>) -> MenuEntry<Mes
 }
 
 impl FileBrowser {
-    /// Wraps the row of entry `name` in the context menu. The menu is open on the selected row
-    /// of the pane that opened it.
+    /// Wraps the row of entry `name` in the context menu. The menu is open on the menu row (the
+    /// cursor row of the selection) of the pane that opened it.
     pub(super) fn with_row_menu<'a>(
         &'a self,
         side: Side,
         name: &str,
-        selected: bool,
+        menu_row: bool,
         row: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let target = MenuTarget::Row(side);
-        let entries = if selected && self.menu.target() == Some(target) {
+        let entries = if menu_row && self.menu.target() == Some(target) {
             self.menu_entries(target)
         } else {
             Vec::new()
         };
-        let state = if selected {
+        let state = if menu_row {
             self.menu.state_for(target)
         } else {
             &self.menu.closed
@@ -169,6 +169,11 @@ impl FileBrowser {
             MenuTarget::Row(side) => self.row_entries(side),
             MenuTarget::Typed => self.typed_entries(),
         }
+    }
+
+    /// Why an item that needs exactly one row is off: several rows are selected.
+    fn needs_one(&self, side: Side) -> Option<&'static str> {
+        (self.pane(side).selection_len() > 1).then_some(strings::SFTP_MENU_SELECT_ONE)
     }
 
     /// Why the selection of the local list cannot go up, if it cannot.
@@ -207,8 +212,10 @@ impl FileBrowser {
         ];
         entries.extend(self.edit_items(side));
         if side == Side::Remote {
-            entries
-                .push(MenuItem::new(strings::SFTP_COLUMN_PERMISSIONS, Message::ChmodFocus).into());
+            entries.push(gated(
+                MenuItem::new(strings::SFTP_COLUMN_PERMISSIONS, Message::ChmodFocus),
+                self.needs_one(side),
+            ));
         }
         entries
     }
@@ -225,7 +232,8 @@ impl FileBrowser {
         gated(
             MenuItem::new(strings::SFTP_MENU_OPEN, Message::OpenSelected(side))
                 .shortcut(strings::SFTP_MENU_OPEN_KEYS),
-            (!opens).then_some(strings::SFTP_MENU_NOT_OPENABLE),
+            self.needs_one(side)
+                .or_else(|| (!opens).then_some(strings::SFTP_MENU_NOT_OPENABLE)),
         )
     }
 
@@ -247,7 +255,8 @@ impl FileBrowser {
                 Some(keys) => item.shortcut(keys),
                 None => item,
             },
-            (!is_file).then_some(strings::SFTP_MENU_ONLY_FILES),
+            self.needs_one(side)
+                .or_else(|| (!is_file).then_some(strings::SFTP_MENU_ONLY_FILES)),
         )
     }
 
@@ -274,9 +283,11 @@ impl FileBrowser {
             Side::Remote => strings::SFTP_MENU_NO_SERVER_FOLDER,
         };
         [
-            MenuItem::new(strings::SFTP_RENAME, Message::RenameStart(side))
-                .shortcut(strings::SFTP_MENU_RENAME_KEYS)
-                .into(),
+            gated(
+                MenuItem::new(strings::SFTP_RENAME, Message::RenameStart(side))
+                    .shortcut(strings::SFTP_MENU_RENAME_KEYS),
+                self.needs_one(side),
+            ),
             MenuItem::new(strings::SFTP_DELETE, Message::DeleteStart(side))
                 .shortcut(strings::SFTP_MENU_DELETE_KEYS)
                 .into(),
@@ -293,11 +304,8 @@ impl FileBrowser {
             .typed_path()
             .is_err()
             .then_some(strings::SFTP_MENU_NEEDS_REMOTE_PATH);
-        let no_local = self
-            .local
-            .selected()
-            .is_none()
-            .then_some(strings::SFTP_MENU_NEEDS_LOCAL_ITEM);
+        let no_local =
+            (self.local.selection_len() == 0).then_some(strings::SFTP_MENU_NEEDS_LOCAL_ITEM);
         let needs_sftp = Some(strings::SFTP_MENU_NEEDS_SFTP);
         vec![
             gated(

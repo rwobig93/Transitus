@@ -164,7 +164,7 @@ impl FileBrowser {
     pub(super) fn start_file(&mut self, side: Side, action: FileAction) {
         match self.pane(side).selected_entry().cloned() {
             Some(entry) => self.begin_file(side, &entry, action),
-            None => self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned()),
+            None => self.notice = Some(self.needs_one_notice(side)),
         }
     }
 

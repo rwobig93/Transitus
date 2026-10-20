@@ -3,6 +3,7 @@
 //! The browser loads listings asynchronously and hands the results back through
 //! [`Pane::finish_load`], which drops results from loads that have been superseded.
 
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::Path;
 use std::time::SystemTime;
@@ -12,6 +13,7 @@ use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
 use super::MAX_ROWS;
+use super::selection::Selection;
 use crate::local_time::LocalTime;
 use crate::widgets::key_select::SelectMove;
 
@@ -50,7 +52,7 @@ pub struct Pane {
     entries: Vec<FileEntry>,
     /// Only entries whose name contains this (ignoring case) are shown; empty shows all.
     filter: String,
-    selected: Option<String>,
+    selection: Selection,
     load: Load,
     generation: u64,
     /// The list's scroll offset and visible height as the view last reported them.
@@ -73,7 +75,7 @@ impl Pane {
             path,
             entries: Vec::new(),
             filter: String::new(),
-            selected: None,
+            selection: Selection::default(),
             load: Load::Idle,
             generation: 0,
             viewport: None,
@@ -117,18 +119,23 @@ impl Pane {
             .any(|entry| entry.name == name)
     }
 
-    /// Sets the filter. A selection that is no longer drawn is dropped (returns `true`), so no
-    /// action can reach an entry the user cannot see.
+    /// Sets the filter. Selected rows that are no longer drawn are dropped (returns `true`), so
+    /// no action can reach an entry the user cannot see.
     pub fn set_filter(&mut self, text: String) -> bool {
         self.filter = text;
-        let hidden = self
-            .selected
-            .as_deref()
-            .is_some_and(|name| !self.is_visible(name));
-        if hidden {
-            self.selected = None;
-        }
-        hidden
+        self.prune_selection()
+    }
+
+    /// Drops the selected names the view does not draw; whether any went.
+    fn prune_selection(&mut self) -> bool {
+        let drawn: HashSet<String> = self
+            .matching()
+            .take(MAX_ROWS)
+            .map(|entry| entry.name.clone())
+            .collect();
+        let before = self.selection.len();
+        self.selection.retain(|name| drawn.contains(name));
+        self.selection.len() != before
     }
 
     pub fn load(&self) -> &Load {
@@ -156,13 +163,7 @@ impl Pane {
                 self.path = listing.path;
                 self.input.clone_from(&self.path);
                 self.entries = sorted(listing.entries);
-                if !self
-                    .selected
-                    .as_deref()
-                    .is_some_and(|name| self.is_visible(name))
-                {
-                    self.selected = None;
-                }
+                self.prune_selection();
                 self.load = Load::Idle;
             }
             Err(message) => self.load = Load::Failed(message),
@@ -170,40 +171,173 @@ impl Pane {
         true
     }
 
+    /// The selected name when exactly one row is selected (`None` for none or several), so the
+    /// actions on a single item never guess among several.
     pub fn selected(&self) -> Option<&str> {
-        self.selected.as_deref()
+        self.selection.only()
     }
 
     pub fn selected_entry(&self) -> Option<&FileEntry> {
-        let name = self.selected.as_deref()?;
-        self.entries.iter().find(|e| e.name == name)
+        self.entry(self.selected()?)
     }
 
-    /// Selects the row of `name` if the view draws it.
+    pub fn selection_len(&self) -> usize {
+        self.selection.len()
+    }
+
+    pub fn is_selected(&self, name: &str) -> bool {
+        self.selection.contains(name)
+    }
+
+    /// The selected names in listing order.
+    pub fn selected_names(&self) -> Vec<&str> {
+        self.matching()
+            .take(MAX_ROWS)
+            .filter(|entry| self.selection.contains(&entry.name))
+            .map(|entry| entry.name.as_str())
+            .collect()
+    }
+
+    /// The row the keyboard moves from and the view scrolls to.
+    pub fn cursor(&self) -> Option<&str> {
+        self.selection.cursor()
+    }
+
+    /// The row the context menu opens on: the cursor when it is selected, else the first
+    /// selected row.
+    pub fn menu_row(&self) -> Option<&str> {
+        self.cursor()
+            .filter(|name| self.is_selected(name))
+            .or_else(|| self.selected_names().first().copied())
+    }
+
+    /// Makes the menu row the cursor; whether there is one.
+    pub fn focus_menu_row(&mut self) -> bool {
+        let Some(name) = self.menu_row().map(ToOwned::to_owned) else {
+            return false;
+        };
+        self.selection.move_cursor(&name);
+        true
+    }
+
+    /// Selects only the row of `name` if the view draws it (a plain click).
     pub fn select(&mut self, name: &str) {
         if self.is_visible(name) {
-            self.selected = Some(name.to_owned());
+            self.selection.set_one(name);
         }
+    }
+
+    /// Flips the row of `name` in the selection if the view draws it (Ctrl+click).
+    pub fn toggle(&mut self, name: &str) {
+        if self.is_visible(name) {
+            self.selection.toggle(name);
+        }
+    }
+
+    /// Makes the cursor the row of `name` without changing what is selected (a right click on a
+    /// row that is already part of the selection).
+    pub fn point_at(&mut self, name: &str) {
+        if self.is_selected(name) {
+            self.selection.move_cursor(name);
+        }
+    }
+
+    /// Selects the rows from the anchor to the row of `name` (Shift+click). Without an anchor it
+    /// selects just that row. Returns whether the selection changed.
+    pub fn select_range(&mut self, name: &str) -> bool {
+        self.select_through(name, MAX_ROWS)
+    }
+
+    fn select_through(&mut self, name: &str, limit: usize) -> bool {
+        let shown: Vec<&str> = self
+            .matching()
+            .take(limit)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let Some(to) = shown.iter().position(|shown| *shown == name) else {
+            return false;
+        };
+        let Some(from) = self
+            .selection
+            .anchor()
+            .and_then(|anchor| shown.iter().position(|shown| *shown == anchor))
+        else {
+            let changed = self.selection.only() != Some(name);
+            self.selection.set_one(name);
+            return changed;
+        };
+        let range: Vec<String> = shown[from.min(to)..=from.max(to)]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let changed = self.selection.cursor() != Some(name)
+            || range.len() != self.selection.len()
+            || range.iter().any(|name| !self.selection.contains(name));
+        self.selection.set_range(range, name);
+        changed
+    }
+
+    /// Moves the cursor one step among the first `limit` matching entries and selects from the
+    /// anchor to it (Shift+arrows). Returns whether the selection changed.
+    pub fn extend(&mut self, step: SelectMove, limit: usize) -> bool {
+        let Some(target) = self.step_target(step, limit) else {
+            return false;
+        };
+        self.select_through(&target, limit)
+    }
+
+    /// Selects every row the view draws among the first `limit` (Ctrl+A). Returns whether the
+    /// selection changed.
+    pub fn select_all(&mut self, limit: usize) -> bool {
+        let names: Vec<String> = self
+            .matching()
+            .take(limit)
+            .map(|entry| entry.name.clone())
+            .collect();
+        let Some(first) = names.first().cloned() else {
+            return false;
+        };
+        let changed = names.len() != self.selection.len();
+        self.selection.set_all(names, &first);
+        changed
+    }
+
+    /// Reduces several selected rows to the menu row (Escape). Returns whether it changed.
+    pub fn collapse(&mut self) -> bool {
+        if self.selection_len() < 2 {
+            return false;
+        }
+        let Some(keep) = self.menu_row().map(ToOwned::to_owned) else {
+            return false;
+        };
+        self.selection.set_one(&keep);
+        true
     }
 
     pub fn entry(&self, name: &str) -> Option<&FileEntry> {
         self.entries.iter().find(|e| e.name == name)
     }
 
-    /// Moves the selection one step among the first `limit` matching entries (the ones the view
-    /// draws). It stops at the ends; with nothing selected `Next` and `First` pick the first
-    /// entry and `Previous` and `Last` the last. Returns whether the selection changed.
+    /// Moves the cursor one step among the first `limit` matching entries (the ones the view
+    /// draws) and selects only the row it lands on. It stops at the ends; with no cursor `Next`
+    /// and `First` pick the first entry and `Previous` and `Last` the last. Returns whether the
+    /// selection changed.
     pub fn move_selection(&mut self, step: SelectMove, limit: usize) -> bool {
+        let Some(target) = self.step_target(step, limit) else {
+            return self.collapse();
+        };
+        self.selection.set_one(&target);
+        true
+    }
+
+    /// The name the cursor lands on after `step` among the first `limit` matching entries.
+    fn step_target(&self, step: SelectMove, limit: usize) -> Option<String> {
         let shown: Vec<&FileEntry> = self.matching().take(limit).collect();
         let current = self
-            .selected
-            .as_deref()
+            .selection
+            .cursor()
             .and_then(|name| shown.iter().find(|e| e.name == name));
-        let Some(target) = step.target(&shown, current).map(|e| e.name.clone()) else {
-            return false;
-        };
-        self.selected = Some(target);
-        true
+        step.target(&shown, current).map(|e| e.name.clone())
     }
 
     /// Remembers what the view reported about the list's scroll position.
@@ -211,12 +345,12 @@ impl Pane {
         self.viewport = Some(viewport);
     }
 
-    /// The scroll offset that brings the selected row (`row_height` tall, rows start at the top
-    /// of the list) into view with the least movement, or `None` when it already is, nothing is
-    /// selected or the view has not reported its size yet.
+    /// The scroll offset that brings the cursor row (`row_height` tall, rows start at the top
+    /// of the list) into view with the least movement, or `None` when it already is, there is no
+    /// cursor or the view has not reported its size yet.
     pub fn reveal_offset(&self, row_height: f32) -> Option<f32> {
         let viewport = self.viewport.filter(|v| v.height > 0.0)?;
-        let name = self.selected.as_deref()?;
+        let name = self.selection.cursor()?;
         let index = self.matching().position(|e| e.name == name)?;
         let top = index as f32 * row_height;
         let bottom = top + row_height;
@@ -569,6 +703,206 @@ mod tests {
             height: 5.0,
         });
         assert_eq!(none.reveal_offset(10.0), None, "nothing selected");
+    }
+
+    #[test]
+    fn toggling_adds_and_removes_rows_and_only_a_single_row_is_the_selected_one() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+        pane.select("a");
+
+        pane.toggle("c");
+        assert_eq!(pane.selected_names(), ["a", "c"]);
+        assert_eq!(pane.selection_len(), 2);
+        assert_eq!(pane.selected(), None, "several rows: no single selection");
+        assert!(pane.is_selected("c") && !pane.is_selected("b"));
+        assert_eq!(pane.cursor(), Some("c"));
+
+        pane.toggle("a");
+        assert_eq!(pane.selected_names(), ["c"]);
+        assert_eq!(pane.selected(), Some("c"));
+
+        pane.toggle("c");
+        assert_eq!(pane.selection_len(), 0);
+        assert_eq!(pane.selected(), None);
+        pane.toggle("missing");
+        assert_eq!(pane.selection_len(), 0, "a row that does not exist");
+    }
+
+    #[test]
+    fn a_range_runs_from_the_anchor_in_both_directions_and_replaces_the_last_range() {
+        let mut pane = pane_with(&["a", "b", "c", "d", "e"]);
+        pane.select("c");
+
+        assert!(pane.select_range("a"));
+        assert_eq!(pane.selected_names(), ["a", "b", "c"]);
+        assert_eq!(pane.cursor(), Some("a"));
+
+        assert!(pane.select_range("e"));
+        assert_eq!(
+            pane.selected_names(),
+            ["c", "d", "e"],
+            "the anchor stays on c, so the earlier range does not stay"
+        );
+        assert!(!pane.select_range("e"), "the same range again is no change");
+
+        let mut fresh = pane_with(&["a", "b", "c"]);
+        assert!(fresh.select_range("b"), "no anchor: just that row");
+        assert_eq!(fresh.selected_names(), ["b"]);
+        assert!(!fresh.select_range("missing"));
+        assert_eq!(fresh.selected_names(), ["b"]);
+    }
+
+    #[test]
+    fn extending_grows_and_shrinks_the_range_around_the_anchor() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+        pane.select("b");
+
+        assert!(pane.extend(SelectMove::Next, 10));
+        assert!(pane.extend(SelectMove::Next, 10));
+        assert_eq!(pane.selected_names(), ["b", "c", "d"]);
+        assert!(!pane.extend(SelectMove::Next, 10), "stops at the end");
+        assert!(pane.extend(SelectMove::Previous, 10));
+        assert_eq!(pane.selected_names(), ["b", "c"]);
+        assert!(pane.extend(SelectMove::Previous, 10));
+        assert_eq!(pane.selected_names(), ["b"]);
+        assert!(pane.extend(SelectMove::Previous, 10));
+        assert_eq!(pane.selected_names(), ["a", "b"]);
+        assert!(pane.extend(SelectMove::Last, 10));
+        assert_eq!(pane.selected_names(), ["b", "c", "d"]);
+        assert!(pane.extend(SelectMove::First, 10));
+        assert_eq!(pane.selected_names(), ["a", "b"]);
+
+        let mut none = pane_with(&["a", "b"]);
+        assert!(none.extend(SelectMove::Next, 10), "nothing selected: first");
+        assert_eq!(none.selected_names(), ["a"]);
+    }
+
+    #[test]
+    fn select_all_takes_only_the_rows_the_view_draws() {
+        let mut pane = pane_with(&["apple", "bean", "cherry", "date"]);
+
+        assert!(pane.select_all(3));
+        assert_eq!(pane.selected_names(), ["apple", "bean", "cherry"]);
+        assert!(!pane.select_all(3), "again: no change");
+
+        assert!(pane.set_filter("AN".to_owned()), "rows were dropped");
+        assert_eq!(pane.selected_names(), ["bean"]);
+        assert_eq!(
+            pane.selected(),
+            Some("bean"),
+            "one row left: a single selection"
+        );
+
+        assert!(!pane.select_all(10), "only bean is drawn and selected");
+        pane.set_filter("rr".to_owned());
+        assert_eq!(pane.selection_len(), 0, "bean is hidden too");
+        assert!(pane.select_all(10));
+        assert_eq!(pane.selected_names(), ["cherry"]);
+    }
+
+    #[test]
+    fn rows_beyond_the_cap_or_hidden_by_the_filter_cannot_be_selected() {
+        let names: Vec<String> = (0..MAX_ROWS + 3).map(|i| format!("f{i:05}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut pane = pane_with(&refs);
+        let beyond = names.last().unwrap().clone();
+
+        pane.select(&beyond);
+        pane.toggle(&beyond);
+        assert_eq!(pane.selection_len(), 0);
+        assert!(pane.select_all(MAX_ROWS));
+        assert_eq!(pane.selection_len(), MAX_ROWS);
+        assert!(!pane.is_selected(&beyond));
+        pane.select("f00000");
+        assert!(!pane.select_range(&beyond), "a hidden end of a range");
+        assert_eq!(pane.selected_names(), ["f00000"]);
+
+        pane.set_filter("f0000".to_owned());
+        pane.select("f00001");
+        assert!(pane.select_all(MAX_ROWS));
+        assert_eq!(pane.selection_len(), 10, "f00000 to f00009 match");
+        pane.toggle("f00100");
+        assert_eq!(pane.selection_len(), 10, "filtered out");
+    }
+
+    #[test]
+    fn collapsing_keeps_the_cursor_row_or_else_the_first_selected_one() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+        pane.select_all(10);
+        pane.toggle("c");
+        pane.toggle("c");
+        assert_eq!(pane.cursor(), Some("c"));
+
+        assert!(pane.collapse());
+        assert_eq!(pane.selected_names(), ["c"]);
+        assert!(!pane.collapse(), "one row: nothing to collapse");
+
+        pane.select_all(10);
+        pane.toggle("d");
+        assert!(!pane.is_selected("d") && pane.cursor() == Some("d"));
+        assert!(pane.collapse());
+        assert_eq!(
+            pane.selected_names(),
+            ["a"],
+            "the cursor row is not selected"
+        );
+    }
+
+    #[test]
+    fn a_plain_step_from_several_rows_moves_the_cursor_and_selects_one_row() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+        pane.select("b");
+        pane.extend(SelectMove::Next, 10);
+        assert_eq!(pane.selected_names(), ["b", "c"]);
+
+        assert!(pane.move_selection(SelectMove::Next, 10));
+        assert_eq!(pane.selected_names(), ["d"], "from the cursor row c");
+
+        pane.select_all(10);
+        assert_eq!(pane.cursor(), Some("d"), "select all keeps the cursor");
+        assert!(
+            pane.move_selection(SelectMove::Last, 10),
+            "already on the last row, but several are selected"
+        );
+        assert_eq!(pane.selected_names(), ["d"]);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_selected_names_that_still_exist() {
+        let mut pane = pane_with(&["a", "b", "c"]);
+        pane.select_all(10);
+
+        let ticket = pane.begin_load();
+        pane.finish_load(
+            ticket,
+            Ok(listing(
+                "/",
+                &[("c", EntryKind::File), ("a", EntryKind::File)],
+            )),
+        );
+
+        assert_eq!(pane.selected_names(), ["a", "c"]);
+        assert!(pane.is_selected("a") && !pane.is_selected("b"));
+    }
+
+    #[test]
+    fn the_cursor_row_is_scrolled_to_and_the_menu_opens_on_it() {
+        let mut pane = pane_with(&["a", "b", "c", "d", "e", "f"]);
+        pane.set_viewport(Viewport {
+            offset: 0.0,
+            height: 30.0,
+        });
+        pane.select("a");
+        pane.extend(SelectMove::Last, 10);
+        assert_eq!(pane.selection_len(), 6);
+
+        assert_eq!(pane.reveal_offset(10.0), Some(30.0), "follows the cursor f");
+        assert_eq!(pane.menu_row(), Some("f"));
+        pane.point_at("b");
+        assert_eq!(pane.menu_row(), Some("b"));
+        assert_eq!(pane.selection_len(), 6, "pointing changes no selection");
+        pane.point_at("missing");
+        assert_eq!(pane.menu_row(), Some("b"));
     }
 
     #[test]

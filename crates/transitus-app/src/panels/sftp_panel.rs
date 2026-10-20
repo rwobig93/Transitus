@@ -29,6 +29,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use iced::keyboard::Modifiers;
 use iced::{Element, Subscription, Task};
 use transitus_ssh::sftp::RemoteFs;
 use transitus_ssh::transfer::paths::display_safe;
@@ -106,14 +107,16 @@ pub enum Event {
     Released,
     /// A file or folder was dropped on the main window.
     FileDropped(PathBuf),
+    /// The keyboard modifiers changed (shared by every panel's row presses).
+    ModifiersChanged(Modifiers),
 }
 
 impl Event {
-    /// Whether the event is the progress timer, which cannot change windows, tabs or their
-    /// status: the app leaves its window pass out for it (about five times a second while a
-    /// transfer runs).
+    /// Whether the event is the progress timer or a modifier change, which cannot change windows,
+    /// tabs or their status: the app leaves its window pass out for them (about five times a
+    /// second while a transfer runs).
     pub fn is_progress(&self) -> bool {
-        matches!(self, Self::Tick)
+        matches!(self, Self::Tick | Self::ModifiersChanged(_))
     }
 }
 
@@ -123,6 +126,7 @@ impl From<HostEvent> for Event {
             HostEvent::Tick => Self::Tick,
             HostEvent::Released => Self::Released,
             HostEvent::FileDropped(path) => Self::FileDropped(path),
+            HostEvent::ModifiersChanged(modifiers) => Self::ModifiersChanged(modifiers),
         }
     }
 }
@@ -348,6 +352,9 @@ impl SftpHost {
             }
             Event::Tick => self.broadcast(panels, &HostEvent::Tick.message()),
             Event::Released => self.broadcast(panels, &HostEvent::Released.message()),
+            Event::ModifiersChanged(modifiers) => {
+                self.broadcast(panels, &HostEvent::ModifiersChanged(modifiers).message())
+            }
             Event::FileDropped(path) => match self.drop_target(panels) {
                 Some(id) => Self::deliver(panels, &id, HostEvent::FileDropped(path).message()),
                 None => Task::none(),

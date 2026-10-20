@@ -17,6 +17,9 @@
 //! | Key | Command |
 //! | --- | --- |
 //! | Up, Down, Home, End | [`PaneCommand::Step`]: move the selection (stops at the ends) |
+//! | Shift+Up, Down, Home, End | [`PaneCommand::Extend`]: extend the selection from its anchor |
+//! | Ctrl+A | [`PaneCommand::SelectAll`]: select every row |
+//! | Escape | [`PaneCommand::Collapse`]: reduce several selected rows to one (only while several are selected, see [`PaneKeys::collapses`]) |
 //! | Enter (on release) | [`PaneCommand::Open`]: open the selected folder or file |
 //! | F3 | [`PaneCommand::View`]: show the selected file in the viewer |
 //! | Backspace | [`PaneCommand::Parent`]: go up one folder |
@@ -27,11 +30,12 @@
 //! | Delete | [`PaneCommand::Delete`]: ask to delete the selected entry (the server list only) |
 //! | Menu key, Shift+F10 | [`PaneCommand::Menu`]: open the context menu of the selected entry |
 //!
-//! Only the selection steps repeat while a key is held. Open, View, Parent, Transfer, Rename,
+//! Only the selection steps and extensions repeat while a key is held. Open, View, Parent, Transfer, Rename,
 //! NewFolder and Delete act once per physical press, so a held key cannot queue the same
 //! transfer twice or walk up the tree; Enter
 //! is armed by a fresh press and acts on the matching release, like a button. Alt and Logo
-//! chords are never handled, and Ctrl only with Enter (the other chords belong to shortcuts).
+//! chords are never handled, and Ctrl only with Enter and A (the other chords belong to
+//! shortcuts).
 //!
 //! The widget only publishes the command. What a command does (the selection, the scroll, the
 //! transfer plan and its checks) lives in the panel, so the keyboard goes through exactly the
@@ -59,8 +63,14 @@ use crate::widgets::key_select::SelectMove;
 /// What a key asks of a focused pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneCommand {
-    /// Move the selection.
+    /// Move the selection to one row.
     Step(SelectMove),
+    /// Move the cursor and select from the anchor to it.
+    Extend(SelectMove),
+    /// Select every row.
+    SelectAll,
+    /// Reduce several selected rows to one.
+    Collapse,
     /// Open the selected folder or file.
     Open,
     /// Show the selected file in the viewer.
@@ -87,6 +97,12 @@ impl PaneCommand {
         if modifiers.alt() || modifiers.logo() {
             return None;
         }
+        if modifiers.control()
+            && !modifiers.shift()
+            && matches!(key, keyboard::Key::Character(c) if c.eq_ignore_ascii_case("a"))
+        {
+            return Some(Self::SelectAll);
+        }
         let keyboard::Key::Named(named) = key else {
             return None;
         };
@@ -97,9 +113,14 @@ impl PaneCommand {
             return (*named == Named::Enter).then_some(Self::Transfer);
         }
         if let Some(step) = SelectMove::from_key(key) {
-            return Some(Self::Step(step));
+            return Some(if modifiers.shift() {
+                Self::Extend(step)
+            } else {
+                Self::Step(step)
+            });
         }
         match named {
+            Named::Escape => Some(Self::Collapse),
             Named::Enter => Some(Self::Open),
             Named::F3 => Some(Self::View),
             Named::Backspace => Some(Self::Parent),
@@ -115,7 +136,7 @@ impl PaneCommand {
 
     /// Whether holding the key keeps repeating the command.
     fn repeats(self) -> bool {
-        matches!(self, Self::Step(_))
+        matches!(self, Self::Step(_) | Self::Extend(_))
     }
 }
 
@@ -180,6 +201,7 @@ where
         inner: content.into(),
         on_command: Rc::new(on_command),
         id: None,
+        collapses: false,
     }
 }
 
@@ -188,6 +210,7 @@ pub struct PaneKeys<'a, Message, Renderer = iced::Renderer> {
     inner: Element<'a, Message, Theme, Renderer>,
     on_command: Rc<dyn Fn(PaneCommand) -> Message + 'a>,
     id: Option<Id>,
+    collapses: bool,
 }
 
 impl<Message, Renderer> PaneKeys<'_, Message, Renderer> {
@@ -195,6 +218,14 @@ impl<Message, Renderer> PaneKeys<'_, Message, Renderer> {
     #[must_use]
     pub fn id(mut self, id: impl Into<Id>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// Whether Escape is a [`PaneCommand::Collapse`] (several rows are selected). Otherwise the
+    /// key is left alone for whatever else listens to it.
+    #[must_use]
+    pub fn collapses(mut self, collapses: bool) -> Self {
+        self.collapses = collapses;
         self
     }
 }
@@ -303,6 +334,16 @@ where
 
         let state = tree.state.downcast_mut::<KeyState>();
         let action = match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) if !self.collapses
+                && PaneCommand::from_key(key, *modifiers) == Some(PaneCommand::Collapse) =>
+            {
+                KeyAction::Ignored
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
@@ -430,12 +471,21 @@ mod tests {
             (Named::F7, none, PaneCommand::NewFolder),
             (Named::F3, none, PaneCommand::View),
             (Named::Delete, none, PaneCommand::Delete),
-            (
-                Named::ArrowDown,
-                Modifiers::SHIFT,
-                PaneCommand::Step(SelectMove::Next),
-            ),
+            (Named::Escape, none, PaneCommand::Collapse),
         ];
+        let shifted = [
+            (Named::ArrowUp, SelectMove::Previous),
+            (Named::ArrowDown, SelectMove::Next),
+            (Named::Home, SelectMove::First),
+            (Named::End, SelectMove::Last),
+        ];
+        for (key, step) in shifted {
+            assert_eq!(
+                PaneCommand::from_key(&named(key), Modifiers::SHIFT),
+                Some(PaneCommand::Extend(step)),
+                "Shift+{key:?}"
+            );
+        }
         for (key, modifiers, command) in rest {
             assert_eq!(
                 PaneCommand::from_key(&named(key), modifiers),
@@ -443,6 +493,59 @@ mod tests {
                 "{key:?} {modifiers:?}"
             );
         }
+    }
+
+    #[test]
+    fn ctrl_a_selects_all_and_other_a_chords_are_left_alone() {
+        for letter in ["a", "A"] {
+            assert_eq!(
+                PaneCommand::from_key(&Key::Character(letter.into()), Modifiers::CTRL),
+                Some(PaneCommand::SelectAll),
+                "{letter}"
+            );
+        }
+        for (key, modifiers) in [
+            ("a", Modifiers::empty()),
+            ("a", Modifiers::CTRL | Modifiers::SHIFT),
+            ("a", Modifiers::CTRL | Modifiers::ALT),
+            ("a", Modifiers::LOGO),
+            ("b", Modifiers::CTRL),
+        ] {
+            assert_eq!(
+                PaneCommand::from_key(&Key::Character(key.into()), modifiers),
+                None,
+                "{key} {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn extending_repeats_while_held_but_select_all_and_collapse_act_once() {
+        let mut state = focused();
+        let shift = Modifiers::SHIFT;
+
+        assert_eq!(
+            press(&mut state, &named(Named::ArrowDown), shift, true),
+            KeyAction::Command(PaneCommand::Extend(SelectMove::Next))
+        );
+        let a = Key::Character("a".into());
+        assert_eq!(
+            press(&mut state, &a, Modifiers::CTRL, false),
+            KeyAction::Command(PaneCommand::SelectAll)
+        );
+        assert_eq!(
+            press(&mut state, &a, Modifiers::CTRL, true),
+            KeyAction::Captured
+        );
+        let escape = named(Named::Escape);
+        assert_eq!(
+            press(&mut state, &escape, Modifiers::empty(), false),
+            KeyAction::Command(PaneCommand::Collapse)
+        );
+        assert_eq!(
+            press(&mut state, &escape, Modifiers::empty(), true),
+            KeyAction::Captured
+        );
     }
 
     #[test]
@@ -515,13 +618,7 @@ mod tests {
                 "Ctrl only works with Enter"
             );
         }
-        for key in [
-            Named::Tab,
-            Named::Space,
-            Named::F6,
-            Named::F8,
-            Named::Escape,
-        ] {
+        for key in [Named::Tab, Named::Space, Named::F6, Named::F8] {
             assert_eq!(PaneCommand::from_key(&named(key), Modifiers::empty()), None);
         }
         assert_eq!(

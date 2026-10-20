@@ -38,6 +38,9 @@ fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Messa
 fn command_message(side: Side, command: PaneCommand) -> Message {
     match command {
         PaneCommand::Step(step) => Message::Moved(side, step),
+        PaneCommand::Extend(step) => Message::Extend(side, step),
+        PaneCommand::SelectAll => Message::SelectAll(side),
+        PaneCommand::Collapse => Message::Collapse(side),
         PaneCommand::Open => Message::OpenSelected(side),
         PaneCommand::View => Message::File(side, FileAction::View),
         PaneCommand::Parent => Message::Up(side),
@@ -76,10 +79,14 @@ pub(super) fn status_words(pane: &Pane, target: bool) -> String {
         Load::Idle if pane.entries().is_empty() => strings::SFTP_EMPTY_FOLDER.to_owned(),
         Load::Idle => {
             let (matching, total) = (pane.matching().count(), pane.entries().len());
-            if matching < total {
+            let count = if matching < total {
                 strings::sftp_filtered_count(matching, total)
             } else {
                 strings::sftp_item_count(total)
+            };
+            match pane.selection_len() {
+                0 | 1 => count,
+                many => strings::sftp_with_selected(&count, many),
             }
         }
     }
@@ -232,7 +239,7 @@ impl FileBrowser {
             ),
             small_button(
                 strings::SFTP_TYPED_UPLOAD,
-                (usable && self.local.selected().is_some())
+                (usable && self.local.selection_len() > 0)
                     .then_some(Message::Transfer(Side::Local))
             ),
         ]
@@ -376,6 +383,7 @@ impl FileBrowser {
                 .width(Length::Fill),
             move |command| command_message(side, command),
         )
+        .collapses(pane.selection_len() > 1)
         .id(self.list_id(side));
 
         let mut content = column![
@@ -430,7 +438,9 @@ impl FileBrowser {
                 strings::sftp_local_permissions(entry.mode, LOCAL_HAS_POSIX_MODES, &symbolic)
             }
         };
-        let selected = self.pane(side).selected() == Some(entry.name.as_str());
+        let pane = self.pane(side);
+        let selected = pane.is_selected(&entry.name);
+        let menu_row = selected && pane.menu_row() == Some(entry.name.as_str());
         let line = row![
             text(mark).size(TEXT_SIZE),
             text(display_safe(&entry.name))
@@ -468,7 +478,7 @@ impl FileBrowser {
         .on_press(Message::Pressed(side, entry.name.clone()))
         .on_double_click(Message::Activated(side, entry.name.clone()))
         .interaction(mouse::Interaction::Pointer);
-        self.with_row_menu(side, &entry.name, selected, row.into())
+        self.with_row_menu(side, &entry.name, menu_row, row.into())
     }
 
     /// The chmod controls of the server pane: shown for the selected entry.
@@ -525,7 +535,7 @@ impl FileBrowser {
             ),
             small_button(
                 strings::SFTP_DELETE,
-                pane.selected().map(|_| Message::DeleteStart(side))
+                (pane.selection_len() > 0).then_some(Message::DeleteStart(side))
             ),
         ]
         .spacing(GAP);

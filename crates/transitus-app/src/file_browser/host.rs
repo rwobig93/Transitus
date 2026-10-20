@@ -4,7 +4,8 @@
 
 use std::path::PathBuf;
 
-use iced::{Subscription, event, mouse, time, window};
+use iced::keyboard::Modifiers;
+use iced::{Subscription, event, keyboard, mouse, time, window};
 
 use super::message::Message;
 use super::{FileBrowser, TICK};
@@ -19,12 +20,14 @@ pub enum HostEvent {
     Released,
     /// A file or folder was dropped on a window.
     FileDropped(PathBuf),
+    /// The keyboard modifiers changed (a row press reads them to toggle or extend).
+    ModifiersChanged(Modifiers),
 }
 
 impl HostEvent {
-    /// The file-drop listener while any browser is open, the timer while one wants it and the
-    /// release listener while one has a drag going. Tagged with the window where it matters, so
-    /// the host can narrow drops to its window.
+    /// The file-drop and modifier listeners while any browser is open, the timer while one wants
+    /// it and the release listener while one has a drag going. Tagged with the window where it
+    /// matters, so the host can narrow drops to its window.
     pub fn subscription<'a>(
         browsers: impl IntoIterator<Item = &'a FileBrowser>,
     ) -> Subscription<FromWindow<Self>> {
@@ -37,7 +40,10 @@ impl HostEvent {
         if !any {
             return Subscription::none();
         }
-        let mut parts = vec![event::listen_with(file_drop_event)];
+        let mut parts = vec![
+            event::listen_with(file_drop_event),
+            event::listen_with(modifiers_event),
+        ];
         if tick {
             parts.push(time::every(TICK).map(|_| (None, Self::Tick)));
         }
@@ -54,6 +60,7 @@ impl HostEvent {
             Self::Tick => Message::Tick,
             Self::Released => Message::DragReleased,
             Self::FileDropped(path) => Message::Dropped(path),
+            Self::ModifiersChanged(modifiers) => Message::ModifiersChanged(modifiers),
         }
     }
 }
@@ -78,6 +85,19 @@ fn file_drop_event(
     match event {
         iced::Event::Window(window::Event::FileDropped(path)) => {
             Some((Some(window), HostEvent::FileDropped(path)))
+        }
+        _ => None,
+    }
+}
+
+fn modifiers_event(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<FromWindow<HostEvent>> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some((None, HostEvent::ModifiersChanged(modifiers)))
         }
         _ => None,
     }
@@ -126,5 +146,26 @@ mod tests {
             HostEvent::FileDropped(path.clone()).message(),
             Message::Dropped(p) if p == path
         ));
+    }
+
+    #[test]
+    fn a_modifier_change_reaches_every_browser_as_its_own_message() {
+        let modifiers = Modifiers::CTRL | Modifiers::SHIFT;
+        assert!(matches!(
+            HostEvent::ModifiersChanged(modifiers).message(),
+            Message::ModifiersChanged(m) if m == modifiers
+        ));
+    }
+
+    #[test]
+    fn only_modifier_events_become_modifier_host_events() {
+        let window = window::Id::unique();
+        let changed = iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::SHIFT));
+        assert!(matches!(
+            modifiers_event(changed, event::Status::Ignored, window),
+            Some((None, HostEvent::ModifiersChanged(m))) if m == Modifiers::SHIFT
+        ));
+        let moved = iced::Event::Mouse(mouse::Event::CursorLeft);
+        assert!(modifiers_event(moved, event::Status::Ignored, window).is_none());
     }
 }

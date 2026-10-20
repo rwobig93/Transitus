@@ -7,6 +7,8 @@
 //! - [`defaults`] is which profile of a type is the default, kept in `profiles/defaults.toml`
 //!   ([`FileDefaults`]) or, for button bars, in the bar assignments ([`BarDefaults`]).
 //! - [`validate`] is the check of what a keepalive profile holds ([`KeepaliveValidator`]).
+//! - [`protocol`] is the eight protocol profile kinds, the resolver of a session's effective
+//!   settings ([`ProtocolProfileSet`]) and the save-time connect-through loop check.
 //! - [`Profiles`] is the store of one type together with its default, the unit the profile
 //!   editors dialog and the automation API both work on.
 
@@ -28,6 +30,10 @@ pub use defaults::{
     BarDefaults, DefaultFor, DefaultProfiles, DefaultsError, FileDefaults, ProfileDefaults,
 };
 pub use kind::ProfileKind;
+pub use protocol::{
+    ConnectChange, ConnectLoop, Effective, LegacyTier, PolicyBaseline, ProtocolProfileSet,
+    check_connect_through,
+};
 pub use store::{
     AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,
     ProfileEntry, ProfileStore, ProfileValidator, SaveError, check_name,

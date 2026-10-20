@@ -1,0 +1,1276 @@
+use std::path::Path;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::model::{
+    CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig, InlineAlgorithms,
+    PortForwardSpec, ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion,
+    SshAuthMethod, SshSessionConfig, TabTitleMode, TelnetSessionConfig, TerminalSettings,
+    VncSecurityPreference, VncSessionConfig,
+};
+use crate::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+use ProfileProtocol::{Ftp, Rdp, Scp, Serial, Sftp, Ssh, Telnet, Vnc};
+
+fn id(n: u8) -> Uuid {
+    Uuid::from_u128(0x7e57_0000 + u128::from(n))
+}
+
+/// A session of `protocol` that sets no unit.
+pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session {
+    let ssh = || SshSessionConfig {
+        host: "h".into(),
+        port: None,
+        auth_method: None,
+        algorithm_profile: None,
+        credential: None,
+        proxy: None,
+        username: None,
+        transfer_mode: None,
+        options: Default::default(),
+    };
+    let config = match protocol {
+        Ssh => ProtocolConfig::Ssh(ssh()),
+        Sftp => ProtocolConfig::Sftp(ssh()),
+        Scp => ProtocolConfig::Scp(ssh()),
+        Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "h".into(),
+            port: None,
+            terminal_type: None,
+            credential: None,
+            proxy: None,
+            allow_cleartext_credential: None,
+        }),
+        Serial => ProtocolConfig::Serial(SerialSessionConfig {
+            port: "COM1".into(),
+            baud_rate: None,
+            data_bits: None,
+            parity: None,
+            stop_bits: None,
+            flow_control: None,
+            credential: None,
+        }),
+        Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
+            host: "h".into(),
+            port: None,
+            display: Default::default(),
+            credential: None,
+            proxy: None,
+            security: None,
+            reconnect_attempts: None,
+            channels: Default::default(),
+            action_bar: None,
+        }),
+        Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+            host: "h".into(),
+            port: None,
+            display: Default::default(),
+            credential: None,
+            proxy: None,
+            action_bar: None,
+            allow_cleartext_credential: None,
+        }),
+        Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
+            host: "h".into(),
+            port: None,
+            security: None,
+            username: None,
+            credential: None,
+            passive: None,
+            proxy: None,
+            allow_cleartext_credential: None,
+        }),
+    };
+    Session {
+        id: SessionId::random(),
+        name: format!("{protocol:?}"),
+        folder: None,
+        tags: Vec::new(),
+        protocol: config,
+        schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+    }
+}
+
+fn forward(n: u16) -> PortForwardSpec {
+    PortForwardSpec::Local {
+        bind_addr: "127.0.0.1".into(),
+        bind_port: 8000 + n,
+        remote_host: "db".into(),
+        remote_port: 5432,
+        allow_non_loopback_bind: false,
+    }
+}
+
+/// One unit of each class, readable and writable on every protocol that has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unit {
+    Port,
+    Credential,
+    UserName,
+    ConnectThrough,
+    TabTitle,
+    Keepalive,
+    Colour,
+    Forwards,
+    /// A plain value of the protocol's own group.
+    Plain,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Port(Option<u16>),
+    Credential(CredentialChoice),
+    UserName(String),
+    ConnectThrough(ProxyChoice),
+    TabTitle(TabTitle),
+    Keepalive(ProfileChoice<KeepaliveProfileId>),
+    Colour(ProfileChoice<ColorProfileId>),
+    Forwards(Vec<PortForwardSpec>),
+    AuthMethod(SshAuthMethod),
+    TerminalType(String),
+    Baud(u32),
+    Reconnect(u32),
+    VncSecurity(VncSecurityPreference),
+    FtpSecurity(FtpSecurity),
+}
+
+impl Unit {
+    const ALL: [Self; 9] = [
+        Self::Port,
+        Self::Credential,
+        Self::UserName,
+        Self::ConnectThrough,
+        Self::TabTitle,
+        Self::Keepalive,
+        Self::Colour,
+        Self::Forwards,
+        Self::Plain,
+    ];
+
+    /// Whether sessions and profiles of `protocol` both carry the unit.
+    fn applies(self, protocol: ProfileProtocol) -> bool {
+        match self {
+            Self::Port | Self::ConnectThrough => protocol != Serial,
+            Self::Credential | Self::TabTitle | Self::Plain => true,
+            Self::UserName => matches!(protocol, Ssh | Sftp | Scp | Vnc | Ftp),
+            Self::Keepalive => matches!(protocol, Ssh | Sftp | Scp | Telnet),
+            Self::Colour => matches!(protocol, Ssh | Telnet | Serial),
+            Self::Forwards => protocol == Ssh,
+        }
+    }
+
+    /// Value `n` (1 or more) of the unit; never the built-in one.
+    fn value(self, protocol: ProfileProtocol, n: u8) -> Value {
+        match self {
+            Self::Port => Value::Port(Some(2000 + u16::from(n))),
+            Self::Credential => Value::Credential(CredentialChoice::Use(CredentialRef(id(n)))),
+            Self::UserName => Value::UserName(format!("user{n}")),
+            Self::ConnectThrough => Value::ConnectThrough(ProxyChoice::Via(ProxyRef::Socks {
+                host: format!("proxy{n}"),
+                port: 1080,
+                credential: None,
+                username: None,
+                version: SocksVersion::V5,
+            })),
+            Self::TabTitle => Value::TabTitle(TabTitle {
+                mode: TabTitleMode::Template,
+                template: format!("t{n}"),
+            }),
+            Self::Keepalive => Value::Keepalive(ProfileChoice::Use(KeepaliveProfileId(id(n)))),
+            Self::Colour => Value::Colour(ProfileChoice::Use(ColorProfileId(id(n)))),
+            Self::Forwards => Value::Forwards((1..=u16::from(n)).map(forward).collect()),
+            Self::Plain => match protocol {
+                Ssh | Sftp | Scp => Value::AuthMethod(
+                    [
+                        SshAuthMethod::Password,
+                        SshAuthMethod::Agent,
+                        SshAuthMethod::KeyboardInteractive,
+                    ][usize::from(n) % 3]
+                        .clone(),
+                ),
+                Telnet => Value::TerminalType(format!("vt{n}")),
+                Serial => Value::Baud(1000 * u32::from(n)),
+                Rdp => Value::Reconnect(u32::from(n)),
+                Vnc => Value::VncSecurity(
+                    [
+                        VncSecurityPreference::None,
+                        VncSecurityPreference::VncAuth,
+                        VncSecurityPreference::Tight,
+                    ][usize::from(n) % 3],
+                ),
+                Ftp => Value::FtpSecurity(
+                    [FtpSecurity::Plain, FtpSecurity::ImplicitTls][usize::from(n) % 2],
+                ),
+            },
+        }
+    }
+
+    /// The built-in baseline of the unit, written out.
+    fn builtin(self, protocol: ProfileProtocol) -> Value {
+        match self {
+            Self::Port => Value::Port(Some(match protocol {
+                Ssh | Sftp | Scp => 22,
+                Telnet => 23,
+                Rdp => 3389,
+                Vnc => 5900,
+                Ftp | Serial => 21,
+            })),
+            Self::Credential => Value::Credential(CredentialChoice::None),
+            Self::UserName => Value::UserName(String::new()),
+            Self::ConnectThrough => Value::ConnectThrough(ProxyChoice::Direct),
+            Self::TabTitle => Value::TabTitle(TabTitle::app_default()),
+            Self::Keepalive => Value::Keepalive(ProfileChoice::Off),
+            Self::Colour => Value::Colour(ProfileChoice::Off),
+            Self::Forwards => Value::Forwards(Vec::new()),
+            Self::Plain => match protocol {
+                Ssh | Sftp | Scp => Value::AuthMethod(SshAuthMethod::PublicKey),
+                Telnet => Value::TerminalType("xterm-256color".into()),
+                Serial => Value::Baud(115_200),
+                Rdp => Value::Reconnect(5),
+                Vnc => Value::VncSecurity(VncSecurityPreference::Auto),
+                Ftp => Value::FtpSecurity(FtpSecurity::ExplicitTls),
+            },
+        }
+    }
+
+    fn read(self, effective: &Effective<'_>) -> (Value, Source) {
+        let e = effective;
+        match self {
+            Self::Port => {
+                let endpoint = e.endpoint.as_ref().expect("endpoint");
+                (Value::Port(endpoint.settings.port), endpoint.sources.port)
+            }
+            Self::Credential => (
+                Value::Credential(e.login.settings.credential),
+                e.login.sources.credential,
+            ),
+            Self::UserName => (
+                Value::UserName(e.login.settings.user_name.clone()),
+                e.login.sources.user_name,
+            ),
+            Self::ConnectThrough => {
+                let (choice, source) = e.connect_through().expect("connect through");
+                (Value::ConnectThrough(choice.clone()), source)
+            }
+            Self::TabTitle => (
+                Value::TabTitle(e.tab_title.settings.tab_title.clone()),
+                e.tab_title.sources.tab_title,
+            ),
+            Self::Keepalive => {
+                let keepalive = e.keepalive.as_ref().expect("keepalive");
+                (
+                    Value::Keepalive(keepalive.settings.keepalive),
+                    keepalive.sources.keepalive,
+                )
+            }
+            Self::Colour => {
+                let terminal = e.terminal.as_ref().expect("terminal");
+                (
+                    Value::Colour(terminal.settings.color_profile),
+                    terminal.sources.color_profile,
+                )
+            }
+            Self::Forwards => {
+                let extras = e.ssh_extras.as_ref().expect("extras");
+                (
+                    Value::Forwards(extras.settings.forwards.clone()),
+                    extras.sources.forwards,
+                )
+            }
+            Self::Plain => match e.protocol {
+                Ssh | Sftp | Scp => {
+                    let ssh = e.ssh.as_ref().expect("ssh");
+                    (
+                        Value::AuthMethod(ssh.settings.auth_method.clone()),
+                        ssh.sources.auth_method,
+                    )
+                }
+                Telnet => {
+                    let telnet = e.telnet.as_ref().expect("telnet");
+                    (
+                        Value::TerminalType(telnet.settings.terminal_type.clone()),
+                        telnet.sources.terminal_type,
+                    )
+                }
+                Serial => {
+                    let serial = e.serial.as_ref().expect("serial");
+                    (
+                        Value::Baud(serial.settings.baud_rate),
+                        serial.sources.baud_rate,
+                    )
+                }
+                Rdp => {
+                    let rdp = e.rdp.as_ref().expect("rdp");
+                    (
+                        Value::Reconnect(rdp.settings.reconnect_attempts),
+                        rdp.sources.reconnect_attempts,
+                    )
+                }
+                Vnc => {
+                    let vnc = e.vnc.as_ref().expect("vnc");
+                    (
+                        Value::VncSecurity(vnc.settings.security),
+                        vnc.sources.security,
+                    )
+                }
+                Ftp => {
+                    let ftp = e.ftp.as_ref().expect("ftp");
+                    (
+                        Value::FtpSecurity(ftp.settings.security),
+                        ftp.sources.security,
+                    )
+                }
+            },
+        }
+    }
+}
+
+impl Value {
+    fn set_on(self, layer: &mut Layer) {
+        match self {
+            Self::Port(port) => layer.endpoint.port = port,
+            Self::Credential(credential) => layer.login.credential = Some(credential),
+            Self::UserName(name) => layer.login.user_name = Some(name),
+            Self::ConnectThrough(choice) => layer.connect_through.connect_through = Some(choice),
+            Self::TabTitle(title) => layer.tab_title.tab_title = title,
+            Self::Keepalive(choice) => layer.keepalive.keepalive = Some(choice),
+            Self::Colour(choice) => layer.terminal.color_profile = Some(choice),
+            Self::Forwards(forwards) => layer.ssh_extras.forwards = Some(forwards),
+            Self::AuthMethod(method) => layer.ssh.auth_method = Some(method),
+            Self::TerminalType(terminal_type) => layer.telnet.terminal_type = Some(terminal_type),
+            Self::Baud(baud) => layer.serial.baud_rate = Some(baud),
+            Self::Reconnect(attempts) => layer.rdp.reconnect_attempts = Some(attempts),
+            Self::VncSecurity(security) => layer.vnc.security = Some(security),
+            Self::FtpSecurity(security) => layer.ftp.security = Some(security),
+        }
+    }
+
+    /// Stores the value in the session's own field.
+    fn set_in(self, session: &mut Session) {
+        match (self, &mut session.protocol) {
+            (Self::Port(port), ProtocolConfig::Telnet(c)) => c.port = port,
+            (Self::Port(port), ProtocolConfig::Rdp(c)) => c.port = port,
+            (Self::Port(port), ProtocolConfig::Vnc(c)) => c.port = port,
+            (Self::Port(port), ProtocolConfig::Ftp(c)) => c.port = port,
+            (Self::Port(port), protocol) => protocol.ssh_mut().expect("ssh").port = port,
+            (Self::Credential(credential), protocol) => {
+                *protocol.credential_mut() = Some(credential);
+            }
+            (Self::UserName(name), ProtocolConfig::Vnc(c)) => c.display.username = Some(name),
+            (Self::UserName(name), ProtocolConfig::Ftp(c)) => c.username = Some(name),
+            (Self::UserName(name), protocol) => {
+                protocol.ssh_mut().expect("ssh").username = Some(name);
+            }
+            (Self::ConnectThrough(choice), protocol) => {
+                *protocol.proxy_mut().expect("network") = Some(choice);
+            }
+            (Self::TabTitle(title), _) => session.terminal.tab_title = title,
+            (Self::Keepalive(choice), _) => session.terminal.keepalive_profile = Some(choice),
+            (Self::Colour(choice), _) => session.terminal.color_profile = Some(choice),
+            (Self::Forwards(forwards), protocol) => {
+                protocol.ssh_mut().expect("ssh").options.forwards = Some(forwards);
+            }
+            (Self::AuthMethod(method), protocol) => {
+                protocol.ssh_mut().expect("ssh").auth_method = Some(method);
+            }
+            (Self::TerminalType(terminal_type), ProtocolConfig::Telnet(c)) => {
+                c.terminal_type = Some(terminal_type);
+            }
+            (Self::Baud(baud), ProtocolConfig::Serial(c)) => c.baud_rate = Some(baud),
+            (Self::Reconnect(attempts), ProtocolConfig::Rdp(c)) => {
+                c.reconnect_attempts = Some(attempts);
+            }
+            (Self::VncSecurity(security), ProtocolConfig::Vnc(c)) => {
+                c.display.security = Some(security);
+            }
+            (Self::FtpSecurity(security), ProtocolConfig::Ftp(c)) => c.security = Some(security),
+            (value, _) => panic!("{value:?} does not apply"),
+        }
+    }
+}
+
+/// Every protocol and unit class that applies to it.
+fn cases() -> impl Iterator<Item = (ProfileProtocol, Unit)> {
+    ProfileProtocol::ALL.into_iter().flat_map(|protocol| {
+        Unit::ALL
+            .into_iter()
+            .filter(move |unit| unit.applies(protocol))
+            .map(move |unit| (protocol, unit))
+    })
+}
+
+fn layer_with(value: Value) -> Layer {
+    let mut layer = Layer::default();
+    value.set_on(&mut layer);
+    layer
+}
+
+fn set_without_profiles() -> ProtocolProfileSet {
+    ProtocolProfileSet::new(&PolicyBaseline::default(), None)
+}
+
+/// A legacy tier whose values are value 4 of each unit it has.
+fn legacy() -> LegacyTier {
+    LegacyTier {
+        color: Some(ColorProfileId(id(4))),
+        highlight: Some(HighlightProfileId(id(4))),
+        keepalive: Some(KeepaliveProfileId(id(4))),
+        ssh_config: Some(SshConfigProfileId(id(4))),
+        terminal_input: TerminalInputSettings {
+            copy_on_select: true,
+            confirm_multiline_paste: false,
+            alternate_scroll: false,
+        },
+        tab_title: TabTitle {
+            mode: TabTitleMode::Template,
+            template: "t4".into(),
+        },
+        remote_action_bar: false,
+        session_logging_default: false,
+    }
+}
+
+/// A set holding the profile `configured` (value 2 of a unit) and the default profile `default`
+/// (value 3), both of one protocol, over the legacy tier.
+struct Fixture {
+    set: ProtocolProfileSet,
+    configured: ProtocolProfileId,
+    default: ProtocolProfileId,
+}
+
+impl Fixture {
+    fn new(protocol: ProfileProtocol, unit: Unit) -> Self {
+        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+        let configured = profile_of(protocol, "Configured", &layer_with(unit.value(protocol, 2)));
+        let default = profile_of(protocol, "Default", &layer_with(unit.value(protocol, 3)));
+        let (configured_id, default_id) = (configured.id(), default.id());
+        set.insert(configured);
+        set.insert(default);
+        set.set_default(protocol, Some(default_id));
+        Self {
+            set,
+            configured: configured_id,
+            default: default_id,
+        }
+    }
+}
+
+#[test]
+fn the_session_wins_over_every_layer() {
+    for (protocol, unit) in cases() {
+        let fixture = Fixture::new(protocol, unit);
+        for configured in [None, Some(fixture.configured)] {
+            let mut session = blank(protocol);
+            session.protocol_profile = configured;
+            unit.value(protocol, 1).set_in(&mut session);
+
+            let effective = fixture.set.resolve(&session);
+
+            assert_eq!(
+                unit.read(&effective),
+                (unit.value(protocol, 1), Source::Session),
+                "{protocol:?} {unit:?} {configured:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_configured_profile_wins_over_the_default_profile_and_the_legacy_tier() {
+    for (protocol, unit) in cases() {
+        let fixture = Fixture::new(protocol, unit);
+        let mut session = blank(protocol);
+        session.protocol_profile = Some(fixture.configured);
+
+        let effective = fixture.set.resolve(&session);
+
+        assert_eq!(
+            unit.read(&effective),
+            (unit.value(protocol, 2), Source::Profile),
+            "{protocol:?} {unit:?}"
+        );
+        assert_eq!(
+            effective.source(Source::Profile),
+            FieldSource::Profile {
+                id: fixture.configured,
+                name: "Configured".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn the_default_profile_decides_when_the_session_names_none() {
+    for (protocol, unit) in cases() {
+        let fixture = Fixture::new(protocol, unit);
+
+        let session = blank(protocol);
+        let effective = fixture.set.resolve(&session);
+
+        assert_eq!(
+            unit.read(&effective),
+            (unit.value(protocol, 3), Source::DefaultProfile),
+            "{protocol:?} {unit:?}"
+        );
+        let named = (fixture.default, "Default".to_owned());
+        assert_eq!(
+            effective.parent,
+            Parent::Default {
+                id: named.0,
+                name: named.1.clone()
+            }
+        );
+        assert_eq!(
+            effective.source(Source::DefaultProfile),
+            FieldSource::DefaultProfile {
+                id: named.0,
+                name: named.1
+            }
+        );
+    }
+}
+
+#[test]
+fn the_legacy_tier_applies_on_the_default_path_only() {
+    let with_legacy = [Unit::TabTitle, Unit::Keepalive, Unit::Colour];
+    for (protocol, unit) in cases().filter(|(_, unit)| with_legacy.contains(unit)) {
+        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+        let named = profile_of(protocol, "Named", &Layer::default());
+        let default = profile_of(protocol, "Default", &Layer::default());
+        let (named_id, default_id) = (named.id(), default.id());
+        set.insert(named);
+        set.insert(default);
+        let mut on_named = blank(protocol);
+        on_named.protocol_profile = Some(named_id);
+        let builtin = (unit.builtin(protocol), Source::BuiltIn);
+        let from_legacy = (unit.value(protocol, 4), Source::Legacy);
+
+        assert_eq!(unit.read(&set.resolve(&blank(protocol))), from_legacy);
+        set.set_default(protocol, Some(default_id));
+        assert_eq!(unit.read(&set.resolve(&blank(protocol))), from_legacy);
+        assert_eq!(
+            unit.read(&set.resolve(&on_named)),
+            builtin,
+            "{protocol:?} {unit:?}"
+        );
+
+        let without = ProtocolProfileSet {
+            legacy: None,
+            ..set
+        };
+        assert_eq!(unit.read(&without.resolve(&blank(protocol))), builtin);
+        assert_eq!(unit.read(&without.resolve(&on_named)), builtin);
+    }
+}
+
+#[test]
+fn the_policy_baseline_comes_after_the_legacy_tier_and_before_the_built_in_one() {
+    let logging = |set: &ProtocolProfileSet, session: &Session| {
+        let terminal = set.resolve(session).terminal.expect("terminal");
+        (terminal.settings.logging, terminal.sources.logging)
+    };
+    let managed = PolicyBaseline {
+        session_logging_default: Some(true),
+    };
+    for protocol in [Ssh, Telnet, Serial] {
+        let profile = profile_of(protocol, "Named", &Layer::default());
+        let mut named = blank(protocol);
+        named.protocol_profile = Some(profile.id());
+        let plain = blank(protocol);
+        let mut own = blank(protocol);
+        own.terminal.logging = SessionLogging::On;
+        let set = |policy: &PolicyBaseline, legacy: Option<&LegacyTier>| {
+            let mut set = ProtocolProfileSet::new(policy, legacy);
+            set.insert(profile.clone());
+            set
+        };
+
+        let policy_only = set(&managed, None);
+        assert_eq!(
+            logging(&policy_only, &plain),
+            (SessionLogging::On, Source::Policy)
+        );
+        assert_eq!(
+            logging(&policy_only, &named),
+            (SessionLogging::On, Source::Policy)
+        );
+
+        let both = set(&managed, Some(&legacy()));
+        assert_eq!(
+            logging(&both, &plain),
+            (SessionLogging::Off, Source::Legacy)
+        );
+        assert_eq!(logging(&both, &named), (SessionLogging::On, Source::Policy));
+        assert_eq!(logging(&both, &own), (SessionLogging::On, Source::Session));
+
+        let mut off = Layer::default();
+        off.terminal.logging = SessionLogging::Off;
+        let off = profile_of(protocol, "Off", &off);
+        let mut with_profile = set(&managed, None);
+        with_profile.set_default(protocol, Some(off.id()));
+        with_profile.insert(off);
+        assert_eq!(
+            logging(&with_profile, &plain),
+            (SessionLogging::Off, Source::DefaultProfile)
+        );
+
+        let neither = set(&PolicyBaseline::default(), None);
+        assert_eq!(
+            logging(&neither, &plain),
+            (SessionLogging::Off, Source::BuiltIn)
+        );
+    }
+}
+
+#[test]
+fn the_built_in_baseline_decides_last() {
+    let set = set_without_profiles();
+    for (protocol, unit) in cases() {
+        let session = blank(protocol);
+        let effective = set.resolve(&session);
+
+        assert_eq!(effective.parent, Parent::None);
+        assert_eq!(
+            unit.read(&effective),
+            (unit.builtin(protocol), Source::BuiltIn),
+            "{protocol:?} {unit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_named_profile_never_reads_the_default_profile() {
+    for protocol in ProfileProtocol::ALL {
+        let mut set = set_without_profiles();
+        let named = profile_of(
+            protocol,
+            "Named",
+            &layer_with(Unit::Credential.value(protocol, 2)),
+        );
+        let mut everything = Layer::default();
+        for unit in Unit::ALL.into_iter().filter(|unit| unit.applies(protocol)) {
+            unit.value(protocol, 3).set_on(&mut everything);
+        }
+        let default = profile_of(protocol, "Default", &everything);
+        let mut session = blank(protocol);
+        session.protocol_profile = Some(named.id());
+        set.set_default(protocol, Some(default.id()));
+        set.insert(named);
+        set.insert(default);
+
+        let effective = set.resolve(&session);
+
+        assert!(matches!(effective.parent, Parent::Configured { .. }));
+        for unit in Unit::ALL.into_iter().filter(|unit| unit.applies(protocol)) {
+            let wanted = if unit == Unit::Credential {
+                (unit.value(protocol, 2), Source::Profile)
+            } else {
+                (unit.builtin(protocol), Source::BuiltIn)
+            };
+            assert_eq!(unit.read(&effective), wanted, "{protocol:?} {unit:?}");
+        }
+    }
+}
+
+#[test]
+fn forwards_are_inherited_or_replaced_as_a_whole_list() {
+    let read = |effective: Effective<'_>| {
+        let extras = effective.ssh_extras.expect("extras");
+        (extras.settings.forwards, extras.sources.forwards)
+    };
+    let mut set = set_without_profiles();
+    let two = vec![forward(1), forward(2)];
+    let profile = profile_of(Ssh, "Two", &layer_with(Value::Forwards(two.clone())));
+    let profile_id = profile.id();
+    set.insert(profile);
+    for (configured, source) in [
+        (None, Source::DefaultProfile),
+        (Some(profile_id), Source::Profile),
+    ] {
+        set.set_default(Ssh, configured.is_none().then_some(profile_id));
+        let session = |forwards: Option<Vec<PortForwardSpec>>| {
+            let mut session = blank(Ssh);
+            session.protocol_profile = configured;
+            session.protocol.ssh_mut().expect("ssh").options.forwards = forwards;
+            session
+        };
+
+        assert_eq!(
+            read(set.resolve(&session(Some(vec![forward(9)])))),
+            (vec![forward(9)], Source::Session)
+        );
+        assert_eq!(
+            read(set.resolve(&session(Some(Vec::new())))),
+            (Vec::new(), Source::Session)
+        );
+        assert_eq!(read(set.resolve(&session(None))), (two.clone(), source));
+    }
+}
+
+#[test]
+fn the_cleartext_opt_in_resolves_session_over_profile_over_off() {
+    let read = |effective: Effective<'_>| {
+        let cleartext = effective.cleartext.expect("cleartext");
+        (
+            cleartext.settings.allow_cleartext_credential,
+            cleartext.sources.allow_cleartext_credential,
+        )
+    };
+    for protocol in [Telnet, Ftp, Vnc] {
+        let mut set = set_without_profiles();
+        let profile = profile_of(
+            protocol,
+            "Allows",
+            &Layer {
+                cleartext: CleartextOverrides {
+                    allow_cleartext_credential: Some(true),
+                },
+                ..Layer::default()
+            },
+        );
+        let mut session = blank(protocol);
+        session.protocol_profile = Some(profile.id());
+        set.insert(profile);
+
+        assert_eq!(read(set.resolve(&session)), (true, Source::Profile));
+        match &mut session.protocol {
+            ProtocolConfig::Telnet(c) => c.allow_cleartext_credential = Some(false),
+            ProtocolConfig::Ftp(c) => c.allow_cleartext_credential = Some(false),
+            ProtocolConfig::Vnc(c) => c.allow_cleartext_credential = Some(false),
+            _ => unreachable!(),
+        }
+        assert_eq!(read(set.resolve(&session)), (false, Source::Session));
+        assert_eq!(
+            read(set.resolve(&blank(protocol))),
+            (false, Source::BuiltIn)
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_foreign_configured_profile_falls_back_to_the_default_with_a_notice() {
+    let mut set = set_without_profiles();
+    let default = profile_of(Ssh, "Default", &layer_with(Unit::Port.value(Ssh, 3)));
+    let foreign = profile_of(Rdp, "Rdp", &layer_with(Unit::Port.value(Rdp, 2)));
+    let (default_id, foreign_id) = (default.id(), foreign.id());
+    set.insert(default);
+    set.insert(foreign);
+    set.set_default(Ssh, Some(default_id));
+
+    for configured in [ProtocolProfileId::random(), foreign_id] {
+        let mut session = blank(Ssh);
+        session.protocol_profile = Some(configured);
+
+        let effective = set.resolve(&session);
+
+        assert_eq!(
+            effective.notices,
+            [ResolveNotice::ConfiguredProfileMissing { id: configured }]
+        );
+        assert_eq!(
+            effective.parent,
+            Parent::Default {
+                id: default_id,
+                name: "Default".into()
+            }
+        );
+        assert_eq!(effective.port(), Some(2003));
+    }
+}
+
+#[test]
+fn a_dangling_default_pointer_means_no_parent_and_no_notice() {
+    let mut set = set_without_profiles();
+    let rdp = profile_of(Rdp, "Rdp", &layer_with(Unit::Port.value(Rdp, 2)));
+    let rdp_id = rdp.id();
+    set.insert(rdp);
+
+    for pointer in [ProtocolProfileId::random(), rdp_id] {
+        set.set_default(Ssh, Some(pointer));
+
+        let session = blank(Ssh);
+        let effective = set.resolve(&session);
+
+        assert_eq!(effective.parent, Parent::None);
+        assert!(effective.notices.is_empty());
+        assert_eq!(effective.port(), Some(22));
+    }
+}
+
+#[test]
+fn the_ftp_port_follows_the_resolved_security_unless_a_layer_sets_one() {
+    let port = |set: &ProtocolProfileSet, session: &Session| {
+        let endpoint = set.resolve(session).endpoint.expect("endpoint");
+        (endpoint.settings.port, endpoint.sources.port)
+    };
+    let mut set = set_without_profiles();
+    for (security, wanted) in [(FtpSecurity::Plain, 21), (FtpSecurity::ImplicitTls, 990)] {
+        let profile = profile_of(Ftp, "Ftps", &layer_with(Value::FtpSecurity(security)));
+        set.set_default(Ftp, Some(profile.id()));
+        set.insert(profile);
+        assert_eq!(port(&set, &blank(Ftp)), (Some(wanted), Source::BuiltIn));
+
+        let mut own = blank(Ftp);
+        Value::Port(Some(2121)).set_in(&mut own);
+        assert_eq!(port(&set, &own), (Some(2121), Source::Session));
+    }
+    let mut both = Layer::default();
+    Value::FtpSecurity(FtpSecurity::ImplicitTls).set_on(&mut both);
+    Value::Port(Some(2100)).set_on(&mut both);
+    let profile = profile_of(Ftp, "Port", &both);
+    set.set_default(Ftp, Some(profile.id()));
+    set.insert(profile);
+    assert_eq!(
+        port(&set, &blank(Ftp)),
+        (Some(2100), Source::DefaultProfile)
+    );
+}
+
+#[test]
+fn a_profile_port_reaches_the_effective_settings_and_the_materialised_session() {
+    let mut set = set_without_profiles();
+    let profile = profile_of(Ssh, "Port 2222", &layer_with(Value::Port(Some(2222))));
+    set.set_default(Ssh, Some(profile.id()));
+    set.insert(profile);
+    let session = blank(Ssh);
+
+    assert_eq!(set.resolve(&session).port(), Some(2222));
+    assert_eq!(set.resolve_new(Ssh).port(), Some(2222));
+    assert_eq!(
+        set.materialise(&session).protocol.endpoint(),
+        Some(("h", 2222))
+    );
+    assert_eq!(session.protocol.endpoint(), Some(("h", 22)));
+}
+
+#[test]
+fn materialise_sets_every_connection_unit_to_its_effective_value() {
+    for protocol in ProfileProtocol::ALL {
+        let mut set = set_without_profiles();
+        let mut layer = Layer::default();
+        for unit in [
+            Unit::Port,
+            Unit::Credential,
+            Unit::UserName,
+            Unit::ConnectThrough,
+        ] {
+            if unit.applies(protocol) {
+                unit.value(protocol, 3).set_on(&mut layer);
+            }
+        }
+        let profile = profile_of(protocol, "Connection", &layer);
+        set.set_default(protocol, Some(profile.id()));
+        set.insert(profile);
+        let session = blank(protocol);
+
+        let effective = set.resolve(&session);
+        let materialised = set.materialise(&session);
+
+        let config = &materialised.protocol;
+        assert!(config.credential_unit().is_some(), "{protocol:?}");
+        assert_eq!(
+            config.credential(),
+            effective.login.settings.credential.id()
+        );
+        assert_eq!(
+            config.endpoint().map(|(_, port)| port),
+            effective.port(),
+            "{protocol:?}"
+        );
+        assert_eq!(
+            config.proxy(),
+            effective
+                .connect_through()
+                .and_then(|(choice, _)| choice.via())
+        );
+        if protocol != Serial {
+            assert!(config.proxy().is_some(), "{protocol:?}");
+            assert!(config.endpoint_overrides().expect("network").port.is_some());
+        }
+        if Unit::UserName.applies(protocol) {
+            assert_eq!(
+                config.login_overrides().user_name,
+                Some(effective.login.settings.user_name.clone())
+            );
+        }
+        if let Some(cleartext) = config.cleartext_overrides() {
+            assert!(
+                cleartext.allow_cleartext_credential.is_some(),
+                "{protocol:?}"
+            );
+        }
+        if let Some(ssh) = config.ssh() {
+            assert!(ssh.options.smartcard_key.is_some());
+            assert_eq!(ssh.options.forwards.is_some(), protocol == Ssh);
+        }
+
+        assert_eq!(
+            Layer::complete(&set.resolve(&materialised)),
+            Layer::complete(&effective)
+        );
+        assert_eq!(set.materialise(&materialised), materialised, "{protocol:?}");
+    }
+}
+
+#[test]
+fn materialise_writes_the_algorithm_unit_as_one_pair() {
+    let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+    let ssh_of = |session: &Session| session.protocol.ssh().expect("ssh").clone();
+
+    let from_legacy = ssh_of(&set.materialise(&blank(Ssh)));
+    assert_eq!(
+        (
+            from_legacy.algorithm_profile,
+            from_legacy.options.algorithm_override
+        ),
+        (Some(SshConfigProfileId(id(4))), None)
+    );
+
+    let mut inline = blank(Ssh);
+    let config = inline.protocol.ssh_mut().expect("ssh");
+    config.options.algorithm_override = Some(InlineAlgorithms::default());
+    config.algorithm_profile = Some(SshConfigProfileId(id(1)));
+    let materialised = ssh_of(&set.materialise(&inline));
+    assert_eq!(
+        (
+            materialised.algorithm_profile,
+            materialised.options.algorithm_override
+        ),
+        (None, Some(InlineAlgorithms::default()))
+    );
+
+    set.legacy = None;
+    let unset = ssh_of(&set.materialise(&blank(Ssh)));
+    assert_eq!(
+        (unset.algorithm_profile, unset.options.algorithm_override),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_new_session_resolves_over_the_default_profile() {
+    let mut set = set_without_profiles();
+    let profile = profile_of(Telnet, "Lab", &layer_with(Unit::Plain.value(Telnet, 3)));
+    set.set_default(Telnet, Some(profile.id()));
+    set.insert(profile);
+
+    let effective = set.resolve_new(Telnet);
+
+    assert_eq!(
+        Unit::Plain.read(&effective),
+        (Unit::Plain.value(Telnet, 3), Source::DefaultProfile)
+    );
+    assert_eq!((effective.host, effective.device), (None, None));
+    assert!(matches!(effective.parent, Parent::Default { .. }));
+    assert_eq!(set.resolve_new(Rdp).parent, Parent::None);
+}
+
+#[test]
+fn the_per_session_fields_come_from_the_session() {
+    let set = set_without_profiles();
+    let (serial, ssh) = (blank(Serial), blank(Ssh));
+
+    let (serial, ssh) = (set.resolve(&serial), set.resolve(&ssh));
+
+    assert_eq!((serial.host, serial.device), (None, Some("COM1")));
+    assert_eq!((ssh.host, ssh.device), (Some("h"), None));
+}
+
+#[test]
+fn each_protocol_resolves_the_groups_of_its_profile_kind() {
+    let set = set_without_profiles();
+    for protocol in ProfileProtocol::ALL {
+        let session = blank(protocol);
+        let e = set.resolve(&session);
+        let groups = [
+            ("endpoint", e.endpoint.is_some(), protocol != Serial),
+            ("ssh", e.ssh.is_some(), matches!(protocol, Ssh | Sftp | Scp)),
+            ("ssh_extras", e.ssh_extras.is_some(), protocol == Ssh),
+            (
+                "cleartext",
+                e.cleartext.is_some(),
+                matches!(protocol, Telnet | Vnc | Ftp),
+            ),
+            (
+                "connect_through",
+                e.connect_through.is_some(),
+                protocol != Serial,
+            ),
+            (
+                "terminal",
+                e.terminal.is_some(),
+                matches!(protocol, Ssh | Telnet | Serial),
+            ),
+            (
+                "keepalive",
+                e.keepalive.is_some(),
+                matches!(protocol, Ssh | Sftp | Scp | Telnet),
+            ),
+            ("telnet", e.telnet.is_some(), protocol == Telnet),
+            ("serial", e.serial.is_some(), protocol == Serial),
+            ("rdp", e.rdp.is_some(), protocol == Rdp),
+            ("vnc", e.vnc.is_some(), protocol == Vnc),
+            (
+                "remote_desktop",
+                e.remote_desktop.is_some(),
+                matches!(protocol, Rdp | Vnc),
+            ),
+            ("ftp", e.ftp.is_some(), protocol == Ftp),
+        ];
+        for (group, resolved, used) in groups {
+            assert_eq!(resolved, used, "{protocol:?} {group}");
+        }
+    }
+}
+
+#[test]
+fn the_policy_baseline_is_managed_only_when_locked() {
+    let user = UserSettings {
+        session_logging_default: true,
+        ..UserSettings::default()
+    };
+    let (settings, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &user);
+    assert_eq!(
+        PolicyBaseline::from_settings(&settings, &locked),
+        PolicyBaseline::default()
+    );
+
+    let policy = AdminPolicy {
+        session_logging_default: Some(false),
+        ..AdminPolicy::default()
+    };
+    let (settings, locked) = resolve_settings(&policy, Some(&user), &user);
+    assert_eq!(
+        PolicyBaseline::from_settings(&settings, &locked).session_logging_default,
+        Some(false)
+    );
+}
+
+#[test]
+fn load_reads_the_stored_profiles_the_built_ins_and_the_default_pointers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let stored = save_profile(root, Ssh, "Port 2222", &layer_with(Value::Port(Some(2222))));
+    save_default(root, Ssh, Some(stored));
+    save_default(root, Telnet, Some(Telnet.builtin_id()));
+
+    let set = ProtocolProfileSet::load(root, &PolicyBaseline::default(), None);
+
+    assert_eq!(set.resolve_new(Ssh).port(), Some(2222));
+    assert_eq!(set.default_id(Ssh), Some(stored));
+    assert_eq!(
+        set.resolve_new(Telnet).parent,
+        Parent::Default {
+            id: Telnet.builtin_id(),
+            name: Telnet.builtin_name()
+        }
+    );
+    assert_eq!(set.resolve_new(Rdp).parent, Parent::None);
+    for protocol in ProfileProtocol::ALL {
+        let builtin = set.profile(protocol.builtin_id()).expect("built-in");
+        assert_eq!(builtin.protocol(), protocol);
+    }
+    assert_eq!(
+        set.profile(stored).map(ProfileLayer::name),
+        Some("Port 2222")
+    );
+}
+
+/// The frozen v1 session files, by file stem.
+fn v1_fixtures() -> Vec<(String, Session)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sessions_v1");
+    let mut fixtures: Vec<(String, Session)> = std::fs::read_dir(&dir)
+        .expect("fixture directory")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).expect("read fixture");
+            let stem = path
+                .file_stem()
+                .expect("stem")
+                .to_string_lossy()
+                .into_owned();
+            let session = toml::from_str(&text).unwrap_or_else(|err| panic!("{stem}: {err}"));
+            (stem, session)
+        })
+        .collect();
+    fixtures.sort_by(|a, b| a.0.cmp(&b.0));
+    fixtures
+}
+
+/// Without protocol profiles, a session resolves to what it resolved to before them: its own
+/// units over the built-in baseline, with the per-kind defaults and moved Settings values where
+/// it leaves a unit unset.
+#[test]
+fn without_protocol_profiles_every_v1_session_resolves_as_before() {
+    let user = UserSettings {
+        session_logging_default: true,
+        terminal_input: TerminalInputSettings {
+            copy_on_select: true,
+            confirm_multiline_paste: false,
+            alternate_scroll: false,
+        },
+        tab_title: TabTitle {
+            mode: TabTitleMode::Name,
+            template: String::new(),
+        },
+        remote_action_bar: false,
+        ..UserSettings::default()
+    };
+    let (app, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &user);
+    let defaults = ProfileDefaults {
+        color: Some(ColorProfileId(id(11))),
+        highlight: Some(HighlightProfileId(id(12))),
+        keepalive: Some(KeepaliveProfileId(id(13))),
+        ssh_config: Some(SshConfigProfileId(id(14))),
+        ..ProfileDefaults::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = ProtocolProfileSet::load(
+        dir.path(),
+        &PolicyBaseline::from_settings(&app, &locked),
+        Some(&LegacyTier::from_settings(&app, &defaults)),
+    );
+    let mut protocols: Vec<ProfileProtocol> = Vec::new();
+
+    for (stem, session) in &v1_fixtures() {
+        let e = set.resolve(session);
+        let config = &session.protocol;
+        let connection = config.effective_connection();
+        let terminal = &session.terminal;
+        protocols.push(e.protocol);
+
+        assert_eq!(e.port(), connection.port, "{stem}");
+        assert_eq!(e.login.settings, connection.login, "{stem}");
+        assert_eq!(
+            e.connect_through().map(|(choice, _)| choice.clone()),
+            config
+                .proxy_unit()
+                .map(|_| connection.connect_through.clone()),
+            "{stem}"
+        );
+        assert_eq!(
+            e.cleartext
+                .as_ref()
+                .map(|c| c.settings.allow_cleartext_credential),
+            config
+                .cleartext_overrides()
+                .map(|_| connection.allow_cleartext_credential),
+            "{stem}"
+        );
+        assert_eq!(
+            e.ssh.as_ref().map(|g| g.settings.clone()),
+            config.ssh_connection().map(|mut ssh| {
+                ssh.algorithms = ssh
+                    .algorithms
+                    .or(defaults.ssh_config.map(AlgorithmChoice::Profile));
+                ssh
+            }),
+            "{stem}"
+        );
+        assert_eq!(
+            e.ssh_extras.as_ref().map(|g| g.settings.clone()),
+            config.ssh_extras().filter(|_| e.protocol == Ssh),
+            "{stem}"
+        );
+        assert_eq!(
+            e.telnet.as_ref().map(|g| g.settings.clone()),
+            config.telnet(),
+            "{stem}"
+        );
+        assert_eq!(
+            e.serial.as_ref().map(|g| g.settings.clone()),
+            config.serial_line(),
+            "{stem}"
+        );
+        assert_eq!(
+            e.rdp.as_ref().map(|g| g.settings.clone()),
+            config.rdp(),
+            "{stem}"
+        );
+        assert_eq!(
+            e.ftp.as_ref().map(|g| g.settings.clone()),
+            config.ftp(),
+            "{stem}"
+        );
+        let (vnc, action_bar) = match config {
+            ProtocolConfig::Vnc(c) => (Some(c.settings()), Some(c.action_bar)),
+            ProtocolConfig::Rdp(c) => (None, Some(c.action_bar)),
+            _ => (None, None),
+        };
+        assert_eq!(e.vnc.as_ref().map(|g| g.settings.clone()), vnc, "{stem}");
+        assert_eq!(
+            e.remote_desktop.as_ref().map(|g| g.settings.action_bar),
+            action_bar.map(|own| own.unwrap_or(app.remote_action_bar)),
+            "{stem}"
+        );
+        let wanted_terminal = TerminalGroupSettings {
+            color_profile: terminal
+                .color_profile
+                .unwrap_or(ProfileChoice::Use(ColorProfileId(id(11)))),
+            highlight_profile: terminal
+                .highlight_profile
+                .unwrap_or(ProfileChoice::Use(HighlightProfileId(id(12)))),
+            logging: match terminal.logging {
+                SessionLogging::Inherit => SessionLogging::On,
+                own => own,
+            },
+            copy_on_select: terminal.copy_on_select.unwrap_or(true),
+            confirm_multiline_paste: terminal.confirm_multiline_paste.unwrap_or(false),
+            alternate_scroll: terminal.alternate_scroll.unwrap_or(false),
+        };
+        assert_eq!(
+            e.terminal.as_ref().map(|g| g.settings.clone()),
+            matches!(e.protocol, Ssh | Telnet | Serial).then_some(wanted_terminal),
+            "{stem}"
+        );
+        assert_eq!(
+            e.keepalive.as_ref().map(|g| g.settings.keepalive),
+            matches!(e.protocol, Ssh | Sftp | Scp | Telnet).then(|| {
+                terminal
+                    .keepalive_profile
+                    .unwrap_or(ProfileChoice::Use(KeepaliveProfileId(id(13))))
+            }),
+            "{stem}"
+        );
+        let wanted_title = if terminal.tab_title.mode == TabTitleMode::Inherit {
+            app.tab_title.clone()
+        } else {
+            terminal.tab_title.clone()
+        };
+        assert_eq!(e.tab_title.settings.tab_title, wanted_title, "{stem}");
+    }
+    protocols.sort_by_key(|protocol| protocol.slug());
+    protocols.dedup();
+    assert_eq!(protocols.len(), ProfileProtocol::ALL.len());
+}
+
+#[test]
+fn a_session_may_name_a_built_in_profile_without_a_data_directory() {
+    let set = set_without_profiles();
+    for protocol in ProfileProtocol::ALL {
+        let mut session = blank(protocol);
+        session.protocol_profile = Some(protocol.builtin_id());
+
+        let effective = set.resolve(&session);
+
+        assert!(effective.notices.is_empty(), "{protocol:?}");
+        assert_eq!(
+            effective.parent,
+            Parent::Configured {
+                id: protocol.builtin_id(),
+                name: protocol.builtin_name()
+            }
+        );
+        assert_eq!(
+            Unit::TabTitle.read(&effective),
+            (Unit::TabTitle.builtin(protocol), Source::Profile)
+        );
+    }
+}

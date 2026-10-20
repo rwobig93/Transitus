@@ -1,7 +1,7 @@
 //! What a script asked the host for and has not been answered yet. The script runs inside
 //! QuickJS, which cannot borrow the run's context, so each API call and each line of output is
-//! queued here and the engine's event loop (`driver.rs`) performs them in order and settles
-//! the promises between the script's turns.
+//! queued here and the engine's event loop (`driver.rs`) starts them in order and settles the
+//! promises between the script's turns.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -51,7 +51,7 @@ impl Settle {
         reject.call((error,))
     }
 
-    fn release(self, ctx: &Ctx<'_>) {
+    pub fn release(self, ctx: &Ctx<'_>) {
         // Restoring hands the values back to the engine, which frees them.
         let _ = self.resolve.restore(ctx);
         let _ = self.reject.restore(ctx);
@@ -105,6 +105,25 @@ impl Queue {
         let (cost, op) = self.ops.borrow_mut().pop_front()?;
         self.bytes.set(self.bytes.get() - cost);
         Some(op)
+    }
+
+    /// The first operation, if it is a call of a method `accept` takes.
+    pub fn pop_method(
+        &self,
+        accept: impl FnOnce(&str) -> bool,
+    ) -> Option<(&'static str, Json, Settle)> {
+        let mut ops = self.ops.borrow_mut();
+        let (cost, op) = ops.pop_front()?;
+        match op {
+            Op::Call(Request::Method(method, params), settle) if accept(method) => {
+                self.bytes.set(self.bytes.get() - cost);
+                Some((method, params, settle))
+            }
+            op => {
+                ops.push_front((cost, op));
+                None
+            }
+        }
     }
 
     /// Gives the pending promises' values back to the engine; the run must call it before the

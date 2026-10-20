@@ -37,9 +37,21 @@ pub trait ApiBackend: Send + Sync {
         grant: &'a dyn SecretGrant,
         cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Secret<String>>;
+
+    /// Whether one run may have several calls of this backend in flight at once, as a
+    /// JavaScript `Promise.all` does; otherwise each call ends before the next starts. A
+    /// backend that says so must start each call's work in the order the calls are first
+    /// polled, so calls a script makes without awaiting keep their order.
+    fn concurrent_calls(&self) -> bool {
+        false
+    }
 }
 
 impl ApiBackend for Api {
+    fn concurrent_calls(&self) -> bool {
+        true
+    }
+
     fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
         Box::pin(Api::call(self, request, cancel))
     }

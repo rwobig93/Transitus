@@ -1,6 +1,12 @@
 //! The event loop of a run: it alternates between the script's turns (QuickJS's promise jobs)
 //! and the operations the script queued, performing each through the [`RunContext`], which is
 //! where the capabilities and limits are enforced, and settling its promise.
+//!
+//! API calls run concurrently: the calls at the head of the queue, up to
+//! [`EventLoop::MAX_IN_FLIGHT`], are started in the order the script made them and settled as
+//! each finishes, so `Promise.all` over them takes about as long as the slowest. Every other
+//! operation (output, the gated `fs`/`process`/`net` methods, `vault.resolve`) waits for the
+//! calls started before it and runs alone, in queue order.
 
 use rquickjs::{Class, Context, Ctx, Runtime, Value};
 
@@ -9,7 +15,7 @@ use super::error;
 use super::queue::{Op, Queue, Request, Settle};
 use super::rejections::Rejections;
 use crate::api::{ApiError, EngineId, ScriptError};
-use crate::host::RunContext;
+use crate::host::{CallSet, RunContext};
 
 pub struct EventLoop<'a> {
     context: &'a RunContext<'a>,
@@ -20,6 +26,9 @@ pub struct EventLoop<'a> {
 }
 
 impl<'a> EventLoop<'a> {
+    /// The most API calls of one run in flight at once.
+    pub const MAX_IN_FLIGHT: usize = 4;
+
     pub fn new(
         context: &'a RunContext<'a>,
         js: &'a Context,
@@ -37,22 +46,71 @@ impl<'a> EventLoop<'a> {
     }
 
     /// Runs until the script has nothing left to do; the first error (an exception nobody
-    /// caught, a rejection nobody handled, or a stop of the run) ends it.
+    /// caught, a rejection nobody handled, or a stop of the run) ends it, dropping the calls
+    /// still in flight.
     pub fn run(&self) -> Result<(), ScriptError> {
+        let mut calls = CallSet::default();
+        let result = self.turns(&mut calls);
+        // The engine aborts on values still held from outside when the runtime is dropped.
+        if !calls.is_empty() {
+            self.js.with(|ctx| {
+                while let Some(settle) = calls.abandon() {
+                    settle.release(&ctx);
+                }
+            });
+        }
+        result
+    }
+
+    fn turns(&self, calls: &mut CallSet<'a, Settle>) -> Result<(), ScriptError> {
+        let limit = if self.context.concurrent_calls() {
+            Self::MAX_IN_FLIGHT
+        } else {
+            1
+        };
         loop {
             self.drain_jobs()?;
             if let Some(err) = self.unhandled() {
                 return Err(err);
             }
+            if calls.len() < limit
+                && let Some((method, params, settle)) = self
+                    .queue
+                    .pop_method(|method| !RunContext::runs_alone(method))
+            {
+                self.check_budget()?;
+                match self.context.start(method, params) {
+                    Ok(call) => calls.push(settle, call),
+                    Err(err) => self.settle(settle, Err(err), json_to_js)?,
+                }
+                continue;
+            }
+            if !calls.is_empty() {
+                match calls.next(self.context) {
+                    Ok((settle, result)) => self.settle(settle, result, json_to_js)?,
+                    // As a single call's promise would, each one in flight rejects with the
+                    // stop; the next turn or budget check ends the run.
+                    Err(stop) => {
+                        while let Some(settle) = calls.abandon() {
+                            self.settle(settle, Err(stop.clone()), json_to_js)?;
+                        }
+                    }
+                }
+                continue;
+            }
             let Some(op) = self.queue.pop() else {
                 return Ok(());
             };
-            self.context
-                .budget
-                .check()
-                .map_err(|stop| stop.to_error(EngineId::JavaScript))?;
+            self.check_budget()?;
             self.perform(op)?;
         }
+    }
+
+    fn check_budget(&self) -> Result<(), ScriptError> {
+        self.context
+            .budget
+            .check()
+            .map_err(|stop| stop.to_error(EngineId::JavaScript))
     }
 
     fn drain_jobs(&self) -> Result<(), ScriptError> {
@@ -82,7 +140,7 @@ impl<'a> EventLoop<'a> {
             }
             Op::Call(Request::Method(method, params), settle) => {
                 let result = self.context.call(method, params);
-                self.settle(settle, result, |ctx, json| convert::to_js(ctx, &json))
+                self.settle(settle, result, json_to_js)
             }
             Op::Call(Request::Secret(id), settle) => {
                 let result = self.context.resolve_secret(id);
@@ -109,4 +167,8 @@ impl<'a> EventLoop<'a> {
             settled.map_err(|err| error::failure(&ctx, err, self.context.budget))
         })
     }
+}
+
+fn json_to_js<'js>(ctx: &Ctx<'js>, json: serde_json::Value) -> rquickjs::Result<Value<'js>> {
+    convert::to_js(ctx, &json)
 }

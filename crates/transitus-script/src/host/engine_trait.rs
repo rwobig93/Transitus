@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::task::Poll;
 
 use serde_json::Value;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 
-use super::backend::ApiBackend;
+use super::backend::{ApiBackend, BackendFuture};
 use super::capabilities::Capabilities;
 use super::limits::{Budget, Stop};
 use super::log::RunLog;
@@ -162,17 +163,40 @@ impl<'a> RunContext<'a> {
     /// one dispatch point of every in-process engine: API requests need the run's API scope
     /// ([`Capabilities::check_request`]) before they reach the local or forwarded backend.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
-        self.budget.check().map_err(stopped)?;
-        if System::METHODS.contains(&method) {
+        if Self::runs_alone(method) {
+            self.budget.check().map_err(stopped)?;
             return System::new(self.capabilities, self.budget).call(method, params);
         }
+        self.bounded(self.start(method, params)?)
+    }
+
+    /// Whether `method` is one of the capability-gated [`System`] methods, which block the
+    /// calling thread and so never join a [`CallSet`].
+    pub(crate) fn runs_alone(method: &str) -> bool {
+        System::METHODS.contains(&method)
+    }
+
+    /// Whether the backend takes several of this run's API calls at once.
+    pub(crate) fn concurrent_calls(&self) -> bool {
+        self.api.concurrent_calls()
+    }
+
+    /// The budget, params and scope checks of API method `method` (one that does not
+    /// [`RunContext::runs_alone`]), then the backend's call, not polled yet.
+    pub(crate) fn start(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<BackendFuture<'a, Value>, ApiError> {
+        self.budget.check().map_err(stopped)?;
         let request = Request::from_json(method, params)?;
         self.capabilities.check_request(&request)?;
-        let cancel = self.budget.cancel_token();
+        let budget: &'a Budget = self.budget;
+        let cancel = budget.cancel_token();
         if matches!(request, Request::ListVault(_)) {
-            return self.bounded(self.api.list_vault(self.capabilities, cancel));
+            return Ok(self.api.list_vault(self.capabilities, cancel));
         }
-        self.bounded(self.api.call(request, cancel))
+        Ok(self.api.call(request, cancel))
     }
 
     /// A vault secret, if the run's capabilities list `id`.
@@ -198,6 +222,71 @@ impl<'a> RunContext<'a> {
         self.runtime
             .block_on(async { tokio::time::timeout_at(deadline, operation).await })
             .unwrap_or_else(|_| Err(stopped(self.budget.stop(Stop::WallClock))))
+    }
+}
+
+/// API calls of one run in flight together on the run's runtime, in the order they were
+/// started, each with the tag `T` its caller settles it by.
+pub(crate) struct CallSet<'a, T> {
+    calls: Vec<(T, BackendFuture<'a, Value>)>,
+}
+
+impl<T> Default for CallSet<'_, T> {
+    fn default() -> Self {
+        Self { calls: Vec::new() }
+    }
+}
+
+impl<'a, T> CallSet<'a, T> {
+    pub fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    pub fn push(&mut self, tag: T, call: BackendFuture<'a, Value>) {
+        self.calls.push((tag, call));
+    }
+
+    /// Drops the earliest call still in flight and returns its tag.
+    pub fn abandon(&mut self) -> Option<T> {
+        (!self.calls.is_empty()).then(|| self.calls.remove(0).0)
+    }
+
+    /// Waits for a call to finish and returns its tag and result. Calls are polled in the
+    /// order they were started, so each reaches its first await in that order. When the run's
+    /// deadline passes or it is cancelled first, fails with the run's stop as
+    /// [`RunContext::call`] does and keeps the calls in the set.
+    pub fn next(
+        &mut self,
+        context: &RunContext<'_>,
+    ) -> Result<(T, Result<Value, ApiError>), ApiError> {
+        let budget = context.budget;
+        let deadline = tokio::time::Instant::from_std(budget.deadline());
+        let calls = &mut self.calls;
+        let finished = context.runtime.block_on(async {
+            let mut cancelled = std::pin::pin!(budget.cancel_token().cancelled());
+            let first = std::future::poll_fn(|cx| {
+                let done = calls.iter_mut().enumerate().find_map(|(index, (_, call))| {
+                    match call.as_mut().poll(cx) {
+                        Poll::Ready(result) => Some((index, result)),
+                        Poll::Pending => None,
+                    }
+                });
+                match done {
+                    Some(done) => Poll::Ready(Some(done)),
+                    None => cancelled.as_mut().poll(cx).map(|()| None),
+                }
+            });
+            tokio::time::timeout_at(deadline, first).await
+        });
+        match finished {
+            Ok(Some((index, result))) => Ok((calls.remove(index).0, result)),
+            Ok(None) => Err(stopped(budget.stop(Stop::Cancelled))),
+            Err(_) => Err(stopped(budget.stop(Stop::WallClock))),
+        }
     }
 }
 

@@ -21,9 +21,10 @@ use crate::host::{RunContext, ScriptEngine};
 /// as in the generated `api.d.ts`), the gated `fs`/`process`/`net` operations, `vault.resolve`
 /// and the run's `args`, and `console` writes to the run's log.
 ///
-/// Calls are performed one at a time by the event loop (`driver.rs`) between the script's
-/// turns, in the order the script made them, so `Promise.all` over API calls runs them in
-/// sequence.
+/// The event loop (`driver.rs`) starts API calls in the order the script made them and runs up
+/// to 4 at once when the backend allows it, so `Promise.all` over API calls takes about as long
+/// as the slowest; calls that are not awaited one by one may finish in any order. Output, the
+/// gated operations and `vault.resolve` wait for the calls made before them.
 pub struct JsEngine;
 
 impl ScriptEngine for JsEngine {

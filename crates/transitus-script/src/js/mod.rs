@@ -2,6 +2,8 @@
 //! [`ScriptEngine`](crate::host::ScriptEngine).
 
 mod api;
+#[cfg(test)]
+mod concurrency_tests;
 mod convert;
 mod driver;
 mod engine;

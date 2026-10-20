@@ -1,2 +1,121 @@
 slug = "firewall-security"
 name = "Firewall / security"
+summary = "attack vocabulary, authentication failures, SELinux/AppArmor/auditd denials, IDS classification, ASA/FTD severity ids, action verdicts, TLS problems"
+sample = '''
+Oct 17 12:00:00 gw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=aa:bb:cc:dd:ee:ff SRC=203.0.113.9 DST=10.0.0.5 LEN=60 PROTO=TCP SPT=44321 DPT=22 WINDOW=1
+%ASA-4-106023: Deny tcp src outside:203.0.113.9/55555 dst inside:10.0.0.1/22 by access-group "OUTSIDE_IN"
+%ASA-6-302013: Built inbound TCP connection 1 for outside:1.2.3.4/1 (1.2.3.4/1) to inside:10.0.0.1/80
+date=2026-10-17 action=deny srcip=1.2.3.4 srcport=44321 dstport=443 policyid=12
+[**] [1:2001219:20] ET SCAN Potential SSH Scan [**] [Classification: Attempted Information Leak] [Priority: 2] {TCP} 1.2.3.4:44321 -> 10.0.0.5:22
+'''
+
+[[rule]]
+role = "sec"
+regex = '(?i-u)\b(?:intrusion|exploit(?:ed|ation|s)?|malware|ransomware|trojan|virus|backdoor|brute[- ]?force|port ?scan(?:ning)?|sql ?injection|xss|ddos|attack(?:s|er)?|anomal(?:y|ous)|suspicious|shellcode|botnet|phishing|cve-[0-9]{4}-[0-9]{4,7})\b'
+note = "attack and malware vocabulary"
+
+[[rule]]
+use = "x-auth"
+
+[[rule]]
+role = "sec"
+regex = '(?i-u)\bavc: +denied\b|\btype=avc\b|\bsuccess=no\b|\bres=(?:failed|failure)\b|\bapparmor="denied"'
+note = "SELinux, AppArmor and auditd denials"
+
+[[rule]]
+role = "sec"
+regex = '\[Classification: [^\]]+\]'
+note = "Snort/Suricata classification"
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\bpriority[:= ]+1\b'
+note = "IDS priority 1"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\[\*\*\]'
+note = "Snort/Suricata alert markers"
+
+[[rule]]
+role = "crit"
+regex = '(?-u)%(?:ASA|FTD|PIX)-[0-2]-[0-9]{6}'
+note = "Cisco ASA/FTD severity 0-2"
+
+[[rule]]
+role = "err"
+regex = '(?-u)%(?:ASA|FTD|PIX)-3-[0-9]{6}'
+note = "Cisco ASA/FTD severity 3"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)%(?:ASA|FTD|PIX)-4-[0-9]{6}'
+note = "Cisco ASA/FTD severity 4"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)%(?:ASA|FTD|PIX)-[567]-[0-9]{6}'
+note = "Cisco ASA/FTD severity 5-7"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:action|act|verdict|disposition)=(?:deny|denied|drop|dropped|block|blocked|reject|rejected|reset|server-rst|client-rst|ip-conn|timeout)\b'
+note = "key=value verdict: blocked"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:action|act|verdict|disposition)=(?:accept|allow|allowed|pass|permit|permitted|start)\b'
+note = "key=value verdict: allowed"
+
+[[rule]]
+role = "id"
+regex = '(?i-u)\b(?:spt|dpt|sport|dport|srcport|dstport|proto|protocol|policyid|ruleid|rule|zone|srczone|dstzone|service|app)=[A-Za-z0-9_.:/-]+'
+note = "port, protocol and policy fields"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)\b(?:certificate (?:has )?(?:expired|revoked|verify failed|not trusted)|self[- ]signed|handshake (?:failure|failed)|unknown ca|bad certificate|untrusted)\b'
+note = "TLS and certificate problems"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:deny|denied|drop|dropped|reject|rejected|block|blocked|ban|banned|blacklisted|violation|refused|spoof(?:ed|ing)?)\b'
+note = "blocked traffic words"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:allow|allowed|accept|accepted|permit|permitted|pass|passed|built|unban|unbanned|whitelisted|trusted)\b'
+note = "allowed traffic words"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-syslog"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

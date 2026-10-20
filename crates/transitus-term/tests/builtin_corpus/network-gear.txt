@@ -1,0 +1,8 @@
+# Golden lines for the generic network gear profile; {{role:text}} must be coloured with that role.
+{{id:Ethernet1}} is {{ok:up}}, line protocol is {{ok:up}} ({{ok:connected}})
+{{muted:Oct 17 12:34:56}} sw Ebra: {{info:%LINEPROTO-5-UPDOWN}}: Line protocol on Interface {{id:Ethernet1}}, changed state to {{ok:up}}
+{{muted:10:22:01}} {{err:system,error,critical}} {{sec:login failure for user admin}} from {{addr:10.0.0.9}} via ssh
+Oct 17 12:00 interface,info ether1 link {{err:down}}
+the quick brown fox jumps over the lazy dog
+the job wrote its report to the spool and went back to sleep
+session 42 for the nightly backup finished without a note

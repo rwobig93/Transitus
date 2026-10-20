@@ -1,0 +1,9 @@
+# Golden lines for the firewall and security profile; {{role:text}} must be coloured with that role.
+{{muted:Oct 17 12:00:00}} gw kernel: [UFW {{err:BLOCK}}] IN=eth0 OUT= MAC={{mac:aa:bb:cc:dd:ee:ff}} SRC={{addr:203.0.113.9}} DST={{addr:10.0.0.5}} LEN=60 {{id:PROTO=TCP}} {{id:SPT=44321}} {{id:DPT=22}} WINDOW=1
+{{warn:%ASA-4-106023}}: {{err:Deny}} tcp src outside:{{addr:203.0.113.9}}/55555 dst inside:{{addr:10.0.0.1/22}} by access-group "OUTSIDE_IN"
+{{muted:%ASA-6-302013}}: {{ok:Built}} inbound TCP connection 1 for outside:{{addr:1.2.3.4/1}} ({{addr:1.2.3.4/1}}) to inside:{{addr:10.0.0.1/80}}
+date={{muted:2026-10-17}} {{err:action=deny}} srcip={{addr:1.2.3.4}} {{id:srcport=44321}} {{id:dstport=443}} {{id:policyid=12}}
+{{muted:[**]}} [1:2001219:20] ET SCAN Potential SSH Scan {{muted:[**]}} {{sec:[Classification: Attempted Information Leak]}} [Priority: 2] {TCP} {{addr:1.2.3.4:44321}} -> {{addr:10.0.0.5:22}}
+the quick brown fox jumps over the lazy dog
+the job wrote its report to the spool and went back to sleep
+nightly backup finished without a note

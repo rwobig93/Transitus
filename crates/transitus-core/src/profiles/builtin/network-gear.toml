@@ -1,2 +1,119 @@
 slug = "network-gear"
 name = "Network gear (generic)"
+summary = "Cisco-style severity tags, interface and protocol states, MikroTik topics and failed logins, HP half duplex"
+sample = '''
+Ethernet1 is up, line protocol is up (connected)
+Oct 17 12:34:56 sw Ebra: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet1, changed state to up
+10:22:01 system,error,critical login failure for user admin from 10.0.0.9 via ssh
+Oct 17 12:00 interface,info ether1 link down
+'''
+
+[[rule]]
+use = "n-tag-crit"
+
+[[rule]]
+use = "n-tag-err"
+
+[[rule]]
+use = "n-tag-warn"
+
+[[rule]]
+use = "n-tag-info"
+
+[[rule]]
+use = "n-tag-muted"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b[a-z0-9-]+(?:,[a-z0-9-]+)*,(?:error|critical)\b'
+note = "MikroTik log topics ending in error or critical"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b[a-z0-9-]+(?:,[a-z0-9-]+)*,warning\b'
+note = "MikroTik warning topics"
+
+[[rule]]
+role = "sec"
+regex = '(?i)(?-u:\b)login failure(?: for user [^ \t]+)?'
+note = "MikroTik failed login"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b(?:10|100|1000)HDx\b'
+note = "HP/Aruba half duplex"
+
+[[rule]]
+use = "n-clierr"
+
+[[rule]]
+use = "n-config"
+
+[[rule]]
+use = "n-counters"
+
+[[rule]]
+use = "n-drops"
+
+[[rule]]
+use = "n-errdis"
+
+[[rule]]
+use = "n-admin"
+
+[[rule]]
+use = "n-down"
+
+[[rule]]
+use = "n-up"
+
+[[rule]]
+use = "n-half"
+
+[[rule]]
+use = "n-stp"
+
+[[rule]]
+use = "n-ospf"
+
+[[rule]]
+use = "n-bgp-warn"
+
+[[rule]]
+use = "n-bgp-idle"
+
+[[rule]]
+use = "n-ifname"
+
+[[rule]]
+use = "n-asn"
+
+[[rule]]
+use = "n-cpu"
+
+[[rule]]
+use = "t-syslog"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err-net"
+
+[[rule]]
+use = "s-warn-net"

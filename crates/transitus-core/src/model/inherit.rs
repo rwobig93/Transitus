@@ -476,6 +476,38 @@ impl<'de> Deserialize<'de> for CredentialChoice {
 
 wire_json_schema!(CredentialChoice, Some("none"), CredentialRef);
 
+impl From<CredentialRef> for CredentialChoice {
+    fn from(credential: CredentialRef) -> Self {
+        Self::Use(credential)
+    }
+}
+
+impl From<SmartCardKeyChoice> for SmartCardKey {
+    fn from(choice: SmartCardKeyChoice) -> Self {
+        Self::Key(choice)
+    }
+}
+
+impl CredentialChoice {
+    /// The vault entry chosen; `None` for no stored credential.
+    pub fn id(self) -> Option<CredentialRef> {
+        match self {
+            Self::None => None,
+            Self::Use(credential) => Some(credential),
+        }
+    }
+}
+
+impl SmartCardKey {
+    /// The key filters chosen; `None` leaves the choice to the signer.
+    pub fn choice(&self) -> Option<&SmartCardKeyChoice> {
+        match self {
+            Self::Auto => None,
+            Self::Key(choice) => Some(choice),
+        }
+    }
+}
+
 /// The SSH smart card key unit: the signer chooses, or the key these filters pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmartCardKey {
@@ -568,8 +600,10 @@ pub(crate) mod v1_wire {
     use serde::{Serialize, Serializer};
 
     use crate::model::{
-        DataBits, FlowControl, Parity, ProfileChoice, RdpScale, RdpShare, SerialLineSettings,
-        SshAuthMethod, SshConnectionSettings, StopBits, TelnetSettings,
+        CredentialChoice, DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity,
+        ProfileChoice, ProxyChoice, RDP_PORT, RdpScale, RdpShare, SSH_PORT, SerialLineSettings,
+        SmartCardKey, SshAuthMethod, SshConnectionSettings, StopBits, TELNET_PORT, TelnetSettings,
+        VNC_PORT,
     };
 
     /// `unit`, or `baseline` while it is unset.
@@ -660,6 +694,103 @@ pub(crate) mod v1_wire {
         match unit {
             Some(RdpShare::On(share)) => serializer.serialize_some(share),
             Some(RdpShare::Off) | None => serializer.serialize_none(),
+        }
+    }
+
+    /// The port of an SSH, SFTP or SCP session, required by v1.
+    pub(crate) fn ssh_port<S: Serializer>(
+        unit: &Option<u16>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || SSH_PORT, serializer)
+    }
+
+    pub(crate) fn telnet_port<S: Serializer>(
+        unit: &Option<u16>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || TELNET_PORT, serializer)
+    }
+
+    pub(crate) fn rdp_port<S: Serializer>(
+        unit: &Option<u16>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || RDP_PORT, serializer)
+    }
+
+    pub(crate) fn vnc_port<S: Serializer>(
+        unit: &Option<u16>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || VNC_PORT, serializer)
+    }
+
+    /// An FTP session as v1 writes it: the required port is the session's own, else the default
+    /// port of its resolved security.
+    #[derive(Serialize)]
+    pub(crate) struct FtpSessionWire {
+        host: String,
+        port: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        security: Option<FtpSecurity>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(serialize_with = "credential")]
+        credential: Option<CredentialChoice>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        passive: Option<bool>,
+        #[serde(serialize_with = "proxy")]
+        proxy: Option<ProxyChoice>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allow_cleartext_credential: Option<bool>,
+    }
+
+    impl From<&FtpSessionConfig> for FtpSessionWire {
+        fn from(config: &FtpSessionConfig) -> Self {
+            Self {
+                host: config.host.clone(),
+                port: config.dial_port(),
+                security: config.security,
+                username: config.username.clone(),
+                credential: config.credential,
+                passive: config.passive,
+                proxy: config.proxy.clone(),
+                allow_cleartext_credential: config.allow_cleartext_credential,
+            }
+        }
+    }
+
+    /// The credential: v1 stores the vault id, or nothing for "no stored credential".
+    pub(crate) fn credential<S: Serializer>(
+        unit: &Option<CredentialChoice>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(CredentialChoice::Use(credential)) => serializer.serialize_some(credential),
+            Some(CredentialChoice::None) | None => serializer.serialize_none(),
+        }
+    }
+
+    /// The connect-through hop: v1 stores the proxy table, or nothing for "direct".
+    pub(crate) fn proxy<S: Serializer>(
+        unit: &Option<ProxyChoice>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(ProxyChoice::Via(proxy)) => serializer.serialize_some(proxy),
+            Some(ProxyChoice::Direct) | None => serializer.serialize_none(),
+        }
+    }
+
+    /// The SSH smart card key: v1 stores the filter table, or nothing for "the signer chooses".
+    pub(crate) fn smartcard_key<S: Serializer>(
+        unit: &Option<SmartCardKey>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(SmartCardKey::Key(choice)) => serializer.serialize_some(choice),
+            Some(SmartCardKey::Auto) | None => serializer.serialize_none(),
         }
     }
 

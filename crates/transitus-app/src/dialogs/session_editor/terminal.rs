@@ -230,10 +230,11 @@ mod tests {
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "h".to_owned(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("xterm".to_owned()),
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             blank_config(ProtocolKind::Serial),
         ]

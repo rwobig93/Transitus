@@ -1741,7 +1741,7 @@ fn clamp_u16(value: usize) -> u16 {
 fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
     let (destination, chain) = match target {
         Target::Ssh(ssh) => ((&ssh.host, ssh.port), &ssh.chain),
-        Target::Ftp(ftp) => ((&ftp.config.host, ftp.config.port), &ftp.chain),
+        Target::Ftp(ftp) => ((&ftp.config.host, ftp.config.dial_port()), &ftp.chain),
         Target::Telnet { .. } | Target::Serial(_) => return false,
     };
     let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);

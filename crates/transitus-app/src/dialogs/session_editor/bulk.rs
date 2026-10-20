@@ -523,10 +523,11 @@ mod tests {
         Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: host.to_owned(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("vt220".to_owned()),
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             ..ssh_session(name, folder, host)
         }
@@ -541,7 +542,7 @@ mod tests {
 
     fn with_port(mut session: Session, port: u16) -> Session {
         if let ProtocolConfig::Ssh(config) = &mut session.protocol {
-            config.port = port;
+            config.port = Some(port);
         }
         session
     }
@@ -635,7 +636,7 @@ mod tests {
         let jump = ssh_session("jump", lab.id, "10.0.0.9");
         let mut a = ssh_session("a", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut a.protocol {
-            config.proxy = Some(ProxyRef::Session(jump.id));
+            config.proxy = Some(ProxyRef::Session(jump.id).into());
         }
         let (dir, store) = store_with(&[lab], &[jump, a.clone()]);
         let mut bulk = BulkForm::from_sessions(
@@ -797,7 +798,7 @@ mod tests {
         let core = folder("Core", None);
         let mut broken = ssh_session("broken", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut broken.protocol {
-            config.proxy = Some(ProxyRef::Session(SessionId::random()));
+            config.proxy = Some(ProxyRef::Session(SessionId::random()).into());
         }
         let fine = ssh_session("fine", lab.id, "10.0.0.2");
         let sessions = [broken.clone(), fine.clone()];
@@ -913,13 +914,13 @@ mod tests {
         let lab = folder("Lab", None);
         let mut a = ssh_session("a", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut a.protocol {
-            config.options.forwards = vec![PortForwardSpec::Local {
+            config.options.forwards = Some(vec![PortForwardSpec::Local {
                 bind_addr: "127.0.0.1".to_owned(),
                 bind_port: 8000,
                 remote_host: "web".to_owned(),
                 remote_port: 80,
                 allow_non_loopback_bind: false,
-            }];
+            }]);
         }
         let b = ssh_session("b", lab.id, "10.0.0.2");
         let (dir, store) = store_with(&[lab], &[a.clone(), b.clone()]);
@@ -948,7 +949,7 @@ mod tests {
             let ProtocolConfig::Ssh(config) = stored(dir.path(), id).protocol else {
                 panic!("ssh");
             };
-            assert_eq!(config.options.forwards, expected);
+            assert_eq!(config.options.forwards, Some(expected.clone()));
         }
     }
 
@@ -1009,13 +1010,17 @@ mod tests {
         let ProtocolConfig::Ssh(config) = &mut a.protocol else {
             panic!("ssh");
         };
-        config.options.forwards.push(PortForwardSpec::Local {
-            bind_addr: "127.0.0.1".to_owned(),
-            bind_port: 8080,
-            remote_host: "web".to_owned(),
-            remote_port: 80,
-            allow_non_loopback_bind: false,
-        });
+        config
+            .options
+            .forwards
+            .get_or_insert_default()
+            .push(PortForwardSpec::Local {
+                bind_addr: "127.0.0.1".to_owned(),
+                bind_port: 8080,
+                remote_host: "web".to_owned(),
+                remote_port: 80,
+                allow_non_loopback_bind: false,
+            });
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
         let mut bulk = form(std::slice::from_ref(&a));
 
@@ -1025,7 +1030,7 @@ mod tests {
         let ProtocolConfig::Ssh(config) = stored(dir.path(), a.id).protocol else {
             panic!("ssh");
         };
-        assert!(config.options.forwards.is_empty());
+        assert_eq!(config.options.forwards, Some(Vec::new()));
     }
 
     #[test]

@@ -97,6 +97,8 @@
 ---@field protocol ProtocolConfig
 ---@field tags? string[]
 
+---@alias CredentialChoice "none"|string
+
 --- Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling.
 ---@class CustomKeepalive
 ---@field idle_threshold Duration
@@ -209,15 +211,16 @@
 ---| "ExplicitTls" # FTPS: the connection switches to TLS (`AUTH TLS`) before signing in. The default.
 ---| "ImplicitTls" # FTPS: TLS from the first byte, usually on port 990.
 
---- FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS).
+--- FTP and FTPS session settings. A port left out of a file or an API call inherits: the default port of the security (21, or 990 for implicit TLS).
 ---@class FtpSessionConfig
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
----@field port? integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (the default port of the security).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
----@field username? string # The sign-in name; without one the user name of the credential is used.
+---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
 ---@class GetDefaultProfileRequest
 ---@field kind ProfileKind
@@ -435,28 +438,29 @@
 
 ---@class ProtocolConfigSsh
 ---@field protocol "Ssh"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (22).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
----@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 ---@class ProtocolConfigTelnet
 ---@field protocol "Telnet"
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (23).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
 
 ---@class ProtocolConfigSerial
 ---@field protocol "Serial"
 ---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
----@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
+---@field credential? CredentialChoice # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. Absent inherits (none).
 ---@field data_bits? DataBits
 ---@field flow_control? FlowControl
 ---@field parity? Parity
@@ -467,62 +471,66 @@
 ---@field protocol "Rdp"
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display RdpDisplayOverrides
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (3389).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
 ---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
 ---@class ProtocolConfigVnc
 ---@field protocol "Vnc"
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
 ---@field display VncDisplayOverrides
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (5900).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 
 --- A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used.
 ---@class ProtocolConfigSftp
 ---@field protocol "Sftp"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (22).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
----@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 --- A file session over legacy SCP, otherwise like [`Self::Sftp`].
 ---@class ProtocolConfigScp
 ---@field protocol "Scp"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (22).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
----@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 --- A file session over FTP or FTPS.
 ---@class ProtocolConfigFtp
 ---@field protocol "Ftp"
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
----@field port? integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (the default port of the security).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
----@field username? string # The sign-in name; without one the user name of the credential is used.
+---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
---- Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
+--- Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits.
 ---@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc|ProtocolConfigSftp|ProtocolConfigScp|ProtocolConfigFtp
+
+---@alias ProxyChoice "direct"|ProxyRef
 
 --- Chain through another session's connection (SSH ProxyJump-style).
 ---@class ProxyRefSession
@@ -587,11 +595,11 @@
 ---@class RdpSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display RdpDisplayOverrides
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (3389).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
 ---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
@@ -639,7 +647,7 @@
 
 ---@class SerialSessionConfig
 ---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
----@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
+---@field credential? CredentialChoice # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. Absent inherits (none).
 ---@field data_bits? DataBits
 ---@field flow_control? FlowControl
 ---@field parity? Parity
@@ -665,6 +673,8 @@
 ---@class SetDefaultProfileRequest
 ---@field id? ProfileId # The new default; there is none when absent.
 ---@field kind ProfileKind
+
+---@alias SmartCardKey "auto"|SmartCardKeyChoice
 
 --- Filters picking one smart card key. A filter left unset matches any value; all unset means any key. A choice with a `key_id` or `key_label` but no `fingerprint` (typed, not picked from a listing) also names a key on a token that shows its keys only after PIN login: when no key listed without the PIN matches, the token is logged in to and searched for exactly one private key with that id and label.
 ---@class SmartCardKeyChoice
@@ -695,23 +705,23 @@
 ---@field schema_version integer
 
 ---@class SshSessionConfig
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
----@field credential? string
+---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (22).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
----@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
---- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that sets none of the options does not write the table at all.
+--- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every unit inherits while absent (forwards: none; agent and X11 forwarding and delegation: off; smart card key: the signer chooses); a session that sets none of the options does not write the table at all.
 ---@class SshSessionOptions
 ---@field agent_forwarding? boolean # Forward the local SSH agent to the server.
 ---@field algorithm_override? InlineAlgorithms # Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored.
 ---@field delegate_credentials? boolean # Delegate the Kerberos credential to the server (GSSAPI delegation).
----@field forwards? PortForwardSpec[]
----@field smartcard_key? SmartCardKeyChoice # Which smart card key to sign with; `None` leaves the choice to the signer.
+---@field forwards? PortForwardSpec[] # The port forwards, one unit: a list set here (an empty one is "explicitly no forwards") replaces the inherited list entirely, an absent one takes the inherited whole list. There is no merge and no per-forward inheritance.
+---@field smartcard_key? SmartCardKey # Which smart card key to sign with.
 ---@field x11? X11Settings
 
 ---@alias StopBits "One"|"Two"
@@ -753,10 +763,11 @@
 ---@alias TabState TabStateConnecting|TabStateConnected|TabStateReconnecting|TabStateDisconnected
 
 ---@class TelnetSessionConfig
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (23).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
 
 --- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
@@ -811,11 +822,12 @@
 
 ---@class VncSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
----@field credential? string
+---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
+---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
 ---@field display VncDisplayOverrides
 ---@field host string
----@field port integer
----@field proxy? ProxyRef
+---@field port? integer # The port; absent inherits (5900).
+---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 
 --- Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.
 ---@class WaitForRequest

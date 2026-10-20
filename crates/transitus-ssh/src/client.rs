@@ -91,7 +91,7 @@ impl SshConnectConfig {
     /// Host and port from a saved session; the username is supplied separately (see
     /// [`SshConnectConfig::username`]).
     pub fn from_session(session: &SshSessionConfig, username: impl Into<String>) -> Self {
-        Self::new(session.host.clone(), session.port, username)
+        Self::new(session.host.clone(), session.dial_port(), username)
     }
 }
 

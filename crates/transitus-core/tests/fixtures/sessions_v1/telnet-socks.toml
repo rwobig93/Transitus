@@ -1,0 +1,23 @@
+id = "7a3c0000-0000-4000-8000-000000000016"
+name = "relay-switch"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Telnet"
+host = "10.0.0.3"
+port = 23
+terminal_type = "vt220"
+credential = "7a3c0000-0000-4000-8000-00000000007a"
+
+[protocol.proxy]
+kind = "Socks"
+
+[protocol.proxy.value]
+host = "socks.example"
+port = 1080
+credential = "7a3c0000-0000-4000-8000-00000000007b"
+username = "relay"
+
+[terminal]
+logging = "inherit"

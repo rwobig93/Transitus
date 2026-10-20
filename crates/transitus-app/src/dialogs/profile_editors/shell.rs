@@ -1338,7 +1338,7 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "h".to_owned(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Agent),
                 algorithm_profile: Some(profile),
                 credential: None,

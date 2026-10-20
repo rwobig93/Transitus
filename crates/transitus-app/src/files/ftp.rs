@@ -26,7 +26,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialRef, FtpSessionConfig};
+use transitus_core::model::{CredentialChoice, CredentialRef, FtpSessionConfig};
 use transitus_ftp::config::ANONYMOUS;
 use transitus_ftp::{
     CertificateTrust, ChainDialer, Dialer, FilePinStore, FtpConnectConfig, FtpError, FtpFs,
@@ -319,13 +319,14 @@ impl Inner {
         format!(
             "{}:{}",
             self.config.host.trim().to_ascii_lowercase(),
-            self.config.port
+            self.config.dial_port()
         )
     }
 
     /// The vault credential, asking once to unlock a locked vault.
     async fn stored(&self) -> Stored {
-        let read = || Read::credential(self.vault.as_deref(), self.config.credential);
+        let credential = self.config.credential.and_then(CredentialChoice::id);
+        let read = || Read::credential(self.vault.as_deref(), credential);
         match read() {
             Read::Found(stored) => stored,
             Read::Locked => {
@@ -428,7 +429,7 @@ impl Inner {
             Some(hub) => Arc::new(HubTrust {
                 hub: hub.clone(),
                 host: self.config.host.clone(),
-                port: self.config.port,
+                port: self.config.dial_port(),
             }),
             None => Arc::new(RejectUntrusted),
         }

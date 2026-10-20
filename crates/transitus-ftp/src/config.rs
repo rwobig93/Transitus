@@ -91,7 +91,7 @@ impl FtpConnectConfig {
         let settings = session.settings();
         let mut config = Self::new(
             session.host.trim(),
-            session.port,
+            session.dial_port(),
             settings.security,
             username,
             password.unwrap_or_else(|| Secret::new(String::new())),

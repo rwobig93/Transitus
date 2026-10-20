@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    CredentialRef, InlineCompression, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
-    SshAuthMethod, SshSessionConfig, X11Mode,
+    CredentialRef, InlineCompression, PortForwardSpec, ProtocolConfig, ProxyChoice, ProxyRef,
+    Session, SshAuthMethod, SshSessionConfig, X11Mode,
 };
 use transitus_import::{ImportBundle, ImportError, Importer, SshConfigImporter};
 use transitus_vault::EntryKind;
@@ -90,7 +90,7 @@ fn key_file(bundle: &ImportBundle, credential: Option<CredentialRef>) -> PathBuf
 fn proxy_target(bundle: &ImportBundle, name: &str) -> Option<String> {
     match &ssh(bundle, name).proxy {
         None => None,
-        Some(ProxyRef::Session(id)) => Some(
+        Some(ProxyChoice::Via(ProxyRef::Session(id))) => Some(
             bundle
                 .entities
                 .sessions
@@ -135,10 +135,10 @@ fn a_realistic_config_becomes_one_session_per_named_host() {
 
     let bastion = ssh(&bundle, "bastion");
     assert_eq!(bastion.host, "bastion.example.com");
-    assert_eq!(bastion.port, 2222);
+    assert_eq!(bastion.port, Some(2222));
     assert_eq!(bastion.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(
-        key_file(&bundle, bastion.credential),
+        key_file(&bundle, bastion.credential.and_then(|choice| choice.id())),
         PathBuf::from("/home/ops/.ssh/id_ed25519")
     );
     assert!(
@@ -149,35 +149,35 @@ fn a_realistic_config_becomes_one_session_per_named_host() {
 
     assert_eq!(ssh(&bundle, "web1").host, "web1.example.com");
     assert_eq!(ssh(&bundle, "web2").host, "web2.example.com");
-    assert_eq!(ssh(&bundle, "web1").port, 22, "the Host * default");
+    assert_eq!(ssh(&bundle, "web1").port, Some(22), "the Host * default");
 }
 
 #[test]
 fn the_first_value_wins_and_a_trailing_default_block_never_overrides() {
     let bundle = realistic();
     // `Host *` sets Port 22 and ForwardAgent no after the host's own blocks.
-    assert_eq!(ssh(&bundle, "bastion").port, 2222);
+    assert_eq!(ssh(&bundle, "bastion").port, Some(2222));
     assert!(ssh(&bundle, "bastion").options.effective().agent_forwarding);
     assert!(!ssh(&bundle, "app").options.effective().agent_forwarding);
     // Its identity file is the fallback for hosts with none of their own.
     let app = ssh(&bundle, "app");
     assert_eq!(
-        key_file(&bundle, app.credential),
+        key_file(&bundle, app.credential.and_then(|choice| choice.id())),
         PathBuf::from("/home/ops/.ssh/id_app")
     );
     let db = ssh(&bundle, "db");
     assert_eq!(
-        key_file(&bundle, db.credential),
+        key_file(&bundle, db.credential.and_then(|choice| choice.id())),
         PathBuf::from("/home/ops/.ssh/id_default")
     );
 
     let earlier = parse("Port 2200\nHost a\n  Port 22\nHost b\n  HostName b.example\n");
     assert_eq!(
         ssh(&earlier, "a").port,
-        2200,
+        Some(2200),
         "a setting before any Host wins"
     );
-    assert_eq!(ssh(&earlier, "b").port, 2200);
+    assert_eq!(ssh(&earlier, "b").port, Some(2200));
 }
 
 #[test]
@@ -186,14 +186,14 @@ fn wildcard_blocks_apply_in_file_order_and_never_make_sessions() {
         "Host web*\n  Port 2201\nHost *.example.com web2\n  Port 2202\n  HostName x.example.com\nHost web1 web2 db.example.com\n",
     );
     assert_eq!(names(&bundle), ["web2", "web1", "db.example.com"]);
-    assert_eq!(ssh(&bundle, "web1").port, 2201);
-    assert_eq!(ssh(&bundle, "web2").port, 2201, "web* comes first");
+    assert_eq!(ssh(&bundle, "web1").port, Some(2201));
+    assert_eq!(ssh(&bundle, "web2").port, Some(2201), "web* comes first");
     assert_eq!(
         ssh(&bundle, "web2").host,
         "x.example.com",
         "web2 is named by the second line"
     );
-    assert_eq!(ssh(&bundle, "db.example.com").port, 2202);
+    assert_eq!(ssh(&bundle, "db.example.com").port, Some(2202));
     assert_eq!(ssh(&bundle, "db.example.com").host, "x.example.com");
 }
 
@@ -203,10 +203,10 @@ fn negated_patterns_exclude_hosts_and_never_make_sessions() {
     assert_eq!(names(&bundle), ["db", "app"]);
     assert_eq!(
         ssh(&bundle, "db").port,
-        22,
+        Some(22),
         "the negation vetoes the first line"
     );
-    assert_eq!(ssh(&bundle, "app").port, 2201);
+    assert_eq!(ssh(&bundle, "app").port, Some(2201));
 
     let only_negated = parse("Host !db\n  Port 2201\n");
     assert!(only_negated.entities.sessions.is_empty());
@@ -216,14 +216,14 @@ fn negated_patterns_exclude_hosts_and_never_make_sessions() {
     );
 
     let alias_and_negation = parse("Host * !app\n  Port 2201\nHost app\n");
-    assert_eq!(ssh(&alias_and_negation, "app").port, 22);
+    assert_eq!(ssh(&alias_and_negation, "app").port, Some(22));
 }
 
 #[test]
 fn host_names_ignore_case_and_collapse_to_one_session() {
     let bundle = parse("Host Web\n  Port 2201\nHost WEB web\n  Port 2202\n");
     assert_eq!(names(&bundle), ["Web"]);
-    assert_eq!(ssh(&bundle, "Web").port, 2201);
+    assert_eq!(ssh(&bundle, "Web").port, Some(2201));
     let again = parse("Host web\n");
     assert_eq!(
         again.entities.sessions[0].id, bundle.entities.sessions[0].id,
@@ -317,15 +317,15 @@ fn forwards_map_to_loopback_forwards() {
     let bundle = realistic();
     assert_eq!(
         ssh(&bundle, "app").options.forwards,
-        [
+        Some(vec![
             local(8080, "localhost", 80),
             local(9090, "metrics.internal", 9090)
-        ]
+        ])
     );
     let db = ssh(&bundle, "db");
     assert_eq!(
         db.options.forwards,
-        [
+        Some(vec![
             local(15432, "db.internal", 5432),
             PortForwardSpec::Remote {
                 remote_bind_addr: "localhost".into(),
@@ -341,7 +341,7 @@ fn forwards_map_to_loopback_forwards() {
                 socks_auth_required: false,
                 credential: None,
             },
-        ]
+        ])
     );
     for session in &bundle.entities.sessions {
         let ProtocolConfig::Ssh(ssh) = &session.protocol else {
@@ -351,6 +351,7 @@ fn forwards_map_to_loopback_forwards() {
             ssh.options
                 .forwards
                 .iter()
+                .flatten()
                 .all(|f| !f.is_exposed() && f.validate().is_ok()),
             "{}",
             session.name
@@ -363,7 +364,10 @@ fn forwards_beyond_loopback_or_malformed_are_reported_not_imported() {
     let bundle = parse(
         "Host a\n  LocalForward *:8080 db:80\n  LocalForward 0.0.0.0:8081 db:80\n  RemoteForward 0.0.0.0:9000 x:1\n  DynamicForward 192.168.0.4:1080\n  LocalForward 8082\n  LocalForward 8083 db:0\n  LocalForward 8084 db:80\n",
     );
-    assert_eq!(ssh(&bundle, "a").options.forwards, [local(8084, "db", 80)]);
+    assert_eq!(
+        ssh(&bundle, "a").options.forwards,
+        Some(vec![local(8084, "db", 80)])
+    );
     assert_eq!(
         unmapped(&bundle, "a"),
         ["LocalForward", "RemoteForward", "DynamicForward"],
@@ -481,7 +485,12 @@ fn identity_files_become_key_file_references_without_being_opened() {
     let bundle = parse(
         "Host a\n  IdentityFile ~/.ssh/a_key\nHost b\n  IdentityFile %d/keys/%h\n  HostName b.example\nHost c\n  IdentityFile /srv/keys/c\n  IdentityFile /srv/keys/c2\nHost d\n  IdentityFile relative/key\nHost e\n  IdentityFile ~/.ssh/%r\nHost f\n  IdentityFile none\nHost g\n  IdentityFile ${HOME}/key\n",
     );
-    let path = |name: &str| key_file(&bundle, ssh(&bundle, name).credential);
+    let path = |name: &str| {
+        key_file(
+            &bundle,
+            ssh(&bundle, name).credential.and_then(|choice| choice.id()),
+        )
+    };
     assert_eq!(path("a"), PathBuf::from("/home/ops/.ssh/a_key"));
     assert_eq!(path("b"), PathBuf::from("/home/ops/keys/b.example"));
     assert_eq!(path("c"), PathBuf::from("/srv/keys/c"));
@@ -501,7 +510,10 @@ fn identity_files_become_key_file_references_without_being_opened() {
         .expect("parses");
     assert!(ssh(&no_home, "a").credential.is_none(), "no home, no path");
     assert_eq!(
-        key_file(&no_home, ssh(&no_home, "b").credential),
+        key_file(
+            &no_home,
+            ssh(&no_home, "b").credential.and_then(|choice| choice.id())
+        ),
         PathBuf::from("C:\\keys\\b")
     );
 }
@@ -554,12 +566,12 @@ fn match_blocks_are_skipped_and_reported_and_end_at_the_next_host() {
     let bundle = parse(
         "Host a\n  Port 2201\nMatch host a\n  Port 2202\n  ForwardAgent yes\nHost b\n  HostName b.example\nMatch all\n  HostName late.example\n",
     );
-    assert_eq!(ssh(&bundle, "a").port, 2201);
+    assert_eq!(ssh(&bundle, "a").port, Some(2201));
     assert!(!ssh(&bundle, "a").options.effective().agent_forwarding);
     assert_eq!(ssh(&bundle, "b").host, "b.example");
     assert_eq!(unmapped(&bundle, "ssh_config"), ["Match", "Match"]);
     let defaults_after = parse("Match all\n  Port 2202\nHost a\n");
-    assert_eq!(ssh(&defaults_after, "a").port, 22);
+    assert_eq!(ssh(&defaults_after, "a").port, Some(22));
 }
 
 #[test]
@@ -569,9 +581,14 @@ fn quoting_and_comments_follow_ssh() {
     );
     assert_eq!(names(&bundle), ["spaced name", "plain", "quoted"]);
     assert_eq!(ssh(&bundle, "plain").host, "h.example");
-    assert_eq!(ssh(&bundle, "plain").port, 2201);
+    assert_eq!(ssh(&bundle, "plain").port, Some(2201));
     assert_eq!(
-        key_file(&bundle, ssh(&bundle, "plain").credential),
+        key_file(
+            &bundle,
+            ssh(&bundle, "plain")
+                .credential
+                .and_then(|choice| choice.id())
+        ),
         PathBuf::from("/keys/with space")
     );
     assert_eq!(ssh(&bundle, "quoted").host, "q.example");
@@ -633,9 +650,9 @@ fn include_reads_two_files_in_name_order_from_the_same_folder() {
     assert_eq!(ssh(&bundle, "web").host, "web.example.com");
     assert_eq!(
         ssh(&bundle, "web").options.forwards,
-        [local(8443, "localhost", 443)]
+        Some(vec![local(8443, "localhost", 443)])
     );
-    assert_eq!(ssh(&bundle, "db").port, 2200);
+    assert_eq!(ssh(&bundle, "db").port, Some(2200));
     assert_eq!(proxy_target(&bundle, "db").as_deref(), Some("web"));
     assert_eq!(
         unmapped(&bundle, "web"),
@@ -680,10 +697,10 @@ fn an_included_file_ends_with_its_own_host_lines() {
     );
     assert_eq!(
         ssh(&bundle, "x").port,
-        2200,
+        Some(2200),
         "unscoped lines take the including block"
     );
-    assert_eq!(ssh(&bundle, "y").port, 22);
+    assert_eq!(ssh(&bundle, "y").port, Some(22));
     assert_eq!(ssh(&bundle, "one").host, "one.example");
 }
 

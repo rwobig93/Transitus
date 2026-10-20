@@ -5136,9 +5136,9 @@ mod tests {
                 dir,
                 ProtocolConfig::Rdp(RdpSessionConfig {
                     host: "win.example".into(),
-                    port: 3389,
+                    port: Some(3389),
                     display: RdpDisplayOverrides::default(),
-                    credential: Some(credential),
+                    credential: Some(credential.into()),
                     proxy: None,
                     security: Some(RdpSecurity::Nla),
                     reconnect_attempts: Some(3),
@@ -5153,11 +5153,12 @@ mod tests {
                 dir,
                 ProtocolConfig::Vnc(VncSessionConfig {
                     host: "127.0.0.1".into(),
-                    port,
+                    port: Some(port),
                     display: VncDisplaySettings::default().into(),
-                    credential: Some(credential),
+                    credential: Some(credential.into()),
                     proxy: None,
                     action_bar: None,
+                    allow_cleartext_credential: None,
                 }),
             )
         }
@@ -7332,10 +7333,11 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch.lan".into(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("vt100".into()),
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),

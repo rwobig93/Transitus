@@ -359,7 +359,7 @@ fn apply_to_all_resolves_every_conflict_it_can_and_credentials_cannot_be_renamed
     let credential: CredentialRef = all_sessions(&sessions)
         .into_iter()
         .find_map(|session| match session.protocol {
-            ProtocolConfig::Ssh(ssh) => ssh.credential,
+            ProtocolConfig::Ssh(ssh) => ssh.credential.and_then(|choice| choice.id()),
             _ => None,
         })
         .expect("web uses a credential");

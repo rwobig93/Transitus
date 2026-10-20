@@ -341,7 +341,7 @@ impl<'a> Pending<'a> {
             user: self.user,
             hops: self.hops,
             options: SshSessionOptions {
-                forwards: self.forwards,
+                forwards: (!self.forwards.is_empty()).then_some(self.forwards),
                 agent_forwarding: self.agent,
                 x11,
                 algorithm_override: self.algorithms.inline(self.compression),

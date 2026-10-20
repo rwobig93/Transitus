@@ -507,9 +507,9 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
     let credential = password_vault(&vault_dir);
     let rdp = saved(ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
-        port: 3389,
+        port: Some(3389),
         display: RdpDisplayOverrides::default(),
-        credential: Some(credential),
+        credential: Some(credential.into()),
         proxy: None,
         security: Some(RdpSecurity::Nla),
         reconnect_attempts: Some(3),
@@ -517,7 +517,7 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
         action_bar: None,
     }));
     let ssh = saved(ProtocolConfig::Ssh(SshSessionConfig {
-        credential: Some(credential),
+        credential: Some(credential.into()),
         ..SshSessionConfig::default()
     }));
     save(dir.path(), &rdp);
@@ -557,9 +557,9 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
 fn rdp_session(credential: Option<CredentialRef>) -> Session {
     saved(ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
-        port: 3389,
+        port: Some(3389),
         display: RdpDisplayOverrides::default(),
-        credential,
+        credential: credential.map(Into::into),
         proxy: None,
         security: Some(RdpSecurity::Nla),
         reconnect_attempts: Some(3),
@@ -571,11 +571,12 @@ fn rdp_session(credential: Option<CredentialRef>) -> Session {
 fn vnc_session(credential: Option<CredentialRef>) -> Session {
     saved(ProtocolConfig::Vnc(VncSessionConfig {
         host: "desk.example".into(),
-        port: 5900,
+        port: Some(5900),
         display: VncDisplaySettings::default().into(),
-        credential,
+        credential: credential.map(Into::into),
         proxy: None,
         action_bar: None,
+        allow_cleartext_credential: None,
     }))
 }
 
@@ -653,7 +654,7 @@ fn nothing_waits_that_needs_no_stored_credential_from_the_locked_vault() {
     let vault_dir = dir.path().join("vault");
     let credential = password_vault(&vault_dir);
     let ssh = saved(ProtocolConfig::Ssh(SshSessionConfig {
-        credential: Some(credential),
+        credential: Some(credential.into()),
         ..SshSessionConfig::default()
     }));
     let bare_rdp = rdp_session(None);

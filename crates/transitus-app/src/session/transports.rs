@@ -983,7 +983,7 @@ impl ChainEnvironment for AppChainEnv {
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| {
                 ssh.connection_settings().auth_method
             });
-            let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref());
+            let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref()?.choice());
             let registry = self
                 .0
                 .auth

@@ -336,17 +336,17 @@ impl TitleContext {
         title: Option<&str>,
     ) -> Self {
         let (protocol, host, port) = match &session.protocol {
-            ProtocolConfig::Ssh(c) => ("ssh", Some(c.host.clone()), Some(c.port)),
-            ProtocolConfig::Telnet(c) => ("telnet", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Ssh(c) => ("ssh", Some(c.host.clone()), Some(c.dial_port())),
+            ProtocolConfig::Telnet(c) => ("telnet", Some(c.host.clone()), Some(c.dial_port())),
             ProtocolConfig::Serial(c) => ("serial", Some(c.port.clone()), None),
-            ProtocolConfig::Rdp(c) => ("rdp", Some(c.host.clone()), Some(c.port)),
-            ProtocolConfig::Vnc(c) => ("vnc", Some(c.host.clone()), Some(c.port)),
-            ProtocolConfig::Sftp(c) => ("sftp", Some(c.host.clone()), Some(c.port)),
-            ProtocolConfig::Scp(c) => ("scp", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Rdp(c) => ("rdp", Some(c.host.clone()), Some(c.dial_port())),
+            ProtocolConfig::Vnc(c) => ("vnc", Some(c.host.clone()), Some(c.dial_port())),
+            ProtocolConfig::Sftp(c) => ("sftp", Some(c.host.clone()), Some(c.dial_port())),
+            ProtocolConfig::Scp(c) => ("scp", Some(c.host.clone()), Some(c.dial_port())),
             ProtocolConfig::Ftp(c) if c.settings().security.is_tls() => {
-                ("ftps", Some(c.host.clone()), Some(c.port))
+                ("ftps", Some(c.host.clone()), Some(c.dial_port()))
             }
-            ProtocolConfig::Ftp(c) => ("ftp", Some(c.host.clone()), Some(c.port)),
+            ProtocolConfig::Ftp(c) => ("ftp", Some(c.host.clone()), Some(c.dial_port())),
         };
         Self {
             session: session.name.clone(),

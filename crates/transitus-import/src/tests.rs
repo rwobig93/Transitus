@@ -155,7 +155,7 @@ fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
         tags: vec!["core".into()],
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
-            port: 22,
+            port: Some(22),
             auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
@@ -258,16 +258,13 @@ impl Sample {
             schema_version: SshConfigProfile::SCHEMA_VERSION,
         };
         let mut jump = ssh_session("jump", other.id);
-        ssh_config(&mut jump).proxy = Some(ProxyRef::http(
-            "proxy.example",
-            8080,
-            Some(proxy_credential),
-        ));
+        ssh_config(&mut jump).proxy =
+            Some(ProxyRef::http("proxy.example", 8080, Some(proxy_credential)).into());
         let mut web = ssh_session("web", child.id);
         let ssh = ssh_config(&mut web);
-        ssh.credential = Some(session_credential);
+        ssh.credential = Some(session_credential.into());
         ssh.algorithm_profile = Some(ssh_profile.id);
-        ssh.proxy = Some(ProxyRef::Session(jump.id));
+        ssh.proxy = Some(ProxyRef::Session(jump.id).into());
         web.terminal.tab_title = TabTitle {
             mode: TabTitleMode::Template,
             template: "{user}@{host}:{port}".into(),
@@ -400,7 +397,7 @@ fn a_top_level_session_round_trips_without_a_folder() {
     let other = folder("Bastions", None);
     let jump = ssh_session("jump", other.id);
     let mut top = ssh_session("top", None);
-    ssh_config(&mut top).proxy = Some(ProxyRef::Session(jump.id));
+    ssh_config(&mut top).proxy = Some(ProxyRef::Session(jump.id).into());
     source.save(&other);
     source.save(&jump);
     source.save(&top);
@@ -1531,14 +1528,16 @@ fn credential_references_to_left_out_credentials_are_cleared_and_listed() {
     let (left_out, kept) = (CredentialRef::random(), CredentialRef::random());
     let (proxied, other) = (CredentialRef::random(), CredentialRef::random());
     let mut direct = ssh_session("direct", None);
-    ssh_config(&mut direct).credential = Some(left_out);
+    ssh_config(&mut direct).credential = Some(left_out.into());
     let mut behind = ssh_session("behind", None);
-    ssh_config(&mut behind).proxy = Some(ProxyRef::socks("proxy.example", 1080, Some(proxied)));
+    ssh_config(&mut behind).proxy =
+        Some(ProxyRef::socks("proxy.example", 1080, Some(proxied)).into());
     let mut both = ssh_session("both", None);
-    ssh_config(&mut both).credential = Some(other);
-    ssh_config(&mut both).proxy = Some(ProxyRef::http("proxy.example", 8080, Some(left_out)));
+    ssh_config(&mut both).credential = Some(other.into());
+    ssh_config(&mut both).proxy =
+        Some(ProxyRef::http("proxy.example", 8080, Some(left_out)).into());
     let mut existing = ssh_session("existing", None);
-    ssh_config(&mut existing).credential = Some(kept);
+    ssh_config(&mut existing).credential = Some(kept.into());
     let mut bundle = ImportBundle {
         entities: Entities {
             sessions: vec![direct, behind, both, existing],
@@ -1568,6 +1567,14 @@ fn credential_references_to_left_out_credentials_are_cleared_and_listed() {
         ));
     }
     assert_eq!(sessions[3].protocol.credential(), Some(kept));
+    // A cleared session credential is "none", so nothing inherited takes its place.
+    for session in [&sessions[0], &sessions[2]] {
+        assert_eq!(
+            session.protocol.credential_unit(),
+            &Some(transitus_core::model::CredentialChoice::None)
+        );
+    }
+    assert_eq!(sessions[1].protocol.credential_unit(), &None);
     let listed: Vec<(&str, &str)> = unmapped
         .iter()
         .map(|field| (field.item.as_str(), field.field.as_str()))

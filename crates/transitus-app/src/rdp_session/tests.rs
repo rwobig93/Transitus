@@ -50,13 +50,13 @@ fn saved(protocol: ProtocolConfig) -> Session {
 fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
     ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
-        port: 3390,
+        port: Some(3390),
         display: RdpDisplayOverrides {
             scale_percent: Some(RdpScale::Percent(150)),
             ..Default::default()
         },
         credential: None,
-        proxy,
+        proxy: proxy.map(Into::into),
         security: Some(security),
         reconnect_attempts: Some(3),
         channels: Default::default(),
@@ -153,10 +153,11 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
     let telnet = saved(ProtocolConfig::Telnet(
         transitus_core::model::TelnetSessionConfig {
             host: "h".into(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("xterm".into()),
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         },
     ));
     assert!(resolve(&telnet, &ProxyMode::System, false).is_none());
@@ -165,9 +166,9 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
 fn jump_host(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
     let mut session = saved(ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
-        port,
+        port: Some(port),
         auth_method: Some(SshAuthMethod::Password),
-        proxy,
+        proxy: proxy.map(Into::into),
         ..Default::default()
     }));
     session.name = name.into();
@@ -245,7 +246,7 @@ fn a_jump_host_loop_is_an_error_not_a_connection() {
     let mut jump = jump_host("bastion", 22, None);
     let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
     if let ProtocolConfig::Ssh(ssh) = &mut jump.protocol {
-        ssh.proxy = Some(ProxyRef::Session(session.id));
+        ssh.proxy = Some(ProxyRef::Session(session.id).into());
     }
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (session.id, session.clone())].into();
@@ -572,7 +573,7 @@ fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run
     let left_out = two_monitors()[1].name.clone();
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
-        config.port = 1;
+        config.port = Some(1);
         config.display.monitors = Some(RdpMonitorChoice {
             on_monitors: true,
             left_out: [left_out.clone()].into(),
@@ -721,7 +722,7 @@ fn a_manual_reconnect_reads_the_saved_session_again_so_edits_apply() {
     assert_eq!(rdp.entries[&tab].target.endpoint(), "win.example:3390");
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "new.example".into();
-        config.port = 3391;
+        config.port = Some(3391);
     }
     store.save(&session).expect("edit");
 
@@ -770,7 +771,7 @@ fn retry_and_edit_credentials_read_the_saved_session_again_so_edits_apply() {
         assert_eq!(rdp.entries[&tab].target.endpoint(), "127.0.0.1:1");
         if let ProtocolConfig::Rdp(config) = &mut session.protocol {
             config.host = "new.example".into();
-            config.port = 3391;
+            config.port = Some(3391);
         }
         store.save(&session).expect("edit");
 
@@ -973,7 +974,7 @@ fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
-        config.port = 1;
+        config.port = Some(1);
         config.channels.smartcard = Some(RdpShare::On(transitus_core::model::RdpSmartCardShare {
             reader: "Reader 0".into(),
             sign_in_without_nla: sign_in,
@@ -1126,7 +1127,7 @@ fn shared_folder_session(dir: &Path, folder: &Path, read_only: bool) -> RdpTarge
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
-        config.port = 1;
+        config.port = Some(1);
         let mut share = transitus_core::model::RdpDriveShare::new(folder);
         share.read_only = read_only;
         config.channels.drive = Some(RdpShare::On(share));
@@ -1548,7 +1549,7 @@ fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharin
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
-        config.port = 1;
+        config.port = Some(1);
         config.channels.clipboard = Some(sharing);
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
@@ -1870,7 +1871,7 @@ fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_a
     // Saved, so the status bar's reconnect finds the session to read again.
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
-        config.credential = Some(entry.id);
+        config.credential = Some(entry.id.into());
     }
     let mut rdp = RdpSessions::default();
     rdp.open_system(
@@ -2353,7 +2354,7 @@ fn a_reconnect_connects_directly_unless_the_sign_in_was_refused() {
     let mut windows = windows();
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
-        config.credential = Some(fixture.named);
+        config.credential = Some(fixture.named.into());
     }
     let mut rdp = fixture.sessions();
     TypedStore::<Session>::open(fixture.dir.path(), STORE_BACKUPS)

@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
-    ConnectThroughOverrides, ConnectThroughSettings, EndpointOverrides, EndpointSettings,
-    FtpOverrides, FtpSettings, KeepaliveOverrides, KeepaliveSettings, LoginOverrides,
-    LoginSettings, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale, RdpSettings,
-    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
-    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
-    TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
-    TerminalOverrides, VncOverrides, VncSettings, id_type,
+    CleartextOverrides, CleartextSettings, ConnectThroughOverrides, ConnectThroughSettings,
+    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, KeepaliveOverrides,
+    KeepaliveSettings, LoginOverrides, LoginSettings, ProtocolConfig, ProxyChoice, RdpOverrides,
+    RdpScale, RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
+    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
+    SshExtrasSettings, TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings,
+    TerminalGroupSettings, TerminalOverrides, VncOverrides, VncSettings, id_type,
 };
 
 id_type!(
@@ -194,6 +194,7 @@ builtin_overlay! {
     SshExtrasOverrides, SshExtrasSettings;
     LoginOverrides, LoginSettings;
     ConnectThroughOverrides, ConnectThroughSettings;
+    CleartextOverrides, CleartextSettings;
     TerminalOverrides, TerminalGroupSettings;
     KeepaliveOverrides, KeepaliveSettings;
     TabTitleOverrides, TabTitleSettings;
@@ -296,6 +297,7 @@ macro_rules! no_checks {
 }
 
 no_checks!(
+    CleartextOverrides,
     SshConnectionOverrides,
     KeepaliveOverrides,
     TerminalOverrides,
@@ -464,6 +466,7 @@ protocol_profile! {
         endpoint: EndpointOverrides,
         telnet: TelnetOverrides,
         login: LoginOverrides,
+        cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
         terminal: TerminalOverrides,
         keepalive: KeepaliveOverrides,
@@ -499,6 +502,7 @@ protocol_profile! {
         endpoint: EndpointOverrides,
         vnc: VncOverrides,
         login: LoginOverrides,
+        cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
         remote_desktop: RemoteDesktopUiOverrides,
         tab_title: TabTitleOverrides,
@@ -511,6 +515,7 @@ protocol_profile! {
         endpoint: EndpointOverrides,
         ftp: FtpOverrides,
         login: LoginOverrides,
+        cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
         tab_title: TabTitleOverrides,
     }

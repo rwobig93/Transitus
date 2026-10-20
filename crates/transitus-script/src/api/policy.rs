@@ -61,10 +61,10 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desk.example".into(),
-                port: 3389,
+                port: Some(3389),
                 display: RdpDisplayOverrides::default(),
                 credential: None,
-                proxy,
+                proxy: proxy.map(Into::into),
                 security: Some(RdpSecurity::Nla),
                 reconnect_attempts: Some(5),
                 channels: channels.into(),
@@ -146,7 +146,7 @@ mod tests {
                     ..LockedFields::default()
                 },
                 SshSessionOptions {
-                    forwards: vec![forward("127.0.0.1")],
+                    forwards: Some(vec![forward("127.0.0.1")]),
                     ..SshSessionOptions::default()
                 },
                 "SSH port forwarding",
@@ -157,7 +157,7 @@ mod tests {
                     ..LockedFields::default()
                 },
                 SshSessionOptions {
-                    forwards: vec![forward("0.0.0.0")],
+                    forwards: Some(vec![forward("0.0.0.0")]),
                     ..SshSessionOptions::default()
                 },
                 "SSH forwards beyond loopback",

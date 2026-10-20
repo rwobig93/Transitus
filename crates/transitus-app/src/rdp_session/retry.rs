@@ -60,7 +60,7 @@ impl SavedRetry {
         let stopped = |stop: SavedStop| strings::saved_stop(&stop);
         let saved = self.saved.read().map_err(stopped)?;
         let rdp = saved.rdp().map_err(stopped)?;
-        if rdp.credential != self.running.credential {
+        if saved.session.protocol.credential() != self.running.credential {
             return Err(strings::RDP_RETRY_STOP_CREDENTIAL.to_owned());
         }
         let settings = rdp.settings();

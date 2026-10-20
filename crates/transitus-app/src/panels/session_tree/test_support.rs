@@ -31,7 +31,7 @@ pub fn root_session(name: &str, host: &str, tags: &[&str]) -> Session {
         tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: host.to_owned(),
-            port: 22,
+            port: Some(22),
             auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: None,
             credential: None,

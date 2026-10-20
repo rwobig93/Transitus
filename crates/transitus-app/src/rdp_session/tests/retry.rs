@@ -88,7 +88,7 @@ async fn a_retry_dials_the_edited_host_and_the_tab_shows_where_it_went() {
 
     f.edit(|config| {
         config.host = "127.0.0.1".into();
-        config.port = port;
+        config.port = Some(port);
         config.reconnect_attempts = Some(7);
     });
     let target = update(hook.refresh());
@@ -142,7 +142,7 @@ fn a_security_mode_the_policy_forbids_stops_the_retries_with_the_policy_text() {
 fn edits_that_need_the_user_stop_the_retries() {
     let changes: [(Edit, &str); 2] = [
         (
-            |config| config.credential = Some(CredentialRef::random()),
+            |config| config.credential = Some(CredentialRef::random().into()),
             strings::RDP_RETRY_STOP_CREDENTIAL,
         ),
         (

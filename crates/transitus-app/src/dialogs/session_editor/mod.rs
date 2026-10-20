@@ -1805,7 +1805,7 @@ mod tests {
         let ProtocolConfig::Ssh(ssh) = saved.protocol else {
             panic!("ssh session");
         };
-        assert_eq!(ssh.options.smartcard_key, Some(keys[0].choice()));
+        assert_eq!(ssh.options.smartcard_key, Some(keys[0].choice().into()));
     }
 
     #[test]

@@ -520,9 +520,9 @@ fn session(credential: Option<CredentialRef>, proxy: Option<ProxyRef>) -> Sessio
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "h".to_owned(),
-            port: 22,
-            credential,
-            proxy,
+            port: Some(22),
+            credential: credential.map(Into::into),
+            proxy: proxy.map(Into::into),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
@@ -617,13 +617,13 @@ impl Place {
             Self::SocksForward => {
                 let mut forwarded = session(None, None);
                 if let ProtocolConfig::Ssh(ssh) = &mut forwarded.protocol {
-                    ssh.options.forwards = vec![PortForwardSpec::Dynamic {
+                    ssh.options.forwards = Some(vec![PortForwardSpec::Dynamic {
                         bind_addr: "127.0.0.1".to_owned(),
                         bind_port: 1080,
                         allow_non_loopback_bind: false,
                         socks_auth_required: true,
                         credential: Some(id),
-                    }];
+                    }]);
                 }
                 TypedStore::<Session>::open(dir, STORE_BACKUPS)
                     .expect("store")

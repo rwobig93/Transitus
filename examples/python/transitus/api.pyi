@@ -121,6 +121,8 @@ class CreateSessionRequest(TypedDict):
 	protocol: ProtocolConfig
 	tags: NotRequired[list[str]]
 
+CredentialChoice: TypeAlias = Literal["none"] | str
+
 class CustomKeepalive(TypedDict):
 	"""Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling."""
 
@@ -229,18 +231,23 @@ class Frame(TypedDict):
 FtpSecurity: TypeAlias = Literal["Plain", "ExplicitTls", "ImplicitTls"]
 
 class FtpSessionConfig(TypedDict):
-	"""FTP and FTPS session settings. A port left out of a file or an API call is the default of the security (21, or 990 for implicit TLS)."""
+	"""FTP and FTPS session settings. A port left out of a file or an API call inherits: the default port of the security (21, or 990 for implicit TLS)."""
 
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	passive: NotRequired[bool | None]
 	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on)."""
-	port: NotRequired[int]
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (the default port of the security)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[FtpSecurity | None]
 	"""How the connections are protected; absent inherits (explicit TLS)."""
 	username: NotRequired[str | None]
-	"""The sign-in name; without one the user name of the credential is used."""
+	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
 class GetDefaultProfileRequest(TypedDict):
 	kind: ProfileKind
@@ -482,26 +489,34 @@ class ProfileSummary(TypedDict):
 class ProtocolConfigSsh(TypedDict):
 	protocol: Literal["Ssh"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (22)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
-	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
+	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
 class ProtocolConfigTelnet(TypedDict):
 	protocol: Literal["Telnet"]
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (23)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	terminal_type: NotRequired[str | None]
 	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
 
@@ -509,8 +524,8 @@ class ProtocolConfigSerial(TypedDict):
 	protocol: Literal["Serial"]
 	baud_rate: NotRequired[int | None]
 	"""The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control)."""
-	credential: NotRequired[str | None]
-	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
+	credential: NotRequired[CredentialChoice | None]
+	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. Absent inherits (none)."""
 	data_bits: NotRequired[DataBits | None]
 	flow_control: NotRequired[FlowControl | None]
 	parity: NotRequired[Parity | None]
@@ -523,11 +538,14 @@ class ProtocolConfigRdp(TypedDict):
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: RdpDisplayOverrides
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (3389)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	reconnect_attempts: NotRequired[int | None]
 	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
 	security: NotRequired[RdpSecurity | None]
@@ -537,67 +555,85 @@ class ProtocolConfigVnc(TypedDict):
 	protocol: Literal["Vnc"]
 	action_bar: NotRequired[bool | None]
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry holding the password; absent inherits (none)."""
 	display: VncDisplayOverrides
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (5900)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 
 class ProtocolConfigSftp(TypedDict):
 	"""A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used."""
 
 	protocol: Literal["Sftp"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (22)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
-	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
+	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
 class ProtocolConfigScp(TypedDict):
 	"""A file session over legacy SCP, otherwise like [`Self::Sftp`]."""
 
 	protocol: Literal["Scp"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (22)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
-	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
+	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
 class ProtocolConfigFtp(TypedDict):
 	"""A file session over FTP or FTPS."""
 
 	protocol: Literal["Ftp"]
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	passive: NotRequired[bool | None]
 	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on)."""
-	port: NotRequired[int]
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (the default port of the security)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[FtpSecurity | None]
 	"""How the connections are protected; absent inherits (explicit TLS)."""
 	username: NotRequired[str | None]
-	"""The sign-in name; without one the user name of the credential is used."""
+	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
-# Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
+# Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits.
 ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc | ProtocolConfigSftp | ProtocolConfigScp | ProtocolConfigFtp
+
+ProxyChoice: TypeAlias = Literal["direct"] | ProxyRef
 
 class ProxyRefSession(TypedDict):
 	"""Chain through another session's connection (SSH ProxyJump-style)."""
@@ -678,11 +714,14 @@ class RdpSessionConfig(TypedDict):
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: RdpDisplayOverrides
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (3389)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	reconnect_attempts: NotRequired[int | None]
 	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
 	security: NotRequired[RdpSecurity | None]
@@ -742,8 +781,8 @@ class SendTextRequest(TypedDict):
 class SerialSessionConfig(TypedDict):
 	baud_rate: NotRequired[int | None]
 	"""The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control)."""
-	credential: NotRequired[str | None]
-	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
+	credential: NotRequired[CredentialChoice | None]
+	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. Absent inherits (none)."""
 	data_bits: NotRequired[DataBits | None]
 	flow_control: NotRequired[FlowControl | None]
 	parity: NotRequired[Parity | None]
@@ -775,6 +814,8 @@ class SetDefaultProfileRequest(TypedDict):
 	id: NotRequired[ProfileId | None]
 	"""The new default; there is none when absent."""
 	kind: ProfileKind
+
+SmartCardKey: TypeAlias = Literal["auto"] | SmartCardKeyChoice
 
 class SmartCardKeyChoice(TypedDict):
 	"""Filters picking one smart card key. A filter left unset matches any value; all unset means any key. A choice with a `key_id` or `key_label` but no `fingerprint` (typed, not picked from a listing) also names a key on a token that shows its keys only after PIN login: when no key listed without the PIN matches, the token is logged in to and searched for exactly one private key with that id and label."""
@@ -808,22 +849,25 @@ class SshConfigProfile(TypedDict):
 
 class SshSessionConfig(TypedDict):
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
-	credential: NotRequired[str | None]
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (22)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
-	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
+	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
 class SshSessionOptions(TypedDict):
-	"""Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that sets none of the options does not write the table at all."""
+	"""Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every unit inherits while absent (forwards: none; agent and X11 forwarding and delegation: off; smart card key: the signer chooses); a session that sets none of the options does not write the table at all."""
 
 	agent_forwarding: NotRequired[bool | None]
 	"""Forward the local SSH agent to the server."""
@@ -831,9 +875,10 @@ class SshSessionOptions(TypedDict):
 	"""Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored."""
 	delegate_credentials: NotRequired[bool | None]
 	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
-	forwards: NotRequired[list[PortForwardSpec]]
-	smartcard_key: NotRequired[SmartCardKeyChoice | None]
-	"""Which smart card key to sign with; `None` leaves the choice to the signer."""
+	forwards: NotRequired[list[PortForwardSpec] | None]
+	"""The port forwards, one unit: a list set here (an empty one is "explicitly no forwards") replaces the inherited list entirely, an absent one takes the inherited whole list. There is no merge and no per-forward inheritance."""
+	smartcard_key: NotRequired[SmartCardKey | None]
+	"""Which smart card key to sign with."""
 	x11: NotRequired[X11Settings | None]
 
 StopBits: TypeAlias = Literal["One", "Two"]
@@ -874,10 +919,15 @@ class TabStateDisconnected(TypedDict):
 TabState: TypeAlias = TabStateConnecting | TabStateConnected | TabStateReconnecting | TabStateDisconnected
 
 class TelnetSessionConfig(TypedDict):
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (23)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	terminal_type: NotRequired[str | None]
 	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
 
@@ -932,11 +982,16 @@ VncSecurityPreference: TypeAlias = Literal["Auto", "None", "VncAuth", "VeNCrypt"
 class VncSessionConfig(TypedDict):
 	action_bar: NotRequired[bool | None]
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
-	credential: NotRequired[str | None]
+	allow_cleartext_credential: NotRequired[bool | None]
+	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
+	credential: NotRequired[CredentialChoice | None]
+	"""The vault entry holding the password; absent inherits (none)."""
 	display: VncDisplayOverrides
 	host: str
-	port: int
-	proxy: NotRequired[ProxyRef | None]
+	port: NotRequired[int | None]
+	"""The port; absent inherits (5900)."""
+	proxy: NotRequired[ProxyChoice | None]
+	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 
 class WaitForRequest(TypedDict):
 	"""Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required."""

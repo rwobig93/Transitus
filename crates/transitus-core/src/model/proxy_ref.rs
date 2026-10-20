@@ -70,6 +70,22 @@ impl<'de> Deserialize<'de> for ProxyChoice {
 
 wire_json_schema!(ProxyChoice, Some("direct"), ProxyRef);
 
+impl From<ProxyRef> for ProxyChoice {
+    fn from(proxy: ProxyRef) -> Self {
+        Self::Via(proxy)
+    }
+}
+
+impl ProxyChoice {
+    /// The hop connected through; `None` connects directly.
+    pub fn via(&self) -> Option<&ProxyRef> {
+        match self {
+            Self::Direct => None,
+            Self::Via(proxy) => Some(proxy),
+        }
+    }
+}
+
 /// The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]

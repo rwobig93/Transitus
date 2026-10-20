@@ -1,0 +1,15 @@
+id = "7a3c0000-0000-4000-8000-000000000017"
+name = "shared-login"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Ssh"
+host = "shared.example"
+port = 22
+auth_method = "KeyboardInteractive"
+username = ""
+transfer_mode = "Sftp"
+
+[terminal]
+logging = "inherit"

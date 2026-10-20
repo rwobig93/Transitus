@@ -85,22 +85,31 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
     let ProtocolConfig::Ssh(ssh) = &web.protocol else {
         panic!("ssh session");
     };
-    assert_eq!((ssh.host.as_str(), ssh.port), ("web.example.invalid", 2222));
+    assert_eq!(
+        (ssh.host.as_str(), ssh.dial_port()),
+        ("web.example.invalid", 2222)
+    );
     assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(
         ssh.proxy,
-        Some(ProxyRef::Http {
-            host: "proxy.example.invalid".into(),
-            port: 3128,
-            credential: None,
-            username: Some("proxyuser".into()),
-        })
+        Some(
+            ProxyRef::Http {
+                host: "proxy.example.invalid".into(),
+                port: 3128,
+                credential: None,
+                username: Some("proxyuser".into()),
+            }
+            .into()
+        )
     );
 
     let ProtocolConfig::Telnet(telnet) = &session(bundle, "router").protocol else {
         panic!("telnet session");
     };
-    assert_eq!((telnet.host.as_str(), telnet.port), ("192.0.2.10", 23));
+    assert_eq!(
+        (telnet.host.as_str(), telnet.dial_port()),
+        ("192.0.2.10", 23)
+    );
     assert_eq!(telnet.terminal_type.as_deref(), Some("vt100"));
 
     let ProtocolConfig::Serial(serial) = &session(bundle, "console").protocol else {
@@ -125,7 +134,10 @@ fn a_key_file_is_imported_as_a_path_reference_only() {
 
     assert_eq!(bundle.credentials.len(), 1);
     let entry = &bundle.credentials[0];
-    assert_eq!(Some(entry.id), ssh.credential);
+    assert_eq!(
+        Some(entry.id),
+        ssh.credential.and_then(|choice| choice.id())
+    );
     // The file does not exist: it is never opened.
     let EntryKind::KeyFileRef(path) = &entry.kind else {
         panic!("a key file reference");
@@ -527,7 +539,7 @@ fn forwards_of(bundle: &ImportBundle) -> &[PortForwardSpec] {
     let ProtocolConfig::Ssh(ssh) = &session(bundle, "s").protocol else {
         panic!("ssh session");
     };
-    &ssh.options.forwards
+    ssh.options.forwards.as_deref().unwrap_or_default()
 }
 
 fn local(bind_addr: &str, bind_port: u16, host: &str, port: u16) -> PortForwardSpec {
@@ -644,7 +656,7 @@ fn proxy_of(bundle: &ImportBundle) -> Option<&ProxyRef> {
     let ProtocolConfig::Ssh(ssh) = &session(bundle, "s").protocol else {
         panic!("ssh session");
     };
-    ssh.proxy.as_ref()
+    ssh.proxy.as_ref().and_then(|choice| choice.via())
 }
 
 #[test]
@@ -1248,7 +1260,7 @@ fn importing_twice_finds_its_own_items_and_changes_are_conflicts() {
     else {
         panic!("telnet session");
     };
-    telnet.port = 2323;
+    telnet.port = Some(2323);
     let preview = install.preview(changed);
     let changed: Vec<_> = preview
         .conflicts()

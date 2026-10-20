@@ -149,11 +149,11 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
-            port,
+            port: Some(port),
             auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
-            credential: Some(CredentialRef::random()),
-            proxy,
+            credential: Some(CredentialRef::random().into()),
+            proxy: proxy.map(Into::into),
             transfer_mode: Some(transitus_core::model::TransferMode::default()),
             ..Default::default()
         }),
@@ -611,7 +611,7 @@ async fn cycle_is_rejected_before_any_connection() {
     let mut session_a = ssh_session("A", port, None);
     let session_b = ssh_session("B", port, Some(ProxyRef::Session(session_a.id)));
     if let ProtocolConfig::Ssh(ssh) = &mut session_a.protocol {
-        ssh.proxy = Some(ProxyRef::Session(session_b.id));
+        ssh.proxy = Some(ProxyRef::Session(session_b.id).into());
     }
     let sessions = store(&[&session_a, &session_b]);
     let env = Arc::new(TestEnv::default());

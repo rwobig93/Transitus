@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::inherit::v1_wire;
 use crate::model::{
-    AlgorithmChoice, FtpOverrides, FtpSettings, ProtocolProfileId, RdpOverrides, RdpScale,
-    RdpSettings, RdpShare, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
-    SerialLineSettings, SmartCardKey, SshConnectionOverrides, SshConnectionSettings,
-    SshExtrasOverrides, SshExtrasSettings, TelnetOverrides, TelnetSettings, VncOverrides,
+    AlgorithmChoice, CleartextOverrides, ConnectThroughOverrides, CredentialChoice,
+    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, LoginOverrides, LoginSettings,
+    ProtocolProfileId, ProxyChoice, RDP_PORT, RdpOverrides, RdpScale, RdpSettings, RdpShare,
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides,
+    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
+    SshExtrasSettings, TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides,
     VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
     ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
 };
@@ -81,9 +83,10 @@ impl Session {
     }
 }
 
-/// Per-protocol session configuration. Every variant carries an optional
-/// [`CredentialRef`]; network protocols also carry an optional
-/// [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
+/// Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit;
+/// network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to
+/// [`SerialSessionConfig`], a local port). Only the host and the serial device are per session;
+/// an absent unit inherits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "protocol")]
@@ -103,22 +106,28 @@ pub enum ProtocolConfig {
 }
 
 impl ProtocolConfig {
-    /// The credential referenced by this protocol config, if any.
+    /// The vault entry the session itself names, if any. Stored-or-baseline, not
+    /// profile-resolved: an unset unit (inherit) and "no stored credential" both give `None`.
     pub fn credential(&self) -> Option<CredentialRef> {
+        (*self.credential_unit()).and_then(CredentialChoice::id)
+    }
+
+    /// The stored credential unit; `None` inherits.
+    pub fn credential_unit(&self) -> &Option<CredentialChoice> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
-                c.credential
+                &c.credential
             }
-            ProtocolConfig::Telnet(c) => c.credential,
-            ProtocolConfig::Serial(c) => c.credential,
-            ProtocolConfig::Rdp(c) => c.credential,
-            ProtocolConfig::Vnc(c) => c.credential,
-            ProtocolConfig::Ftp(c) => c.credential,
+            ProtocolConfig::Telnet(c) => &c.credential,
+            ProtocolConfig::Serial(c) => &c.credential,
+            ProtocolConfig::Rdp(c) => &c.credential,
+            ProtocolConfig::Vnc(c) => &c.credential,
+            ProtocolConfig::Ftp(c) => &c.credential,
         }
     }
 
-    /// The credential slot of this protocol config.
-    pub fn credential_mut(&mut self) -> &mut Option<CredentialRef> {
+    /// The credential unit of this protocol config.
+    pub fn credential_mut(&mut self) -> &mut Option<CredentialChoice> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 &mut c.credential
@@ -131,23 +140,29 @@ impl ProtocolConfig {
         }
     }
 
-    /// The proxy referenced by this protocol config, if any. Always `None`
+    /// The jump host or proxy the session itself connects through, if any. Stored-or-baseline,
+    /// not profile-resolved: an unset unit (inherit) and "direct" both give `None`. Always `None`
     /// for [`ProtocolConfig::Serial`], which has no proxy concept.
     pub fn proxy(&self) -> Option<&ProxyRef> {
+        self.proxy_unit()?.as_ref()?.via()
+    }
+
+    /// The stored connect-through unit (`None` inherits); `None` for [`ProtocolConfig::Serial`].
+    pub fn proxy_unit(&self) -> Option<&Option<ProxyChoice>> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
-                c.proxy.as_ref()
+                Some(&c.proxy)
             }
-            ProtocolConfig::Telnet(c) => c.proxy.as_ref(),
+            ProtocolConfig::Telnet(c) => Some(&c.proxy),
             ProtocolConfig::Serial(_) => None,
-            ProtocolConfig::Rdp(c) => c.proxy.as_ref(),
-            ProtocolConfig::Vnc(c) => c.proxy.as_ref(),
-            ProtocolConfig::Ftp(c) => c.proxy.as_ref(),
+            ProtocolConfig::Rdp(c) => Some(&c.proxy),
+            ProtocolConfig::Vnc(c) => Some(&c.proxy),
+            ProtocolConfig::Ftp(c) => Some(&c.proxy),
         }
     }
 
-    /// The proxy slot of this protocol config; `None` for [`ProtocolConfig::Serial`].
-    pub fn proxy_mut(&mut self) -> Option<&mut Option<ProxyRef>> {
+    /// The connect-through unit of this protocol config; `None` for [`ProtocolConfig::Serial`].
+    pub fn proxy_mut(&mut self) -> Option<&mut Option<ProxyChoice>> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 Some(&mut c.proxy)
@@ -177,17 +192,88 @@ impl ProtocolConfig {
         }
     }
 
-    /// The host name or address and port of a network session; `None` for serial.
+    /// The host name or address and the port of a network session; `None` for serial. The
+    /// port is stored-or-baseline, not profile-resolved: the session's own, else the standard
+    /// port of the protocol (FTP: of its security).
     pub fn endpoint(&self) -> Option<(&str, u16)> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
-                Some((&c.host, c.port))
+                Some((&c.host, c.dial_port()))
             }
-            ProtocolConfig::Telnet(c) => Some((&c.host, c.port)),
+            ProtocolConfig::Telnet(c) => Some((&c.host, c.dial_port())),
             ProtocolConfig::Serial(_) => None,
-            ProtocolConfig::Rdp(c) => Some((&c.host, c.port)),
-            ProtocolConfig::Vnc(c) => Some((&c.host, c.port)),
-            ProtocolConfig::Ftp(c) => Some((&c.host, c.port)),
+            ProtocolConfig::Rdp(c) => Some((&c.host, c.dial_port())),
+            ProtocolConfig::Vnc(c) => Some((&c.host, c.dial_port())),
+            ProtocolConfig::Ftp(c) => Some((&c.host, c.dial_port())),
+        }
+    }
+
+    /// The session's own port unit; `None` for serial, whose `port` is a device.
+    pub fn endpoint_overrides(&self) -> Option<EndpointOverrides> {
+        let port = match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => c.port,
+            ProtocolConfig::Telnet(c) => c.port,
+            ProtocolConfig::Serial(_) => return None,
+            ProtocolConfig::Rdp(c) => c.port,
+            ProtocolConfig::Vnc(c) => c.port,
+            ProtocolConfig::Ftp(c) => c.port,
+        };
+        Some(EndpointOverrides { port })
+    }
+
+    /// The session's own user name and credential units. Telnet, RDP and serial sessions store
+    /// no user name.
+    pub fn login_overrides(&self) -> LoginOverrides {
+        let user_name = match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.username.clone()
+            }
+            ProtocolConfig::Vnc(c) => c.display.username.clone(),
+            ProtocolConfig::Ftp(c) => c.username.clone(),
+            ProtocolConfig::Telnet(_) | ProtocolConfig::Serial(_) | ProtocolConfig::Rdp(_) => None,
+        };
+        LoginOverrides {
+            user_name,
+            credential: *self.credential_unit(),
+        }
+    }
+
+    /// The session's own connect-through unit; `None` for serial.
+    pub fn connect_through_overrides(&self) -> Option<ConnectThroughOverrides> {
+        self.proxy_unit().map(|proxy| ConnectThroughOverrides {
+            connect_through: proxy.clone(),
+        })
+    }
+
+    /// The session's own cleartext opt-in; only Telnet, FTP and VNC sessions carry it.
+    pub fn cleartext_overrides(&self) -> Option<CleartextOverrides> {
+        let allow_cleartext_credential = match self {
+            ProtocolConfig::Telnet(c) => c.allow_cleartext_credential,
+            ProtocolConfig::Ftp(c) => c.allow_cleartext_credential,
+            ProtocolConfig::Vnc(c) => c.allow_cleartext_credential,
+            _ => return None,
+        };
+        Some(CleartextOverrides {
+            allow_cleartext_credential,
+        })
+    }
+
+    /// The connection units resolved over the built-in baseline only (no protocol profile is
+    /// read). The port forwards are [`Self::ssh_extras`]'s.
+    pub fn effective_connection(&self) -> ConnectionSettings {
+        ConnectionSettings {
+            port: self.endpoint().map(|(_, port)| port),
+            login: self.login_overrides().effective(),
+            connect_through: self
+                .connect_through_overrides()
+                .unwrap_or_default()
+                .effective()
+                .connect_through,
+            allow_cleartext_credential: self
+                .cleartext_overrides()
+                .unwrap_or_default()
+                .effective()
+                .allow_cleartext_credential,
         }
     }
 
@@ -258,6 +344,22 @@ impl ProtocolConfig {
     }
 }
 
+/// The connection units of a session, resolved: what [`ProtocolConfig::effective_connection`]
+/// gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectionSettings {
+    /// The port a connection dials; `None` for serial.
+    pub port: Option<u16>,
+    /// Who the session signs in as; [`LoginSettings::name`] is `None` for "explicitly no user
+    /// name".
+    pub login: LoginSettings,
+    /// Direct, or the hop the session connects through; always direct for serial.
+    pub connect_through: ProxyChoice,
+    /// Telnet, FTP and VNC: an inherited credential may cross an unencrypted connection; always
+    /// off for the other protocols.
+    pub allow_cleartext_credential: bool,
+}
+
 /// SSH authentication method. Concrete auth modules (FIDO, Kerberos,
 /// PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only
 /// selects which one a session uses.
@@ -289,19 +391,26 @@ pub enum TransferMode {
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionConfig {
     pub host: String,
-    pub port: u16,
+    /// The port; absent inherits (22).
+    #[serde(default, serialize_with = "v1_wire::ssh_port")]
+    pub port: Option<u16>,
     /// How the session signs in; absent inherits (public key).
     #[serde(default, serialize_with = "v1_wire::auth_method")]
     pub auth_method: Option<SshAuthMethod>,
     /// Reference to the [`crate::model::SshConfigProfile`] governing
     /// KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,
-    /// resolved via [`crate::model::resolve`]).
+    /// resolved via [`crate::model::resolve`]). With `options.algorithm_override` one
+    /// algorithms unit ([`Self::algorithms`]).
     pub algorithm_profile: Option<crate::model::SshConfigProfileId>,
-    pub credential: Option<CredentialRef>,
-    pub proxy: Option<ProxyRef>,
+    /// The vault entry the session signs in with; absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::credential")]
+    pub credential: Option<CredentialChoice>,
+    /// The jump host or proxy the session connects through; absent inherits (direct).
+    #[serde(default, serialize_with = "v1_wire::proxy")]
+    pub proxy: Option<ProxyChoice>,
     /// The login name; used before the credential's name and the prompt, also when this session
-    /// is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it
-    /// existed.
+    /// is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at
+    /// connect) and an empty name is "explicitly none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it
@@ -318,7 +427,7 @@ impl Default for SshSessionConfig {
     fn default() -> Self {
         Self {
             host: String::new(),
-            port: 22,
+            port: Some(SSH_PORT),
             auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
@@ -331,7 +440,7 @@ impl Default for SshSessionConfig {
 }
 
 impl SshSessionConfig {
-    /// The saved login name, trimmed; `None` when unset or blank.
+    /// The saved login name, trimmed; `None` when unset, blank or explicitly none.
     pub fn login_name(&self) -> Option<&str> {
         self.username
             .as_deref()
@@ -339,33 +448,43 @@ impl SshSessionConfig {
             .filter(|name| !name.is_empty())
     }
 
-    /// Checks a login name by the FTP rules: at most 255 bytes, no control characters.
+    /// Checks a login name by the FTP rules: at most 255 bytes, no control characters. An empty
+    /// name ("explicitly none") passes.
     pub fn validate_username(name: &str) -> Result<(), FtpConfigError> {
         FtpSessionConfig::validate_username(name)
     }
 
-    /// The session's own units of the SSH connection group. The algorithm profile, inline
-    /// algorithms and smart card key keep their single-layer form here: a smart card key of
-    /// `None` reads as unset (the signer chooses).
+    /// The port a connection dials: the session's own, else 22.
+    pub fn dial_port(&self) -> u16 {
+        self.port.unwrap_or(SSH_PORT)
+    }
+
+    /// The algorithms unit over the two stored keys: the inline lists win over the profile id.
+    pub fn algorithms(&self) -> Option<AlgorithmChoice> {
+        AlgorithmChoice::from_parts(
+            self.algorithm_profile,
+            self.options.algorithm_override.clone(),
+        )
+    }
+
+    /// The session's own units of the SSH connection group.
     pub fn connection_overrides(&self) -> SshConnectionOverrides {
         SshConnectionOverrides {
             auth_method: self.auth_method.clone(),
-            algorithms: AlgorithmChoice::from_parts(
-                self.algorithm_profile,
-                self.options.algorithm_override.clone(),
-            ),
+            algorithms: self.algorithms(),
             delegate_credentials: self.options.delegate_credentials,
-            smartcard_key: self.options.smartcard_key.clone().map(SmartCardKey::Key),
+            smartcard_key: self.options.smartcard_key.clone(),
         }
     }
 
-    /// The session's own units of the SSH extras group; the forwards list is the session's.
+    /// The session's own units of the SSH extras group; the forwards are one unit, the whole
+    /// list.
     pub fn extras_overrides(&self) -> SshExtrasOverrides {
         SshExtrasOverrides {
             transfer_mode: self.transfer_mode,
             agent_forwarding: self.options.agent_forwarding,
             x11: self.options.x11.clone(),
-            forwards: Some(self.options.forwards.clone()),
+            forwards: self.options.forwards.clone(),
         }
     }
 
@@ -385,15 +504,30 @@ impl SshSessionConfig {
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct TelnetSessionConfig {
     pub host: String,
-    pub port: u16,
+    /// The port; absent inherits (23).
+    #[serde(default, serialize_with = "v1_wire::telnet_port")]
+    pub port: Option<u16>,
     /// The terminal type sent to the server; absent inherits (`xterm-256color`).
     #[serde(default, serialize_with = "v1_wire::terminal_type")]
     pub terminal_type: Option<String>,
-    pub credential: Option<CredentialRef>,
-    pub proxy: Option<ProxyRef>,
+    /// The vault entry of the device login; absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::credential")]
+    pub credential: Option<CredentialChoice>,
+    /// The jump host or proxy the session connects through; absent inherits (direct).
+    #[serde(default, serialize_with = "v1_wire::proxy")]
+    pub proxy: Option<ProxyChoice>,
+    /// Whether a credential inherited from a profile may be sent over Telnet, which encrypts
+    /// nothing; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cleartext_credential: Option<bool>,
 }
 
 impl TelnetSessionConfig {
+    /// The port a connection dials: the session's own, else 23.
+    pub fn dial_port(&self) -> u16 {
+        self.port.unwrap_or(TELNET_PORT)
+    }
+
     pub fn overrides(&self) -> TelnetOverrides {
         TelnetOverrides {
             terminal_type: self.terminal_type.clone(),
@@ -463,8 +597,9 @@ pub struct SerialSessionConfig {
     #[serde(default, serialize_with = "v1_wire::flow_control")]
     pub flow_control: Option<FlowControl>,
     /// No proxy field: a serial port is a local device, not reachable via
-    /// an HTTP/SOCKS/session proxy.
-    pub credential: Option<CredentialRef>,
+    /// an HTTP/SOCKS/session proxy. Absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::credential")]
+    pub credential: Option<CredentialChoice>,
 }
 
 impl SerialSessionConfig {
@@ -583,10 +718,16 @@ pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSessionConfig {
     pub host: String,
-    pub port: u16,
+    /// The port; absent inherits (3389).
+    #[serde(default, serialize_with = "v1_wire::rdp_port")]
+    pub port: Option<u16>,
     pub display: RdpDisplayOverrides,
-    pub credential: Option<CredentialRef>,
-    pub proxy: Option<ProxyRef>,
+    /// The vault entry the session signs in with; absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::credential")]
+    pub credential: Option<CredentialChoice>,
+    /// The jump host or proxy the session connects through; absent inherits (direct).
+    #[serde(default, serialize_with = "v1_wire::proxy")]
+    pub proxy: Option<ProxyChoice>,
     /// How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<RdpSecurity>,
@@ -603,6 +744,11 @@ pub struct RdpSessionConfig {
 }
 
 impl RdpSessionConfig {
+    /// The port a connection dials: the session's own, else 3389.
+    pub fn dial_port(&self) -> u16 {
+        self.port.unwrap_or(RDP_PORT)
+    }
+
     /// The session's own units of the RDP group.
     pub fn overrides(&self) -> RdpOverrides {
         RdpOverrides {
@@ -898,16 +1044,31 @@ impl VncClipboard {
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct VncSessionConfig {
     pub host: String,
-    pub port: u16,
+    /// The port; absent inherits (5900).
+    #[serde(default, serialize_with = "v1_wire::vnc_port")]
+    pub port: Option<u16>,
     pub display: VncDisplayOverrides,
-    pub credential: Option<CredentialRef>,
-    pub proxy: Option<ProxyRef>,
+    /// The vault entry holding the password; absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::credential")]
+    pub credential: Option<CredentialChoice>,
+    /// The jump host or proxy the session connects through; absent inherits (direct).
+    #[serde(default, serialize_with = "v1_wire::proxy")]
+    pub proxy: Option<ProxyChoice>,
     /// Show the action bar over the remote desktop; absent inherits (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_bar: Option<bool>,
+    /// Whether a credential inherited from a profile may be sent over a connection that does
+    /// not authenticate and encrypt it; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cleartext_credential: Option<bool>,
 }
 
 impl VncSessionConfig {
+    /// The port a connection dials: the session's own, else 5900.
+    pub fn dial_port(&self) -> u16 {
+        self.port.unwrap_or(VNC_PORT)
+    }
+
     /// The session's own units of the VNC group.
     pub fn overrides(&self) -> VncOverrides {
         let display = &self.display;
@@ -992,44 +1153,56 @@ pub enum FtpConfigError {
     UsernameControl,
 }
 
-/// FTP and FTPS session settings. A port left out of a file or an API call is the default of
-/// the security (21, or 990 for implicit TLS).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// FTP and FTPS session settings. A port left out of a file or an API call inherits: the default
+/// port of the security (21, or 990 for implicit TLS).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct FtpSessionConfig {
     pub host: String,
-    #[serde(default = "ftp_default_port")]
-    pub port: u16,
+    /// The port; absent inherits (the default port of the security).
+    #[serde(default)]
+    pub port: Option<u16>,
     /// How the connections are protected; absent inherits (explicit TLS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<FtpSecurity>,
-    /// The sign-in name; without one the user name of the credential is used.
+    /// The sign-in name; without one the user name of the credential is used. Absent inherits
+    /// (none) and an empty name is "explicitly none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// The vault entry the session signs in with; absent inherits (none).
     #[serde(default)]
-    pub credential: Option<CredentialRef>,
+    pub credential: Option<CredentialChoice>,
     /// Passive mode (the client opens the data connections), which works through NAT and
     /// firewalls; absent inherits (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passive: Option<bool>,
+    /// The jump host or proxy the session connects through; absent inherits (direct).
     #[serde(default)]
-    pub proxy: Option<ProxyRef>,
+    pub proxy: Option<ProxyChoice>,
+    /// Whether a credential inherited from a profile may be sent over plain FTP, which encrypts
+    /// nothing; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cleartext_credential: Option<bool>,
 }
 
-fn ftp_default_port() -> u16 {
-    FtpSettings::builtin().security.default_port()
+// Written in the v1 shape: the port v1 requires is filled in from the security while unset.
+impl Serialize for FtpSessionConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        v1_wire::FtpSessionWire::from(self).serialize(serializer)
+    }
 }
 
 impl Default for FtpSessionConfig {
     fn default() -> Self {
         Self {
             host: String::new(),
-            port: ftp_default_port(),
+            port: Some(FtpSettings::builtin().security.default_port()),
             security: Some(FtpSecurity::default()),
             username: None,
             credential: None,
             passive: Some(true),
             proxy: None,
+            allow_cleartext_credential: None,
         }
     }
 }
@@ -1057,13 +1230,21 @@ impl FtpSessionConfig {
         }
     }
 
+    /// The port a connection dials: the session's own, else the default port of the resolved
+    /// security.
+    pub fn dial_port(&self) -> u16 {
+        EndpointOverrides { port: self.port }
+            .effective(&EndpointSettings::FTP)
+            .port_or(self.settings().security)
+    }
+
     /// Checks what the connection would send: a host, a port and a user name of at most 255
     /// bytes without control characters.
     pub fn validate(&self) -> Result<(), FtpConfigError> {
         if self.host.trim().is_empty() {
             return Err(FtpConfigError::EmptyHost);
         }
-        if self.port == 0 {
+        if self.dial_port() == 0 {
             return Err(FtpConfigError::ZeroPort);
         }
         self.username
@@ -1071,7 +1252,8 @@ impl FtpSessionConfig {
             .map_or(Ok(()), Self::validate_username)
     }
 
-    /// Checks a sign-in name: at most 255 bytes, no control characters.
+    /// Checks a sign-in name: at most 255 bytes, no control characters. An empty name
+    /// ("explicitly none") passes.
     pub fn validate_username(name: &str) -> Result<(), FtpConfigError> {
         if name.len() > MAX_FTP_USERNAME_LEN {
             Err(FtpConfigError::UsernameTooLong)
@@ -1080,45 +1262,6 @@ impl FtpSessionConfig {
         } else {
             Ok(())
         }
-    }
-}
-
-/// [`FtpSessionConfig`] as read: the port may be missing, its default then follows the security.
-#[derive(Deserialize)]
-struct FtpSessionFields {
-    host: String,
-    #[serde(default)]
-    port: Option<u16>,
-    #[serde(default)]
-    security: Option<FtpSecurity>,
-    #[serde(default)]
-    username: Option<String>,
-    #[serde(default)]
-    credential: Option<CredentialRef>,
-    #[serde(default)]
-    passive: Option<bool>,
-    #[serde(default)]
-    proxy: Option<ProxyRef>,
-}
-
-impl<'de> Deserialize<'de> for FtpSessionConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let fields = FtpSessionFields::deserialize(deserializer)?;
-        let security = FtpOverrides {
-            security: fields.security,
-            passive: None,
-        }
-        .effective()
-        .security;
-        Ok(Self {
-            host: fields.host,
-            port: fields.port.unwrap_or_else(|| security.default_port()),
-            security: fields.security,
-            username: fields.username,
-            credential: fields.credential,
-            passive: fields.passive,
-            proxy: fields.proxy,
-        })
     }
 }
 
@@ -1139,10 +1282,10 @@ mod tests {
             tags: vec!["core".into(), "datacenter-a".into()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::PublicKey),
                 algorithm_profile: None,
-                credential: Some(CredentialRef::random()),
+                credential: Some(CredentialRef::random().into()),
                 proxy: None,
                 transfer_mode: Some(TransferMode::default()),
                 ..Default::default()
@@ -1273,7 +1416,7 @@ mod tests {
     fn fully_populated_ssh_options_round_trip_through_toml_and_json() {
         let mut original = sample_session();
         ssh_mut(&mut original).options = SshSessionOptions {
-            forwards: vec![
+            forwards: Some(vec![
                 PortForwardSpec::Local {
                     bind_addr: "0.0.0.0".into(),
                     bind_port: 8080,
@@ -1295,7 +1438,7 @@ mod tests {
                     socks_auth_required: true,
                     credential: Some(CredentialRef::random()),
                 },
-            ],
+            ]),
             agent_forwarding: Some(true),
             x11: Some(X11Settings {
                 mode: X11Mode::Trusted,
@@ -1311,12 +1454,15 @@ mod tests {
                 allow_legacy: false,
             }),
             delegate_credentials: Some(true),
-            smartcard_key: Some(SmartCardKeyChoice {
-                token_label: Some("token".into()),
-                key_label: None,
-                key_id: None,
-                fingerprint: Some("SHA256:abc".into()),
-            }),
+            smartcard_key: Some(
+                SmartCardKeyChoice {
+                    token_label: Some("token".into()),
+                    key_label: None,
+                    key_id: None,
+                    fingerprint: Some("SHA256:abc".into()),
+                }
+                .into(),
+            ),
         };
 
         let text = toml::to_string(&original).expect("serialize");
@@ -1458,7 +1604,7 @@ mod tests {
 
         let config = VncSessionConfig {
             host: "kvm".into(),
-            port: 5901,
+            port: Some(5901),
             display: VncDisplaySettings {
                 security: VncSecurityPreference::VeNCrypt,
                 allow_plaintext_credentials: false,
@@ -1471,6 +1617,7 @@ mod tests {
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         };
         let text = toml::to_string(&config).expect("serialize");
         assert_eq!(toml::from_str::<VncSessionConfig>(&text).unwrap(), config);
@@ -1567,7 +1714,7 @@ mod tests {
     fn a_populated_rdp_monitor_choice_round_trips_through_toml_and_json() {
         let config = RdpSessionConfig {
             host: "win.example".into(),
-            port: 3389,
+            port: Some(3389),
             display: RdpDisplayOverrides {
                 scale_percent: Some(RdpScale::Percent(150)),
                 monitors: Some(RdpMonitorChoice {
@@ -1747,7 +1894,7 @@ mod tests {
     fn each_gate_restricts_the_baseline_of_an_unset_unit() {
         let unset = RdpSessionConfig {
             host: "win.example".into(),
-            port: 3389,
+            port: Some(3389),
             display: RdpDisplayOverrides::default(),
             credential: None,
             proxy: None,
@@ -1807,20 +1954,21 @@ mod tests {
         let variants = [
             ProtocolConfig::Ssh(SshSessionConfig {
                 host: "host".into(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 transfer_mode: Some(TransferMode::default()),
                 ..Default::default()
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "host".into(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("vt100".into()),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                allow_cleartext_credential: None,
             }),
             ProtocolConfig::Serial(SerialSessionConfig {
                 port: "COM1".into(),
@@ -1829,14 +1977,14 @@ mod tests {
                 parity: Some(Parity::None),
                 stop_bits: Some(StopBits::One),
                 flow_control: Some(FlowControl::None),
-                credential: Some(credential),
+                credential: Some(credential.into()),
             }),
             ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "host".into(),
-                port: 3389,
+                port: Some(3389),
                 display: RdpDisplayOverrides::default(),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 security: Some(RdpSecurity::default()),
                 reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
                 channels: RdpChannelSettings::default().into(),
@@ -1844,28 +1992,29 @@ mod tests {
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),
-                port: 5900,
+                port: Some(5900),
                 display: VncDisplaySettings::default().into(),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 action_bar: None,
+                allow_cleartext_credential: None,
             }),
             ProtocolConfig::Sftp(SshSessionConfig {
                 host: "host".into(),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 ..Default::default()
             }),
             ProtocolConfig::Scp(SshSessionConfig {
                 host: "host".into(),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 ..Default::default()
             }),
             ProtocolConfig::Ftp(FtpSessionConfig {
                 host: "host".into(),
-                credential: Some(credential),
-                proxy: Some(proxy.clone()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
                 ..Default::default()
             }),
         ];
@@ -1888,7 +2037,7 @@ mod tests {
     fn file_sessions() -> [ProtocolConfig; 3] {
         let ssh = SshSessionConfig {
             host: "files.example".into(),
-            port: 2222,
+            port: Some(2222),
             algorithm_profile: Some(crate::model::SshConfigProfileId::random()),
             ..Default::default()
         };
@@ -1929,21 +2078,91 @@ mod tests {
         let plain = read("host = \"f\"\nsecurity = \"Plain\"\n");
         assert_eq!(
             (plain.port, plain.passive, plain.username.clone()),
-            (21, None, None)
+            (None, None, None)
         );
+        assert_eq!(plain.dial_port(), 21);
         assert!(plain.settings().passive);
         assert_eq!(read("host = \"f\"\n").security, None, "unset");
         assert_eq!(
             read("host = \"f\"\n").settings().security,
             FtpSecurity::ExplicitTls
         );
-        assert_eq!(read("host = \"f\"\n").port, 21);
-        assert_eq!(read("host = \"f\"\nsecurity = \"ImplicitTls\"\n").port, 990);
+        assert_eq!(read("host = \"f\"\n").dial_port(), 21);
+        assert_eq!(
+            read("host = \"f\"\nsecurity = \"ImplicitTls\"\n").dial_port(),
+            990
+        );
         assert_eq!(
             read("host = \"f\"\nsecurity = \"ImplicitTls\"\nport = 2990\n").port,
-            2990
+            Some(2990)
         );
-        assert_eq!(FtpSessionConfig::default().port, 21);
+        assert_eq!(FtpSessionConfig::default().port, Some(21));
+    }
+
+    #[test]
+    fn the_effective_connection_is_the_session_over_the_built_in_baseline() {
+        let blank_ssh = ProtocolConfig::Ssh(SshSessionConfig {
+            port: None,
+            ..Default::default()
+        });
+        assert_eq!(
+            blank_ssh.effective_connection(),
+            ConnectionSettings {
+                port: Some(22),
+                login: LoginSettings::builtin(),
+                connect_through: ProxyChoice::Direct,
+                allow_cleartext_credential: false,
+            }
+        );
+        assert_eq!(blank_ssh.endpoint(), Some(("", 22)));
+
+        let credential = CredentialRef::random();
+        let jump = ProxyRef::Session(SessionId::random());
+        let implicit = ProtocolConfig::Ftp(FtpSessionConfig {
+            host: "files".into(),
+            port: None,
+            security: Some(FtpSecurity::ImplicitTls),
+            username: Some("ops".into()),
+            credential: Some(credential.into()),
+            proxy: Some(jump.clone().into()),
+            allow_cleartext_credential: Some(true),
+            ..Default::default()
+        });
+        let connection = implicit.effective_connection();
+        assert_eq!(connection.port, Some(990));
+        assert_eq!(connection.login.name(), Some("ops"));
+        assert_eq!(
+            connection.login.credential,
+            CredentialChoice::Use(credential)
+        );
+        assert_eq!(connection.connect_through, ProxyChoice::Via(jump.clone()));
+        assert!(connection.allow_cleartext_credential);
+        assert_eq!(implicit.credential(), Some(credential));
+        assert_eq!(implicit.proxy(), Some(&jump));
+
+        let mut explicit_none = implicit.clone();
+        *explicit_none.credential_mut() = Some(CredentialChoice::None);
+        *explicit_none.proxy_mut().expect("ftp") = Some(ProxyChoice::Direct);
+        assert_eq!(explicit_none.credential(), None);
+        assert_eq!(explicit_none.proxy(), None);
+        assert_eq!(
+            explicit_none.effective_connection().connect_through,
+            ProxyChoice::Direct
+        );
+
+        let serial = ProtocolConfig::Serial(SerialSessionConfig {
+            port: "COM1".into(),
+            baud_rate: None,
+            data_bits: None,
+            parity: None,
+            stop_bits: None,
+            flow_control: None,
+            credential: None,
+        });
+        let connection = serial.effective_connection();
+        assert_eq!(connection.port, None);
+        assert_eq!(connection.connect_through, ProxyChoice::Direct);
+        assert!(serial.endpoint_overrides().is_none() && serial.cleartext_overrides().is_none());
     }
 
     #[test]
@@ -1956,7 +2175,7 @@ mod tests {
             ProtocolConfig::Scp(shared.clone()),
         ] {
             assert_eq!(protocol.ssh(), Some(&shared));
-            protocol.ssh_mut().expect("ssh settings").port = 2200;
+            protocol.ssh_mut().expect("ssh settings").port = Some(2200);
             assert_eq!(protocol.endpoint(), Some(("10.0.0.1", 2200)));
         }
         let [_, _, ftp] = file_sessions();
@@ -2001,7 +2220,7 @@ mod tests {
             with(|c| c.host = " ".into()),
             Err(FtpConfigError::EmptyHost)
         );
-        assert_eq!(with(|c| c.port = 0), Err(FtpConfigError::ZeroPort));
+        assert_eq!(with(|c| c.port = Some(0)), Err(FtpConfigError::ZeroPort));
         assert_eq!(
             with(|c| c.username = Some("ops\r\nDELE x".into())),
             Err(FtpConfigError::UsernameControl)

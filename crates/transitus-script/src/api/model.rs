@@ -486,10 +486,10 @@ mod tests {
             tags: vec!["lab".into()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
-                credential: Some(CredentialRef::random()),
+                credential: Some(CredentialRef::random().into()),
                 proxy: None,
                 transfer_mode: Some(TransferMode::Sftp),
                 ..Default::default()

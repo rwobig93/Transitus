@@ -46,8 +46,9 @@ inheritable! {
         transfer_mode: plain TransferMode,
         agent_forwarding: plain bool,
         x11: plain X11Settings,
-        /// One unit: a list set on a layer replaces the lists below it; an empty list is
-        /// "explicitly no forwards".
+        /// One unit, the whole list: a list set on a layer (an empty one is "explicitly no
+        /// forwards") replaces the lists below it entirely; an unset unit takes the next layer's
+        /// whole list. Lists are never merged and single forwards never inherit.
         forwards: plain Vec<PortForwardSpec>,
     }
 }
@@ -71,12 +72,26 @@ inheritable! {
     }
 }
 
+/// The standard ports: the built-in baselines of [`EndpointSettings`].
+pub const SSH_PORT: u16 = 22;
+pub const TELNET_PORT: u16 = 23;
+pub const RDP_PORT: u16 = 3389;
+pub const VNC_PORT: u16 = 5900;
+
 impl EndpointSettings {
     /// The SSH, SFTP and SCP baseline.
-    pub const SSH: Self = Self { port: Some(22) };
-    pub const TELNET: Self = Self { port: Some(23) };
-    pub const RDP: Self = Self { port: Some(3389) };
-    pub const VNC: Self = Self { port: Some(5900) };
+    pub const SSH: Self = Self {
+        port: Some(SSH_PORT),
+    };
+    pub const TELNET: Self = Self {
+        port: Some(TELNET_PORT),
+    };
+    pub const RDP: Self = Self {
+        port: Some(RDP_PORT),
+    };
+    pub const VNC: Self = Self {
+        port: Some(VNC_PORT),
+    };
     /// The FTP and FTPS baseline: no fixed port ([`Self::port_or`]).
     pub const FTP: Self = Self { port: None };
 
@@ -89,8 +104,8 @@ impl EndpointSettings {
 inheritable! {
     /// Who a session signs in as.
     pub struct LoginOverrides, LoginSettings, LoginSources {
-        /// Empty is "explicitly no user name" (asked for at connect, or the credential's name).
-        /// Unverified: every `validate_username` must accept an empty name as that.
+        /// Empty is "explicitly no user name" (asked for at connect, or the credential's name);
+        /// every user name check accepts it.
         #[serde(rename = "username")]
         user_name: plain String,
         credential: plain CredentialChoice,
@@ -102,6 +117,28 @@ impl LoginSettings {
         Self {
             user_name: String::new(),
             credential: CredentialChoice::None,
+        }
+    }
+
+    /// The user name to sign in with, trimmed; `None` for "explicitly no user name".
+    pub fn name(&self) -> Option<&str> {
+        Some(self.user_name.trim()).filter(|name| !name.is_empty())
+    }
+}
+
+inheritable! {
+    /// Whether a Telnet, FTP or VNC session may send a credential and user name it inherits
+    /// from a profile over a connection that does not encrypt them. A credential the session
+    /// sets itself is not governed by it.
+    pub struct CleartextOverrides, CleartextSettings, CleartextSources {
+        allow_cleartext_credential: plain bool,
+    }
+}
+
+impl CleartextSettings {
+    pub fn builtin() -> Self {
+        Self {
+            allow_cleartext_credential: false,
         }
     }
 }
@@ -307,6 +344,13 @@ impl FtpSettings {
     }
 }
 
+impl EndpointOverrides {
+    /// This overlay over `baseline` (one of the [`EndpointSettings`] constants).
+    pub fn effective(&self, baseline: &EndpointSettings) -> EndpointSettings {
+        Self::fold(&[(Source::Session, self)], baseline).0
+    }
+}
+
 /// `effective()` for the groups with one built-in baseline: the overlay alone over that
 /// baseline, as a session resolves before it names a protocol profile.
 macro_rules! over_builtin {
@@ -327,6 +371,7 @@ over_builtin!(
     SshExtrasOverrides => SshExtrasSettings,
     LoginOverrides => LoginSettings,
     ConnectThroughOverrides => ConnectThroughSettings,
+    CleartextOverrides => CleartextSettings,
     TerminalOverrides => TerminalGroupSettings,
     KeepaliveOverrides => KeepaliveSettings,
     TabTitleOverrides => TabTitleSettings,
@@ -1028,6 +1073,61 @@ mod tests {
             RemoteDesktopUiSettings::builtin()
         );
         check_group!(FtpOverrides, full_ftp(), FtpSettings::builtin());
+        check_group!(
+            CleartextOverrides,
+            CleartextSettings {
+                allow_cleartext_credential: true
+            },
+            CleartextSettings::builtin()
+        );
+        assert!(!CleartextSettings::builtin().allow_cleartext_credential);
+    }
+
+    fn local(port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: port,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    #[test]
+    fn a_forward_list_replaces_the_parent_list_whole_and_an_unset_one_takes_it_whole() {
+        let forwards = |list: Option<Vec<PortForwardSpec>>| SshExtrasOverrides {
+            forwards: list,
+            ..SshExtrasOverrides::default()
+        };
+        let parent = forwards(Some(vec![local(1), local(2)]));
+        let resolve = |session: &SshExtrasOverrides| {
+            SshExtrasOverrides::fold(
+                &[(Source::Session, session), (Source::Profile, &parent)],
+                &SshExtrasSettings::builtin(),
+            )
+        };
+
+        let (one, sources) = resolve(&forwards(Some(vec![local(3)])));
+        assert_eq!(one.forwards, [local(3)]);
+        assert_eq!(sources.forwards, Source::Session);
+        let (none, sources) = resolve(&forwards(Some(Vec::new())));
+        assert!(none.forwards.is_empty());
+        assert_eq!(sources.forwards, Source::Session);
+        let (inherited, sources) = resolve(&forwards(None));
+        assert_eq!(inherited.forwards, [local(1), local(2)]);
+        assert_eq!(sources.forwards, Source::Profile);
+    }
+
+    #[test]
+    fn an_empty_user_name_resolves_to_no_name() {
+        let login = |name: &str| LoginSettings {
+            user_name: name.into(),
+            ..LoginSettings::builtin()
+        };
+        assert_eq!(login("").name(), None);
+        assert_eq!(login("  ").name(), None);
+        assert_eq!(login(" ops ").name(), Some("ops"));
+        assert_eq!(LoginSettings::builtin().name(), None);
     }
 
     #[test]

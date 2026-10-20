@@ -64,10 +64,11 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
         ProfileProtocol::Scp => ProtocolConfig::Scp(SshSessionConfig::default()),
         ProfileProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "h".to_owned(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("xterm".to_owned()),
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         }),
         ProfileProtocol::Serial => ProtocolConfig::Serial(SerialSessionConfig {
             port: "COM1".to_owned(),
@@ -80,7 +81,7 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
         }),
         ProfileProtocol::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
             host: "h".to_owned(),
-            port: 3389,
+            port: Some(3389),
             display: RdpDisplayOverrides::default(),
             credential: None,
             proxy: None,
@@ -91,11 +92,12 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
         }),
         ProfileProtocol::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: "h".to_owned(),
-            port: 5900,
+            port: Some(5900),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
         ProfileProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig::default()),
     }
@@ -879,6 +881,41 @@ fn a_profile_serialises_only_the_groups_it_sets() {
         "{text}"
     );
     assert_eq!(profiles.store.load(profile.id).expect("load"), profile);
+}
+
+#[test]
+fn the_cleartext_opt_in_round_trips_on_the_telnet_ftp_and_vnc_kinds() {
+    let data = Data::new();
+    let telnet = data.profiles::<TelnetProtocolProfile>();
+    let mut profile = TelnetProtocolProfile::blank("Plain".to_owned());
+    assert_eq!(profile.cleartext.allow_cleartext_credential, None);
+    profile.cleartext.allow_cleartext_credential = Some(true);
+    telnet.store.save(&profile).expect("save");
+    assert_eq!(telnet.store.load(profile.id).expect("load"), profile);
+    let text = toml::to_string(&profile).expect("toml");
+    assert!(
+        text.contains("[cleartext]\nallow_cleartext_credential = true"),
+        "{text}"
+    );
+
+    let ftp = data.profiles::<FtpProtocolProfile>();
+    let mut profile = FtpProtocolProfile::blank("Plain".to_owned());
+    profile.cleartext.allow_cleartext_credential = Some(true);
+    ftp.store.save(&profile).expect("save");
+    assert_eq!(ftp.store.load(profile.id).expect("load"), profile);
+
+    let vnc = data.profiles::<VncProtocolProfile>();
+    let mut profile = VncProtocolProfile::blank("Plain".to_owned());
+    profile.cleartext.allow_cleartext_credential = Some(false);
+    vnc.store.save(&profile).expect("save");
+    assert_eq!(vnc.store.load(profile.id).expect("load"), profile);
+
+    assert_eq!(
+        TelnetProtocolProfile::builtin_profile()
+            .cleartext
+            .allow_cleartext_credential,
+        Some(false)
+    );
 }
 
 // Validators

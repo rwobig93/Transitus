@@ -388,6 +388,18 @@
       ],
       "type": "object"
     },
+    "CredentialChoice": {
+      "anyOf": [
+        {
+          "const": "none",
+          "type": "string"
+        },
+        {
+          "format": "uuid",
+          "type": "string"
+        }
+      ]
+    },
     "CustomKeepalive": {
       "description": "Sends `payload` on `interval` once the connection has been idle for\n`idle_threshold`, consumed by 2-6's transport keepalive handling.",
       "properties": {
@@ -844,15 +856,26 @@
       ]
     },
     "FtpSessionConfig": {
-      "description": "FTP and FTPS session settings. A port left out of a file or an API call is the default of\nthe security (21, or 990 for implicit TLS).",
+      "description": "FTP and FTPS session settings. A port left out of a file or an API call inherits: the default\nport of the security (21, or 990 for implicit TLS).",
       "properties": {
-        "credential": {
-          "default": null,
-          "format": "uuid",
+        "allow_cleartext_credential": {
+          "description": "Whether a credential inherited from a profile may be sent over plain FTP, which encrypts\nnothing; absent inherits (off).",
           "type": [
-            "string",
+            "boolean",
             "null"
           ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "host": {
           "type": "string"
@@ -865,22 +888,27 @@
           ]
         },
         "port": {
-          "default": 21,
+          "default": null,
+          "description": "The port; absent inherits (the default port of the security).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProxyRef"
+              "$ref": "#/$defs/ProxyChoice"
             },
             {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "security": {
           "anyOf": [
@@ -894,7 +922,7 @@
           "description": "How the connections are protected; absent inherits (explicit TLS)."
         },
         "username": {
-          "description": "The sign-in name; without one the user name of the credential is used.",
+          "description": "The sign-in name; without one the user name of the credential is used. Absent inherits\n(none) and an empty name is \"explicitly none\".",
           "type": [
             "string",
             "null"
@@ -1734,7 +1762,7 @@
       "type": "object"
     },
     "ProtocolConfig": {
-      "description": "Per-protocol session configuration. Every variant carries an optional\n[`CredentialRef`]; network protocols also carry an optional\n[`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).",
+      "description": "Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit;\nnetwork protocols also carry a port and a [`ProxyChoice`] unit (not applicable to\n[`SerialSessionConfig`], a local port). Only the host and the serial device are per session;\nan absent unit inherits.",
       "oneOf": [
         {
           "$ref": "#/$defs/SshSessionConfig",
@@ -1842,6 +1870,17 @@
             "protocol"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "ProxyChoice": {
+      "anyOf": [
+        {
+          "const": "direct",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ProxyRef"
         }
       ]
     },
@@ -2129,11 +2168,16 @@
           "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
         },
         "credential": {
-          "format": "uuid",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "display": {
           "$ref": "#/$defs/RdpDisplayOverrides"
@@ -2142,20 +2186,27 @@
           "type": "string"
         },
         "port": {
+          "default": 3389,
+          "description": "The port; absent inherits (3389).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProxyRef"
+              "$ref": "#/$defs/ProxyChoice"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null,
+          "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "reconnect_attempts": {
           "description": "How many times a lost connection is retried with backoff before giving up; 0 turns\nauto-reconnect off. Absent inherits (5).",
@@ -2180,7 +2231,6 @@
       },
       "required": [
         "host",
-        "port",
         "display"
       ],
       "type": "object"
@@ -2383,12 +2433,16 @@
           ]
         },
         "credential": {
-          "description": "No proxy field: a serial port is a local device, not reachable via\nan HTTP/SOCKS/session proxy.",
-          "format": "uuid",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "No proxy field: a serial port is a local device, not reachable via\nan HTTP/SOCKS/session proxy. Absent inherits (none)."
         },
         "data_bits": {
           "anyOf": [
@@ -2534,6 +2588,17 @@
       ],
       "type": "object"
     },
+    "SmartCardKey": {
+      "anyOf": [
+        {
+          "const": "auto",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SmartCardKeyChoice"
+        }
+      ]
+    },
     "SmartCardKeyChoice": {
       "description": "Filters picking one smart card key. A filter left unset matches any value; all unset means\nany key.\n\nA choice with a `key_id` or `key_label` but no `fingerprint` (typed, not picked from a\nlisting) also names a key on a token that shows its keys only after PIN login: when no key\nlisted without the PIN matches, the token is logged in to and searched for exactly one\nprivate key with that id and label.",
       "properties": {
@@ -2667,7 +2732,7 @@
     "SshSessionConfig": {
       "properties": {
         "algorithm_profile": {
-          "description": "Reference to the [`crate::model::SshConfigProfile`] governing\nKEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,\nresolved via [`crate::model::resolve`]).",
+          "description": "Reference to the [`crate::model::SshConfigProfile`] governing\nKEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,\nresolved via [`crate::model::resolve`]). With `options.algorithm_override` one\nalgorithms unit ([`Self::algorithms`]).",
           "format": "uuid",
           "type": [
             "string",
@@ -2687,11 +2752,16 @@
           "description": "How the session signs in; absent inherits (public key)."
         },
         "credential": {
-          "format": "uuid",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "host": {
           "type": "string"
@@ -2701,20 +2771,27 @@
           "description": "Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card\nkey; absent in sessions saved before they existed."
         },
         "port": {
+          "default": 22,
+          "description": "The port; absent inherits (22).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProxyRef"
+              "$ref": "#/$defs/ProxyChoice"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null,
+          "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "transfer_mode": {
           "anyOf": [
@@ -2728,7 +2805,7 @@
           "description": "File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it\nexisted."
         },
         "username": {
-          "description": "The login name; used before the credential's name and the prompt, also when this session\nis a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it\nexisted.",
+          "description": "The login name; used before the credential's name and the prompt, also when this session\nis a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at\nconnect) and an empty name is \"explicitly none\".",
           "type": [
             "string",
             "null"
@@ -2736,13 +2813,12 @@
         }
       },
       "required": [
-        "host",
-        "port"
+        "host"
       ],
       "type": "object"
     },
     "SshSessionOptions": {
-      "description": "Everything an SSH session can ask of the engine beyond connecting: port forwards, agent\nand X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key\nchoice. Agent and X11 forwarding and delegation inherit while absent (off); a session that\nsets none of the options does not write the table at all.",
+      "description": "Everything an SSH session can ask of the engine beyond connecting: port forwards, agent\nand X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key\nchoice. Every unit inherits while absent (forwards: none; agent and X11 forwarding and\ndelegation: off; smart card key: the signer chooses); a session that sets none of the\noptions does not write the table at all.",
       "properties": {
         "agent_forwarding": {
           "description": "Forward the local SSH agent to the server.",
@@ -2771,23 +2847,26 @@
           ]
         },
         "forwards": {
-          "default": [],
+          "description": "The port forwards, one unit: a list set here (an empty one is \"explicitly no forwards\")\nreplaces the inherited list entirely, an absent one takes the inherited whole list. There\nis no merge and no per-forward inheritance.",
           "items": {
             "$ref": "#/$defs/PortForwardSpec"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "smartcard_key": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SmartCardKeyChoice"
+              "$ref": "#/$defs/SmartCardKey"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Which smart card key to sign with; `None` leaves the choice to the signer."
+          "description": "Which smart card key to sign with."
         },
         "x11": {
           "anyOf": [
@@ -2941,31 +3020,50 @@
     },
     "TelnetSessionConfig": {
       "properties": {
-        "credential": {
-          "format": "uuid",
+        "allow_cleartext_credential": {
+          "description": "Whether a credential inherited from a profile may be sent over Telnet, which encrypts\nnothing; absent inherits (off).",
           "type": [
-            "string",
+            "boolean",
             "null"
           ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vault entry of the device login; absent inherits (none)."
         },
         "host": {
           "type": "string"
         },
         "port": {
+          "default": 23,
+          "description": "The port; absent inherits (23).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProxyRef"
+              "$ref": "#/$defs/ProxyChoice"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null,
+          "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "terminal_type": {
           "default": "xterm-256color",
@@ -2977,8 +3075,7 @@
         }
       },
       "required": [
-        "host",
-        "port"
+        "host"
       ],
       "type": "object"
     },
@@ -3186,12 +3283,24 @@
             "null"
           ]
         },
-        "credential": {
-          "format": "uuid",
+        "allow_cleartext_credential": {
+          "description": "Whether a credential inherited from a profile may be sent over a connection that does\nnot authenticate and encrypt it; absent inherits (off).",
           "type": [
-            "string",
+            "boolean",
             "null"
           ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vault entry holding the password; absent inherits (none)."
         },
         "display": {
           "$ref": "#/$defs/VncDisplayOverrides"
@@ -3200,25 +3309,31 @@
           "type": "string"
         },
         "port": {
+          "default": 5900,
+          "description": "The port; absent inherits (5900).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProxyRef"
+              "$ref": "#/$defs/ProxyChoice"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null,
+          "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         }
       },
       "required": [
         "host",
-        "port",
         "display"
       ],
       "type": "object"

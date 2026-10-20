@@ -83,9 +83,14 @@ impl VncTarget {
             key: VncKey::Saved(session.id),
             title: session.name.clone(),
             host: config.host.clone(),
-            port: config.port,
+            port: config.dial_port(),
             settings: config.display_settings(),
-            credential: config.credential,
+            credential: session
+                .protocol
+                .effective_connection()
+                .login
+                .credential
+                .id(),
             chain,
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
@@ -536,15 +541,16 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Vnc(VncSessionConfig {
                 host: "10.0.0.5".into(),
-                port: 5901,
+                port: Some(5901),
                 display: VncDisplaySettings {
                     security,
                     ..VncDisplaySettings::default()
                 }
                 .into(),
                 credential: None,
-                proxy,
+                proxy: proxy.map(Into::into),
                 action_bar: None,
+                allow_cleartext_credential: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
@@ -650,7 +656,7 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "bastion.lan".into(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: None,

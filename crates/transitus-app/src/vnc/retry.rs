@@ -172,11 +172,12 @@ mod tests {
     fn vnc(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port,
+            port: Some(port),
             display: VncDisplaySettings::default().into(),
             credential: None,
-            proxy,
+            proxy: proxy.map(Into::into),
             action_bar: None,
+            allow_cleartext_credential: None,
         })
     }
 
@@ -198,7 +199,7 @@ mod tests {
                 "bastion",
                 ProtocolConfig::Ssh(SshSessionConfig {
                     host: "bastion.lan".into(),
-                    port: 22,
+                    port: Some(22),
                     ..Default::default()
                 }),
             );

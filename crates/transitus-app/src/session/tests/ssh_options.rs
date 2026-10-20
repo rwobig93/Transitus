@@ -46,9 +46,9 @@ fn ssh_session(
         name,
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
-            port: server.addr.port(),
+            port: Some(server.addr.port()),
             auth_method: Some(SshAuthMethod::Password),
-            proxy,
+            proxy: proxy.map(Into::into),
             options,
             ..SshSessionConfig::default()
         }),
@@ -90,7 +90,7 @@ fn chain_spec(
 
 fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
     SshSessionOptions {
-        forwards,
+        forwards: Some(forwards),
         ..SshSessionOptions::default()
     }
 }

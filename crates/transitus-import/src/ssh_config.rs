@@ -179,15 +179,16 @@ impl SshConfigImporter {
                 tags: Vec::new(),
                 protocol: ProtocolConfig::Ssh(SshSessionConfig {
                     host: host.host,
-                    port: host.port,
+                    port: Some(host.port),
                     auth_method: if credential.is_some() {
                         Some(SshAuthMethod::PublicKey)
                     } else {
                         Some(SshAuthMethod::Password)
                     },
                     algorithm_profile: None,
-                    credential,
-                    proxy: proxy.map(|jump| ProxyRef::Session(aliases.list[jump].session_id())),
+                    credential: credential.map(Into::into),
+                    proxy: proxy
+                        .map(|jump| ProxyRef::Session(aliases.list[jump].session_id()).into()),
                     username: host.user,
                     transfer_mode: Some(TransferMode::default()),
                     options: host.options,

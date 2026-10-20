@@ -83,7 +83,7 @@ fn through(ssh: &SshServer, rdp_port: u16) -> RdpTarget {
     let mut session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
-        config.port = rdp_port;
+        config.port = Some(rdp_port);
     }
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump), (session.id, session.clone())].into();

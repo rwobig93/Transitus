@@ -985,7 +985,7 @@ mod tests {
             let ProtocolConfig::Ssh(mut expected) = before.protocol.clone() else {
                 panic!("ssh");
             };
-            expected.port = 2222;
+            expected.port = Some(2222);
             assert_eq!(
                 after,
                 Session {
@@ -1048,7 +1048,7 @@ mod tests {
         let ProtocolConfig::Ssh(config) = stored(dir.path(), sessions[0].id).protocol else {
             panic!("ssh");
         };
-        assert_eq!(config.port, 2222, "the other session was saved");
+        assert_eq!(config.port, Some(2222), "the other session was saved");
     }
 
     #[test]

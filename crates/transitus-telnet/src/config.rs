@@ -54,9 +54,9 @@ impl TelnetConfig {
 /// The [`ConnectTarget`] for a saved Telnet session.
 pub fn connect_target(session: &TelnetSessionConfig) -> ConnectTarget {
     if session.host.contains(':') {
-        ConnectTarget::new(format!("[{}]:{}", session.host, session.port))
+        ConnectTarget::new(format!("[{}]:{}", session.host, session.dial_port()))
     } else {
-        ConnectTarget::new(format!("{}:{}", session.host, session.port))
+        ConnectTarget::new(format!("{}:{}", session.host, session.dial_port()))
     }
 }
 
@@ -67,10 +67,11 @@ mod tests {
     fn session(host: &str) -> TelnetSessionConfig {
         TelnetSessionConfig {
             host: host.into(),
-            port: 2323,
+            port: Some(2323),
             terminal_type: Some("vt220".into()),
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         }
     }
 

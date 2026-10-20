@@ -268,9 +268,9 @@ impl<'a> ProfileMapper<'a> {
         let credential = self.password(file, key, extra, credentials);
         Ok(ProtocolConfig::Rdp(RdpSessionConfig {
             host,
-            port,
+            port: Some(port),
             display: RdpDisplayOverrides::default(),
-            credential,
+            credential: credential.map(Into::into),
             proxy: None,
             security: Some(security),
             reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
@@ -306,16 +306,17 @@ impl<'a> ProfileMapper<'a> {
         let credential = self.password(file, key, extra, credentials);
         Ok(ProtocolConfig::Vnc(VncSessionConfig {
             host,
-            port,
+            port: Some(port),
             display: VncDisplaySettings {
                 username,
                 view_only,
                 ..VncDisplaySettings::default()
             }
             .into(),
-            credential,
+            credential: credential.map(Into::into),
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }))
     }
 
@@ -372,10 +373,10 @@ impl<'a> ProfileMapper<'a> {
         };
         Ok(SshSessionConfig {
             host,
-            port,
+            port: Some(port),
             auth_method: Some(auth),
             algorithm_profile: None,
-            credential,
+            credential: credential.map(Into::into),
             proxy: None,
             username,
             transfer_mode: Some(TransferMode::default()),

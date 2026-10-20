@@ -274,7 +274,10 @@ mod tests {
         let ProtocolConfig::Ssh(config) = &saved.protocol else {
             panic!("ssh config");
         };
-        assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 2222));
+        assert_eq!(
+            (config.host.as_str(), config.port),
+            ("10.0.0.1", Some(2222))
+        );
         assert_eq!(config.algorithm_profile, None);
         assert_eq!(config.proxy, None);
     }
@@ -470,7 +473,7 @@ mod tests {
         let bastion = ssh_session("bastion", lab.id, "b");
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut sw.protocol {
-            config.proxy = Some(ProxyRef::Session(bastion.id));
+            config.proxy = Some(ProxyRef::Session(bastion.id).into());
         }
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[bastion.clone(), sw.clone()]);
         let policy = FieldPolicy::locking([FieldId::Jump]);
@@ -498,7 +501,7 @@ mod tests {
         let a = ssh_session("a", lab.id, "a");
         let mut b = ssh_session("b", lab.id, "b");
         if let ProtocolConfig::Ssh(config) = &mut b.protocol {
-            config.proxy = Some(ProxyRef::Session(a.id));
+            config.proxy = Some(ProxyRef::Session(a.id).into());
         }
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
         let mut state = open_edit(&store, a.id, FieldPolicy::default());
@@ -525,7 +528,7 @@ mod tests {
         // Another process makes b jump through a while the dialog is open.
         let mut b_loops = b.clone();
         if let ProtocolConfig::Ssh(config) = &mut b_loops.protocol {
-            config.proxy = Some(ProxyRef::Session(a.id));
+            config.proxy = Some(ProxyRef::Session(a.id).into());
         }
         save_session(&store, &b_loops);
 
@@ -598,7 +601,7 @@ mod tests {
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut sw.protocol {
             config.auth_method = Some(SshAuthMethod::KeyboardInteractive);
-            config.credential = Some(CredentialRef::random());
+            config.credential = Some(CredentialRef::random().into());
         }
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());

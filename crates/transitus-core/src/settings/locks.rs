@@ -3,8 +3,8 @@
 
 use super::LockedFields;
 use crate::model::{
-    PortForwardSpec, ProtocolConfig, RdpChannelSettings, RdpSecurity, Session, SshOptionSettings,
-    X11Mode,
+    PortForwardSpec, ProtocolConfig, ProxyChoice, RdpChannelSettings, RdpSecurity, Session,
+    SshOptionSettings, X11Mode,
 };
 
 /// A per-session field the admin policy can lock. A locked field keeps its stored value (its
@@ -109,7 +109,7 @@ impl<'a> Edit<'a> {
     fn changes(&self, field: LockedSessionField) -> bool {
         match field {
             LockedSessionField::Proxy => {
-                self.before.and_then(ProtocolConfig::proxy) != self.after.proxy()
+                connect_through(self.before) != connect_through(Some(self.after))
             }
             LockedSessionField::RdpClipboard => self.old.clipboard != self.new.clipboard,
             LockedSessionField::RdpDrive => self.old.drive != self.new.drive,
@@ -150,6 +150,14 @@ fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
         .map_or_else(RdpChannelSettings::default, |rdp| rdp.channels())
 }
 
+/// The hop a session resolves to, so an unset unit and "direct" are the same.
+fn connect_through(protocol: Option<&ProtocolConfig>) -> ProxyChoice {
+    protocol.map_or(ProxyChoice::Direct, |protocol| {
+        protocol.effective_connection().connect_through
+    })
+}
+
+/// The SSH options a session resolves to: an unset forward list and an empty one are the same.
 fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshOptionSettings {
     protocol
         .and_then(ProtocolConfig::ssh)
@@ -199,10 +207,10 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desk.example".into(),
-                port: 3389,
+                port: Some(3389),
                 display: RdpDisplayOverrides::default(),
                 credential: None,
-                proxy,
+                proxy: proxy.map(Into::into),
                 security: Some(security),
                 reconnect_attempts: Some(5),
                 channels: channels.into(),
@@ -427,7 +435,7 @@ mod tests {
 
     fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
         SshSessionOptions {
-            forwards,
+            forwards: Some(forwards),
             ..SshSessionOptions::default()
         }
     }
@@ -547,7 +555,7 @@ mod tests {
             ..LockedFields::default()
         };
         let options = SshSessionOptions {
-            forwards: vec![forward("0.0.0.0")],
+            forwards: Some(vec![forward("0.0.0.0")]),
             agent_forwarding: Some(true),
             ..x11(X11Mode::Untrusted)
         };
@@ -560,7 +568,7 @@ mod tests {
         };
         let jumped = |mut session: Session| {
             *session.protocol.proxy_mut().expect("a proxy") =
-                Some(ProxyRef::Session(SessionId::random()));
+                Some(ProxyRef::Session(SessionId::random()).into());
             session
         };
         let (off, on) = (ssh(SshSessionOptions::default()), jumped(ssh(options)));
@@ -713,5 +721,70 @@ mod tests {
         renamed.name = "renamed".into();
 
         assert!(changed_locked_fields(&all_locked(), Some(&stored), &renamed).is_empty());
+    }
+
+    /// `session` with its connect-through unit set to `unit`.
+    fn through(mut session: Session, unit: Option<ProxyChoice>) -> Session {
+        *session.protocol.proxy_mut().expect("a network session") = unit;
+        session
+    }
+
+    #[test]
+    fn the_proxy_lock_compares_the_resolved_hop() {
+        let locked = LockedFields {
+            proxy: true,
+            ..LockedFields::default()
+        };
+        let base = rdp(RdpChannelSettings::default(), None);
+        let unset = through(base.clone(), None);
+        let direct = through(base.clone(), Some(ProxyChoice::Direct));
+        let jump = |id| through(base.clone(), Some(ProxyRef::Session(id).into()));
+        let (a, b) = (SessionId::random(), SessionId::random());
+
+        for (before, after) in [(&unset, &direct), (&direct, &unset)] {
+            assert!(changed_locked_fields(&locked, Some(before), after).is_empty());
+        }
+        assert!(changed_locked_fields(&locked, None, &direct).is_empty());
+        for (before, after) in [
+            (&unset, &jump(a)),
+            (&direct, &jump(a)),
+            (&jump(a), &jump(b)),
+        ] {
+            assert_eq!(
+                changed_locked_fields(&locked, Some(before), after),
+                [LockedSessionField::Proxy]
+            );
+        }
+        assert!(changed_locked_fields(&locked, Some(&jump(a)), &jump(a)).is_empty());
+    }
+
+    #[test]
+    fn an_unset_forward_list_and_an_empty_one_are_the_same_and_only_an_added_forward_counts() {
+        let locked = LockedFields {
+            ssh_port_forwarding: true,
+            ssh_non_loopback_binds: true,
+            ..LockedFields::default()
+        };
+        let with = |forwards: Option<Vec<PortForwardSpec>>| {
+            ssh(SshSessionOptions {
+                forwards,
+                ..SshSessionOptions::default()
+            })
+        };
+        let unset = with(None);
+        let empty = with(Some(Vec::new()));
+        for (before, after) in [(&unset, &empty), (&empty, &unset)] {
+            assert!(changed_locked_fields(&locked, Some(before), after).is_empty());
+        }
+        let exposed = with(Some(vec![forward("0.0.0.0")]));
+        assert_eq!(
+            changed_locked_fields(&locked, Some(&unset), &exposed),
+            [
+                LockedSessionField::SshPortForwarding,
+                LockedSessionField::SshNonLoopbackBinds
+            ]
+        );
+        assert!(changed_locked_fields(&locked, Some(&exposed), &unset).is_empty());
+        assert!(changed_locked_fields(&locked, Some(&exposed), &empty).is_empty());
     }
 }

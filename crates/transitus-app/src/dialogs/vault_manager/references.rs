@@ -127,6 +127,7 @@ impl Sources {
                 ssh.options
                     .forwards
                     .iter()
+                    .flatten()
                     .any(|forward| forward.socks_credential() == Some(id))
             });
             if session.protocol.credential() == Some(id) || proxy == Some(id) || forward {

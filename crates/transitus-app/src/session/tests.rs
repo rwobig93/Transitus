@@ -420,11 +420,11 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
 fn ssh_config(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
     ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
-        port,
+        port: Some(port),
         auth_method: Some(SshAuthMethod::Password),
         algorithm_profile: None,
         credential: None,
-        proxy,
+        proxy: proxy.map(Into::into),
         transfer_mode: Some(transitus_core::model::TransferMode::default()),
         ..Default::default()
     })
@@ -474,7 +474,7 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
 fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectSpec {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
-        port,
+        port: Some(port),
         auth_method: Some(SshAuthMethod::Password),
         algorithm_profile: profile,
         ..Default::default()
@@ -602,10 +602,11 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "127.0.0.1".into(),
-            port: telnet.addr.port(),
+            port: Some(telnet.addr.port()),
             terminal_type: Some("vt100".into()),
             credential: None,
-            proxy: Some(ProxyRef::Session(jump.id)),
+            proxy: Some(ProxyRef::Session(jump.id).into()),
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> =
@@ -742,10 +743,11 @@ fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("vt100".into()),
             credential: None,
-            proxy: Some(ProxyRef::http("proxy.lan", 3128, None)),
+            proxy: Some(ProxyRef::http("proxy.lan", 3128, None).into()),
+            allow_cleartext_credential: None,
         }),
     );
     let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
@@ -812,10 +814,11 @@ async fn only_a_connect_for_automation_is_unattended() {
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("vt100".into()),
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
@@ -1003,10 +1006,11 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
 fn telnet_config(host: &str, port: u16) -> ProtocolConfig {
     ProtocolConfig::Telnet(TelnetSessionConfig {
         host: host.into(),
-        port,
+        port: Some(port),
         terminal_type: Some("vt100".into()),
         credential: None,
         proxy: None,
+        allow_cleartext_credential: None,
     })
 }
 

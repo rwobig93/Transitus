@@ -113,8 +113,8 @@ impl SshHop {
         };
         Ok(Self {
             host: ssh.host.clone(),
-            port: ssh.port,
-            credential: ssh.credential,
+            port: ssh.dial_port(),
+            credential: session.protocol.credential(),
             session: Some(Box::new(session.clone())),
         })
     }
@@ -439,7 +439,7 @@ impl ProxyChain {
                 referenced_by: referrer,
             })?;
             let hop = SshHop::from_session(&jump)?;
-            next = hop.ssh_config().and_then(|ssh| ssh.proxy.clone());
+            next = jump.protocol.proxy().cloned();
             visited.push((jump.id, jump.name.clone()));
             outward.push(JumpHop::Ssh(hop));
         }
@@ -1265,11 +1265,11 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{}.example", name.to_lowercase()),
-                port,
+                port: Some(port),
                 auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
-                credential: Some(CredentialRef::random()),
-                proxy,
+                credential: Some(CredentialRef::random().into()),
+                proxy: proxy.map(Into::into),
                 transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
@@ -1284,7 +1284,7 @@ mod tests {
 
     fn set_proxy(session: &mut Session, proxy: ProxyRef) {
         if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
-            ssh.proxy = Some(proxy);
+            ssh.proxy = Some(proxy.into());
         }
     }
 
@@ -1390,10 +1390,11 @@ mod tests {
         let telnet = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch".into(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("vt100".into()),
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             ..ssh_session("Switch", 23, None)
         };
@@ -1408,10 +1409,11 @@ mod tests {
         let telnet_target = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch".into(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("vt100".into()),
                 credential: None,
-                proxy: Some(ProxyRef::Session(jump.id)),
+                proxy: Some(ProxyRef::Session(jump.id).into()),
+                allow_cleartext_credential: None,
             }),
             ..ssh_session("Switch", 23, None)
         };
@@ -1452,7 +1454,7 @@ mod tests {
         let ftp = Session {
             protocol: ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
                 host: "files.example".into(),
-                proxy: Some(ProxyRef::Session(jump.id)),
+                proxy: Some(ProxyRef::Session(jump.id).into()),
                 ..Default::default()
             }),
             ..ssh_session("Files", 21, None)

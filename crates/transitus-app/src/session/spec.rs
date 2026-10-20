@@ -31,9 +31,10 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
-    CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig, ProtocolConfig,
-    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfileId,
-    SshForwardingGate, SshOptionSettings, TelnetSessionConfig, TerminalSettings, TransferMode,
+    CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig,
+    ProtocolConfig, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
+    SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings, TelnetSessionConfig,
+    TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
 use transitus_core::storage::{LoadError, TypedStore};
@@ -161,6 +162,7 @@ impl ConnectSpec {
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
         let chain = || resolve_chain(session, lookup, proxy, locked_proxy);
+        let connection = session.protocol.effective_connection();
         let files = match &session.protocol {
             ProtocolConfig::Sftp(_) => Some(FileProtocol::Sftp),
             ProtocolConfig::Scp(_) => Some(FileProtocol::Scp),
@@ -171,10 +173,10 @@ impl ConnectSpec {
             ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
                 Target::Ssh(SshTarget {
                     host: ssh.host.clone(),
-                    port: ssh.port,
+                    port: ssh.dial_port(),
                     username: ssh.login_name().map(str::to_owned),
                     auth_method: ssh.connection_settings().auth_method,
-                    credential: ssh.credential,
+                    credential: connection.login.credential.id(),
                     algorithm_profile: ssh.algorithm_profile,
                     transfer_mode: ssh.extras_settings().transfer_mode,
                     chain: chain()?,
@@ -240,12 +242,13 @@ impl ConnectSpec {
             QuickProtocol::Telnet => Target::Telnet {
                 config: TelnetSessionConfig {
                     host: request.host.clone(),
-                    port: request.port,
+                    port: Some(request.port),
                     terminal_type: Some(
                         transitus_telnet::negotiate::FALLBACK_TERMINAL_TYPE.to_owned(),
                     ),
                     credential: None,
                     proxy: None,
+                    allow_cleartext_credential: None,
                 },
                 chain,
                 username: None,
@@ -253,7 +256,7 @@ impl ConnectSpec {
             QuickProtocol::Ftp => Target::Ftp(FtpTarget {
                 config: FtpSessionConfig {
                     host: request.host.clone(),
-                    port: request.port,
+                    port: Some(request.port),
                     security: Some(FtpSecurity::ExplicitTls),
                     username: request.username.clone(),
                     ..FtpSessionConfig::default()
@@ -294,11 +297,13 @@ impl ConnectSpec {
                     "ftp"
                 },
                 Some(ftp.config.host.clone()),
-                Some(ftp.config.port),
+                Some(ftp.config.dial_port()),
             ),
-            Target::Telnet { config, .. } => {
-                ("telnet", Some(config.host.clone()), Some(config.port))
-            }
+            Target::Telnet { config, .. } => (
+                "telnet",
+                Some(config.host.clone()),
+                Some(config.dial_port()),
+            ),
             Target::Serial(serial) => ("serial", Some(serial.port.clone()), None),
         };
         TitleContext {
@@ -370,7 +375,7 @@ impl ConnectSpec {
     pub fn credential(&self) -> Option<CredentialRef> {
         match &self.target {
             Target::Ssh(ssh) => ssh.credential,
-            Target::Ftp(ftp) => ftp.config.credential,
+            Target::Ftp(ftp) => ftp.config.credential.and_then(CredentialChoice::id),
             Target::Telnet { .. } | Target::Serial(_) => None,
         }
     }
@@ -423,10 +428,13 @@ impl ConnectSpec {
                 None => endpoint(&ssh.host, ssh.port),
             },
             Target::Ftp(ftp) => match &ftp.config.username {
-                Some(user) => format!("{user}@{}", endpoint(&ftp.config.host, ftp.config.port)),
-                None => endpoint(&ftp.config.host, ftp.config.port),
+                Some(user) => format!(
+                    "{user}@{}",
+                    endpoint(&ftp.config.host, ftp.config.dial_port())
+                ),
+                None => endpoint(&ftp.config.host, ftp.config.dial_port()),
             },
-            Target::Telnet { config, .. } => endpoint(&config.host, config.port),
+            Target::Telnet { config, .. } => endpoint(&config.host, config.dial_port()),
             Target::Serial(serial) => serial.port.clone(),
         }
     }
@@ -445,8 +453,8 @@ impl ConnectSpec {
     pub fn host_port(&self) -> Option<(&str, u16)> {
         match &self.target {
             Target::Ssh(ssh) => Some((&ssh.host, ssh.port)),
-            Target::Ftp(ftp) => Some((&ftp.config.host, ftp.config.port)),
-            Target::Telnet { config, .. } => Some((&config.host, config.port)),
+            Target::Ftp(ftp) => Some((&ftp.config.host, ftp.config.dial_port())),
+            Target::Telnet { config, .. } => Some((&config.host, config.dial_port())),
             Target::Serial(_) => None,
         }
     }
@@ -480,7 +488,7 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
     proxy: &ProxyMode,
     locked_proxy: bool,
 ) -> Result<Option<ProxyChain>, ChainError> {
-    let own = session.protocol.proxy().is_some();
+    let own = session.protocol.effective_connection().connect_through != ProxyChoice::Direct;
     if locked_proxy && own {
         tracing::info!("a session's own jump host was ignored: the policy locks the proxy");
     }
@@ -694,8 +702,9 @@ pub fn local_username() -> String {
         .unwrap_or_default()
 }
 
-/// A lookup that hands out session `target` without its own jump host or proxy, wherever the
-/// chain resolution reads it from.
+/// A lookup that hands out session `target` connecting directly, wherever the chain resolution
+/// reads it from: its own jump host or proxy is replaced by an explicit "direct", so nothing
+/// inherited can take its place.
 struct WithoutOwnProxy<'a, L: ?Sized> {
     inner: &'a L,
     target: SessionId,
@@ -709,7 +718,7 @@ impl<L: SessionLookup + ?Sized> SessionLookup for WithoutOwnProxy<'_, L> {
                 .as_mut()
                 .and_then(|session| session.protocol.proxy_mut())
         {
-            *proxy = None;
+            *proxy = Some(ProxyChoice::Direct);
         }
         Ok(session)
     }
@@ -931,11 +940,11 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{name}.lan"),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: None,
-                proxy,
+                proxy: proxy.map(Into::into),
                 transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
@@ -1107,13 +1116,13 @@ mod tests {
         let options = SshSessionOptions {
             agent_forwarding: Some(true),
             delegate_credentials: Some(true),
-            forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
+            forwards: Some(vec![transitus_core::model::PortForwardSpec::Dynamic {
                 bind_addr: "127.0.0.1".into(),
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
                 credential: None,
-            }],
+            }]),
             ..SshSessionOptions::default()
         };
         if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
@@ -1150,13 +1159,13 @@ mod tests {
         let mut session = ssh_session("core", None);
         let options = SshSessionOptions {
             agent_forwarding: Some(true),
-            forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
+            forwards: Some(vec![transitus_core::model::PortForwardSpec::Dynamic {
                 bind_addr: "127.0.0.1".into(),
                 bind_port: 1080,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
                 credential: None,
-            }],
+            }]),
             delegate_credentials: Some(true),
             ..SshSessionOptions::default()
         };
@@ -1327,7 +1336,7 @@ mod tests {
             };
             let settings = ftp.config.settings();
             assert_eq!(settings.security, security, "{stem}");
-            assert_eq!(ftp.config.port, port, "{stem}");
+            assert_eq!(ftp.config.dial_port(), port, "{stem}");
             assert_eq!(settings.passive, passive, "{stem}");
             assert_eq!(ftp.config.username.as_deref(), Some("upload"), "{stem}");
         }
@@ -1348,10 +1357,11 @@ mod tests {
         let telnet = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch.lan".into(),
-                port: 23,
+                port: Some(23),
                 terminal_type: None,
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             ..ssh
         };
@@ -1638,6 +1648,154 @@ mod tests {
         }
     }
 
+    /// A hop as dialled: endpoint, credential and user name.
+    type Hop = (String, u16, Option<CredentialRef>, Option<String>);
+
+    /// Every hop, then the destination's endpoint.
+    fn chain_parts(chain: &ProxyChain) -> (Vec<Hop>, (String, u16)) {
+        let hops = chain
+            .hops()
+            .iter()
+            .map(|hop| match hop {
+                JumpHop::Ssh(ssh) => (ssh.host.clone(), ssh.port, ssh.credential, None),
+                JumpHop::Proxy(proxy) => (
+                    proxy.host.clone(),
+                    proxy.port,
+                    proxy.credential,
+                    proxy.username.clone(),
+                ),
+            })
+            .collect();
+        let destination = chain.destination();
+        (hops, (destination.host.clone(), destination.port))
+    }
+
+    /// The frozen files that connect through a jump session or a proxy dial the same hops, with
+    /// the same credentials and user names, as the build that wrote them.
+    #[test]
+    fn v1_chains_dial_the_hops_they_store() {
+        let lab = v1_session("ssh-minimal");
+        let bastion = v1_session("ssh-agent-only");
+        let jump = Session {
+            id: SessionId(fixture_id(107)),
+            ..v1_session("ssh-minimal")
+        };
+        let sessions = [
+            "ssh-full",
+            "sftp",
+            "scp",
+            "telnet",
+            "telnet-socks",
+            "ftp-explicit",
+        ]
+        .map(v1_session);
+        let mut all: Vec<&Session> = vec![&lab, &bastion, &jump];
+        all.extend(sessions.iter());
+        let lookup = store(&all);
+        let credential = |n| Some(CredentialRef(fixture_id(n)));
+        let cases: [(&str, Vec<Hop>, (&str, u16)); 5] = [
+            (
+                "ssh-full",
+                vec![("lab.example".into(), 22, None, None)],
+                ("10.0.0.1", 2222),
+            ),
+            (
+                "sftp",
+                vec![(
+                    "proxy.example".into(),
+                    3128,
+                    credential(110),
+                    Some("bob".into()),
+                )],
+                ("files.example", 22),
+            ),
+            (
+                "scp",
+                vec![("socks.example".into(), 1080, None, Some("ops".into()))],
+                ("router.example", 22),
+            ),
+            (
+                "telnet",
+                vec![("lab.example".into(), 22, None, None)],
+                ("10.0.0.2", 2323),
+            ),
+            (
+                "telnet-socks",
+                vec![(
+                    "socks.example".into(),
+                    1080,
+                    credential(123),
+                    Some("relay".into()),
+                )],
+                ("10.0.0.3", 23),
+            ),
+        ];
+        for (stem, hops, (host, port)) in cases {
+            let session = &v1_session(stem);
+            let chain = session_chain(session, &lookup, &ProxyMode::System, false)
+                .expect("a chain")
+                .expect("not direct");
+            assert_eq!(chain_parts(&chain), (hops, (host.into(), port)), "{stem}");
+            assert_eq!(
+                network_destination(session),
+                Some((host.to_owned(), port)),
+                "{stem}"
+            );
+            let locked = session_chain(session, &lookup, &ProxyMode::System, true).expect("chain");
+            assert!(locked.is_none(), "{stem}: a locked proxy drops the own hop");
+        }
+
+        let ftp = &sessions[5];
+        assert_eq!(
+            session_chain(ftp, &lookup, &ProxyMode::System, false).expect("chain"),
+            None
+        );
+        assert_eq!(
+            network_destination(ftp),
+            Some(("files.example".to_owned(), 2121))
+        );
+        let Target::Ftp(target) = &v1_spec("ftp-explicit").target else {
+            panic!("ftp");
+        };
+        assert_eq!(
+            (target.config.host.as_str(), target.config.dial_port()),
+            ("files.example", 2121)
+        );
+    }
+
+    #[test]
+    fn a_locked_proxy_gives_a_jump_session_only_the_app_wide_hop() {
+        let bastion = v1_session("ssh-agent-only");
+        let rdp = v1_session("rdp");
+        let telnet = v1_session("telnet-socks");
+        let app_proxy = ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "proxy.corp".into(),
+            port: 8080,
+            credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
+        });
+        let lookup = store(&[&bastion, &rdp, &telnet]);
+        for (session, destination) in [
+            (&rdp, ("desktop.example".to_owned(), 3390)),
+            (&telnet, ("10.0.0.3".to_owned(), 23)),
+        ] {
+            let chain = session_chain(session, &lookup, &app_proxy, true)
+                .expect("chain")
+                .expect("through the app proxy");
+            assert_eq!(
+                chain_parts(&chain),
+                (
+                    vec![("proxy.corp".to_owned(), 8080, None, None)],
+                    destination
+                ),
+                "{}",
+                session.name
+            );
+        }
+    }
+
     #[test]
     fn a_jump_host_becomes_a_chain() {
         let jump = ssh_session("bastion", None);
@@ -1722,15 +1880,36 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_proxy_hands_out_the_session_with_an_explicit_direct_hop() {
+        let jump = ssh_session("bastion", None);
+        let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
+        let sessions = store(&[&jump, &target]);
+        let lookup = WithoutOwnProxy {
+            inner: &sessions,
+            target: target.id,
+        };
+
+        let handed = lookup.session(target.id).expect("read").expect("found");
+        assert_eq!(
+            handed.protocol.proxy_unit().cloned(),
+            Some(Some(ProxyChoice::Direct))
+        );
+        assert_eq!(handed.protocol.proxy(), None);
+        let other = lookup.session(jump.id).expect("read").expect("found");
+        assert_eq!(other, jump, "only the target loses its hop");
+    }
+
+    #[test]
     fn a_locked_proxy_also_ignores_the_jump_host_stored_for_a_telnet_session() {
         let jump = ssh_session("bastion", None);
         let mut target = ssh_session("switch", None);
         target.protocol = ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("xterm".into()),
             credential: None,
-            proxy: Some(ProxyRef::Session(jump.id)),
+            proxy: Some(ProxyRef::Session(jump.id).into()),
+            allow_cleartext_credential: None,
         });
         let sessions = store(&[&jump, &target]);
 
@@ -1753,7 +1932,7 @@ mod tests {
         let mut a = ssh_session("a", None);
         let b = ssh_session("b", Some(ProxyRef::Session(a.id)));
         if let ProtocolConfig::Ssh(ssh) = &mut a.protocol {
-            ssh.proxy = Some(ProxyRef::Session(b.id));
+            ssh.proxy = Some(ProxyRef::Session(b.id).into());
         }
 
         let error = ConnectSpec::from_session(&a, &store(&[&a, &b]), &ProxyMode::System, false)
@@ -2038,7 +2217,7 @@ mod tests {
         );
         assert_eq!(target.config.username.as_deref(), Some("ops"));
         assert_eq!(
-            (target.config.host.as_str(), target.config.port),
+            (target.config.host.as_str(), target.config.dial_port()),
             ("files.example", 21)
         );
         for quick in [sftp, ftp] {
@@ -2191,7 +2370,7 @@ mod tests {
                 "desk",
                 ProtocolConfig::Rdp(RdpSessionConfig {
                     host: host.into(),
-                    port: 3389,
+                    port: Some(3389),
                     display: Default::default(),
                     credential: None,
                     proxy: None,
@@ -2208,11 +2387,12 @@ mod tests {
                 "kvm",
                 ProtocolConfig::Vnc(VncSessionConfig {
                     host: host.into(),
-                    port: 5901,
+                    port: Some(5901),
                     display: Default::default(),
                     credential: None,
                     proxy: None,
                     action_bar: None,
+                    allow_cleartext_credential: None,
                 }),
             )
         }
@@ -2361,12 +2541,15 @@ mod tests {
             let _os = os(&[("ALL_PROXY", "proxy.corp:3128")]);
             let mut session = ssh_session("core", None);
             if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
-                ssh.proxy = Some(ProxyRef::Http {
-                    host: "own.corp".into(),
-                    port: 8080,
-                    credential: None,
-                    username: None,
-                });
+                ssh.proxy = Some(
+                    ProxyRef::Http {
+                        host: "own.corp".into(),
+                        port: 8080,
+                        credential: None,
+                        username: None,
+                    }
+                    .into(),
+                );
             }
 
             let route =

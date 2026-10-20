@@ -41,6 +41,10 @@ pub use protocol_profile::{
     SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 pub use protocol_settings::{
+    CleartextOverrides, CleartextSettings, CleartextSources, RDP_PORT, SSH_PORT, TELNET_PORT,
+    VNC_PORT,
+};
+pub use protocol_settings::{
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
     EndpointSettings, EndpointSources, FtpOverrides, FtpSettings, FtpSources, KeepaliveOverrides,
     KeepaliveSettings, KeepaliveSources, LoginOverrides, LoginSettings, LoginSources, RdpOverrides,
@@ -58,8 +62,8 @@ pub use session::{
     RdpMonitorChoice, RdpMonitorChoiceError, RdpSmartCardShare,
 };
 pub use session::{
-    DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity, FtpSessionConfig,
-    MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
+    ConnectionSettings, DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity,
+    FtpSessionConfig, MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
     SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
     VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,

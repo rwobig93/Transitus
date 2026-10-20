@@ -3,7 +3,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::credential_ref::CredentialRef;
-use super::{SshConnectionSettings, SshExtrasSettings};
+use super::inherit::v1_wire;
+use super::{SmartCardKey, SshConnectionSettings, SshExtrasSettings};
 
 /// Longest host name a forward endpoint may carry.
 const MAX_HOST_LEN: usize = 255;
@@ -18,13 +19,17 @@ fn localhost() -> String {
 
 /// Everything an SSH session can ask of the engine beyond connecting: port forwards, agent
 /// and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key
-/// choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that
-/// sets none of the options does not write the table at all.
+/// choice. Every unit inherits while absent (forwards: none; agent and X11 forwarding and
+/// delegation: off; smart card key: the signer chooses); a session that sets none of the
+/// options does not write the table at all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionOptions {
-    #[serde(default)]
-    pub forwards: Vec<PortForwardSpec>,
+    /// The port forwards, one unit: a list set here (an empty one is "explicitly no forwards")
+    /// replaces the inherited list entirely, an absent one takes the inherited whole list. There
+    /// is no merge and no per-forward inheritance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwards: Option<Vec<PortForwardSpec>>,
     /// Forward the local SSH agent to the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_forwarding: Option<bool>,
@@ -37,9 +42,9 @@ pub struct SshSessionOptions {
     /// Delegate the Kerberos credential to the server (GSSAPI delegation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate_credentials: Option<bool>,
-    /// Which smart card key to sign with; `None` leaves the choice to the signer.
-    #[serde(default)]
-    pub smartcard_key: Option<SmartCardKeyChoice>,
+    /// Which smart card key to sign with.
+    #[serde(default, serialize_with = "v1_wire::smartcard_key")]
+    pub smartcard_key: Option<SmartCardKey>,
 }
 
 impl SshSessionOptions {
@@ -49,18 +54,25 @@ impl SshSessionOptions {
         *self == Self::default()
     }
 
-    /// The options with every unset unit at its built-in baseline.
+    /// The options with every unset unit at its built-in baseline. The forwards are the
+    /// session's whole list, or none while unset.
     pub fn effective(&self) -> SshOptionSettings {
         let extras = SshExtrasSettings::builtin();
+        let connection = SshConnectionSettings::builtin();
         SshOptionSettings {
-            forwards: self.forwards.clone(),
+            forwards: self.forwards.clone().unwrap_or(extras.forwards),
             agent_forwarding: self.agent_forwarding.unwrap_or(extras.agent_forwarding),
             x11: self.x11.clone().unwrap_or(extras.x11),
             algorithm_override: self.algorithm_override.clone(),
             delegate_credentials: self
                 .delegate_credentials
-                .unwrap_or(SshConnectionSettings::builtin().delegate_credentials),
-            smartcard_key: self.smartcard_key.clone(),
+                .unwrap_or(connection.delegate_credentials),
+            smartcard_key: self
+                .smartcard_key
+                .clone()
+                .unwrap_or(connection.smartcard_key)
+                .choice()
+                .cloned(),
         }
     }
 }

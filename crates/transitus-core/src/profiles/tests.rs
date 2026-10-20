@@ -32,7 +32,7 @@ fn ssh_session(name: &str, profile: Option<SshConfigProfileId>) -> Session {
         name,
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "h".to_owned(),
-            port: 22,
+            port: Some(22),
             auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: profile,
             ..Default::default()
@@ -480,10 +480,11 @@ fn session_of_other_protocol() -> Session {
         "t",
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "h".to_owned(),
-            port: 23,
+            port: Some(23),
             terminal_type: Some("xterm".to_owned()),
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         }),
         TerminalSettings::default(),
     )

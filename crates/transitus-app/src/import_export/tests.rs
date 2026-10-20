@@ -59,7 +59,7 @@ fn ssh_session(name: &str, folder: Option<FolderId>) -> Session {
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
-            port: 22,
+            port: Some(22),
             auth_method: Some(SshAuthMethod::Password),
             ..Default::default()
         }),
@@ -112,7 +112,7 @@ impl Data {
         let used = ssh_profile("Modern");
         let mut web = ssh_session("web", Some(child.id));
         if let ProtocolConfig::Ssh(ssh) = &mut web.protocol {
-            ssh.credential = Some(session_credential);
+            ssh.credential = Some(session_credential.into());
             ssh.algorithm_profile = Some(used.id);
         }
         let jump = ssh_session("jump", None);

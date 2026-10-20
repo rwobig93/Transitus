@@ -664,6 +664,31 @@ mod samples {
             );
             (stem, sample)
         });
+        let telnet_socks = session(
+            22,
+            "relay-switch",
+            ProtocolConfigV1::Telnet(TelnetSessionConfigV1 {
+                host: "10.0.0.3".into(),
+                port: 23,
+                terminal_type: "vt220".into(),
+                credential: Some(CredentialRef(id(122))),
+                proxy: Some(ProxyRef::Socks {
+                    host: "socks.example".into(),
+                    port: 1080,
+                    credential: Some(CredentialRef(id(123))),
+                    username: Some("relay".into()),
+                    version: SocksVersion::V5,
+                }),
+            }),
+        );
+        let ssh_blank_user = session(
+            23,
+            "shared-login",
+            ProtocolConfigV1::Ssh(SshSessionConfigV1 {
+                username: Some(String::new()),
+                ..ssh_config("shared.example", SshAuthMethod::KeyboardInteractive)
+            }),
+        );
         vec![
             ("ssh-full", ssh_full),
             ("ssh-agent-only", ssh_agent_only),
@@ -681,6 +706,8 @@ mod samples {
             ("rdp-default", rdp_default),
             ("rdp-shares", rdp_shares),
             ("vnc-default", vnc_default),
+            ("telnet-socks", telnet_socks),
+            ("ssh-blank-user", ssh_blank_user),
         ]
         .into_iter()
         .chain(vnc_security)
@@ -782,7 +809,21 @@ fn every_frozen_file_loads_and_saves_back_unchanged() {
         );
         let json = serde_json::to_string(&session).expect("json");
         let back: Session = serde_json::from_str(&json).expect("json back");
-        assert_eq!(back, session, "{stem}");
+        if stem == FTP_WITHOUT_PORT {
+            // The port inherits until saved, which writes the one v1 requires.
+            assert_eq!(ftp_port(&session), None);
+            assert_eq!(ftp_port(&back), Some(990));
+            assert_eq!(session.protocol.endpoint(), back.protocol.endpoint());
+        } else {
+            assert_eq!(back, session, "{stem}");
+        }
+    }
+}
+
+fn ftp_port(session: &Session) -> Option<u16> {
+    match &session.protocol {
+        transitus_core::model::ProtocolConfig::Ftp(ftp) => ftp.port,
+        other => panic!("not FTP: {other:?}"),
     }
 }
 
@@ -822,7 +863,7 @@ mod written {
     };
     use super::{store_read, store_text};
 
-    fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
+    pub(super) fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
         Session {
             id: SessionId::random(),
             name: "new".into(),
@@ -838,10 +879,10 @@ mod written {
         }
     }
 
-    fn blank_ssh() -> SshSessionConfig {
+    pub(super) fn blank_ssh() -> SshSessionConfig {
         SshSessionConfig {
             host: "h".into(),
-            port: 22,
+            port: None,
             auth_method: None,
             algorithm_profile: None,
             credential: None,
@@ -852,17 +893,18 @@ mod written {
         }
     }
 
-    fn blank(kind: &str) -> ProtocolConfig {
+    pub(super) fn blank(kind: &str) -> ProtocolConfig {
         match kind {
             "ssh" => ProtocolConfig::Ssh(blank_ssh()),
             "sftp" => ProtocolConfig::Sftp(blank_ssh()),
             "scp" => ProtocolConfig::Scp(blank_ssh()),
             "telnet" => ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "h".into(),
-                port: 23,
+                port: None,
                 terminal_type: None,
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             "serial" => ProtocolConfig::Serial(SerialSessionConfig {
                 port: "COM1".into(),
@@ -875,16 +917,17 @@ mod written {
             }),
             "ftp" => ProtocolConfig::Ftp(FtpSessionConfig {
                 host: "h".into(),
-                port: 21,
+                port: None,
                 security: None,
                 username: None,
                 credential: None,
                 passive: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
             "rdp" => ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "h".into(),
-                port: 3389,
+                port: None,
                 display: RdpDisplayOverrides::default(),
                 credential: None,
                 proxy: None,
@@ -895,18 +938,19 @@ mod written {
             }),
             "vnc" => ProtocolConfig::Vnc(VncSessionConfig {
                 host: "h".into(),
-                port: 5900,
+                port: None,
                 display: VncDisplayOverrides::default(),
                 credential: None,
                 proxy: None,
                 action_bar: None,
+                allow_cleartext_credential: None,
             }),
             other => panic!("{other}"),
         }
     }
 
     /// The v1 reader's view of what this build writes for `session`, by TOML and by JSON.
-    fn read_back(session: &Session) -> SessionV1 {
+    pub(super) fn read_back(session: &Session) -> SessionV1 {
         let text = store_text(session);
         let from_toml: SessionV1 = store_read(&text);
         let json = serde_json::to_string(session).expect("json");
@@ -1226,6 +1270,325 @@ mod written {
             }))
             .expect("an API session without line settings or terminal type");
             read_back(&created);
+        }
+    }
+}
+
+/// The connection units (port, credential, connect through, forwards, smart card key, user
+/// names, cleartext opt-in): written in the v1 shape whatever they hold.
+mod connection_units {
+    use transitus_core::model::{
+        AlgorithmChoice, CredentialChoice, CredentialRef, FtpSecurity, PortForwardSpec,
+        ProtocolConfig, ProxyChoice, ProxyRef, Session, SessionId, SmartCardKey,
+        SmartCardKeyChoice, SshSessionOptions, TerminalSettings,
+    };
+
+    use super::v1::{ProtocolConfigV1, SessionV1};
+    use super::written::{blank, read_back, session};
+    use super::{fixture, store_read, store_text};
+
+    const NETWORK: [&str; 7] = ["ssh", "sftp", "scp", "telnet", "ftp", "rdp", "vnc"];
+
+    /// The port, credential and proxy the v1 reader sees.
+    fn connection(written: &SessionV1) -> (Option<u16>, Option<CredentialRef>, Option<ProxyRef>) {
+        match &written.protocol {
+            ProtocolConfigV1::Ssh(c) | ProtocolConfigV1::Sftp(c) | ProtocolConfigV1::Scp(c) => {
+                (Some(c.port), c.credential, c.proxy.clone())
+            }
+            ProtocolConfigV1::Telnet(c) => (Some(c.port), c.credential, c.proxy.clone()),
+            ProtocolConfigV1::Serial(c) => (None, c.credential, None),
+            ProtocolConfigV1::Rdp(c) => (Some(c.port), c.credential, c.proxy.clone()),
+            ProtocolConfigV1::Vnc(c) => (Some(c.port), c.credential, c.proxy.clone()),
+            ProtocolConfigV1::Ftp(c) => (Some(c.port), c.credential, c.proxy.clone()),
+        }
+    }
+
+    fn blank_session(kind: &str) -> Session {
+        session(blank(kind), TerminalSettings::default())
+    }
+
+    /// `kind`'s blank session with `edit` applied to its protocol config.
+    fn edited(kind: &str, edit: impl FnOnce(&mut ProtocolConfig)) -> Session {
+        let mut session = blank_session(kind);
+        edit(&mut session.protocol);
+        session
+    }
+
+    #[test]
+    fn unset_connection_units_are_written_with_the_standard_port_and_nothing_else() {
+        for (kind, port) in [
+            ("ssh", 22),
+            ("sftp", 22),
+            ("scp", 22),
+            ("telnet", 23),
+            ("ftp", 21),
+            ("rdp", 3389),
+            ("vnc", 5900),
+        ] {
+            let session = blank_session(kind);
+            assert_eq!(
+                session.protocol.endpoint_overrides().expect(kind).port,
+                None
+            );
+            let written = read_back(&session);
+            assert_eq!(connection(&written), (Some(port), None, None), "{kind}");
+        }
+        let implicit = edited("ftp", |protocol| {
+            if let ProtocolConfig::Ftp(ftp) = protocol {
+                ftp.security = Some(FtpSecurity::ImplicitTls);
+            }
+        });
+        assert_eq!(connection(&read_back(&implicit)).0, Some(990));
+        assert_eq!(
+            connection(&read_back(&blank_session("serial"))),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn explicit_none_direct_and_auto_have_no_v1_form_and_are_written_as_absent() {
+        for kind in NETWORK {
+            let session = edited(kind, |protocol| {
+                *protocol.credential_mut() = Some(CredentialChoice::None);
+                *protocol.proxy_mut().expect(kind) = Some(ProxyChoice::Direct);
+                if let Some(ssh) = protocol.ssh_mut() {
+                    ssh.options.smartcard_key = Some(SmartCardKey::Auto);
+                    ssh.options.agent_forwarding = Some(true);
+                }
+            });
+            let text = store_text(&session);
+            for keyword in ["\"none\"", "\"direct\"", "\"auto\""] {
+                assert!(!text.contains(keyword), "{kind}: {text}");
+            }
+            let written = read_back(&session);
+            assert_eq!(connection(&written).1, None, "{kind}");
+            assert_eq!(connection(&written).2, None, "{kind}");
+            if let ProtocolConfigV1::Ssh(ssh) = &written.protocol {
+                assert_eq!(ssh.options.smartcard_key, None);
+            }
+        }
+    }
+
+    #[test]
+    fn every_connection_unit_set_reads_back_with_its_values() {
+        let credential = CredentialRef::random();
+        let jump = ProxyRef::Session(SessionId::random());
+        let hop = ProxyRef::Socks {
+            host: "socks.example".into(),
+            port: 1080,
+            credential: Some(CredentialRef::random()),
+            username: Some("relay".into()),
+            version: Default::default(),
+        };
+        for (kind, proxy) in NETWORK.into_iter().zip([&jump, &hop].into_iter().cycle()) {
+            let session = edited(kind, |protocol| {
+                *protocol.credential_mut() = Some(credential.into());
+                *protocol.proxy_mut().expect(kind) = Some(proxy.clone().into());
+                match protocol {
+                    ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                        c.port = Some(2222);
+                    }
+                    ProtocolConfig::Telnet(c) => c.port = Some(2222),
+                    ProtocolConfig::Rdp(c) => c.port = Some(2222),
+                    ProtocolConfig::Vnc(c) => c.port = Some(2222),
+                    ProtocolConfig::Ftp(c) => c.port = Some(2222),
+                    ProtocolConfig::Serial(_) => unreachable!("not a network protocol"),
+                }
+            });
+            assert_eq!(
+                connection(&read_back(&session)),
+                (Some(2222), Some(credential), Some(proxy.clone())),
+                "{kind}"
+            );
+            let text = store_text(&session);
+            let back: Session = store_read(&text);
+            assert_eq!(
+                back.protocol.login_overrides(),
+                session.protocol.login_overrides()
+            );
+            assert_eq!(
+                back.protocol.connect_through_overrides(),
+                session.protocol.connect_through_overrides()
+            );
+            assert_eq!(
+                back.protocol.endpoint_overrides(),
+                session.protocol.endpoint_overrides()
+            );
+        }
+    }
+
+    fn local(port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: port,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    #[test]
+    fn a_forward_list_is_one_unit_in_every_ssh_variant_and_an_empty_one_stays_written() {
+        for kind in ["ssh", "sftp", "scp"] {
+            for forwards in [None, Some(Vec::new()), Some(vec![local(8080), local(8081)])] {
+                let session = edited(kind, |protocol| {
+                    protocol.ssh_mut().expect(kind).options = SshSessionOptions {
+                        forwards: forwards.clone(),
+                        ..SshSessionOptions::default()
+                    };
+                });
+                let text = store_text(&session);
+                assert_eq!(
+                    text.contains("protocol.options"),
+                    forwards.is_some(),
+                    "{text}"
+                );
+                let back: Session = store_read(&text);
+                assert_eq!(back.protocol.ssh().expect(kind).options.forwards, forwards);
+                let json = serde_json::to_string(&session).expect("json");
+                let back: Session = serde_json::from_str(&json).expect("json back");
+                assert_eq!(back.protocol.ssh().expect(kind).options.forwards, forwards);
+                let written = read_back(&session);
+                let (ProtocolConfigV1::Ssh(ssh)
+                | ProtocolConfigV1::Sftp(ssh)
+                | ProtocolConfigV1::Scp(ssh)) = written.protocol
+                else {
+                    panic!("{kind}");
+                };
+                assert_eq!(ssh.options.forwards, forwards.clone().unwrap_or_default());
+            }
+        }
+
+        // `forwards = []` beside agent forwarding reads as an explicit empty list.
+        let agent: Session = store_read(&fixture("ssh-agent-only"));
+        let options = &agent.protocol.ssh().expect("ssh").options;
+        assert_eq!(options.forwards, Some(Vec::new()));
+        assert_eq!(options.agent_forwarding, Some(true));
+    }
+
+    #[test]
+    fn a_smart_card_key_and_inline_algorithms_read_back_as_v1_tables() {
+        let full: Session = store_read(&fixture("ssh-full"));
+        let ssh = full.protocol.ssh().expect("ssh");
+        assert!(matches!(
+            ssh.options.smartcard_key,
+            Some(SmartCardKey::Key(_))
+        ));
+        assert!(matches!(ssh.algorithms(), Some(AlgorithmChoice::Inline(_))));
+        let mut profile_only = ssh.clone();
+        profile_only.options.algorithm_override = None;
+        assert_eq!(
+            profile_only.algorithms(),
+            profile_only.algorithm_profile.map(AlgorithmChoice::Profile)
+        );
+        assert!(profile_only.algorithms().is_some());
+
+        let session = edited("ssh", |protocol| {
+            protocol.ssh_mut().expect("ssh").options.smartcard_key =
+                Some(SmartCardKey::Key(SmartCardKeyChoice {
+                    key_id: Some("02".into()),
+                    ..SmartCardKeyChoice::default()
+                }));
+        });
+        let ProtocolConfigV1::Ssh(written) = read_back(&session).protocol else {
+            panic!("ssh");
+        };
+        assert_eq!(
+            written.options.smartcard_key.and_then(|key| key.key_id),
+            Some("02".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_cleartext_opt_in_is_left_out_while_unset_and_ignored_by_the_v1_reader() {
+        for kind in ["telnet", "ftp", "vnc"] {
+            let unset = blank_session(kind);
+            assert!(!store_text(&unset).contains("allow_cleartext_credential"));
+            assert!(
+                !unset
+                    .protocol
+                    .effective_connection()
+                    .allow_cleartext_credential
+            );
+
+            let on = edited(kind, |protocol| match protocol {
+                ProtocolConfig::Telnet(c) => c.allow_cleartext_credential = Some(true),
+                ProtocolConfig::Ftp(c) => c.allow_cleartext_credential = Some(true),
+                ProtocolConfig::Vnc(c) => c.allow_cleartext_credential = Some(true),
+                _ => unreachable!("{kind}"),
+            });
+            let text = store_text(&on);
+            assert!(text.contains("allow_cleartext_credential = true"), "{text}");
+            let back: Session = store_read(&text);
+            assert_eq!(
+                back.protocol.cleartext_overrides(),
+                on.protocol.cleartext_overrides()
+            );
+            let json = serde_json::to_string(&on).expect("json");
+            let back: Session = serde_json::from_str(&json).expect("json");
+            assert_eq!(
+                back.protocol.cleartext_overrides(),
+                on.protocol.cleartext_overrides()
+            );
+            assert!(
+                on.protocol
+                    .effective_connection()
+                    .allow_cleartext_credential
+            );
+            read_back(&on);
+        }
+        for kind in ["ssh", "sftp", "scp", "serial", "rdp"] {
+            assert_eq!(blank_session(kind).protocol.cleartext_overrides(), None);
+        }
+    }
+
+    #[test]
+    fn an_empty_user_name_is_explicitly_none_and_saved_as_stored() {
+        let text = fixture("ssh-blank-user");
+        let session: Session = store_read(&text);
+        assert_eq!(
+            session.protocol.ssh().expect("ssh").username.as_deref(),
+            Some("")
+        );
+        assert_eq!(session.protocol.effective_connection().login.name(), None);
+        assert_eq!(store_text(&session), text);
+
+        let vnc: Session = store_read(&fixture("vnc"));
+        assert_eq!(
+            vnc.protocol.effective_connection().login.name(),
+            Some("viewer")
+        );
+    }
+
+    #[test]
+    fn an_api_created_session_without_connection_units_stores_them_unset() {
+        for protocol in [
+            serde_json::json!({ "protocol": "Ssh", "host": "h" }),
+            serde_json::json!({ "protocol": "Sftp", "host": "h",
+                                "options": { "agent_forwarding": true } }),
+            serde_json::json!({ "protocol": "Telnet", "host": "h" }),
+            serde_json::json!({ "protocol": "Serial", "port": "COM1" }),
+            serde_json::json!({ "protocol": "Rdp", "host": "h", "display": {} }),
+            serde_json::json!({ "protocol": "Vnc", "host": "h", "display": {} }),
+            serde_json::json!({ "protocol": "Ftp", "host": "h", "security": "ImplicitTls" }),
+        ] {
+            let created: Session = serde_json::from_value(serde_json::json!({
+                "id": SessionId::random(), "name": "s", "tags": [], "protocol": protocol,
+                "schema_version": 1,
+            }))
+            .expect("an API session without connection units");
+            assert_eq!(created.protocol.credential_unit(), &None);
+            assert_eq!(created.protocol.proxy_unit().cloned().flatten(), None);
+            if let Some(endpoint) = created.protocol.endpoint_overrides() {
+                assert_eq!(endpoint.port, None);
+            }
+            if let Some(ssh) = created.protocol.ssh() {
+                assert_eq!(ssh.options.forwards, None);
+            }
+            let written = read_back(&created);
+            let (port, credential, proxy) = connection(&written);
+            assert_eq!((credential, proxy), (None, None));
+            assert_eq!(port, created.protocol.endpoint().map(|(_, port)| port));
         }
     }
 }

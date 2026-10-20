@@ -222,7 +222,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         "bastion",
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
-            port: ssh.addr.port(),
+            port: Some(ssh.addr.port()),
             auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
@@ -235,16 +235,17 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: vnc_addr.port(),
+            port: Some(vnc_addr.port()),
             display: VncDisplaySettings {
                 security: VncSecurityPreference::VncAuth,
                 username: Some("alice".into()),
                 ..VncDisplaySettings::default()
             }
             .into(),
-            credential: Some(entry.id),
-            proxy: Some(ProxyRef::Session(jump.id)),
+            credential: Some(entry.id.into()),
+            proxy: Some(ProxyRef::Session(jump.id).into()),
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> =
@@ -353,11 +354,12 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: vnc_addr.port(),
+            port: Some(vnc_addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -404,11 +406,12 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: addr.port(),
+            port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -611,11 +614,12 @@ async fn open_focus_tab(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: vnc_addr.port(),
+            port: Some(vnc_addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -812,11 +816,12 @@ pub(crate) async fn open_key_tab(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: addr.port(),
+            port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -927,11 +932,12 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         "wide",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: addr.port(),
+            port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -1139,15 +1145,16 @@ fn vnc_session(name: &str, port: u16, credential: Option<CredentialRef>) -> Sess
         name,
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port,
+            port: Some(port),
             display: VncDisplaySettings {
                 security: VncSecurityPreference::VncAuth,
                 ..VncDisplaySettings::default()
             }
             .into(),
-            credential,
+            credential: credential.map(Into::into),
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     )
 }
@@ -1547,7 +1554,7 @@ fn a_restored_tab_whose_session_cannot_be_connected_stays_a_placeholder_with_a_n
     data.save(&now_ssh);
     let mut jumpy = vnc_session("jumpy", 5900, None);
     if let ProtocolConfig::Vnc(config) = &mut jumpy.protocol {
-        config.proxy = Some(ProxyRef::Session(SessionId::random()));
+        config.proxy = Some(ProxyRef::Session(SessionId::random()).into());
     }
     data.save(&jumpy);
     let config = tempfile::tempdir().expect("tempdir");
@@ -1895,11 +1902,12 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: addr.port(),
+            port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -1995,11 +2003,12 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
-            port: addr.port(),
+            port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();

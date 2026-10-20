@@ -27,11 +27,12 @@ use std::net::Ipv6Addr;
 use iced::widget::{column, text, text_editor};
 use iced::{Element, Length};
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
+    CredentialChoice, CredentialRef, FolderId, ProtocolConfig, ProxyChoice, ProxyRef, Session,
+    SessionId, SocksVersion,
 };
 
 use super::fields::{Choice, FieldView, ROW_GAP, choice_list, framed, note};
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
@@ -371,22 +372,36 @@ impl GeneralForm {
         {
             *host = self.host.trim().to_owned();
         }
-        if policy.allows(FieldId::Port)
-            && let (Some(port), Some(number)) = (endpoint.port, self.port_number())
+        // A credential or hop left as stored keeps its unit; a changed one is stored as v1 has it.
+        if policy.allows(FieldId::Credential)
+            && endpoint.credential.and_then(CredentialChoice::id) != self.credential
         {
-            *port = number;
-        }
-        if policy.allows(FieldId::Credential) {
-            *endpoint.credential = self.credential;
+            *endpoint.credential = self.credential.map(CredentialChoice::Use);
         }
         if policy.allows(FieldId::Jump)
             && let Some(proxy) = endpoint.proxy
             && let Some(stored) = self.jump.stored()
+            && proxy.as_ref().and_then(ProxyChoice::via) != stored.as_ref()
         {
-            *proxy = stored;
+            *proxy = stored.map(ProxyChoice::Via);
         }
         self.terminal.apply(session, self.protocol, policy);
         self.tab_title.apply(session, self.protocol);
+    }
+
+    /// Writes the port, after the protocol tab: a port the form leaves at what the session
+    /// resolves to (for FTP, with the security being saved) keeps its unit.
+    pub fn apply_port(&self, session: &mut Session, policy: &FieldPolicy) {
+        let resolved = session.protocol.endpoint().map(|(_, port)| port);
+        if policy.allows(FieldId::Port)
+            && let (Some(port), Some(number), Some(resolved)) = (
+                endpoint(&mut session.protocol).port,
+                self.port_number(),
+                resolved,
+            )
+        {
+            port.write(number, &resolved);
+        }
     }
 }
 
@@ -422,9 +437,9 @@ fn read_endpoint(config: &ProtocolConfig) -> (String, String) {
 /// port or proxy.
 struct Endpoint<'a> {
     host: Option<&'a mut String>,
-    port: Option<&'a mut u16>,
-    credential: &'a mut Option<CredentialRef>,
-    proxy: Option<&'a mut Option<ProxyRef>>,
+    port: Option<&'a mut Option<u16>>,
+    credential: &'a mut Option<CredentialChoice>,
+    proxy: Option<&'a mut Option<ProxyChoice>>,
 }
 
 fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
@@ -1101,11 +1116,11 @@ mod tests {
             tags: vec!["t".to_owned()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "h".to_owned(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Agent),
                 algorithm_profile: None,
-                credential,
-                proxy,
+                credential: credential.map(Into::into),
+                proxy: proxy.map(Into::into),
                 transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
@@ -1627,5 +1642,61 @@ mod tests {
             (added - (ROW_GAP + hint)).abs() < 0.5,
             "the hint adds a gap and a framed block: {added}"
         );
+    }
+
+    #[test]
+    fn a_connection_unit_left_as_stored_keeps_its_form_and_a_changed_one_is_written_as_v1_has_it() {
+        let mut stored = stored_ssh(None, None);
+        if let ProtocolConfig::Ssh(ssh) = &mut stored.protocol {
+            ssh.port = None;
+            ssh.credential = Some(CredentialChoice::None);
+            ssh.proxy = Some(ProxyChoice::Direct);
+        }
+        let form = SessionForm::from_session(&stored, FieldPolicy::default());
+        let mut saved = stored.clone();
+        form.apply_to(&mut saved);
+        assert_eq!(saved, stored, "untouched units keep their stored form");
+
+        let credential = CredentialRef::random();
+        let jump = SessionId::random();
+        let mut general = GeneralForm::from_session(&stored);
+        general.port = "2222".to_owned();
+        general.credential = Some(credential);
+        general.jump = JumpDraft::Session(jump);
+        let mut saved = stored.clone();
+        general.apply(&mut saved, &FieldPolicy::default());
+        general.apply_port(&mut saved, &FieldPolicy::default());
+        let ssh = saved.protocol.ssh().expect("ssh");
+        assert_eq!(ssh.port, Some(2222));
+        assert_eq!(ssh.credential, Some(CredentialChoice::Use(credential)));
+        assert_eq!(ssh.proxy, Some(ProxyChoice::Via(ProxyRef::Session(jump))));
+
+        general.credential = None;
+        general.jump = JumpDraft::None;
+        general.apply(&mut saved, &FieldPolicy::default());
+        let ssh = saved.protocol.ssh().expect("ssh");
+        assert_eq!((ssh.credential, ssh.proxy.clone()), (None, None));
+    }
+
+    #[test]
+    fn an_ftp_port_left_at_the_default_of_the_saved_security_stays_inherited() {
+        let mut stored = stored_ssh(None, None);
+        stored.protocol = ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
+            host: "files".to_owned(),
+            port: None,
+            security: Some(transitus_core::model::FtpSecurity::ImplicitTls),
+            ..Default::default()
+        });
+        let form = SessionForm::from_session(&stored, FieldPolicy::default());
+        let mut saved = stored.clone();
+        form.apply_to(&mut saved);
+        assert_eq!(saved, stored);
+        assert_eq!(saved.protocol.endpoint(), Some(("files", 990)));
+
+        let mut general = GeneralForm::from_session(&stored);
+        assert_eq!(general.port, "990");
+        general.port = "21".to_owned();
+        general.apply_port(&mut saved, &FieldPolicy::default());
+        assert_eq!(saved.protocol.endpoint(), Some(("files", 21)));
     }
 }

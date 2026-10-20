@@ -69,10 +69,10 @@ fn saved(
         tags: Vec::new(),
         protocol: ProtocolConfig::Ftp(FtpSessionConfig {
             host: "127.0.0.1".into(),
-            port: server.addr.port(),
+            port: Some(server.addr.port()),
             security: Some(security),
             username: username.map(str::to_owned),
-            credential,
+            credential: credential.map(Into::into),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,

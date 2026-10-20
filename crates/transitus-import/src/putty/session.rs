@@ -243,19 +243,19 @@ impl SessionMapper {
             .transpose()?;
         Ok(SshSessionConfig {
             host,
-            port,
+            port: Some(port),
             auth_method: if credential.is_some() {
                 Some(SshAuthMethod::PublicKey)
             } else {
                 Some(SshAuthMethod::Password)
             },
             algorithm_profile: None,
-            credential,
-            proxy,
+            credential: credential.map(Into::into),
+            proxy: proxy.map(Into::into),
             username,
             transfer_mode: Some(TransferMode::default()),
             options: SshSessionOptions {
-                forwards,
+                forwards: (!forwards.is_empty()).then_some(forwards),
                 ..SshSessionOptions::default()
             },
         })
@@ -271,10 +271,11 @@ impl SessionMapper {
             .to_owned();
         Ok(TelnetSessionConfig {
             host,
-            port,
+            port: Some(port),
             terminal_type: Some(terminal_type),
             credential: None,
-            proxy,
+            proxy: proxy.map(Into::into),
+            allow_cleartext_credential: None,
         })
     }
 

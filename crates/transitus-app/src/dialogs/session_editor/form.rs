@@ -466,6 +466,7 @@ impl SessionForm {
         }
         self.general.apply(session, &self.policy);
         self.protocols.apply(&mut session.protocol, &self.policy);
+        self.general.apply_port(session, &self.policy);
     }
 
     /// The session a new form creates; validate first. A form without a folder makes a top-level
@@ -698,7 +699,7 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(config.host, "10.0.0.1");
-        assert_eq!(config.port, 2222);
+        assert_eq!(config.port, Some(2222));
         assert_eq!(config.algorithm_profile, Some(profile));
     }
 
@@ -749,7 +750,7 @@ mod tests {
         };
         assert_eq!(
             (config.host.as_str(), config.port, config.security),
-            ("10.0.0.1", 2121, Some(FtpSecurity::ImplicitTls))
+            ("10.0.0.1", Some(2121), Some(FtpSecurity::ImplicitTls))
         );
         assert_eq!(session.protocol.kind_label(), "FTPS");
     }
@@ -768,7 +769,7 @@ mod tests {
 
             assert_eq!(session.protocol.kind_label(), label);
             let config = session.protocol.ssh().expect("ssh settings");
-            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 22));
+            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", Some(22)));
             assert_eq!(config.auth_method, Some(SshAuthMethod::Agent));
             assert_eq!(session.terminal, TerminalSettings::default());
         }
@@ -788,7 +789,7 @@ mod v1_tests {
 
     use super::*;
 
-    const STEMS: [&str; 22] = [
+    const STEMS: [&str; 24] = [
         "ssh-full",
         "ssh-agent-only",
         "ssh-minimal",
@@ -811,6 +812,8 @@ mod v1_tests {
         "vnc-security-tight",
         "vnc-security-ra2",
         "vnc-security-ard",
+        "telnet-socks",
+        "ssh-blank-user",
     ];
 
     /// A frozen session file of the shape the previous build writes, and the session it holds.

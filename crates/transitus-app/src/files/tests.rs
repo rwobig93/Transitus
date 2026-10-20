@@ -91,7 +91,7 @@ fn scp_spec(server: &SshServer) -> ConnectSpec {
         tags: Vec::new(),
         protocol: ProtocolConfig::Scp(SshSessionConfig {
             host: "127.0.0.1".into(),
-            port: server.addr.port(),
+            port: Some(server.addr.port()),
             auth_method: Some(SshAuthMethod::Password),
             ..Default::default()
         }),
@@ -553,7 +553,7 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
         name: "files".into(),
         folder: None,
         tags: Vec::new(),
-        protocol: sftp(server.addr.port()),
+        protocol: sftp(Some(server.addr.port())),
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),
@@ -570,7 +570,7 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
     let tab = rig.open(spec, None);
     rig.until(tab, |status| *status == Status::Connected).await;
 
-    session.protocol = sftp(closed.port());
+    session.protocol = sftp(Some(closed.port()));
     store.save(&session).expect("edit the port");
     rig.files.disconnect(tab, &mut rig.h.windows);
     let _ = rig.files.reconnect(

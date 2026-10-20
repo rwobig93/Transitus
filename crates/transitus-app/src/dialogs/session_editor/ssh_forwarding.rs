@@ -347,7 +347,11 @@ impl ForwardingForm {
     pub fn from_options(options: &SshSessionOptions) -> Self {
         let resolved = options.effective();
         Self {
-            rows: options.forwards.iter().map(ForwardRow::from_spec).collect(),
+            rows: resolved
+                .forwards
+                .iter()
+                .map(ForwardRow::from_spec)
+                .collect(),
             agent: resolved.agent_forwarding,
             x11: X11Draft::from_settings(&resolved.x11),
         }
@@ -431,7 +435,8 @@ impl ForwardingForm {
     pub fn apply(&self, options: &mut SshSessionOptions, policy: &FieldPolicy) {
         let resolved = options.effective();
         if policy.allows(FieldId::Forwarding) && self.row_errors(policy).is_empty() {
-            options.forwards = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
+            let forwards: Vec<_> = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
+            options.forwards.write(forwards, &resolved.forwards);
         }
         if policy.allows(FieldId::AgentForwarding) {
             options
@@ -694,7 +699,7 @@ mod tests {
 
     fn populated() -> SshSessionOptions {
         SshSessionOptions {
-            forwards: vec![
+            forwards: Some(vec![
                 local("127.0.0.1", 15432, "db.internal", 5432),
                 PortForwardSpec::Local {
                     bind_addr: "0.0.0.0".into(),
@@ -717,7 +722,7 @@ mod tests {
                     socks_auth_required: true,
                     credential: Some(CredentialRef::random()),
                 },
-            ],
+            ]),
             agent_forwarding: Some(true),
             x11: Some(X11Settings {
                 mode: X11Mode::Trusted,
@@ -780,7 +785,7 @@ mod tests {
         form.apply(&mut stored, &FieldPolicy::default());
 
         assert!(stored.effective().agent_forwarding);
-        assert_eq!(stored.forwards.len(), 1);
+        assert_eq!(stored.effective().forwards.len(), 1);
         assert!(stored.effective().delegate_credentials);
         assert!(stored.algorithm_override.is_some());
     }
@@ -830,7 +835,7 @@ mod tests {
         let ProtocolConfig::Ssh(saved) = &stored.protocol else {
             panic!("ssh config");
         };
-        assert_eq!(saved.options.forwards.len(), 1);
+        assert_eq!(saved.options.effective().forwards.len(), 1);
         assert!(saved.options.effective().agent_forwarding);
         assert_eq!(saved.options.effective().x11.mode, X11Mode::Untrusted);
         assert!(saved.options.effective().delegate_credentials);
@@ -995,18 +1000,24 @@ mod tests {
     #[test]
     fn invalid_rows_block_the_write_and_valid_ones_save() {
         let mut stored = SshSessionOptions {
-            forwards: vec![local("127.0.0.1", 1, "keep", 1)],
+            forwards: Some(vec![local("127.0.0.1", 1, "keep", 1)]),
             ..Default::default()
         };
         let mut form = form_with(&[filled(ForwardKind::Local)]);
         form.edit(ForwardingEdit::Row(0, RowEdit::TargetPort(String::new())));
 
         form.apply(&mut stored, &FieldPolicy::default());
-        assert_eq!(stored.forwards[0], local("127.0.0.1", 1, "keep", 1));
+        assert_eq!(
+            stored.effective().forwards[0],
+            local("127.0.0.1", 1, "keep", 1)
+        );
 
         form.edit(ForwardingEdit::Row(0, RowEdit::TargetPort("5432".into())));
         form.apply(&mut stored, &FieldPolicy::default());
-        assert_eq!(stored.forwards, [local("127.0.0.1", 0, "db", 5432)]);
+        assert_eq!(
+            stored.forwards,
+            Some(vec![local("127.0.0.1", 0, "db", 5432)])
+        );
     }
 
     #[test]
@@ -1063,7 +1074,7 @@ mod tests {
 
         assert!(form.row_errors(&FieldPolicy::default()).is_empty());
         assert!(matches!(
-            saved.forwards[0],
+            saved.effective().forwards[0],
             PortForwardSpec::Local {
                 allow_non_loopback_bind: true,
                 ..
@@ -1106,7 +1117,7 @@ mod tests {
     #[test]
     fn locked_fields_refuse_edits_and_keep_the_stored_values() {
         let mut ssh = SshSessionConfig::default();
-        ssh.options.forwards = vec![local("127.0.0.1", 1, "keep", 1)];
+        ssh.options.forwards = Some(vec![local("127.0.0.1", 1, "keep", 1)]);
         ssh.options.agent_forwarding = Some(true);
         let mut stored = Session {
             id: SessionId::random(),
@@ -1134,7 +1145,7 @@ mod tests {
         let ProtocolConfig::Ssh(saved) = &stored.protocol else {
             panic!("ssh config");
         };
-        assert_eq!(saved.options.forwards.len(), 1);
+        assert_eq!(saved.options.effective().forwards.len(), 1);
         assert!(saved.options.effective().agent_forwarding);
         assert_eq!(saved.options.effective().x11.mode, X11Mode::Untrusted);
     }
@@ -1182,14 +1193,17 @@ mod tests {
         );
         let mut stored = SshSessionOptions::default();
         form.apply(&mut stored, &policy);
-        assert!(stored.forwards.is_empty(), "a refused set is not written");
+        assert!(
+            stored.effective().forwards.is_empty(),
+            "a refused set is not written"
+        );
 
         let only_loopback = form_with(&[loopback]);
         let mut errors = Vec::new();
         only_loopback.validate(&policy, &mut errors);
         assert!(errors.is_empty());
         only_loopback.apply(&mut stored, &policy);
-        assert_eq!(stored.forwards.len(), 1);
+        assert_eq!(stored.effective().forwards.len(), 1);
 
         let mut errors = Vec::new();
         form.validate(&FieldPolicy::default(), &mut errors);
@@ -1321,7 +1335,10 @@ mod tests {
         ));
         let mut saved = SshSessionOptions::default();
         form.apply(&mut saved, &FieldPolicy::default());
-        assert_eq!(saved.forwards[0].socks_credential(), Some(other));
+        assert_eq!(
+            saved.effective().forwards[0].socks_credential(),
+            Some(other)
+        );
     }
 
     #[test]
@@ -1345,5 +1362,29 @@ mod tests {
             strings::EDITOR_X11_TRUSTED_WARNING,
             transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
         );
+    }
+
+    #[test]
+    fn an_untouched_forward_list_keeps_its_unit_and_an_edited_one_is_stored_whole() {
+        for forwards in [None, Some(Vec::new())] {
+            let mut stored = SshSessionOptions {
+                forwards: forwards.clone(),
+                agent_forwarding: Some(true),
+                ..SshSessionOptions::default()
+            };
+            let form = ForwardingForm::from_options(&stored);
+            form.apply(&mut stored, &FieldPolicy::default());
+            assert_eq!(stored.forwards, forwards, "untouched");
+
+            let mut form = ForwardingForm::from_options(&stored);
+            form.edit(ForwardingEdit::Add);
+            form.edit(ForwardingEdit::Row(0, RowEdit::TargetHost("db".to_owned())));
+            form.edit(ForwardingEdit::Row(
+                0,
+                RowEdit::TargetPort("5432".to_owned()),
+            ));
+            form.apply(&mut stored, &FieldPolicy::default());
+            assert_eq!(stored.forwards.as_ref().map(Vec::len), Some(1));
+        }
     }
 }

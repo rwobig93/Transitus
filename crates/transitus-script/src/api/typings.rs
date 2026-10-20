@@ -1051,7 +1051,7 @@ mod tests {
             "options?: SshSessionOptions;",
             "transfer_mode?: TransferMode | null; username?: string | null }",
             "\tdelegate_credentials?: boolean | null;",
-            "\tforwards?: PortForwardSpec[];",
+            "\tforwards?: PortForwardSpec[] | null;",
             "{ allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: \"local\"; remote_host: string; remote_port: number }",
             "export interface InlineAlgorithms {",
             "export type TransferMode =\n\t/** SFTP only.",
@@ -1069,7 +1069,7 @@ mod tests {
             "\tleft_out?: string[];",
             "\tread_only?: boolean;",
             // VNC and the other protocols.
-            "{ protocol: \"Vnc\"; action_bar?: boolean | null; credential?: string | null; display: VncDisplayOverrides;",
+            "{ protocol: \"Vnc\"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display: VncDisplayOverrides;",
             "\tview_only?: boolean | null;",
             "export type VncSecurityPreference =",
             "{ protocol: \"Serial\"; baud_rate?: number | null;",

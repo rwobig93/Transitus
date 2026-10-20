@@ -205,13 +205,14 @@ impl RdpTarget {
             Err(err) => return Some(Err(err.to_string())),
         };
         let settings = rdp.settings();
+        let connection = session.protocol.effective_connection();
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),
             title: session.name.clone(),
             host: rdp.host.clone(),
-            port: rdp.port,
+            port: rdp.dial_port(),
             security: settings.security,
-            credential: rdp.credential,
+            credential: connection.login.credential.id(),
             scale_percent: settings.scale.percent(),
             reconnect_attempts: settings.reconnect_attempts,
             chain: chain.map(Box::new),

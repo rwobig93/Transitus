@@ -40,7 +40,7 @@ use transitus_core::model::{
 };
 use transitus_core::model::{
     InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SerialLineSettings,
-    SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
+    SmartCardKey, SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
     TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference,
 };
 use transitus_display::Monitor;
@@ -236,19 +236,25 @@ impl SshForm {
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
             delegate_credentials: connection.delegate_credentials,
-            // A choice that restricts nothing is the same as none, and a blank key id no id.
-            smartcard_key: config
-                .options
-                .smartcard_key
-                .clone()
-                .map(|mut choice| {
-                    choice.key_id = choice.key_id.and_then(typed);
-                    choice
-                })
-                .filter(|choice| *choice != SmartCardKeyChoice::default()),
+            smartcard_key: Self::shown_smartcard_key(config),
             transfer_mode: config.extras_settings().transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
         }
+    }
+
+    /// The smart card key as the form shows it: a choice that restricts nothing is the same as
+    /// none, and a blank key id no id.
+    fn shown_smartcard_key(config: &SshSessionConfig) -> Option<SmartCardKeyChoice> {
+        config
+            .connection_settings()
+            .smartcard_key
+            .choice()
+            .cloned()
+            .map(|mut choice| {
+                choice.key_id = choice.key_id.and_then(typed);
+                choice
+            })
+            .filter(|choice| *choice != SmartCardKeyChoice::default())
     }
 
     fn edit(&mut self, edit: SshEdit) {
@@ -295,7 +301,10 @@ impl SshForm {
     /// The transfer mode and the forwarding stay as stored.
     fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
         let resolved = config.connection_settings();
-        if policy.allows(FieldId::SshUsername) {
+        // A name left as stored keeps its unit, an empty one ("explicitly none") included.
+        if policy.allows(FieldId::SshUsername)
+            && self.username != config.username.clone().unwrap_or_default()
+        {
             let name = self.username.trim();
             if SshSessionConfig::validate_username(name).is_ok() {
                 config.username = (!name.is_empty()).then(|| name.to_owned());
@@ -316,8 +325,10 @@ impl SshForm {
                 .delegate_credentials
                 .write(self.delegate_credentials, &resolved.delegate_credentials);
         }
-        if policy.allows(FieldId::SshSmartCardKey) {
-            config.options.smartcard_key = self.smartcard_key.clone();
+        if policy.allows(FieldId::SshSmartCardKey)
+            && self.smartcard_key != Self::shown_smartcard_key(config)
+        {
+            config.options.smartcard_key = self.smartcard_key.clone().map(SmartCardKey::Key);
         }
     }
 
@@ -922,7 +933,10 @@ impl VncForm {
         if policy.allows(FieldId::VncSecurity) {
             display.security.write(self.security, &resolved.security);
         }
-        if policy.allows(FieldId::VncUsername) {
+        // A name left as stored keeps its unit, an empty one ("explicitly none") included.
+        if policy.allows(FieldId::VncUsername)
+            && self.username != display.username.clone().unwrap_or_default()
+        {
             // Control characters never reach the server; an empty name stores none.
             let name: String = self
                 .username
@@ -1008,7 +1022,9 @@ impl FtpForm {
         if policy.allows(FieldId::FtpSecurity) {
             config.security.write(self.security, &resolved.security);
         }
-        if policy.allows(FieldId::FtpUsername) {
+        if policy.allows(FieldId::FtpUsername)
+            && self.username != config.username.clone().unwrap_or_default()
+        {
             let name = self.username.trim();
             if FtpSessionConfig::validate_username(name).is_ok() {
                 config.username = (!name.is_empty()).then(|| name.to_owned());
@@ -1114,7 +1130,7 @@ impl ProtocolForms {
 fn blank_ssh(port: u16) -> SshSessionConfig {
     SshSessionConfig {
         host: String::new(),
-        port,
+        port: Some(port),
         auth_method: None,
         algorithm_profile: None,
         credential: None,
@@ -1130,12 +1146,13 @@ fn blank_ssh(port: u16) -> SshSessionConfig {
 fn blank_ftp(port: u16) -> FtpSessionConfig {
     FtpSessionConfig {
         host: String::new(),
-        port,
+        port: Some(port),
         security: None,
         username: None,
         credential: None,
         passive: None,
         proxy: None,
+        allow_cleartext_credential: None,
     }
 }
 
@@ -1150,10 +1167,11 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
         ProtocolKind::Ftp => ProtocolConfig::Ftp(blank_ftp(default_port)),
         ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: String::new(),
-            port: default_port,
+            port: Some(default_port),
             terminal_type: None,
             credential: None,
             proxy: None,
+            allow_cleartext_credential: None,
         }),
         ProtocolKind::Serial => ProtocolConfig::Serial(SerialSessionConfig {
             port: String::new(),
@@ -1166,7 +1184,7 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
         }),
         ProtocolKind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
             host: String::new(),
-            port: default_port,
+            port: Some(default_port),
             display: RdpDisplayOverrides::default(),
             channels: RdpChannelOverrides::default(),
             security: None,
@@ -1177,11 +1195,12 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
         }),
         ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: String::new(),
-            port: default_port,
+            port: Some(default_port),
             display: VncDisplayOverrides::default(),
             credential: None,
             proxy: None,
             action_bar: None,
+            allow_cleartext_credential: None,
         }),
     }
 }
@@ -2005,7 +2024,7 @@ mod tests {
         let ProtocolConfig::Telnet(telnet) = blank_config(ProtocolKind::Telnet) else {
             panic!("telnet config");
         };
-        assert_eq!(telnet.port, 23);
+        assert_eq!(telnet.port, Some(23));
         assert_eq!(blank_config(ProtocolKind::Sftp).endpoint(), Some(("", 22)));
         assert_eq!(blank_config(ProtocolKind::Scp).endpoint(), Some(("", 22)));
         assert_eq!(blank_config(ProtocolKind::Ftp).endpoint(), Some(("", 21)));
@@ -2181,7 +2200,7 @@ mod tests {
     fn the_ftp_draft_saves_security_username_and_passive_and_refuses_a_line_break() {
         let stored = FtpSessionConfig {
             host: "files".into(),
-            credential: Some(transitus_core::model::CredentialRef::random()),
+            credential: Some(transitus_core::model::CredentialRef::random().into()),
             ..FtpSessionConfig::default()
         };
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ftp(stored.clone()));
@@ -2277,7 +2296,7 @@ mod tests {
             parity: Some(Parity::Even),
             stop_bits: Some(StopBits::Two),
             flow_control: Some(FlowControl::Hardware),
-            credential: Some(transitus_core::model::CredentialRef::random()),
+            credential: Some(transitus_core::model::CredentialRef::random().into()),
         };
         let credential = stored.credential;
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Serial(stored.clone()));
@@ -2290,14 +2309,17 @@ mod tests {
 
         stored.baud_rate = Some(57_600);
         assert_eq!(config, ProtocolConfig::Serial(stored));
-        assert_eq!(config.credential(), credential);
+        assert_eq!(
+            config.credential(),
+            credential.and_then(|choice| choice.id())
+        );
     }
 
     #[test]
     fn a_locked_protocol_field_is_left_as_stored() {
         let stored = SshSessionConfig {
             host: "h".to_owned(),
-            port: 22,
+            port: Some(22),
             auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: None,
             credential: None,
@@ -2370,12 +2392,15 @@ mod tests {
     fn the_new_ssh_fields_leave_the_other_options_alone() {
         let mut stored = stored_ssh();
         stored.options.agent_forwarding = Some(true);
-        stored.options.smartcard_key = Some(transitus_core::model::SmartCardKeyChoice {
-            token_label: Some("token".to_owned()),
-            key_label: None,
-            key_id: None,
-            fingerprint: None,
-        });
+        stored.options.smartcard_key = Some(
+            transitus_core::model::SmartCardKeyChoice {
+                token_label: Some("token".to_owned()),
+                key_label: None,
+                key_id: None,
+                fingerprint: None,
+            }
+            .into(),
+        );
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Scp)));
@@ -2407,7 +2432,10 @@ mod tests {
             "PIV AUTH",
         )))));
         let saved = saved_ssh(&forms, stored, &none());
-        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+        assert_eq!(
+            saved.options.smartcard_key,
+            Some(card_key("PIV AUTH").into())
+        );
         let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved.clone()));
         assert_eq!(reopened.ssh.smartcard_key, Some(card_key("PIV AUTH")));
 
@@ -2419,7 +2447,7 @@ mod tests {
     #[test]
     fn a_stored_choice_that_restricts_nothing_reads_as_any_key() {
         let mut stored = stored_ssh();
-        stored.options.smartcard_key = Some(SmartCardKeyChoice::default());
+        stored.options.smartcard_key = Some(SmartCardKeyChoice::default().into());
         let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
         assert_eq!(forms.ssh.smartcard_key, None);
     }
@@ -2443,7 +2471,7 @@ mod tests {
         };
         assert!(forms.validate(ProtocolKind::Ssh, &none()).is_empty());
         let saved = saved_ssh(&forms, stored.clone(), &none());
-        assert_eq!(saved.options.smartcard_key, Some(typed.clone()));
+        assert_eq!(saved.options.smartcard_key, Some(typed.clone().into()));
         let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved.clone()));
         assert_eq!(reopened.ssh.smartcard_key, Some(typed));
 
@@ -2456,10 +2484,13 @@ mod tests {
         let token_only = saved_ssh(&reopened, saved, &none());
         assert_eq!(
             token_only.options.smartcard_key,
-            Some(SmartCardKeyChoice {
-                token_label: Some("other card".to_owned()),
-                ..SmartCardKeyChoice::default()
-            })
+            Some(
+                SmartCardKeyChoice {
+                    token_label: Some("other card".to_owned()),
+                    ..SmartCardKeyChoice::default()
+                }
+                .into()
+            )
         );
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
         forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKeyLabel(
@@ -2491,10 +2522,13 @@ mod tests {
 
         // A blank stored id reads as no id instead of an error the empty field cannot clear.
         let mut stored = stored_ssh();
-        stored.options.smartcard_key = Some(SmartCardKeyChoice {
-            key_id: Some(String::new()),
-            ..SmartCardKeyChoice::default()
-        });
+        stored.options.smartcard_key = Some(
+            SmartCardKeyChoice {
+                key_id: Some(String::new()),
+                ..SmartCardKeyChoice::default()
+            }
+            .into(),
+        );
         let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
         assert_eq!(forms.ssh.smartcard_key, None);
     }
@@ -2502,14 +2536,17 @@ mod tests {
     #[test]
     fn a_locked_smart_card_key_stays_as_stored() {
         let mut stored = stored_ssh();
-        stored.options.smartcard_key = Some(card_key("PIV AUTH"));
+        stored.options.smartcard_key = Some(card_key("PIV AUTH").into());
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
         forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(None)));
         let policy = FieldPolicy::locking([FieldId::SshSmartCardKey]);
 
         let saved = saved_ssh(&forms, stored, &policy);
 
-        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+        assert_eq!(
+            saved.options.smartcard_key,
+            Some(card_key("PIV AUTH").into())
+        );
     }
 
     #[test]

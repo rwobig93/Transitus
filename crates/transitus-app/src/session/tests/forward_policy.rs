@@ -24,7 +24,7 @@ use crate::session::test_support::{ClosedPort, FakeXServer, wait_until};
 fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
-        port: server.addr.port(),
+        port: Some(server.addr.port()),
         auth_method: Some(SshAuthMethod::Password),
         options,
         ..SshSessionConfig::default()
@@ -71,7 +71,7 @@ fn dynamic(bind_addr: &str) -> PortForwardSpec {
 
 fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
     SshSessionOptions {
-        forwards,
+        forwards: Some(forwards),
         ..SshSessionOptions::default()
     }
 }

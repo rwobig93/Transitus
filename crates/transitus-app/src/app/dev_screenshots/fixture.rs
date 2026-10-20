@@ -163,7 +163,7 @@ fn sessions() -> Vec<Session> {
             "Lab Windows workstation",
             ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desktop.example.test".to_owned(),
-                port: 3389,
+                port: Some(3389),
                 display: Default::default(),
                 credential: None,
                 proxy: None,
@@ -181,11 +181,12 @@ fn sessions() -> Vec<Session> {
             "Lobby display",
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "kiosk-01.example.test".to_owned(),
-                port: 5900,
+                port: Some(5900),
                 display: Default::default(),
                 credential: None,
                 proxy: None,
                 action_bar: None,
+                allow_cleartext_credential: None,
             }),
         ),
         session(
@@ -196,10 +197,11 @@ fn sessions() -> Vec<Session> {
             "Lab access switch",
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch-01.example.test".to_owned(),
-                port: 23,
+                port: Some(23),
                 terminal_type: Some("xterm-256color".to_owned()),
                 credential: None,
                 proxy: None,
+                allow_cleartext_credential: None,
             }),
         ),
     ]

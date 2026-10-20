@@ -788,10 +788,10 @@ impl MappedSession {
                 let username = fields.login_name(names);
                 let config = SshSessionConfig {
                     host: host.clone(),
-                    port,
+                    port: Some(port),
                     auth_method: Some(auth_method),
                     algorithm_profile: None,
-                    credential: key_file.as_ref().map(|entry| entry.id),
+                    credential: key_file.as_ref().map(|entry| entry.id.into()),
                     proxy: None,
                     username,
                     transfer_mode: Some(TransferMode::default()),
@@ -819,7 +819,7 @@ impl MappedSession {
                 };
                 ProtocolConfig::Ftp(FtpSessionConfig {
                     host: host.clone(),
-                    port,
+                    port: Some(port),
                     security: Some(FtpSecurity::ExplicitTls),
                     username,
                     ..FtpSessionConfig::default()
@@ -829,15 +829,16 @@ impl MappedSession {
                 read_firewall(fields)?;
                 ProtocolConfig::Telnet(TelnetSessionConfig {
                     host: host.clone(),
-                    port,
+                    port: Some(port),
                     terminal_type: Some(terminal_type(fields)?),
                     credential: None,
                     proxy: None,
+                    allow_cleartext_credential: None,
                 })
             }
             Kind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
                 host: host.clone(),
-                port,
+                port: Some(port),
                 display: RdpDisplayOverrides::default(),
                 credential: None,
                 proxy: None,

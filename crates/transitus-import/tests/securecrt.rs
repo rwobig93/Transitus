@@ -97,14 +97,14 @@ fn an_ssh2_session_maps_host_port_and_its_key_file() {
         panic!("an SSH session");
     };
     assert_eq!(ssh.host, "core-sw-1.example.test");
-    assert_eq!(ssh.port, 2222);
+    assert_eq!(ssh.port, Some(2222));
     assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(ssh.proxy, None);
 
     let [key] = bundle.credentials.as_slice() else {
         panic!("exactly the key file reference");
     };
-    assert_eq!(ssh.credential, Some(key.id));
+    assert_eq!(ssh.credential, Some(key.id.into()));
     let EntryKind::KeyFileRef(path) = &key.kind else {
         panic!("a key file reference, never a password");
     };
@@ -119,7 +119,7 @@ fn a_telnet_session_maps_the_port_and_a_terminal_type() {
         panic!("a Telnet session");
     };
     assert_eq!(telnet.host, "edge-rtr.example.test");
-    assert_eq!(telnet.port, 23);
+    assert_eq!(telnet.port, Some(23));
     assert_eq!(telnet.terminal_type.as_deref(), Some("vt220"));
 }
 
@@ -146,7 +146,7 @@ fn an_rdp_session_maps_the_target() {
         panic!("an RDP session");
     };
     assert_eq!(rdp.host, "win-jump.example.test");
-    assert_eq!(rdp.port, 3389);
+    assert_eq!(rdp.port, Some(3389));
 }
 
 #[test]
@@ -160,12 +160,12 @@ fn an_sftp_session_maps_like_ssh2_into_an_sftp_session() {
     let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
         panic!("an SFTP session");
     };
-    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 22));
+    assert_eq!((sftp.host.as_str(), sftp.dial_port()), ("files.test", 22));
     assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = bundle.credentials.as_slice() else {
         panic!("exactly the key file reference");
     };
-    assert_eq!(sftp.credential, Some(key.id));
+    assert_eq!(sftp.credential, Some(key.id.into()));
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
     let ProtocolConfig::Ftp(ftp) = &session.protocol else {
         panic!("an FTP session");
     };
-    assert_eq!((ftp.host.as_str(), ftp.port), ("ftp.test", 2069));
+    assert_eq!((ftp.host.as_str(), ftp.dial_port()), ("ftp.test", 2069));
     assert_eq!(ftp.username.as_deref(), Some("ops"));
     assert_eq!(ftp.security, Some(FtpSecurity::ExplicitTls), "fails closed");
     assert_eq!(ftp.passive, Some(true));
@@ -189,7 +189,7 @@ fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
     let ProtocolConfig::Ftp(ftp) = &defaulted.entities.sessions[0].protocol else {
         panic!("an FTP session");
     };
-    assert_eq!((ftp.port, ftp.username.as_deref()), (21, None));
+    assert_eq!((ftp.dial_port(), ftp.username.as_deref()), (21, None));
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn a_single_file_parses_into_the_root_folder_named_after_its_host() {
     let ProtocolConfig::Ssh(ssh) = &session.protocol else {
         panic!("an SSH session");
     };
-    assert_eq!(ssh.port, 22);
+    assert_eq!(ssh.port, Some(22));
     assert_eq!(ssh.auth_method, Some(SshAuthMethod::Password));
     assert_eq!(ssh.credential, None);
     assert!(bundle.credentials.is_empty());

@@ -538,7 +538,7 @@ pub mod test_support {
             tags: vec!["keep".to_owned()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: host.to_owned(),
-                port: 22,
+                port: Some(22),
                 auth_method: Some(SshAuthMethod::Agent),
                 algorithm_profile: None,
                 credential: None,
@@ -678,7 +678,7 @@ mod tests {
         let bastion = ssh_session("bastion", lab.id, "b.example");
         let mut inner = ssh_session("inner", lab.id, "10.0.0.5");
         if let transitus_core::model::ProtocolConfig::Ssh(c) = &mut inner.protocol {
-            c.proxy = Some(ProxyRef::Session(bastion.id));
+            c.proxy = Some(ProxyRef::Session(bastion.id).into());
         }
         let (_dir, store) = store_with(&[lab], &[bastion.clone(), inner.clone()]);
         let profile = SshConfigProfile {

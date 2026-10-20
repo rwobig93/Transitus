@@ -4,8 +4,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
-    ButtonBar, ColorProfile, CredentialRef, Folder, HighlightProfile, KeepaliveProfile, ProxyRef,
-    Session, SessionId, SshConfigProfile, SshConfigProfileId,
+    ButtonBar, ColorProfile, CredentialChoice, CredentialRef, Folder, HighlightProfile,
+    KeepaliveProfile, ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile,
+    SshConfigProfileId,
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, VaultEntry};
@@ -109,10 +110,10 @@ impl ImportBundle {
     pub fn without_credential_refs(&mut self, ids: &HashSet<CredentialRef>) -> Vec<UnmappedField> {
         let mut cleared = Vec::new();
         for session in &mut self.entities.sessions {
-            let mut count = usize::from(clear(session.protocol.credential_mut(), ids));
-            if let Some(Some(
+            let mut count = usize::from(clear_unit(session.protocol.credential_mut(), ids));
+            if let Some(Some(ProxyChoice::Via(
                 ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. },
-            )) = session.protocol.proxy_mut()
+            ))) = session.protocol.proxy_mut()
             {
                 count += usize::from(clear(credential, ids));
             }
@@ -136,6 +137,18 @@ fn clear(slot: &mut Option<CredentialRef>, ids: &HashSet<CredentialRef>) -> bool
     let held = slot.is_some_and(|id| ids.contains(&id));
     if held {
         *slot = None;
+    }
+    held
+}
+
+/// Clears a session credential held in `ids` to an explicit "no stored credential", so the
+/// session does not inherit one in its place.
+fn clear_unit(slot: &mut Option<CredentialChoice>, ids: &HashSet<CredentialRef>) -> bool {
+    let held = slot
+        .and_then(CredentialChoice::id)
+        .is_some_and(|id| ids.contains(&id));
+    if held {
+        *slot = Some(CredentialChoice::None);
     }
     held
 }
@@ -260,7 +273,9 @@ impl Entities {
             {
                 renames.remap(ItemKind::SshConfigProfile, profile);
             }
-            if let Some(Some(ProxyRef::Session(SessionId(jump)))) = session.protocol.proxy_mut() {
+            if let Some(Some(ProxyChoice::Via(ProxyRef::Session(SessionId(jump))))) =
+                session.protocol.proxy_mut()
+            {
                 renames.remap(ItemKind::Session, jump);
             }
         }

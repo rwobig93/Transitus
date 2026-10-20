@@ -127,7 +127,7 @@ fn an_rdp_profile_maps_the_target_and_its_security() {
         panic!("an RDP session");
     };
     assert_eq!(rdp.host, "win-jump.example.test");
-    assert_eq!(rdp.port, 3390);
+    assert_eq!(rdp.port, Some(3390));
     assert_eq!(rdp.security, Some(RdpSecurity::TlsOnly));
     assert_eq!(rdp.proxy, None);
 }
@@ -189,7 +189,7 @@ fn a_vnc_profile_maps_the_display_number_user_and_view_only() {
         panic!("a VNC session");
     };
     assert_eq!(vnc.host, "10.0.0.20");
-    assert_eq!(vnc.port, 5901, "display :1");
+    assert_eq!(vnc.port, Some(5901), "display :1");
     assert_eq!(vnc.display.username.as_deref(), Some("viewer"));
     assert_eq!(vnc.display.view_only, Some(true));
 }
@@ -207,7 +207,7 @@ fn vnc_short_ports_are_display_numbers_and_long_ones_are_ports() {
         let ProtocolConfig::Vnc(vnc) = &bundle.entities.sessions[0].protocol else {
             panic!("a VNC session");
         };
-        assert_eq!(vnc.port, expected, "{server}");
+        assert_eq!(vnc.port, Some(expected), "{server}");
     }
 }
 
@@ -219,12 +219,12 @@ fn an_ssh_profile_maps_the_target_and_its_key_file() {
         panic!("an SSH session");
     };
     assert_eq!(ssh.host, "bastion.example.test");
-    assert_eq!(ssh.port, 22);
+    assert_eq!(ssh.port, Some(22));
     assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = bundle
         .credentials
         .iter()
-        .filter(|entry| Some(entry.id) == ssh.credential)
+        .filter(|entry| Some(entry.id) == ssh.credential.and_then(|choice| choice.id()))
         .collect::<Vec<_>>()[..]
     else {
         panic!("exactly the key file reference");
@@ -271,12 +271,12 @@ fn an_sftp_profile_maps_like_ssh_into_an_sftp_session() {
     let ProtocolConfig::Sftp(sftp) = &bundle.entities.sessions[0].protocol else {
         panic!("an SFTP session");
     };
-    assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 2200));
+    assert_eq!((sftp.host.as_str(), sftp.dial_port()), ("files.test", 2200));
     assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = &bundle.credentials[..] else {
         panic!("exactly the identity file reference");
     };
-    assert_eq!(sftp.credential, Some(key.id));
+    assert_eq!(sftp.credential, Some(key.id.into()));
     assert!(unmapped(&bundle, "p").is_empty());
 
     let defaulted = parse(&profile("sftp", "server=files.test")).expect("parse");
@@ -439,7 +439,7 @@ fn server_values_cover_ipv6_and_ports() {
     let ProtocolConfig::Ssh(ssh) = &session(&bundle, "gateway-v6").protocol else {
         panic!("an SSH session");
     };
-    assert_eq!((ssh.host.as_str(), ssh.port), ("2001:db8::1", 2200));
+    assert_eq!((ssh.host.as_str(), ssh.dial_port()), ("2001:db8::1", 2200));
 
     for (server, host, port) in [
         ("[2001:db8::2]", "2001:db8::2", 22),
@@ -450,7 +450,11 @@ fn server_values_cover_ipv6_and_ports() {
         let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
             panic!("an SSH session");
         };
-        assert_eq!((ssh.host.as_str(), ssh.port), (host, port), "{server}");
+        assert_eq!(
+            (ssh.host.as_str(), ssh.dial_port()),
+            (host, port),
+            "{server}"
+        );
     }
 }
 
@@ -617,7 +621,10 @@ fn a_keyboard_interactive_profile_keeps_its_stored_password() {
         panic!("an SSH session");
     };
     assert_eq!(ssh.auth_method, Some(SshAuthMethod::KeyboardInteractive));
-    let id = ssh.credential.expect("the stored password");
+    let id = ssh
+        .credential
+        .and_then(|choice| choice.id())
+        .expect("the stored password");
     assert_eq!(password_of(&bundle, id), RDP_PASSWORD);
     assert!(!unmapped(&bundle, "p").contains(&"password".to_owned()));
     bundle.validate().expect("a consistent bundle");

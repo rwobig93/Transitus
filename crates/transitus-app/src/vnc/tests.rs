@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::window;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
@@ -24,6 +25,7 @@ use transitus_core::tab_title::{TabTitle, TabTitleMode};
 use transitus_display::DisplayRequest;
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
+use transitus_rfb::session::ReconnectPolicy;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::jump::ChainConnector;
 use transitus_ssh::resources::ResourceProbe;
@@ -35,7 +37,7 @@ use super::tab::{TabState, VncTab};
 use super::{ConnectEnv, Message, VncKey, VncSessions};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::rdp_session::RdpKey;
-use crate::session::spec::SessionKey;
+use crate::session::spec::{SavedStop, SessionKey};
 use crate::session::test_support::{PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
@@ -1975,4 +1977,312 @@ async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
         Some(strings::TAB_MENU_SESSION_GONE)
     );
     assert_eq!(host_port_of(&mut windows, saved_tab), addr.port());
+}
+
+// ---- Automatic reconnects of a saved tab read the saved session again ----
+
+/// A VNC-auth [`fake_server`] that counts the connections it took and drops the open ones on
+/// [`cut`](Self::cut), as a lost link does.
+struct CutServer {
+    addr: SocketAddr,
+    accepted: Arc<AtomicUsize>,
+    cut: Arc<Notify>,
+}
+
+impl CutServer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let cut = Arc::new(Notify::new());
+        let (count, cutting) = (accepted.clone(), cut.clone());
+        tokio::spawn(async move {
+            while let Ok((io, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let cutting = cutting.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = serve(io, Offer::VncAuth) => {}
+                        () = cutting.notified() => {}
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            accepted,
+            cut,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+
+    fn cut(&self) {
+        self.cut.notify_waiters();
+    }
+}
+
+/// A registry whose reconnects wait only briefly.
+fn quick_retries() -> (VncSessions, mpsc::UnboundedReceiver<Message>) {
+    let mut vnc = VncSessions {
+        policy: ReconnectPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(20),
+        },
+        ..VncSessions::default()
+    };
+    let hub = vnc.take_hub();
+    (vnc, hub)
+}
+
+async fn until_connected(
+    tab: TabId,
+    vnc: &mut VncSessions,
+    hub: &mut mpsc::UnboundedReceiver<Message>,
+    windows: &mut WindowModes,
+) {
+    pump_until(vnc, hub, windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+}
+
+/// Cuts `server`'s link of the connected `tab` and delivers events until the tab is connected
+/// again or has closed.
+async fn cut_and_settle(
+    server: &CutServer,
+    tab: TabId,
+    vnc: &mut VncSessions,
+    hub: &mut mpsc::UnboundedReceiver<Message>,
+    windows: &mut WindowModes,
+) -> TabState {
+    assert_eq!(state(windows, tab), TabState::Connected);
+    server.cut();
+    pump_until(vnc, hub, windows, |windows| {
+        matches!(state(windows, tab), TabState::Reconnecting { .. })
+    })
+    .await;
+    pump_until(vnc, hub, windows, |windows| {
+        matches!(
+            state(windows, tab),
+            TabState::Connected | TabState::Closed { .. }
+        )
+    })
+    .await;
+    state(windows, tab)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_reconnect_of_a_saved_tab_dials_the_edited_port_and_the_tab_follows() {
+    let data = Data::new();
+    let (first, second) = (CutServer::start().await, CutServer::start().await);
+    let mut saved = vnc_session("desktop", first.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let (mut vnc, mut hub) = quick_retries();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    until_connected(tab, &mut vnc, &mut hub, &mut windows).await;
+
+    let mut edited = vnc_session("desktop", second.port(), Some(data.credential)).protocol;
+    if let ProtocolConfig::Vnc(config) = &mut edited {
+        config.display.view_only = true;
+    }
+    saved.protocol = edited;
+    data.save(&saved);
+    let settled = cut_and_settle(&first, tab, &mut vnc, &mut hub, &mut windows).await;
+
+    assert_eq!(settled, TabState::Connected);
+    assert_eq!((first.accepted(), second.accepted()), (1, 1));
+    assert_eq!(host_port_of(&mut windows, tab), second.port());
+    assert_eq!(connections(&mut windows, tab), 1, "no manual reconnect");
+    let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    assert_eq!(
+        vnc_tab.refusal(),
+        Some(super::input::Refusal::ViewOnly),
+        "the edited view-only setting applies"
+    );
+}
+
+/// Connects saved session `saved` (on `server`) in a fresh registry, lets `edit` change the
+/// data directory, cuts the link and returns how the tab settled and whether it offers
+/// Reconnect.
+async fn settled_after_edit(
+    data: &Data,
+    server: &CutServer,
+    saved: &Session,
+    edit: impl FnOnce(&Data),
+) -> (TabState, bool) {
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let (mut vnc, mut hub) = quick_retries();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    until_connected(tab, &mut vnc, &mut hub, &mut windows).await;
+    edit(data);
+    let settled = cut_and_settle(server, tab, &mut vnc, &mut hub, &mut windows).await;
+    let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    (settled, vnc_tab.can_reconnect())
+}
+
+fn closed_with(reason: impl Into<String>) -> TabState {
+    TabState::Closed {
+        error: Some(reason.into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_session_stops_the_automatic_reconnect_and_offers_reconnect() {
+    let data = Data::new();
+    let server = CutServer::start().await;
+    let saved = vnc_session("desktop", server.port(), Some(data.credential));
+    data.save(&saved);
+
+    let settled = settled_after_edit(&data, &server, &saved, |data| {
+        TypedStore::<Session>::open(data.dir.path(), 3)
+            .expect("store")
+            .delete(saved.id)
+            .expect("delete");
+    })
+    .await;
+
+    assert_eq!(
+        settled,
+        (closed_with(strings::saved_stop(&SavedStop::Gone)), true)
+    );
+    assert_eq!(server.accepted(), 1, "no attempt after the stop");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_credential_or_a_locked_vault_for_an_edited_server_stops_the_automatic_reconnect() {
+    let data = Data::new();
+    let (server, other) = (CutServer::start().await, CutServer::start().await);
+    let mut saved = vnc_session("desktop", server.port(), Some(data.credential));
+    data.save(&saved);
+    let lock = |data: &Data| data.vault.lock().expect("vault").lock();
+
+    let mut changed = saved.clone();
+    changed.protocol =
+        vnc_session("desktop", server.port(), Some(CredentialRef::random())).protocol;
+    let settled = settled_after_edit(&data, &server, &saved, |data| {
+        lock(data);
+        data.save(&changed);
+    })
+    .await;
+    assert_eq!(
+        settled,
+        (closed_with(strings::VNC_RETRY_STOP_CREDENTIAL), true)
+    );
+    assert_eq!(server.accepted(), 1);
+
+    let data = Data::new();
+    saved.protocol = vnc_session("desktop", server.port(), Some(data.credential)).protocol;
+    data.save(&saved);
+    let mut moved = saved.clone();
+    moved.protocol = vnc_session("desktop", other.port(), Some(data.credential)).protocol;
+    let settled = settled_after_edit(&data, &server, &saved, |data| {
+        lock(data);
+        data.save(&moved);
+    })
+    .await;
+    assert_eq!(settled, (closed_with(strings::VNC_RETRY_STOP_VAULT), true));
+    assert_eq!((server.accepted(), other.accepted()), (2, 0));
+}
+
+/// Types the password into `tab`, which asks for it, and reconnects it from the bar.
+async fn type_and_reconnect(
+    tab: TabId,
+    env: &ConnectEnv<'_>,
+    vnc: &mut VncSessions,
+    hub: &mut mpsc::UnboundedReceiver<Message>,
+    windows: &mut WindowModes,
+) {
+    pump_until(vnc, hub, windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    assert!(vnc_tab.asks_for_password());
+    vnc_tab.type_password(VNC_PASSWORD);
+    assert_eq!(vnc.reconnect(tab, env, windows), None);
+    until_connected(tab, vnc, hub, windows).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_password_follows_a_security_edit_but_is_never_sent_to_an_edited_server() {
+    let data = Data::new();
+    let (first, second) = (CutServer::start().await, CutServer::start().await);
+    let mut saved = vnc_session("desktop", first.port(), None);
+    data.save(&saved);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let (mut vnc, mut hub) = quick_retries();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    type_and_reconnect(tab, &env, &mut vnc, &mut hub, &mut windows).await;
+
+    // Same server, another security choice: a new negotiator, still with the typed password.
+    if let ProtocolConfig::Vnc(config) = &mut saved.protocol {
+        config.display.security = VncSecurityPreference::Auto;
+    }
+    data.save(&saved);
+    let settled = cut_and_settle(&first, tab, &mut vnc, &mut hub, &mut windows).await;
+    assert_eq!(settled, TabState::Connected);
+    assert_eq!(first.accepted(), 3);
+
+    saved.protocol = vnc_session("desktop", second.port(), None).protocol;
+    data.save(&saved);
+    let settled = cut_and_settle(&first, tab, &mut vnc, &mut hub, &mut windows).await;
+    assert_eq!(settled, closed_with(strings::VNC_RETRY_STOP_TYPED));
+    assert_eq!((first.accepted(), second.accepted()), (3, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
+    let server = CutServer::start().await;
+    let no_chains = |_: &str, _| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        tab_title: &TabTitle::app_default(),
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let (mut vnc, mut hub) = quick_retries();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: server.port(),
+    };
+    let _ = vnc
+        .connect_quick(&request, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    type_and_reconnect(tab, &env, &mut vnc, &mut hub, &mut windows).await;
+
+    let settled = cut_and_settle(&server, tab, &mut vnc, &mut hub, &mut windows).await;
+    assert_eq!(settled, TabState::Connected);
+    assert_eq!(server.accepted(), 3);
+    assert_eq!(host_port_of(&mut windows, tab), server.port());
 }

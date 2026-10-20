@@ -11,7 +11,8 @@
 //! - [`RfbConnection`] is the display-oriented `Transport`-style lifecycle: connect, run,
 //!   reconnect with backoff after a transient loss ([`ReconnectPolicy`]), close. A
 //!   user-initiated close, an authentication failure or a refused server identity never
-//!   reconnects.
+//!   reconnects. An owner can decide each reconnect's stream and security again, or stop the
+//!   reconnects ([`RfbConnection::spawn_respec`], [`Respec`]).
 //!
 //! # Rules the session enforces
 //!
@@ -62,7 +63,8 @@ use crate::pseudo::extended_clipboard::{
 };
 use crate::pseudo::{PseudoRectangle, ServerFeatures};
 use crate::security::{
-    Classification, NegotiatedSecurity, SecureStream, SecurityNegotiator, SecurityRegistry,
+    BoxFuture, Classification, NegotiatedSecurity, SecureStream, SecurityNegotiator,
+    SecurityRegistry,
 };
 use crate::version::ProtocolVersion;
 
@@ -982,6 +984,36 @@ pub fn is_transient(error: &RfbError) -> bool {
     matches!(error, RfbError::Io(_) | RfbError::TimedOut(_))
 }
 
+/// Opens a fresh stream for one connection attempt.
+pub type Connect<S> = Arc<dyn Fn() -> BoxFuture<'static, io::Result<S>> + Send + Sync>;
+
+/// What the coming reconnect attempt uses, decided by the owner's [`RespecHook`].
+pub enum Respec<S> {
+    /// The stream opener and negotiator of the attempt before.
+    Keep,
+    /// These from this attempt on; view-only and the connect timeout stay.
+    Replace {
+        connect: Connect<S>,
+        negotiator: SecurityNegotiator,
+    },
+    /// No more attempts: the connection ends with [`LinkState::Closed`] carrying the reason.
+    Stop(String),
+}
+
+impl<S> fmt::Debug for Respec<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keep => f.write_str("Keep"),
+            Self::Replace { .. } => f.write_str("Replace"),
+            Self::Stop(reason) => f.debug_tuple("Stop").field(reason).finish(),
+        }
+    }
+}
+
+/// Asked with the attempt number (1-based) after the backoff wait and before each reconnect
+/// attempt; never before the first connect.
+pub type RespecHook<S> = Box<dyn FnMut(u32) -> BoxFuture<'static, Respec<S>> + Send>;
+
 /// Aborts the connection task when dropped.
 #[derive(Debug)]
 pub struct ConnectionTask(tokio::task::JoinHandle<()>);
@@ -1041,6 +1073,25 @@ impl RfbConnection {
         Fut: Future<Output = io::Result<S>> + Send + 'static,
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        let connect: Connect<S> =
+            Arc::new(move || -> BoxFuture<'static, io::Result<S>> { Box::pin(connect()) });
+        Self::spawn_respec(connect, negotiator, options, policy, sink, deliver, None)
+    }
+
+    /// Like [`Self::spawn_with`], asking `respec` before every reconnect attempt what that
+    /// attempt connects with (see [`Respec`]); `None` reconnects as [`Self::spawn_with`] does.
+    pub fn spawn_respec<S>(
+        connect: Connect<S>,
+        negotiator: SecurityNegotiator,
+        options: SessionOptions,
+        policy: ReconnectPolicy,
+        sink: Box<dyn FramebufferSink>,
+        deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
+        respec: Option<RespecHook<S>>,
+    ) -> (SessionHandle, ConnectionTask)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel(COMMAND_QUEUE);
         let redraw = Arc::new(AtomicBool::new(false));
         let handle = SessionHandle {
@@ -1048,6 +1099,8 @@ impl RfbConnection {
             redraw: redraw.clone(),
         };
         let supervisor = Supervisor {
+            connect,
+            respec,
             negotiator,
             options,
             policy,
@@ -1058,26 +1111,26 @@ impl RfbConnection {
                 redraw,
             },
         };
-        let task = tokio::spawn(supervisor.run(connect));
+        let task = tokio::spawn(supervisor.run());
         (handle, ConnectionTask(task))
     }
 }
 
-async fn connect_once<F, Fut, S>(
-    connect: &F,
+async fn connect_once<S>(
+    connect: &Connect<S>,
     negotiator: &SecurityNegotiator,
     options: &SessionOptions,
 ) -> Result<RfbSession<S>, RfbError>
 where
-    F: Fn() -> Fut,
-    Fut: Future<Output = io::Result<S>>,
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let stream = connect().await?;
     RfbSession::establish(stream, negotiator, options).await
 }
 
-struct Supervisor {
+struct Supervisor<S> {
+    connect: Connect<S>,
+    respec: Option<RespecHook<S>>,
     negotiator: SecurityNegotiator,
     options: SessionOptions,
     policy: ReconnectPolicy,
@@ -1086,13 +1139,8 @@ struct Supervisor {
     events: Events,
 }
 
-impl Supervisor {
-    async fn run<F, Fut, S>(mut self, connect: F)
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = io::Result<S>>,
-        S: AsyncRead + AsyncWrite + Unpin + Send,
-    {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
+    async fn run(mut self) {
         let mut attempt = 0u32;
         let mut was_up = false;
         if !self.events.send(SessionEvent::Link(LinkState::Connecting)) {
@@ -1100,7 +1148,7 @@ impl Supervisor {
         }
         loop {
             let timeout = self.options.connect_timeout;
-            let connecting = connect_once(&connect, &self.negotiator, &self.options);
+            let connecting = connect_once(&self.connect, &self.negotiator, &self.options);
             let outcome = pausable_timeout(timeout, self.negotiator.prompting(), connecting)
                 .await
                 .unwrap_or(Err(RfbError::TimedOut(timeout)));
@@ -1144,6 +1192,19 @@ impl Supervisor {
             };
             if !self.events.send(SessionEvent::Link(state)) || !self.wait(delay).await {
                 return;
+            }
+            if let Some(respec) = self.respec.as_mut() {
+                match respec(attempt).await {
+                    Respec::Keep => {}
+                    Respec::Replace {
+                        connect,
+                        negotiator,
+                    } => {
+                        self.connect = connect;
+                        self.negotiator = negotiator;
+                    }
+                    Respec::Stop(reason) => return self.closed(Some(reason)),
+                }
             }
         }
     }
@@ -2036,6 +2097,129 @@ mod tests {
         assert!(connection.handle.set_view_only(false));
         assert!(connection.handle.key(true, 0x61, None));
         assert_eq!(server.client_message().await[0], 4);
+    }
+
+    fn boxed(
+        connect: impl Fn() -> std::future::Ready<io::Result<DuplexStream>> + Send + Sync + 'static,
+    ) -> Connect<DuplexStream> {
+        Arc::new(move || -> BoxFuture<'static, io::Result<DuplexStream>> { Box::pin(connect()) })
+    }
+
+    /// A connection over [`pipes`] without a password whose reconnects ask `respec`; the
+    /// attempt numbers it was asked with are recorded.
+    fn spawn_respecting(
+        mut respec: impl FnMut(u32) -> Respec<DuplexStream> + Send + 'static,
+    ) -> (
+        RfbConnection,
+        Accepted,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<u32>>>,
+    ) {
+        let (connect, accepted, count) = pipes();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let hook: RespecHook<DuplexStream> = Box::new(move |attempt| {
+            log.lock().unwrap().push(attempt);
+            Box::pin(std::future::ready(respec(attempt)))
+        });
+        let policy = ReconnectPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(100),
+            max_backoff: Duration::from_millis(250),
+        };
+        let (tx, events) = mpsc::unbounded_channel();
+        let (handle, task) = RfbConnection::spawn_respec(
+            boxed(connect),
+            negotiator(None),
+            SessionOptions::default(),
+            policy,
+            Box::new(Recorder::default()),
+            move |event| tx.send(event).is_ok(),
+            Some(hook),
+        );
+        let connection = RfbConnection {
+            handle,
+            events,
+            task,
+        };
+        (connection, accepted, count, asked)
+    }
+
+    async fn connected(connection: &mut RfbConnection) {
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replacement_serves_the_next_reconnect_and_the_first_connect_is_not_asked_about() {
+        let (fresh, mut fresh_accepted, fresh_count) = pipes();
+        let mut replacement = Some(boxed(fresh));
+        let (mut connection, mut accepted, count, asked) =
+            spawn_respecting(move |_| match replacement.take() {
+                Some(connect) => Respec::Replace {
+                    connect,
+                    negotiator: negotiator(Some(PASSWORD)),
+                },
+                None => Respec::Keep,
+            });
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "not asked before the first connect"
+        );
+
+        drop(server);
+        // VNC authentication succeeds only with the replaced negotiator's password.
+        let far = fresh_accepted.recv().await.unwrap();
+        let _server = Server::accept(far, VNC_AUTH_ID, 8, 8).await;
+        connected(&mut connection).await;
+        assert_eq!(*asked.lock().unwrap(), [1]);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the old opener is not used again"
+        );
+        assert_eq!(fresh_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_reconnects_with_the_same_opener_and_is_asked_before_every_attempt() {
+        let (mut connection, mut accepted, count, asked) = spawn_respecting(|_| Respec::Keep);
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+
+        drop(server);
+        drop(accepted.recv().await.unwrap());
+        let _server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+        assert_eq!(*asked.lock().unwrap(), [1, 2]);
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_closes_with_its_reason_and_makes_no_further_attempt() {
+        let (mut connection, mut accepted, count, asked) =
+            spawn_respecting(|_| Respec::Stop("the session was deleted".to_owned()));
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+
+        drop(server);
+        let closed = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Link(LinkState::Closed { .. }))
+        })
+        .await;
+        assert_eq!(
+            closed,
+            SessionEvent::Link(LinkState::Closed {
+                error: Some("the session was deleted".to_owned())
+            })
+        );
+        assert_eq!(*asked.lock().unwrap(), [1]);
+        assert_eq!(count.load(Ordering::SeqCst), 1, "no attempt after the stop");
+        assert!(accepted.try_recv().is_err());
     }
 
     #[test]

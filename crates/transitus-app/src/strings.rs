@@ -3282,6 +3282,30 @@ pub fn rdp_retry_stop_route(reason: &str) -> String {
     )
 }
 
+/// How [`saved_stop`] and the VNC reasons below start, so a VNC tab reports them as a lost
+/// connection.
+pub const SAVED_STOP_START: &str = "The saved session";
+/// Why a VNC tab stopped reconnecting on its own: its saved session now signs in with another
+/// credential, which only a manual reconnect uses.
+pub const VNC_RETRY_STOP_CREDENTIAL: &str = RDP_RETRY_STOP_CREDENTIAL;
+/// Why a VNC tab stopped reconnecting on its own: its saved session changed how it connects and
+/// the vault cannot give its password now.
+pub const VNC_RETRY_STOP_VAULT: &str = "The saved session changed and its password cannot be read from the vault (locked or missing), so the tab stopped reconnecting";
+/// Why a VNC tab stopped reconnecting on its own: its saved session now connects to another
+/// server, which the password typed into the tab is not sent to.
+pub const VNC_RETRY_STOP_TYPED: &str = "The saved session now connects to another server, which the password typed into the tab is not sent to, so the tab stopped reconnecting";
+/// Why a VNC tab stopped reconnecting on its own: the jump hosts of its saved session need a
+/// login the tab did not open, which a manual reconnect opens.
+pub const VNC_RETRY_STOP_JUMP_LOGIN: &str = "The saved session now needs another jump host login, which Reconnect opens, so the tab stopped reconnecting";
+
+/// Why a VNC tab stopped reconnecting on its own: the route of its saved session (jump hosts,
+/// proxy) cannot be used.
+pub fn vnc_retry_stop_route(reason: &str) -> String {
+    format!(
+        "The saved session's jump host or proxy cannot be used, so the tab stopped reconnecting: {reason}"
+    )
+}
+
 // Sessions (5-11): prompts
 pub const PROMPT_OK: &str = "OK";
 pub const PROMPT_CANCEL: &str = "Cancel";

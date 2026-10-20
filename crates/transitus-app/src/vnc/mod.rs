@@ -11,6 +11,7 @@
 //!   workspace tab's generic `Content::RemoteDisplay`, shared with RDP;
 //! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
 //! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
+//! - [`retry`] makes a saved session's automatic reconnects read the session again;
 //! - [`multimonitor`] splits a tab's desktop into one window per remote screen (7-6), shown
 //!   through the shared monitor windows (7-17);
 //! - this file is the registry, [`VncSessions`]: it opens tabs and routes connection events
@@ -20,7 +21,8 @@
 //!
 //! Connect (session tree, quick connect) -> [`VncSessions::connect_saved`] or
 //! [`VncSessions::connect_quick`] opens a tab through `WindowModes::open_session` -> the tab
-//! starts an `RfbConnection` (reconnects with backoff after a transient loss) -> its events come
+//! starts an `RfbConnection` (reconnects with backoff after a transient loss; a saved session's
+//! tab reads the session again before each, [`Message::Retargeted`]) -> its events come
 //! back as [`Message`]s -> the tab closes (any path) and is dropped, which aborts the
 //! connection task and closes the socket or tunnel.
 //!
@@ -52,6 +54,7 @@ pub mod connect;
 pub mod input;
 pub mod multimonitor;
 pub mod pins;
+pub mod retry;
 pub mod tab;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -73,18 +76,18 @@ use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 
-use self::connect::{Recipe, VncTarget};
+use self::connect::{Follow, Recipe, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::START_FALLBACK;
-use crate::session::spec::{SavedSession, folder_for_title};
+use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, Content, TabId};
+use crate::workspace::{self, Content, TabId, TitleRule};
 
 /// The key a VNC tab carries as its session key (kept apart from terminal and RDP keys, so those
 /// integrations skip these tabs on a layout restore). It names what to connect, never a
@@ -203,6 +206,14 @@ pub enum Message {
     /// The wait of a restored tab behind another is over: it connects now if it is shown, else
     /// at its first showing.
     StartDue { tab: TabId },
+    /// An automatic reconnect of `tab`'s connection number `generation` read the saved session
+    /// again and connects as `recipe` says now; the tab follows it and titles itself by `rule`.
+    Retargeted {
+        tab: TabId,
+        generation: u64,
+        recipe: Arc<Recipe>,
+        rule: Box<TitleRule>,
+    },
 }
 
 /// What connecting needs from the rest of the app, read at connect time.
@@ -379,6 +390,14 @@ impl VncSessions {
             forbid_changed_identity_update: env.forbid_changed_identity_update,
             chains: None,
             policy: self.policy,
+            follow: SavedResolver::for_key(env.data_dir, &target.key.to_string()).map(|saved| {
+                Follow {
+                    saved,
+                    proxy: env.proxy.clone(),
+                    locked_proxy: env.locked_proxy,
+                    tab_title: env.tab_title.clone(),
+                }
+            }),
             target,
         };
         if let Some(tab) = tab {
@@ -727,7 +746,8 @@ impl VncSessions {
             | Message::Identity { tab, .. }
             | Message::ClipboardReceived { tab, .. }
             | Message::Monitors { tab, .. }
-            | Message::StartDue { tab } => *tab,
+            | Message::StartDue { tab }
+            | Message::Retargeted { tab, .. } => *tab,
         };
         if let Message::Monitors { request, .. } = message {
             return self.monitors_request(tab, request, windows);
@@ -790,6 +810,18 @@ impl VncSessions {
             Message::ClipboardReceived {
                 generation, result, ..
             } => vnc.on_clipboard_received(generation, result),
+            Message::Retargeted {
+                generation,
+                recipe,
+                rule,
+                ..
+            } => {
+                if vnc.is_current(generation) {
+                    vnc.use_recipe(recipe, display);
+                    windows.set_tab_title_rule(tab, *rule);
+                }
+                Task::none()
+            }
             Message::Monitors { .. } | Message::StartDue { .. } => Task::none(),
         }
     }

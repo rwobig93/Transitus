@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 use super::connect::{Recipe, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
+use super::retry::Retargets;
 use super::{Hub, Message, Reply};
 use crate::dialogs::ModalKeys;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
@@ -435,6 +436,15 @@ impl VncTab {
                 event,
             })
         };
+        let hub = self.hub.clone();
+        let retargets: Retargets = Box::new(move |recipe, rule| {
+            hub.send(Message::Retargeted {
+                tab,
+                generation,
+                recipe,
+                rule: Box::new(rule),
+            })
+        });
         let typed = self.typed.as_ref().map(|password| password.as_slice());
         match self.recipe.spawn(
             self.framebuffer.clone(),
@@ -442,6 +452,7 @@ impl VncTab {
             typed,
             prompter,
             deliver,
+            retargets,
         ) {
             Ok((handle, task)) => {
                 if self.view_only {
@@ -561,13 +572,17 @@ impl VncTab {
         ChromeMessage::new(self.id(), message)
     }
 
-    /// Connects the way `recipe` says from the next connect on (a saved session read again).
-    /// The tab's display follows a changed scaling, and view-only follows the saved setting
-    /// only when that changed, so the bar's toggle is not undone by an unrelated edit.
+    /// Connects the way `recipe` says from the next connect on (a saved session read again, by
+    /// a manual or an automatic reconnect). The tab's display follows a changed scaling, and
+    /// view-only follows the saved setting only when that changed, so the bar's toggle is not
+    /// undone by an unrelated edit.
     pub fn use_recipe(&mut self, recipe: Arc<Recipe>, display: &mut RemoteDisplay) {
         let (before, after) = (&self.recipe.target.settings, &recipe.target.settings);
         if before.view_only != after.view_only {
             self.view_only = after.view_only;
+            if let Some(handle) = self.handle() {
+                handle.set_view_only(self.view_only);
+            }
         }
         if before.scale != after.scale {
             display.set_scale_mode(scale_mode(after.scale));
@@ -1428,6 +1443,7 @@ mod tests {
             forbid_changed_identity_update,
             chains: None,
             policy: ReconnectPolicy::default(),
+            follow: None,
         };
         (VncTab::new(Arc::new(recipe), Hub(tx)).0, rx)
     }

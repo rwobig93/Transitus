@@ -15,13 +15,14 @@ use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_rfb::RfbError;
+use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
     SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VencryptSecurity,
     VncAuthSecurity,
 };
 use transitus_rfb::session::{
-    ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
+    Connect, ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
     SessionHandle, SessionOptions,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
@@ -30,10 +31,12 @@ use zeroize::Zeroizing;
 
 use super::VncKey;
 use super::multimonitor::{MonitorSplit, SplitSink};
+use super::retry::{Retargets, SavedRetry};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::spec::{
-    CredentialUsername, endpoint, local_username, quick_chain, session_chain,
+    CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
+use crate::strings;
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 use crate::workspace::TitleRule;
 
@@ -139,6 +142,27 @@ impl VncTarget {
         )
     }
 
+    /// Whether `other` reaches the same server the same way: host, port and jump chain.
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        self.host == other.host && self.port == other.port && self.chain == other.chain
+    }
+
+    /// Whether connecting `other` opens the same stream and negotiates the same way: the
+    /// endpoint, the credential, the username and the security settings.
+    pub fn connects_like(&self, other: &Self) -> bool {
+        let (mine, theirs) = (&self.settings, &other.settings);
+        self.same_endpoint(other)
+            && self.credential == other.credential
+            && mine.security == theirs.security
+            && mine.username == theirs.username
+            && mine.allow_plaintext_credentials == theirs.allow_plaintext_credentials
+    }
+
+    /// Whether SSH jump hosts log in as the same user for `other` (with the same credential).
+    pub fn hops_like(&self, other: &Self) -> bool {
+        self.saved_username() == other.saved_username()
+    }
+
     /// `host:port`, or the route through the jump hosts.
     pub fn route(&self) -> String {
         match &self.chain {
@@ -208,6 +232,20 @@ pub struct Recipe {
     /// Needed when the target has a chain.
     pub chains: Option<ChainConnector>,
     pub policy: ReconnectPolicy,
+    /// A saved session's tab: its automatic reconnects read the session again.
+    pub follow: Option<Follow>,
+}
+
+/// What the automatic reconnect of a saved session's tab reads the session with (see
+/// `super::retry`).
+#[derive(Clone, Debug)]
+pub struct Follow {
+    pub saved: SavedResolver,
+    pub proxy: ProxyMode,
+    /// The admin policy locks the proxy: a session's own jump host is ignored.
+    pub locked_proxy: bool,
+    /// The app-wide tab title, for sessions that follow it.
+    pub tab_title: TabTitle,
 }
 
 impl std::fmt::Debug for Recipe {
@@ -241,6 +279,27 @@ impl Recipe {
                 None
             }
         }
+    }
+
+    /// This recipe connecting `target` instead.
+    pub fn with_target(&self, target: VncTarget) -> Self {
+        Self {
+            target,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the target names a credential the vault cannot give now (locked, missing or
+    /// unreadable).
+    pub fn credential_unreadable(&self) -> bool {
+        let Some(credential) = self.target.credential else {
+            return false;
+        };
+        let Some(vault) = self.vault.as_ref() else {
+            return true;
+        };
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        vault.get_entry(credential).is_err()
     }
 
     /// The credential's username from the unlocked vault.
@@ -283,28 +342,14 @@ impl Recipe {
             .allow_plaintext_credentials(self.target.settings.allow_plaintext_credentials)
     }
 
-    /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
-    /// 7-6) and reports through `deliver`.
-    pub fn spawn(
-        &self,
-        framebuffer: SharedFramebuffer,
-        split: MonitorSplit,
-        typed: Option<&[u8]>,
-        prompter: Arc<dyn IdentityPrompter>,
-        deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
-    ) -> Result<(SessionHandle, ConnectionTask), String> {
-        let negotiator = self.negotiator(typed, prompter);
-        let options = SessionOptions {
-            view_only: self.target.settings.view_only,
-            ..SessionOptions::default()
-        };
-        let sink = Box::new(SplitSink::new(framebuffer, split));
-        let spawned = match &self.target.chain {
+    /// Opens the target's stream for each attempt: TCP, or a tunnel through the jump chain.
+    pub fn connector(&self) -> Result<Connect<Box<dyn VncIo>>, String> {
+        let connect: Connect<Box<dyn VncIo>> = match &self.target.chain {
             None => {
                 let address = (self.target.host.clone(), self.target.port);
-                let connect = move || {
+                Arc::new(move || -> BoxFuture<'static, io::Result<Box<dyn VncIo>>> {
                     let address = address.clone();
-                    async move {
+                    Box::pin(async move {
                         let tcp = tokio::net::TcpStream::connect(address).await?;
                         let _ = tcp.set_nodelay(true);
                         if let Err(err) =
@@ -313,9 +358,8 @@ impl Recipe {
                             tracing::debug!(error = %err, "TCP keepalive could not be enabled");
                         }
                         Ok(Box::new(tcp) as Box<dyn VncIo>)
-                    }
-                };
-                RfbConnection::spawn_with(connect, negotiator, options, self.policy, sink, deliver)
+                    })
+                })
             }
             Some(chain) => {
                 let connector = self
@@ -323,18 +367,51 @@ impl Recipe {
                     .clone()
                     .ok_or_else(|| "jump hosts are not available yet".to_owned())?;
                 let chain = chain.clone();
-                let connect = move || {
+                Arc::new(move || -> BoxFuture<'static, io::Result<Box<dyn VncIo>>> {
                     let connector = connector.clone();
                     let chain = chain.clone();
-                    async move {
+                    Box::pin(async move {
                         let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
                         Ok(Box::new(tunnel) as Box<dyn VncIo>)
-                    }
-                };
-                RfbConnection::spawn_with(connect, negotiator, options, self.policy, sink, deliver)
+                    })
+                })
             }
         };
-        Ok(spawned)
+        Ok(connect)
+    }
+
+    /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
+    /// 7-6) and reports through `deliver`. A saved session's automatic reconnects read the
+    /// session again and tell `retargets` what they switched to.
+    pub fn spawn(
+        &self,
+        framebuffer: SharedFramebuffer,
+        split: MonitorSplit,
+        typed: Option<&[u8]>,
+        prompter: Arc<dyn IdentityPrompter>,
+        deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
+        retargets: Retargets,
+    ) -> Result<(SessionHandle, ConnectionTask), String> {
+        let connect = self.connector()?;
+        let negotiator = self.negotiator(typed, prompter.clone());
+        let options = SessionOptions {
+            view_only: self.target.settings.view_only,
+            ..SessionOptions::default()
+        };
+        let sink = Box::new(SplitSink::new(framebuffer, split));
+        let respec = self.follow.clone().map(|follow| {
+            let running = Arc::new(self.clone());
+            SavedRetry::new(follow, running, typed, prompter, retargets).hook()
+        });
+        Ok(RfbConnection::spawn_respec(
+            connect,
+            negotiator,
+            options,
+            self.policy,
+            sink,
+            deliver,
+            respec,
+        ))
     }
 }
 
@@ -362,7 +439,10 @@ pub fn failure_report(error: &str, was_connected: bool) -> FailureReport {
     } else {
         FailureReason::ConnectFailed
     };
-    let reason = if says_timed_out(error) {
+    // The saved session stopped the automatic reconnects of a link that was lost.
+    let reason = if error.starts_with(strings::SAVED_STOP_START) {
+        FailureReason::ConnectionLost
+    } else if says_timed_out(error) {
         FailureReason::TimedOut
     } else {
         STARTS
@@ -535,6 +615,29 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_a_saved_tab_stops_reconnecting_reports_a_lost_connection() {
+        use crate::session::spec::SavedStop;
+
+        let reasons = [
+            strings::saved_stop(&SavedStop::Gone),
+            strings::saved_stop(&SavedStop::ProtocolChanged("SSH")),
+            strings::saved_stop(&SavedStop::Unreadable("the read timed out".into())),
+            strings::saved_stop(&SavedStop::Invalid("it has no host")),
+            strings::VNC_RETRY_STOP_CREDENTIAL.to_owned(),
+            strings::VNC_RETRY_STOP_VAULT.to_owned(),
+            strings::VNC_RETRY_STOP_TYPED.to_owned(),
+            strings::VNC_RETRY_STOP_JUMP_LOGIN.to_owned(),
+            strings::vnc_retry_stop_route("the jump host timed out"),
+        ];
+        for reason in reasons {
+            assert!(reason.starts_with(strings::SAVED_STOP_START), "{reason}");
+            let report = failure_report(&reason, true);
+            assert_eq!(report.reason, FailureReason::ConnectionLost, "{reason}");
+            assert_eq!(report.detail, reason);
+        }
+    }
+
+    #[test]
     fn a_saved_session_resolves_its_jump_chain_and_security_preference() {
         let jump = Session {
             id: SessionId::random(),
@@ -675,6 +778,7 @@ mod tests {
             forbid_changed_identity_update: false,
             chains: None,
             policy: ReconnectPolicy::default(),
+            follow: None,
         };
         (recipe, dir)
     }

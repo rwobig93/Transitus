@@ -902,6 +902,11 @@ impl SavedResolver {
     pub fn read(&self) -> Result<SavedSession, SavedStop> {
         SavedSession::read(&self.dir, self.id)
     }
+
+    /// The data directory the session is read from.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
 }
 
 #[cfg(test)]

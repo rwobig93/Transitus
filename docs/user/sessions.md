@@ -63,6 +63,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Host, Port | all but Serial | Defaults: SSH, SFTP and SCP 22, Telnet 23, RDP 3389, VNC 5900, FTP 21 (990 with implicit TLS) |
 | Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
 | Connect through | all but Serial | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
+| User name | SSH, SFTP, SCP | The name to sign in with, at most 255 bytes. Empty uses the credential's name or asks when you connect. See [User name](#user-name) |
 | Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first when no credential is chosen. While a credential is chosen the row is inactive and shows "Set by the credential": the credential decides the method (see [Authentication](#authentication)). The stored choice is kept and applies again when you clear the credential |
 | Algorithm profile | SSH, SFTP, SCP | **Use default** or a saved [SSH algorithm profile](profiles.md) |
 | Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
@@ -109,15 +110,16 @@ When you close and reopen Transitus, a saved tab layout is offered for restore: 
 
 ### User name
 
-Saved sessions do not store a user name yet. When an SSH session's vault credential has a username (see [Vault](vault.md#manage-credentials)), Transitus signs in with it and does not ask. Otherwise it asks when you connect and remembers the name until you close Transitus. The same name is used for jump hosts on the way. A Telnet session's jump hosts always use the remembered or typed name, not the Telnet credential
+An SSH, SFTP or SCP session can store a user name (the **User name** row of its SSH tab). Transitus signs in with it and does not ask. Without one, a vault credential with a username (see [Vault](vault.md#manage-credentials)) is used. Otherwise Transitus asks when you connect and remembers the name until you close Transitus. A session used as a jump host signs in to its own hop with its saved name; hops without one use the name of the connection. A Telnet session's jump hosts always use the remembered or typed name, not the Telnet credential
 
 Transitus uses the first of these:
 
-1. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
-2. The name you typed for this session earlier in this run
-3. The user name prompt
+1. The user name saved in the session (or the `user@` typed in the connect bar)
+2. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
+3. The name you typed for this session earlier in this run
+4. The user name prompt
 
-If the credential is in a locked vault, Transitus first asks you to unlock it. If you skip, it goes on with 2 or 3. Connections started by a script never ask to unlock. A name you type is never saved to the credential or the session; change the credential in the credential manager instead
+If the credential is in a locked vault, Transitus first asks you to unlock it. If you skip, it goes on with 3 or 4. Connections started by a script never ask to unlock. A name you type is never saved to the credential or the session; change the credential in the credential manager instead
 
 ### Authentication
 

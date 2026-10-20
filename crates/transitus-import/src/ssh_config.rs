@@ -177,6 +177,7 @@ impl SshConfigImporter {
                     algorithm_profile: None,
                     credential,
                     proxy: proxy.map(|jump| ProxyRef::Session(aliases.list[jump].session_id())),
+                    username: None,
                     transfer_mode: TransferMode::default(),
                     options: host.options,
                 }),

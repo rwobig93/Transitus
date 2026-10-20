@@ -442,6 +442,7 @@
 ---@field port integer
 ---@field proxy? ProxyRef
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 ---@class ProtocolConfigTelnet
 ---@field protocol "Telnet"
@@ -491,6 +492,7 @@
 ---@field port integer
 ---@field proxy? ProxyRef
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 --- A file session over legacy SCP, otherwise like [`Self::Sftp`].
 ---@class ProtocolConfigScp
@@ -503,6 +505,7 @@
 ---@field port integer
 ---@field proxy? ProxyRef
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 --- A file session over FTP or FTPS.
 ---@class ProtocolConfigFtp
@@ -690,6 +693,7 @@
 ---@field port integer
 ---@field proxy? ProxyRef
 ---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 --- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all.
 ---@class SshSessionOptions

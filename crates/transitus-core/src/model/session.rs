@@ -247,6 +247,11 @@ pub struct SshSessionConfig {
     pub algorithm_profile: Option<crate::model::SshConfigProfileId>,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+    /// The login name; used before the credential's name and the prompt, also when this session
+    /// is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     /// File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
     #[serde(default)]
     pub transfer_mode: TransferMode,
@@ -265,9 +270,25 @@ impl Default for SshSessionConfig {
             algorithm_profile: None,
             credential: None,
             proxy: None,
+            username: None,
             transfer_mode: TransferMode::default(),
             options: SshSessionOptions::default(),
         }
+    }
+}
+
+impl SshSessionConfig {
+    /// The saved login name, trimmed; `None` when unset or blank.
+    pub fn login_name(&self) -> Option<&str> {
+        self.username
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Checks a login name by the FTP rules: at most 255 bytes, no control characters.
+    pub fn validate_username(name: &str) -> Result<(), FtpConfigError> {
+        FtpSessionConfig::validate_username(name)
     }
 }
 
@@ -1609,6 +1630,52 @@ mod tests {
         assert_eq!(
             with(|c| c.username = Some("u".repeat(MAX_FTP_USERNAME_LEN))),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn an_ssh_login_name_round_trips_and_an_older_file_loads_without_it() {
+        for protocol in file_sessions()
+            .into_iter()
+            .take(2)
+            .chain([ProtocolConfig::Ssh(SshSessionConfig::default())])
+        {
+            let mut original = Session {
+                protocol,
+                ..sample_session()
+            };
+            let plain = toml::to_string(&original).expect("serialize");
+            assert!(!plain.contains("username"), "none is not written: {plain}");
+            let older: Session = toml::from_str(&plain).expect("an older file loads");
+            assert_eq!(older.protocol.ssh().expect("ssh").username, None);
+            assert_eq!(toml::to_string(&older).expect("serialize"), plain);
+
+            original.protocol.ssh_mut().expect("ssh").username = Some("ops".into());
+            let text = toml::to_string(&original).expect("serialize");
+            assert!(text.contains("username = \"ops\""), "{text}");
+            assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+            let json = serde_json::to_string(&original).expect("serialize");
+            assert_eq!(
+                original,
+                serde_json::from_str::<Session>(&json).expect("json")
+            );
+        }
+    }
+
+    #[test]
+    fn an_ssh_login_name_is_at_most_255_bytes_without_control_characters() {
+        assert_eq!(SshSessionConfig::validate_username("ops@example"), Ok(()));
+        assert_eq!(
+            SshSessionConfig::validate_username(&"u".repeat(MAX_FTP_USERNAME_LEN)),
+            Ok(())
+        );
+        assert_eq!(
+            SshSessionConfig::validate_username(&"u".repeat(MAX_FTP_USERNAME_LEN + 1)),
+            Err(FtpConfigError::UsernameTooLong)
+        );
+        assert_eq!(
+            SshSessionConfig::validate_username("ops\nroot"),
+            Err(FtpConfigError::UsernameControl)
         );
     }
 }

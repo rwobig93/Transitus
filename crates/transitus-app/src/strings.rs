@@ -1902,6 +1902,8 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
 // Session editor: FTP tab
 pub const EDITOR_LABEL_FTP_SECURITY: &str = "Encryption";
 pub const EDITOR_LABEL_FTP_USERNAME: &str = "Username";
+pub const EDITOR_LABEL_SSH_USERNAME: &str = "Username";
+pub const EDITOR_PLACEHOLDER_SSH_USERNAME: &str = "From the credential, else asked";
 pub const EDITOR_PLACEHOLDER_FTP_USERNAME: &str = "From the credential";
 pub const EDITOR_FTP_PASSIVE: &str = "Passive mode";
 pub const EDITOR_FTP_PASSIVE_NOTE: &str =
@@ -2020,7 +2022,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
         ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
-        ErrorKind::FtpUsernameInvalid => {
+        ErrorKind::SshUsernameInvalid | ErrorKind::FtpUsernameInvalid => {
             "The username is at most 255 bytes and has no control characters"
         }
         ErrorKind::SmartCardKeyId(error) => smartcard_key_id_error(error),

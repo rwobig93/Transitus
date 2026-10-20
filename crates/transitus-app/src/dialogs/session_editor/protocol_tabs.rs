@@ -151,6 +151,8 @@ impl ProtocolEdit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SshEdit {
+    /// The saved login name; blank clears it.
+    Username(String),
     Auth(SshAuthMethod),
     /// `None` is "use default".
     Profile(Option<SshConfigProfileId>),
@@ -173,6 +175,7 @@ pub enum SshEdit {
 impl SshEdit {
     fn field(&self) -> FieldId {
         match self {
+            Self::Username(_) => FieldId::SshUsername,
             Self::Auth(_) => FieldId::SshAuthMethod,
             Self::Profile(_) => FieldId::SshProfile,
             Self::Algorithms(_) => FieldId::SshAlgorithms,
@@ -187,10 +190,12 @@ impl SshEdit {
     }
 }
 
-/// The SSH tab. The username and the ordered list of authentication methods are not part of
-/// `SshSessionConfig` yet, so they are not editable here.
+/// The SSH tab. The ordered list of authentication methods is not part of `SshSessionConfig`
+/// yet, so it is not editable here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SshForm {
+    /// The login name as typed; blank stores none.
+    pub username: String,
     pub auth_method: SshAuthMethod,
     /// The SSH algorithm profile; `None` (use default) stores no override.
     pub algorithm_profile: Option<SshConfigProfileId>,
@@ -207,6 +212,7 @@ pub struct SshForm {
 impl Default for SshForm {
     fn default() -> Self {
         Self {
+            username: String::new(),
             auth_method: SshAuthMethod::PublicKey,
             algorithm_profile: None,
             algorithms: AlgorithmsForm::default(),
@@ -221,6 +227,7 @@ impl Default for SshForm {
 impl SshForm {
     fn from_config(config: &SshSessionConfig) -> Self {
         Self {
+            username: config.username.clone().unwrap_or_default(),
             auth_method: config.auth_method.clone(),
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
@@ -242,6 +249,7 @@ impl SshForm {
 
     fn edit(&mut self, edit: SshEdit) {
         match edit {
+            SshEdit::Username(name) => self.username = name,
             SshEdit::Auth(method) => self.auth_method = method,
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
             SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
@@ -281,6 +289,12 @@ impl SshForm {
     /// Writes how the session connects and signs in: everything an SFTP or SCP session uses.
     /// The transfer mode and the forwarding stay as stored.
     fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::SshUsername) {
+            let name = self.username.trim();
+            if SshSessionConfig::validate_username(name).is_ok() {
+                config.username = (!name.is_empty()).then(|| name.to_owned());
+            }
+        }
         if policy.allows(FieldId::SshAuthMethod) {
             config.auth_method = self.auth_method.clone();
         }
@@ -298,6 +312,14 @@ impl SshForm {
 
     /// `terminal` is false for SFTP and SCP sessions, which have no forwarding rows.
     fn validate(&self, terminal: bool, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if policy.allows(FieldId::SshUsername)
+            && SshSessionConfig::validate_username(self.username.trim()).is_err()
+        {
+            errors.push(FormError::new(
+                FieldId::SshUsername,
+                ErrorKind::SshUsernameInvalid,
+            ));
+        }
         self.algorithms.validate(policy, errors);
         if policy.allows(FieldId::SshSmartCardKey)
             && let Some(problem) = ssh_smartcard::key_id_problem(self.smartcard_key.as_ref())
@@ -1384,6 +1406,7 @@ fn ssh_view<'a>(
     .to_vec();
     let transfer = form.transfer_mode;
     let delegate = form.delegate_credentials;
+    let username = form.username.clone();
 
     let transfer_notes = [
         strings::transfer_mode_note(transfer),
@@ -1420,6 +1443,21 @@ fn ssh_view<'a>(
     };
 
     let mut content = column![
+        fields.row(
+            FieldId::SshUsername,
+            strings::EDITOR_LABEL_SSH_USERNAME,
+            username.clone(),
+            move || {
+                fields
+                    .input(
+                        FieldId::SshUsername,
+                        strings::EDITOR_PLACEHOLDER_SSH_USERNAME,
+                        &username,
+                    )
+                    .on_input(move |v| ssh(SshEdit::Username(v)))
+                    .into()
+            },
+        ),
         fields.noted_row(
             FieldId::SshAuthMethod,
             strings::EDITOR_LABEL_SSH_AUTH,
@@ -2141,6 +2179,55 @@ mod tests {
     }
 
     #[test]
+    fn the_ssh_draft_saves_the_login_name_for_ssh_sftp_and_scp_and_refuses_a_line_break() {
+        let stored = SshSessionConfig {
+            host: "files".into(),
+            username: Some("old".into()),
+            ..SshSessionConfig::default()
+        };
+        let wrappers = [
+            ProtocolConfig::Ssh,
+            ProtocolConfig::Sftp,
+            ProtocolConfig::Scp,
+        ];
+        for wrap in wrappers {
+            let mut forms = ProtocolForms::from_config(&wrap(stored.clone()));
+            assert_eq!(forms.ssh.username, "old");
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Username(" ops ".into())));
+
+            let mut config = wrap(stored.clone());
+            forms.apply(&mut config, &none());
+            assert_eq!(
+                config.ssh().and_then(|c| c.username.as_deref()),
+                Some("ops")
+            );
+            assert!(forms.validate(ProtocolKind::Ssh, &none()).is_empty());
+
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Username("  ".into())));
+            forms.apply(&mut config, &none());
+            assert_eq!(config.ssh().map(|c| c.username.clone()), Some(None));
+
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Username("ops\r\nroot".into())));
+            assert_eq!(
+                forms.validate(ProtocolKind::Ssh, &none()),
+                [FormError::new(
+                    FieldId::SshUsername,
+                    ErrorKind::SshUsernameInvalid
+                )]
+            );
+            let mut config = wrap(stored.clone());
+            forms.apply(&mut config, &none());
+            assert_eq!(config, wrap(stored.clone()), "never written");
+
+            let locked = FieldPolicy::locking([FieldId::SshUsername]);
+            assert!(forms.validate(ProtocolKind::Ssh, &locked).is_empty());
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Username("other".into())));
+            forms.apply(&mut config, &locked);
+            assert_eq!(config, wrap(stored.clone()), "a locked field stays");
+        }
+    }
+
+    #[test]
     fn applying_a_draft_keeps_the_stored_fields_the_tab_does_not_edit() {
         let mut stored = SerialSessionConfig {
             port: "COM1".to_owned(),
@@ -2442,7 +2529,7 @@ mod tests {
             .len()
         };
         let mut forms = ProtocolForms::default();
-        assert_eq!(stops(&forms), 5 + 2 + 3 + 3);
+        assert_eq!(stops(&forms), 1 + 5 + 2 + 3 + 3);
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
             AlgorithmsEdit::Custom {
@@ -2450,7 +2537,7 @@ mod tests {
                 start: EditorContext::default().start_algorithms(None),
             },
         )));
-        assert_eq!(stops(&forms), 5 + 2 + 3 + 3 + 6);
+        assert_eq!(stops(&forms), 1 + 5 + 2 + 3 + 3 + 6);
     }
 
     #[test]

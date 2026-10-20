@@ -33,7 +33,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
     CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
-    SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+    SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
 };
 use transitus_core::profiles::Profiles;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -916,7 +916,7 @@ impl ChainEnvironment for AppChainEnv {
     fn ssh_hop<'a>(&'a self, hop: &'a SshHop) -> BoxFuture<'a, Result<SshHopSetup, HopSetupError>> {
         let setup = (|| {
             let ssh = hop.ssh_config();
-            let config = self
+            let mut config = self
                 .0
                 .config(
                     &hop.host,
@@ -925,6 +925,9 @@ impl ChainEnvironment for AppChainEnv {
                     ssh.and_then(|ssh| ssh.options.algorithm_override.as_ref()),
                 )
                 .map_err(HopSetupError)?;
+            if let Some(name) = ssh.and_then(SshSessionConfig::login_name) {
+                config.username = name.to_owned();
+            }
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
             let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref());
             let registry = self
@@ -1933,6 +1936,10 @@ mod tests {
     }
 
     fn saved_hop(options: SshSessionOptions) -> SshHop {
+        saved_hop_as(options, None)
+    }
+
+    fn saved_hop_as(options: SshSessionOptions, username: Option<&str>) -> SshHop {
         let session = Session {
             id: SessionId::random(),
             name: "bastion".into(),
@@ -1940,6 +1947,7 @@ mod tests {
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "bastion.lan".into(),
+                username: username.map(str::to_owned),
                 options,
                 ..SshSessionConfig::default()
             }),
@@ -1959,6 +1967,21 @@ mod tests {
     ) -> Result<SshHopSetup, HopSetupError> {
         let env = AppChainEnv(connector.shared("alice", connector.profiles(None), None));
         env.ssh_hop(hop).await
+    }
+
+    #[tokio::test]
+    async fn a_jump_hop_logs_in_with_its_saved_name_else_the_shared_one() {
+        let open = connector(false, AlgorithmPolicy::default());
+        let named = saved_hop_as(SshSessionOptions::default(), Some(" ops "));
+        let blank = saved_hop_as(SshSessionOptions::default(), Some("  "));
+        let unnamed = saved_hop(SshSessionOptions::default());
+
+        for (hop, expected) in [(&named, "ops"), (&blank, "alice"), (&unnamed, "alice")] {
+            let setup = hop_setup(&open, hop)
+                .await
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(setup.config.username, expected);
+        }
     }
 
     #[tokio::test]

@@ -355,15 +355,15 @@ export interface ProfileSummary {
 
 /** Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port). */
 export type ProtocolConfig =
-	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode; username?: string | null }
 	| { protocol: "Telnet"; credential?: string | null; host: string; port: number; proxy?: ProxyRef | null; terminal_type: string }
 	| { protocol: "Serial"; baud_rate: number; credential?: string | null; data_bits: DataBits; flow_control: FlowControl; parity: Parity; port: string; stop_bits: StopBits }
 	| { protocol: "Rdp"; channels?: RdpChannelSettings; credential?: string | null; display: RdpDisplaySettings; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number; security?: RdpSecurity }
 	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
-	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode; username?: string | null }
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
-	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode; username?: string | null }
 	/** A file session over FTP or FTPS. */
 	| { protocol: "Ftp"; credential?: string | null; host: string; passive?: boolean; port?: number; proxy?: ProxyRef | null; security?: FtpSecurity; username?: string | null };
 
@@ -586,6 +586,8 @@ export interface SshSessionConfig {
 	proxy?: ProxyRef | null;
 	/** File transfer protocol (5-12); sessions saved before it existed have none and get SFTP. */
 	transfer_mode?: TransferMode;
+	/** The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed. */
+	username?: string | null;
 }
 
 /** Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all. */

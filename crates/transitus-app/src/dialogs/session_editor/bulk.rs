@@ -157,7 +157,8 @@ impl BulkForm {
             | FieldId::TerminalHighlight
             | FieldId::TerminalKeepalive
             | FieldId::SessionLogging => every(TerminalForm::applies_to),
-            FieldId::SshAuthMethod
+            FieldId::SshUsername
+            | FieldId::SshAuthMethod
             | FieldId::SshProfile
             | FieldId::SshAlgorithms
             | FieldId::SshDelegation
@@ -342,6 +343,7 @@ impl BulkForm {
                 FieldId::TabTitleTemplate => general
                     .tab_title
                     .edit(TabTitleEdit::Template(tab_title.template.clone())),
+                FieldId::SshUsername => protocols.ssh.username.clone_from(&typed.ssh.username),
                 FieldId::SshAuthMethod => {
                     protocols.ssh.auth_method.clone_from(&typed.ssh.auth_method);
                 }

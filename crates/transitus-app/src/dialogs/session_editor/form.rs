@@ -55,6 +55,7 @@ pub enum FieldId {
     TabTitle,
     TabTitleTemplate,
     // SSH tab
+    SshUsername,
     SshAuthMethod,
     SshProfile,
     Forwarding,
@@ -227,6 +228,7 @@ pub enum ErrorKind {
     /// The tab text template does not parse.
     TabTitleTemplate(TemplateProblem),
     FtpUsernameInvalid,
+    SshUsernameInvalid,
     /// The typed smart card key id is not hex.
     SmartCardKeyId(transitus_core::model::SmartCardKeyIdError),
 }

@@ -272,3 +272,20 @@ async fn a_vault_created_after_the_registry_opened_supplies_the_username() {
     let (vault, unlock) = h.sessions.vault_access(&created.spec());
     assert!(vault.is_some() && unlock.is_some());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_session_username_beats_the_credentials_and_skips_the_prompt() {
+    let mut h = harness();
+    let vault = CredentialVault::new(Some("alice"));
+    vault.attach(&mut h.sessions);
+
+    let username = connect_username(&mut h, vault.spec().with_username("deploy"));
+
+    assert!(!h.sessions.has_prompt(), "no username prompt");
+    assert_eq!(username.as_deref(), Some("deploy"));
+    assert_eq!(
+        vault.username().as_deref(),
+        Some("alice"),
+        "never written back"
+    );
+}

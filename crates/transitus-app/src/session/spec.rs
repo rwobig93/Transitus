@@ -3,18 +3,18 @@
 //!
 //! # Model gaps
 //!
-//! The model stores no SSH, Telnet or RDP username; VNC and FTP sessions store one. An SSH
-//! session stores one preferred method ([`SshAuthMethod`]), not an order: `transports` builds
-//! the attempt order from it, or from the kind of the session's vault credential, and then
+//! The model stores no Telnet or RDP username; SSH, SFTP, SCP, VNC and FTP sessions store one.
+//! An SSH session stores one preferred method ([`SshAuthMethod`]), not an order: `transports`
+//! builds the attempt order from it, or from the kind of the session's vault credential, and then
 //! tries the remaining methods in the default order.
 //!
 //! # Username precedence
 //!
 //! The username a connect uses is the first of:
 //!
-//! 1. the session's own saved username, where the protocol model has one (VNC only), or the
-//!    `user@` typed into the connect bar for a quick connect (SSH, RDP and VNC; quick keys
-//!    carry it, so step 3 never crosses users of one host);
+//! 1. the session's own saved username, where the protocol model has one (SSH, SFTP, SCP, VNC,
+//!    FTP), or the `user@` typed into the connect bar for a quick connect (SSH, RDP and VNC;
+//!    quick keys carry it, so step 3 never crosses users of one host);
 //! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
 //!    connect so an edit of the credential applies to the next one;
 //! 3. a name typed earlier this run for the same session key (in memory, never saved);
@@ -54,7 +54,7 @@ use crate::vnc::VncKey;
 pub struct SshTarget {
     pub host: String,
     pub port: u16,
-    /// Not in the model: asked for before connecting.
+    /// The session's saved name, else asked for before connecting.
     pub username: Option<String>,
     pub auth_method: SshAuthMethod,
     pub credential: Option<CredentialRef>,
@@ -172,7 +172,7 @@ impl ConnectSpec {
                 Target::Ssh(SshTarget {
                     host: ssh.host.clone(),
                     port: ssh.port,
-                    username: None,
+                    username: ssh.login_name().map(str::to_owned),
                     auth_method: ssh.auth_method.clone(),
                     credential: ssh.credential,
                     algorithm_profile: ssh.algorithm_profile,
@@ -1035,6 +1035,39 @@ mod tests {
         assert_eq!(spec.title, "core");
     }
 
+    #[test]
+    fn a_saved_login_name_of_an_ssh_sftp_or_scp_session_skips_the_username_prompt() {
+        let mut session = ssh_session("core", None);
+        let protocols = [
+            ProtocolConfig::Ssh,
+            ProtocolConfig::Sftp,
+            ProtocolConfig::Scp,
+        ];
+        for wrap in protocols {
+            let mut config = session.protocol.ssh().unwrap().clone();
+            config.username = Some("  deploy ".into());
+            session.protocol = wrap(config.clone());
+            let spec =
+                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                    .unwrap();
+            assert!(!spec.needs_username());
+            assert_eq!(spec.username(), Some("deploy"));
+            assert_eq!(spec.endpoint(), "deploy@core.lan:22");
+
+            for blank in [None, Some(String::new()), Some("   ".into())] {
+                config.username = blank;
+                session.protocol = wrap(config.clone());
+                let spec = ConnectSpec::from_session(
+                    &session,
+                    &store(&[&session]),
+                    &ProxyMode::System,
+                    false,
+                )
+                .unwrap();
+                assert!(spec.needs_username(), "no saved name keeps the prompt");
+            }
+        }
+    }
     #[test]
     fn the_terminal_settings_of_a_saved_session_reach_the_spec() {
         let mut session = ssh_session("core", None);

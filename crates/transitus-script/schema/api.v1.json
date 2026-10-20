@@ -2599,6 +2599,13 @@
           "$ref": "#/$defs/TransferMode",
           "default": "Sftp",
           "description": "File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."
+        },
+        "username": {
+          "description": "The login name; used before the credential's name and the prompt, also when this session\nis a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it\nexisted.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

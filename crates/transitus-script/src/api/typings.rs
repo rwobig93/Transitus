@@ -1049,7 +1049,7 @@ mod tests {
             // SSH: required connection fields, defaulted extras optional.
             "{ protocol: \"Ssh\"; algorithm_profile?: string | null; auth_method: SshAuthMethod;",
             "options?: SshSessionOptions;",
-            "transfer_mode?: TransferMode }",
+            "transfer_mode?: TransferMode; username?: string | null }",
             "\tdelegate_credentials?: boolean;",
             "\tforwards?: PortForwardSpec[];",
             "{ allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: \"local\"; remote_host: string; remote_port: number }",

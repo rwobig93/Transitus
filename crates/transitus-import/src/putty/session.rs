@@ -247,6 +247,7 @@ impl SessionMapper {
             algorithm_profile: None,
             credential,
             proxy,
+            username: None,
             transfer_mode: TransferMode::default(),
             options: SshSessionOptions {
                 forwards,

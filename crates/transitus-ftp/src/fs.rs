@@ -77,7 +77,7 @@ impl Inner {
                 )
                 .await
                 .map_err(|_| FtpError::CertificatePromptTimedOut)?;
-                self.trust.decide(&certificate, decision)?;
+                self.trust.decide(&certificate, decision).await?;
                 connect().await
             }
             other => other,

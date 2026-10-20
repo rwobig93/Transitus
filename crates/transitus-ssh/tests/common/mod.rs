@@ -78,6 +78,21 @@ pub async fn bounded<F: std::future::Future>(future: F) -> F::Output {
         .expect("test step timed out")
 }
 
+/// Lets a ticker run for `ticks` x 10 ms while `future` stays pending, on the test's runtime.
+/// Panics if `future` finishes first: it waits on a lock the test holds, so it only finishes
+/// early when it blocked the runtime thread until its own lock timeout.
+pub async fn assert_pending_while_ticking<F: std::future::Future + Unpin>(
+    future: &mut F,
+    ticks: u32,
+) {
+    for _ in 0..ticks {
+        tokio::select! {
+            _ = &mut *future => panic!("the operation finished while its lock was still held"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+}
+
 /// A local port nothing listens on, for the whole life of the value. The socket stays bound but
 /// is never put into the listening state, so connects are refused and no other test can be
 /// handed the port (a dropped listener frees it for any parallel test server).

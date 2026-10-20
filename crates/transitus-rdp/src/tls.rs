@@ -22,10 +22,11 @@ use tokio_rustls::rustls::client::danger::{
 use tokio_rustls::rustls::crypto::{self, CryptoProvider};
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_rustls::rustls::{self, ClientConfig, DigitallySignedStruct, SignatureScheme};
+use transitus_core::storage::EndpointPinFile;
 use x509_cert::der::Decode as _;
 
 use crate::error::RdpError;
-use crate::pins::{Fingerprint, PinStore};
+use crate::pins::{Fingerprint, PinError, PinStore};
 
 /// What the trust prompt shows about a server certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,7 +171,7 @@ impl CertificateTrust {
     /// decision would diverge), so [`TrustDecision::AcceptOnce`] counts as a rejection. If
     /// the replacement cannot be written, the decision still holds for this session
     /// (reconnects included) and the next session prompts again.
-    pub fn decide(
+    pub async fn decide(
         &self,
         certificate: &UntrustedCertificate,
         decision: TrustDecision,
@@ -188,33 +189,47 @@ impl CertificateTrust {
                 self.accept_for_session(info);
                 Ok(())
             }
-            TrustDecision::AcceptAndRemember => {
-                match self.pins.pin(&info.endpoint, info.fingerprint) {
-                    Ok(()) => Ok(()),
-                    Err(error) if changed => {
-                        tracing::warn!(
-                            endpoint = %info.endpoint,
-                            %error,
-                            "the updated server certificate could not be pinned"
-                        );
-                        self.accept_for_session(info);
-                        Ok(())
-                    }
-                    Err(error) => Err(RdpError::Pins(error.to_string())),
+            TrustDecision::AcceptAndRemember => match self.pin(info).await {
+                Ok(()) => Ok(()),
+                Err(error) if changed => {
+                    tracing::warn!(
+                        endpoint = %info.endpoint,
+                        %error,
+                        "the updated server certificate could not be pinned"
+                    );
+                    self.accept_for_session(info);
+                    Ok(())
                 }
-            }
+                Err(error) => Err(RdpError::Pins(error.to_string())),
+            },
         }
+    }
+
+    /// Writes the pin on the blocking pool: a file store waits for a lock another process may
+    /// hold, which must not stall the async worker.
+    async fn pin(&self, info: &CertificateInfo) -> Result<(), PinError> {
+        let pins = self.pins.clone();
+        let endpoint = info.endpoint.clone();
+        let fingerprint = info.fingerprint;
+        tokio::task::spawn_blocking(move || pins.pin(&endpoint, fingerprint))
+            .await
+            .unwrap_or_else(|err| {
+                Err(PinError::Io {
+                    path: "certificates".into(),
+                    source: std::io::Error::other(err),
+                })
+            })
     }
 
     fn accept_for_session(&self, info: &CertificateInfo) {
         self.accepted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((info.endpoint.to_ascii_lowercase(), info.fingerprint));
+            .insert((EndpointPinFile::key(&info.endpoint), info.fingerprint));
     }
 
     fn accepted_once(&self, endpoint: &str) -> Vec<Fingerprint> {
-        let endpoint = endpoint.to_ascii_lowercase();
+        let endpoint = EndpointPinFile::key(endpoint);
         self.accepted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -387,7 +402,9 @@ mod tests {
     use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
     use super::*;
-    use crate::pins::MemoryPinStore;
+    use transitus_core::storage::FileLock;
+
+    use crate::pins::{FilePinStore, MemoryPinStore};
 
     const ENDPOINT: &str = "rdp.test:3389";
 
@@ -478,6 +495,7 @@ mod tests {
 
         trust
             .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .await
             .expect("pin");
 
         assert_eq!(
@@ -498,12 +516,13 @@ mod tests {
             panic!("refused first");
         };
         assert!(matches!(
-            trust.decide(&untrusted, TrustDecision::Reject),
+            trust.decide(&untrusted, TrustDecision::Reject).await,
             Err(RdpError::CertificateRejected)
         ));
 
         trust
             .decide(&untrusted, TrustDecision::AcceptOnce)
+            .await
             .expect("accept");
 
         assert!(handshake(&trust, acceptor.clone()).await.is_ok());
@@ -539,6 +558,7 @@ mod tests {
 
         trust
             .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .await
             .expect("update");
 
         assert_eq!(
@@ -575,7 +595,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    trust.decide(&untrusted, decision),
+                    trust.decide(&untrusted, decision).await,
                     Err(RdpError::CertificateRejected)
                 ),
                 "{decision:?}"
@@ -600,6 +620,7 @@ mod tests {
 
         trust
             .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .await
             .expect("remember");
 
         assert_eq!(
@@ -623,7 +644,7 @@ mod tests {
         for decision in [TrustDecision::Reject, TrustDecision::AcceptOnce] {
             assert!(
                 matches!(
-                    trust.decide(&untrusted, decision),
+                    trust.decide(&untrusted, decision).await,
                     Err(RdpError::CertificateRejected)
                 ),
                 "{decision:?}"
@@ -671,6 +692,7 @@ mod tests {
 
         trust
             .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .await
             .expect("the decision holds even though the pin could not be written");
 
         assert!(
@@ -697,8 +719,42 @@ mod tests {
         };
         let trust = CertificateTrust::pins_only(Arc::new(ReadOnlyPins(Fingerprint::of(b"x"))));
         assert!(matches!(
-            trust.decide(&unknown, TrustDecision::AcceptAndRemember),
+            trust
+                .decide(&unknown, TrustDecision::AcceptAndRemember)
+                .await,
             Err(RdpError::Pins(_))
         ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_held_pin_lock_delays_only_the_decision_not_the_runtime() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = FilePinStore::default_path(dir.path());
+        let lock_dir = path.parent().expect("pin directory").to_path_buf();
+        std::fs::create_dir_all(&lock_dir).expect("pin directory");
+        let trust = CertificateTrust::pins_only(Arc::new(FilePinStore::new(&path)));
+        let unknown = UntrustedCertificate {
+            info: CertificateInfo::from_der(ENDPOINT, b"cert"),
+            problem: TrustProblem::Unknown {
+                reason: "self-signed".into(),
+            },
+        };
+        let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
+            .expect("lock held by another instance");
+
+        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndRemember));
+        for _ in 0..5 {
+            tokio::select! {
+                _ = &mut deciding => panic!("the decision finished while the lock was held"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        drop(other_instance);
+
+        deciding.await.expect("pinned once the lock is free");
+        assert_eq!(
+            FilePinStore::new(&path).pinned(ENDPOINT).expect("pins"),
+            Some(Fingerprint::of(b"cert"))
+        );
     }
 }

@@ -367,6 +367,20 @@ impl ServerTrust {
         &self.store
     }
 
+    /// Stores the pin on the blocking pool: a file store waits for a lock another process may
+    /// hold, which must not stall the async worker.
+    async fn pin(&self, identity: &PresentedIdentity) -> Result<(), String> {
+        let store = self.store.clone();
+        let host = identity.host.clone();
+        let display = identity.pin_display().map(str::to_owned);
+        let (port, kind, fingerprint) = (identity.port, identity.kind, identity.fingerprint);
+        tokio::task::spawn_blocking(move || {
+            store.pin(&host, port, kind, fingerprint, display.as_deref())
+        })
+        .await
+        .unwrap_or_else(|err| Err(err.to_string()))
+    }
+
     /// Applies the decision order in the module docs. `chain_trusted` is true only for a TLS
     /// certificate the OS trust store validated for this host name.
     pub(crate) async fn verify(
@@ -399,13 +413,7 @@ impl ServerTrust {
             (Ok(TrustDecision::AcceptAndStore), _) => {
                 // As in SSH: a failed store keeps the decision for this connection; the next
                 // connection prompts again.
-                if let Err(error) = self.store.pin(
-                    &identity.host,
-                    identity.port,
-                    identity.kind,
-                    identity.fingerprint,
-                    identity.pin_display(),
-                ) {
+                if let Err(error) = self.pin(&identity).await {
                     tracing::warn!(
                         host = %identity.host,
                         port = identity.port,
@@ -898,5 +906,68 @@ mod tests {
         );
         assert_eq!(Fingerprint::from_hex("BA:78"), None);
         assert_eq!(Fingerprint::from_hex(&"zz".repeat(32)), None);
+    }
+
+    /// A store whose `pin` waits for a release, the way a file store waits for the lock
+    /// another instance holds.
+    struct LockedStore {
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        pins: MemoryPinStore,
+    }
+
+    impl PinStore for LockedStore {
+        fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint> {
+            self.pins.pinned(host, port, kind)
+        }
+
+        fn pinned_display(&self, host: &str, port: u16, kind: IdentityKind) -> Option<String> {
+            self.pins.pinned_display(host, port, kind)
+        }
+
+        fn pin(
+            &self,
+            host: &str,
+            port: u16,
+            kind: IdentityKind,
+            fingerprint: Fingerprint,
+            display: Option<&str>,
+        ) -> Result<(), String> {
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|err| format!("timed out waiting for the store lock: {err}"))?;
+            self.pins.pin(host, port, kind, fingerprint, display)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_store_waiting_for_its_lock_delays_only_the_verdict_not_the_runtime() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let store = Arc::new(LockedStore {
+            release: Mutex::new(gate),
+            pins: MemoryPinStore::new(),
+        });
+        let prompter = Arc::new(Scripted {
+            answer: TrustDecision::AcceptAndStore,
+            calls: AtomicUsize::new(0),
+            asked: Mutex::new(Vec::new()),
+        });
+        let trust = ServerTrust::new(store.clone(), prompter);
+
+        let mut verifying = std::pin::pin!(trust.verify(identity(b"cert"), false));
+        for _ in 0..5 {
+            tokio::select! {
+                _ = &mut verifying => panic!("the verdict arrived while the store was locked"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        release.send(()).unwrap();
+
+        verifying.await.unwrap();
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Some(Fingerprint::of(b"cert"))
+        );
     }
 }

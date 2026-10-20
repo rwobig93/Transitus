@@ -9,6 +9,7 @@ mod common;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::*;
 use p256::ecdsa::signature::Signer as _;
@@ -21,6 +22,7 @@ use russh::keys::ssh_key::{EcdsaCurve, Signature};
 use russh::keys::{Algorithm, PrivateKey};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_core::storage::FileLock;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry};
 use transitus_ssh::client::SshClient;
@@ -668,6 +670,34 @@ async fn counters_in_the_file_store_catch_a_replay_after_a_restart() {
             previous: 42,
             current: 42
         })
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_counter_file_lock_delays_only_the_signature_not_the_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let authenticator = SoftAuthenticator::new(Quirks::default());
+    let key = authenticator.enroll(
+        SkAlgorithm::Ed25519,
+        DEFAULT_APPLICATION,
+        SK_USER_PRESENCE_REQUIRED,
+    );
+    let counters = Arc::new(FileCounterStore::new(dir.path()));
+    let store_dir = counters.path().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let signer = signer(&authenticator, [key.clone()], counters.clone());
+    let other_instance = FileLock::acquire_timeout(&store_dir, Duration::from_secs(1)).unwrap();
+
+    let mut signing = Box::pin(sign_once(&signer, &key, &NoPrompter, b"held"));
+    assert_pending_while_ticking(&mut signing, 5).await;
+    drop(other_instance);
+
+    signing.await.unwrap();
+    assert!(
+        std::fs::read_to_string(counters.path())
+            .unwrap()
+            .ends_with(" 1\n"),
+        "the counter was recorded once the lock was free"
     );
 }
 

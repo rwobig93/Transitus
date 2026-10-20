@@ -226,7 +226,7 @@ impl CertificateTrust {
     /// Applies the user's decision about `certificate`. A changed certificate is only trusted
     /// by [`TrustDecision::AcceptAndRemember`], which replaces the pin; if the replacement
     /// cannot be written the decision still holds for this session.
-    pub fn decide(
+    pub async fn decide(
         &self,
         certificate: &UntrustedCertificate,
         decision: TrustDecision,
@@ -240,22 +240,36 @@ impl CertificateTrust {
                 self.accept_for_session(info);
                 Ok(())
             }
-            TrustDecision::AcceptAndRemember => {
-                match self.pins.pin(&info.endpoint, info.fingerprint) {
-                    Ok(()) => Ok(()),
-                    Err(error) if changed => {
-                        tracing::warn!(
-                            endpoint = %info.endpoint,
-                            %error,
-                            "the updated FTPS server certificate could not be pinned"
-                        );
-                        self.accept_for_session(info);
-                        Ok(())
-                    }
-                    Err(error) => Err(FtpError::Pins(error.to_string())),
+            TrustDecision::AcceptAndRemember => match self.pin(info).await {
+                Ok(()) => Ok(()),
+                Err(error) if changed => {
+                    tracing::warn!(
+                        endpoint = %info.endpoint,
+                        %error,
+                        "the updated FTPS server certificate could not be pinned"
+                    );
+                    self.accept_for_session(info);
+                    Ok(())
                 }
-            }
+                Err(error) => Err(FtpError::Pins(error.to_string())),
+            },
         }
+    }
+
+    /// Writes the pin on the blocking pool: a file store waits for a lock another process may
+    /// hold, which must not stall the async worker.
+    async fn pin(&self, info: &CertificateInfo) -> Result<(), PinError> {
+        let pins = self.pins.clone();
+        let endpoint = info.endpoint.clone();
+        let fingerprint = info.fingerprint;
+        tokio::task::spawn_blocking(move || pins.pin(&endpoint, fingerprint))
+            .await
+            .unwrap_or_else(|err| {
+                Err(PinError::Io {
+                    path: "certificates".into(),
+                    source: io::Error::other(err),
+                })
+            })
     }
 
     fn accept_for_session(&self, info: &CertificateInfo) {
@@ -407,7 +421,7 @@ impl ServerCertVerifier for TrustVerifier {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::storage::PinFile;
+    use transitus_core::storage::{FileLock, PinFile};
 
     use super::*;
 
@@ -460,8 +474,8 @@ mod tests {
         assert_eq!(store.pinned("other:990").expect("read"), Some(cd));
     }
 
-    #[test]
-    fn decisions_follow_the_problem() {
+    #[tokio::test]
+    async fn decisions_follow_the_problem() {
         let pins = Arc::new(MemoryPinStore::default());
         let trust = CertificateTrust::pins_only(pins.clone());
         let unknown = untrusted(TrustProblem::Unknown {
@@ -473,17 +487,18 @@ mod tests {
         let fingerprint = unknown.info.fingerprint;
 
         assert!(matches!(
-            trust.decide(&unknown, TrustDecision::Reject),
+            trust.decide(&unknown, TrustDecision::Reject).await,
             Err(FtpError::CertificateRejected)
         ));
         assert!(matches!(
-            trust.decide(&changed, TrustDecision::AcceptOnce),
+            trust.decide(&changed, TrustDecision::AcceptOnce).await,
             Err(FtpError::CertificateRejected)
         ));
         assert!(!trust.accepted_once("host:21", fingerprint));
 
         trust
             .decide(&unknown, TrustDecision::AcceptOnce)
+            .await
             .expect("accepted");
         assert!(trust.accepted_once("HOST:21", fingerprint));
         assert_eq!(
@@ -494,6 +509,7 @@ mod tests {
 
         trust
             .decide(&changed, TrustDecision::AcceptAndRemember)
+            .await
             .expect("pinned");
         assert_eq!(pins.pinned("host:21").expect("read"), Some(fingerprint));
     }
@@ -509,5 +525,34 @@ mod tests {
         );
         assert_eq!(untrusted_in(&err), Some(certificate));
         assert_eq!(untrusted_in(&io::Error::other("plain")), None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_held_pin_lock_delays_only_the_decision_not_the_runtime() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = FilePinStore::default_path(dir.path());
+        let lock_dir = path.parent().expect("pin directory").to_path_buf();
+        std::fs::create_dir_all(&lock_dir).expect("pin directory");
+        let trust = CertificateTrust::pins_only(Arc::new(FilePinStore::new(&path)));
+        let unknown = untrusted(TrustProblem::Unknown {
+            reason: "self-signed".into(),
+        });
+        let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
+            .expect("lock held by another instance");
+
+        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndRemember));
+        for _ in 0..5 {
+            tokio::select! {
+                _ = &mut deciding => panic!("the decision finished while the lock was held"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        drop(other_instance);
+
+        deciding.await.expect("pinned once the lock is free");
+        assert_eq!(
+            FilePinStore::new(&path).pinned("host:21").expect("pins"),
+            Some(unknown.info.fingerprint)
+        );
     }
 }

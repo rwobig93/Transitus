@@ -376,7 +376,7 @@ impl Supervisor {
                         ) => decision,
                     };
                     match decision {
-                        Ok(decision) => match self.trust.decide(&certificate, decision) {
+                        Ok(decision) => match self.trust.decide(&certificate, decision).await {
                             // Accepted: try again right away.
                             Ok(()) => continue,
                             Err(error) => error,

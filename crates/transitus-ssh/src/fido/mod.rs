@@ -623,6 +623,19 @@ fn check_counter(previous: u32, counter: u32) -> Result<(), FidoError> {
     Ok(())
 }
 
+/// Runs [`CounterStore::check_and_record`] on the blocking pool: a persistent store waits for
+/// a file lock another process may hold, which must not stall the async worker.
+async fn record_counter(
+    store: &Arc<dyn CounterStore>,
+    credential: [u8; 32],
+    counter: u32,
+) -> Result<(), FidoError> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || store.check_and_record(&credential, counter))
+        .await
+        .map_err(|err| FidoError::Backend(format!("signature counter store: {err}")))?
+}
+
 /// In-process [`CounterStore`]. Share one instance (one `Arc`) across every session of the
 /// application so counters are compared across connections; it does not survive restarts
 /// (see [`FileCounterStore`]).
@@ -878,8 +891,7 @@ impl FidoSigner {
         let _signing = self.signing.lock().await;
         let response = self.assert(context, key, message).await?;
         let verified = verify_assertion(key, message, &response)?;
-        self.counters
-            .check_and_record(&key.credential_id(), verified.counter)?;
+        record_counter(&self.counters, key.credential_id(), verified.counter).await?;
         tracing::debug!(
             key = key.label(),
             counter = verified.counter,

@@ -23,6 +23,7 @@ use iced::widget::{Column, column, container, rich_text, row, span, text, text_e
 use iced::{Background, Color, Element, Font, Length};
 use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
 use transitus_core::profiles::ProfileValidator;
+use transitus_core::profiles::builtin::{self, BuiltinHighlight};
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 use transitus_term::stored_rules::HighlightValidator;
 
@@ -260,9 +261,28 @@ pub struct HighlightEditor {
     rules: Vec<RuleDraft>,
     sample: text_editor::Content,
     analysis: Analysis,
+    /// What ships with the app about the profile, when it is a built-in: the editor is then
+    /// read-only apart from the test box.
+    builtin: Option<&'static BuiltinHighlight>,
 }
 
 impl HighlightEditor {
+    #[cfg(test)]
+    pub fn is_read_only(&self) -> bool {
+        self.builtin.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn sample_text(&self) -> String {
+        self.sample.text()
+    }
+
+    /// The note of rule `index` of a built-in profile.
+    #[cfg(test)]
+    pub fn note(&self, index: usize) -> Option<&str> {
+        self.builtin?.notes.get(index).map(String::as_str)
+    }
+
     fn stored_rules(&self) -> Vec<HighlightRule> {
         self.rules.iter().map(|draft| draft.rule.clone()).collect()
     }
@@ -322,17 +342,23 @@ impl ProfileEditor for HighlightEditor {
     }
 
     fn open(profile: &HighlightProfile) -> Self {
+        let builtin = builtin::get(profile.id);
+        let sample = builtin.map_or(strings::HIGHLIGHT_SAMPLE, |b| b.sample.as_str());
         let mut editor = Self {
             saved: profile.rules.clone(),
             rules: profile.rules.iter().cloned().map(RuleDraft::new).collect(),
-            sample: text_editor::Content::with_text(strings::HIGHLIGHT_SAMPLE),
+            sample: text_editor::Content::with_text(sample),
             analysis: Analysis::default(),
+            builtin,
         };
         editor.reanalyze();
         editor
     }
 
     fn edit(&mut self, edit: Edit) {
+        if self.builtin.is_some() && !matches!(edit, Edit::Sample(_)) {
+            return;
+        }
         match edit {
             Edit::AddRule => {
                 if self.rules.len() < MAX_RULES {
@@ -451,20 +477,61 @@ impl ProfileEditor for HighlightEditor {
 
         let mut rules = Column::new().spacing(8);
         for (index, draft) in self.rules.iter().enumerate() {
-            rules = rules.push(self.rule_view(index, draft));
+            rules = rules.push(match self.builtin {
+                Some(builtin) => self.read_only_rule_view(index, draft, builtin),
+                None => self.rule_view(index, draft),
+            });
         }
-        content = content
-            .push(rules)
-            .push(
+        content = content.push(rules);
+        if self.builtin.is_none() {
+            content = content.push(
                 key_button(text(strings::HIGHLIGHT_ADD_RULE))
                     .on_press_maybe((count < MAX_RULES).then_some(Edit::AddRule)),
-            )
-            .push(self.test_view());
-        content.into()
+            );
+        }
+        content.push(self.test_view()).into()
     }
 }
 
 impl HighlightEditor {
+    /// A rule of a built-in profile: what it matches, how it looks, its role and its note, with
+    /// nothing to change.
+    fn read_only_rule_view<'a>(
+        &'a self,
+        index: usize,
+        draft: &'a RuleDraft,
+        builtin: &'a BuiltinHighlight,
+    ) -> Element<'a, Edit> {
+        let rule = &draft.rule;
+        let chip = rich_text([rule_chip(rule)]).font(MONO_FONT);
+        let mut top = row![
+            text(strings::highlight_enabled_marker(rule.enabled)),
+            text(&rule.regex).font(MONO_FONT).width(Length::Fill),
+            chip,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if let Some(role) = builtin.roles.get(index) {
+            top = top.push(text(strings::highlight_role_label(role.name())).size(12));
+        }
+        top = top.push(
+            text(strings::highlight_hits(
+                self.analysis.hit_counts.get(index).copied().unwrap_or(0),
+            ))
+            .size(12)
+            .style(crate::theme::secondary_text),
+        );
+        let mut cell = column![top].spacing(4);
+        if let Some(note) = builtin.notes.get(index).filter(|note| !note.is_empty()) {
+            cell = cell.push(text(note).size(12).style(crate::theme::secondary_text));
+        }
+        container(cell)
+            .padding(8)
+            .width(Length::Fill)
+            .style(style::card)
+            .into()
+    }
+
     fn rule_view<'a>(&'a self, index: usize, draft: &'a RuleDraft) -> Element<'a, Edit> {
         let count = self.rules.len();
         let first = row![
@@ -590,6 +657,28 @@ impl HighlightEditor {
     }
 }
 
+/// `piece` with the colors and style of `rule`.
+fn styled<'a>(mut piece: Span<'a, (), Font>, rule: &HighlightRule) -> Span<'a, (), Font> {
+    if let Some(fg) = rule.fg {
+        piece = piece.color(Color::from_rgb8(fg.r, fg.g, fg.b));
+    }
+    if let Some(bg) = rule.bg {
+        piece = piece.background(Background::Color(Color::from_rgb8(bg.r, bg.g, bg.b)));
+    }
+    if rule.style.contains(TextStyle::BOLD) {
+        piece = piece.font(Font {
+            weight: Weight::Bold,
+            ..MONO_FONT
+        });
+    }
+    piece.underline(rule.style.contains(TextStyle::UNDERLINE))
+}
+
+/// The colour chip of a read-only rule: a fixed word drawn the way the rule draws its matches.
+fn rule_chip(rule: &HighlightRule) -> Span<'static, (), Font> {
+    styled(span(strings::HIGHLIGHT_CHIP_TEXT), rule)
+}
+
 /// The pieces of `line`: plain text and each match with its rule's colors and style.
 fn line_spans<'a>(line: &'a SampleLine, rules: &[RuleDraft]) -> Vec<Span<'a, (), Font>> {
     let mut spans = Vec::new();
@@ -599,24 +688,11 @@ fn line_spans<'a>(line: &'a SampleLine, rules: &[RuleDraft]) -> Vec<Span<'a, (),
         if hit.start > at {
             spans.push(span(piece(at, hit.start)));
         }
-        let mut marked = span(piece(hit.start, hit.end));
-        if let Some(draft) = rules.get(hit.rule) {
-            let rule = &draft.rule;
-            if let Some(fg) = rule.fg {
-                marked = marked.color(Color::from_rgb8(fg.r, fg.g, fg.b));
-            }
-            if let Some(bg) = rule.bg {
-                marked = marked.background(Background::Color(Color::from_rgb8(bg.r, bg.g, bg.b)));
-            }
-            if rule.style.contains(TextStyle::BOLD) {
-                marked = marked.font(Font {
-                    weight: Weight::Bold,
-                    ..MONO_FONT
-                });
-            }
-            marked = marked.underline(rule.style.contains(TextStyle::UNDERLINE));
-        }
-        spans.push(marked);
+        let marked = span(piece(hit.start, hit.end));
+        spans.push(match rules.get(hit.rule) {
+            Some(draft) => styled(marked, &draft.rule),
+            None => marked,
+        });
         at = hit.end;
     }
     if at < line.text.len() || line.text.is_empty() {
@@ -982,5 +1058,214 @@ mod tests {
         editor.edit(Edit::Color(0, Ground::Background, "zz".to_owned()));
 
         drop(editor.view());
+    }
+
+    mod builtin_view {
+        use transitus_core::profiles::builtin;
+
+        use super::super::super::shell::{Env, Shell, ShellMessage};
+        use super::*;
+
+        type Msg = ShellMessage<transitus_core::model::HighlightProfileId, Edit>;
+
+        struct Fixture {
+            dir: tempfile::TempDir,
+            env: Env<HighlightProfile>,
+            shell: Shell<HighlightEditor>,
+            common: &'static BuiltinHighlight,
+        }
+
+        /// A shell over an empty data dir with Common open.
+        fn fixture() -> Fixture {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = Env::<HighlightProfile>::open(dir.path()).expect("env");
+            let shell = Shell::<HighlightEditor>::open(&env);
+            let common = builtin::get(builtin::id_of("common").expect("common")).expect("built-in");
+            let mut fixture = Fixture {
+                dir,
+                env,
+                shell,
+                common,
+            };
+            fixture.send(ShellMessage::Select(common.profile.id));
+            fixture
+        }
+
+        impl Fixture {
+            fn send(&mut self, message: Msg) {
+                self.shell.update(message, &mut self.env);
+            }
+
+            fn listed(&self) -> Vec<String> {
+                self.env
+                    .store
+                    .list()
+                    .expect("list")
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .collect()
+            }
+        }
+
+        #[test]
+        fn selecting_a_builtin_opens_it_read_only_and_typing_changes_nothing() {
+            let mut f = fixture();
+            assert!(f.shell.is_read_only());
+            assert!(!f.shell.is_new());
+            let before = f.listed();
+
+            f.send(ShellMessage::Name("Renamed".to_owned()));
+            f.send(ShellMessage::Save);
+            f.send(ShellMessage::Delete);
+            f.send(ShellMessage::ConfirmDelete);
+
+            assert_eq!(f.shell.name(), Some(f.common.profile.name.as_str()));
+            assert!(!f.shell.is_dirty());
+            assert!(!f.shell.is_confirming());
+            assert_eq!(f.shell.notice(), None);
+            assert_eq!(f.listed(), before);
+            let commons = before
+                .iter()
+                .filter(|name| **name == f.common.profile.name)
+                .count();
+            assert_eq!(commons, 1);
+            assert!(f.shell.default_message().is_none(), "Enter does not save");
+            drop(f.shell.view());
+        }
+
+        #[test]
+        fn a_builtin_can_be_made_default_and_cleared_and_it_persists() {
+            let mut f = fixture();
+            let id = f.common.profile.id;
+
+            f.send(ShellMessage::ToggleDefault);
+            assert_eq!(f.shell.default_id(), Some(id));
+            let reopened = Env::<HighlightProfile>::open(f.dir.path()).expect("env");
+            assert_eq!(reopened.default_id(), Some(id));
+
+            f.send(ShellMessage::ToggleDefault);
+            assert_eq!(f.shell.default_id(), None);
+            let reopened = Env::<HighlightProfile>::open(f.dir.path()).expect("env");
+            assert_eq!(reopened.default_id(), None);
+        }
+
+        #[test]
+        fn duplicating_a_builtin_opens_an_editable_copy_that_saves_as_a_user_profile() {
+            let mut f = fixture();
+            let builtin_id = f.common.profile.id;
+            let rules = f.common.profile.rules.len();
+
+            f.send(ShellMessage::Duplicate);
+
+            assert!(f.shell.is_new());
+            assert!(!f.shell.is_read_only());
+            assert!(f.shell.is_dirty());
+            let editor = f.shell.editor().expect("open");
+            assert!(!editor.is_read_only());
+            assert_eq!(editor.rule_count(), rules);
+            assert_eq!(editor.sample_text(), strings::HIGHLIGHT_SAMPLE);
+            let copy_name = f.shell.name().expect("name").to_owned();
+            assert_eq!(copy_name, format!("{} copy", f.common.profile.name));
+
+            f.send(ShellMessage::Edit(Edit::AddRule));
+            f.send(ShellMessage::Edit(Edit::Pattern(rules, "extra".to_owned())));
+            f.send(ShellMessage::Save);
+
+            assert!(f.shell.problems().is_empty(), "{:?}", f.shell.problems());
+            assert!(!f.shell.is_new());
+            let list = f.env.store.list().expect("list");
+            let saved = list.iter().find(|e| e.name == copy_name).expect("copy");
+            assert!(!saved.builtin);
+            assert_ne!(saved.id, builtin_id);
+            let stored = f.env.store.load(saved.id).expect("load");
+            assert_eq!(stored.rules.len(), rules + 1);
+            let kept = list.iter().find(|e| e.id == builtin_id).expect("built-in");
+            assert!(kept.builtin);
+            assert_eq!(
+                f.env.store.load(builtin_id).expect("load"),
+                f.common.profile
+            );
+        }
+
+        #[test]
+        fn a_new_user_profile_may_take_a_builtins_name() {
+            let mut f = fixture();
+            f.send(ShellMessage::New);
+            f.send(ShellMessage::Name(f.common.profile.name.clone()));
+
+            f.send(ShellMessage::Save);
+
+            assert!(f.shell.problems().is_empty(), "{:?}", f.shell.problems());
+            let commons = f
+                .listed()
+                .into_iter()
+                .filter(|name| *name == f.common.profile.name)
+                .count();
+            assert_eq!(commons, 2);
+        }
+
+        #[test]
+        fn a_builtin_editor_ignores_every_edit_but_the_test_box() {
+            let mut f = fixture();
+            let rules = f.common.profile.rules.len();
+            let first = f.common.profile.rules[0].clone();
+
+            for edit in [
+                Edit::Pattern(0, "..".to_owned()),
+                Edit::AddRule,
+                Edit::RemoveRule(0),
+                Edit::MoveDown(0),
+                Edit::MoveUp(1),
+                Edit::Style(0, StyleFlag::Italic, true),
+                Edit::Color(0, Ground::Foreground, "#010203".to_owned()),
+                Edit::Enabled(0, false),
+            ] {
+                f.send(ShellMessage::Edit(edit));
+            }
+
+            let editor = f.shell.editor().expect("open");
+            assert_eq!(editor.rule_count(), rules);
+            assert_eq!(editor.rule(0), &first);
+            assert!(!editor.is_dirty());
+            assert!(!f.shell.is_dirty());
+        }
+
+        #[test]
+        fn a_builtin_test_box_starts_from_its_own_sample_and_stays_usable() {
+            let mut f = fixture();
+            let editor = f.shell.editor().expect("open");
+            assert_eq!(editor.sample_text(), f.common.sample);
+            assert_ne!(f.common.sample, strings::HIGHLIGHT_SAMPLE);
+            let lines_before = editor.analysis().lines.len();
+
+            f.send(ShellMessage::Edit(Edit::Sample(text_editor::Action::Edit(
+                text_editor::Edit::Paste(std::sync::Arc::new("\nextra line".to_owned())),
+            ))));
+
+            let editor = f.shell.editor().expect("open");
+            assert_eq!(editor.analysis().lines.len(), lines_before + 1);
+            assert!(!editor.is_dirty());
+        }
+
+        #[test]
+        fn every_rule_of_every_builtin_has_a_note_and_the_view_builds() {
+            for built in builtin::all() {
+                let editor = HighlightEditor::open(&built.profile);
+                assert!(editor.is_read_only(), "{}", built.slug);
+                for index in 0..editor.rule_count() {
+                    assert!(editor.note(index).is_some(), "{} rule {index}", built.slug);
+                }
+                drop(editor.view());
+            }
+        }
+
+        #[test]
+        fn a_user_profile_keeps_the_default_sample_and_the_editable_view() {
+            let editor = editor_with(vec![rule("a")]);
+
+            assert!(!editor.is_read_only());
+            assert_eq!(editor.sample_text(), strings::HIGHLIGHT_SAMPLE);
+            assert!(editor.note(0).is_none());
+        }
     }
 }

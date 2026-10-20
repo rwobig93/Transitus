@@ -19,11 +19,13 @@ use super::fields::Choice;
 use crate::dialogs::profile_editors::defaults::DefaultProfiles;
 use crate::strings;
 
-/// A stored profile as the selector needs it: its id and the name to show.
+/// A profile as the selector needs it: its id, the name to show and whether it is a built-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileInfo<Id> {
     pub id: Id,
     pub name: String,
+    /// Ships with the app; the picker labels it so.
+    pub builtin: bool,
 }
 
 /// The default profile of each type, as saved by the profile editors.
@@ -69,7 +71,11 @@ pub fn profile_options<Id: Copy + PartialEq>(
     }];
     options.extend(profiles.iter().map(|profile| Choice {
         value: Some(profile.id),
-        label: profile.name.clone(),
+        label: if profile.builtin {
+            strings::profile_builtin_name(&profile.name)
+        } else {
+            profile.name.clone()
+        },
     }));
     if let Some(id) = selected
         && !profiles.iter().any(|profile| profile.id == id)
@@ -92,6 +98,7 @@ mod tests {
         ProfileInfo {
             id: SshConfigProfileId::random(),
             name: name.to_owned(),
+            builtin: false,
         }
     }
 
@@ -148,5 +155,22 @@ mod tests {
 
         assert_eq!(none[0].label, strings::EDITOR_USE_DEFAULT);
         assert_eq!(unlisted[0].label, strings::EDITOR_USE_DEFAULT);
+    }
+
+    #[test]
+    fn a_builtin_is_labelled_and_is_never_missing_when_selected() {
+        let mut common = info("Common");
+        common.builtin = true;
+        let profiles = [info("Mine"), common];
+        let built_in = profiles[1].id;
+
+        let options = profile_options(&profiles, Some(built_in), Some(built_in));
+
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Use default (Common)", "Mine", "Common (built-in)"]
+        );
+        assert_eq!(options[2].value, Some(built_in));
     }
 }

@@ -2618,6 +2618,25 @@ pub fn profile_defaults_error(error: &DefaultsError) -> String {
 /// Shown when a save or delete names a built-in profile.
 pub const PROFILE_BUILTIN_READ_ONLY: &str = "Built-in profiles cannot be changed or deleted";
 
+// Profile editor, built-in profiles.
+pub const PROFILES_BUILTIN_BANNER: &str = "Built-in profile. Duplicate it to change it";
+pub const HIGHLIGHT_CHIP_TEXT: &str = "Sample";
+
+/// A built-in profile's name in lists and pickers.
+pub fn profile_builtin_name(name: &str) -> String {
+    format!("{name} (built-in)")
+}
+
+/// The on/off marker of a rule that cannot be toggled.
+pub fn highlight_enabled_marker(enabled: bool) -> &'static str {
+    if enabled { "On" } else { "Off" }
+}
+
+/// The role a built-in rule plays (the word the sources use, for example `err`).
+pub fn highlight_role_label(role: &str) -> String {
+    format!("Role: {role}")
+}
+
 pub fn profile_delete_error(error: &DeleteError) -> String {
     match error {
         DeleteError::BuiltIn => PROFILE_BUILTIN_READ_ONLY.to_owned(),

@@ -149,6 +149,8 @@ impl ProfileKind for HighlightProfile {
     type Defaults = FileDefaults;
     type Usage = SessionUsage<Self>;
 
+    const DUPLICABLE: bool = true;
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -163,6 +165,14 @@ impl ProfileKind for HighlightProfile {
             name,
             rules: Vec::new(),
             schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn duplicate(&self, name: String) -> Self {
+        Self {
+            id: HighlightProfileId::random(),
+            name,
+            ..self.clone()
         }
     }
 

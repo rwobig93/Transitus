@@ -249,6 +249,8 @@ struct Current<E: ProfileEditor> {
     /// The profile as stored (or the blank one, for a new profile).
     base: E::Profile,
     is_new: bool,
+    /// A built-in profile: shown and made default, never changed or deleted (a copy is).
+    read_only: bool,
     name: String,
     editor: E,
     problems: Vec<Problem>,
@@ -408,8 +410,18 @@ impl<E: ProfileEditor> Shell<E> {
         if self.confirm.is_some() {
             Some(ShellMessage::KeepEditing)
         } else {
-            self.current.as_ref().map(|_| ShellMessage::Save)
+            self.current
+                .as_ref()
+                .filter(|current| !current.read_only)
+                .map(|_| ShellMessage::Save)
         }
+    }
+
+    /// Whether the open profile is a built-in, which cannot be changed or deleted.
+    pub fn is_read_only(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| current.read_only)
     }
 
     /// The sessions listed in the open delete question, and the replacement chosen for them.
@@ -424,7 +436,10 @@ impl<E: ProfileEditor> Shell<E> {
     /// Whether the open profile has changes that are not saved (a new profile always has).
     pub fn is_dirty(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
-            current.is_new || current.name != current.base.name() || current.editor.is_dirty()
+            !current.read_only
+                && (current.is_new
+                    || current.name != current.base.name()
+                    || current.editor.is_dirty())
         })
     }
 
@@ -432,6 +447,11 @@ impl<E: ProfileEditor> Shell<E> {
         match message {
             ShellMessage::Select(id) => return self.navigate(Nav::Select(id), env),
             ShellMessage::New => return self.navigate(Nav::New, env),
+            ShellMessage::Name(_)
+            | ShellMessage::Save
+            | ShellMessage::Delete
+            | ShellMessage::ConfirmDelete
+                if self.is_read_only() => {}
             ShellMessage::Name(name) => {
                 if let Some(current) = self.current.as_mut() {
                     current.name = name;
@@ -661,10 +681,20 @@ impl<E: ProfileEditor> Current<E> {
         Self {
             name: profile.name().to_owned(),
             editor,
+            read_only: !is_new && E::Profile::is_builtin(profile.id()),
             base: profile,
             is_new,
             problems: Vec::new(),
         }
+    }
+}
+
+/// The name of `entry` in the list and in pickers: a built-in says so.
+fn entry_label<Id>(entry: &ProfileEntry<Id>) -> String {
+    if entry.builtin {
+        strings::profile_builtin_name(&entry.name)
+    } else {
+        entry.name.clone()
     }
 }
 
@@ -688,10 +718,11 @@ impl<E: ProfileEditor> Shell<E> {
     fn list_view(&self) -> Element<'_, MessageOf<E>> {
         let selected = self.current.as_ref().map(|current| current.base.id());
         let items = self.entries.iter().map(|entry| {
+            let name = entry_label(entry);
             let label = if self.default == Some(entry.id) {
-                strings::profile_default_entry(&entry.name)
+                strings::profile_default_entry(&name)
             } else {
-                entry.name.clone()
+                name
             };
             let chosen = selected == Some(entry.id) && !self.is_new();
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
@@ -729,20 +760,31 @@ impl<E: ProfileEditor> Shell<E> {
             .width(Length::Fill)
             .into();
         };
+        let field = style::text_field(strings::PROFILES_PLACEHOLDER_NAME, &current.name);
         let name = row![
             text(strings::PROFILES_LABEL_NAME).width(80),
-            style::text_field(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
-                .on_input(ShellMessage::Name),
+            if current.read_only {
+                field
+            } else {
+                field.on_input(ShellMessage::Name)
+            },
         ]
         .spacing(12);
         let body = style::scroll(
             container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
         )
         .width(Length::Fill);
-        let mut content = column![name, container(body).height(Length::Fill)]
+        let mut content = column![]
             .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill);
+        if current.read_only {
+            content = content
+                .push(text(strings::PROFILES_BUILTIN_BANNER).style(crate::theme::secondary_text));
+        }
+        content = content
+            .push(name)
+            .push(container(body).height(Length::Fill));
         for problem in &current.problems {
             content = content.push(text(strings::profile_problem(problem)).style(text::danger));
         }
@@ -764,15 +806,19 @@ impl<E: ProfileEditor> Shell<E> {
         } else {
             strings::PROFILES_SET_DEFAULT
         };
-        let mut actions = row![
-            key_button(text(strings::EDITOR_SAVE))
-                .id(SAVE_ID)
-                .on_press(ShellMessage::Save),
+        let mut actions = row![].spacing(8);
+        if !current.read_only {
+            actions = actions.push(
+                key_button(text(strings::EDITOR_SAVE))
+                    .id(SAVE_ID)
+                    .on_press(ShellMessage::Save),
+            );
+        }
+        actions = actions.push(
             key_button(text(default_label))
                 .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
                 .style(style::button_secondary),
-        ]
-        .spacing(8);
+        );
         if E::Profile::DUPLICABLE {
             actions = actions.push(
                 key_button(text(strings::PROFILES_DUPLICATE))
@@ -780,14 +826,15 @@ impl<E: ProfileEditor> Shell<E> {
                     .style(style::button_secondary),
             );
         }
-        actions
-            .push(space::horizontal())
-            .push(
+        actions = actions.push(space::horizontal());
+        if !current.read_only {
+            actions = actions.push(
                 key_button(text(strings::PROFILES_DELETE))
                     .on_press(ShellMessage::Delete)
                     .style(style::button_danger),
-            )
-            .into()
+            );
+        }
+        actions.into()
     }
 
     /// The discard or delete question, while one is open. "Keep editing" is its safe answer:
@@ -844,7 +891,7 @@ impl<E: ProfileEditor> Shell<E> {
                     .filter(|entry| entry.id != ask.id)
                     .map(|entry| Choice {
                         value: Some(entry.id),
-                        label: entry.name.clone(),
+                        label: entry_label(entry),
                     }),
             );
             let selected = ask
@@ -1394,5 +1441,17 @@ mod tests {
         assert_eq!(referrers.len(), 1);
         assert_eq!(choice, None);
         assert_eq!(shell.entries().len(), 1, "not deleted");
+    }
+
+    #[test]
+    fn a_builtin_entry_is_labelled_in_the_list_and_a_user_entry_is_not() {
+        let entry = |builtin| ProfileEntry {
+            id: 1,
+            name: "Common".to_owned(),
+            builtin,
+        };
+
+        assert_eq!(entry_label(&entry(true)), "Common (built-in)");
+        assert_eq!(entry_label(&entry(false)), "Common");
     }
 }

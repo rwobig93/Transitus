@@ -777,3 +777,20 @@ fn the_other_kinds_list_no_builtin() {
         colors.store.list().unwrap()[0].id
     ));
 }
+
+#[test]
+fn a_highlight_profile_is_duplicable_with_a_new_id_the_given_name_and_the_same_rules() {
+    const { assert!(HighlightProfile::DUPLICABLE) };
+    let original = common();
+
+    let first = original.duplicate("X".to_owned());
+    let second = original.duplicate("X".to_owned());
+
+    assert_eq!(first.name, "X");
+    assert_ne!(first.id, original.id);
+    assert_ne!(first.id, second.id);
+    assert!(!HighlightProfile::is_builtin(first.id));
+    assert_eq!(first.rules, original.rules);
+    assert!(!first.rules.is_empty());
+    assert_eq!(first.schema_version, original.schema_version);
+}

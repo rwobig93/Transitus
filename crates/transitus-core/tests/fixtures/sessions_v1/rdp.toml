@@ -1,0 +1,38 @@
+id = "7a3c0000-0000-4000-8000-000000000009"
+name = "desktop"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Rdp"
+host = "desktop.example"
+port = 3390
+credential = "7a3c0000-0000-4000-8000-000000000071"
+security = "TlsOnly"
+reconnect_attempts = 0
+
+[protocol.display]
+scale_percent = 150
+
+[protocol.display.monitors]
+on_monitors = true
+left_out = ["DISPLAY2"]
+span = true
+
+[protocol.proxy]
+kind = "Session"
+value = "7a3c0000-0000-4000-8000-000000000002"
+
+[protocol.channels]
+clipboard = "ToRemote"
+
+[protocol.channels.drive]
+path = "C:/share"
+read_only = true
+
+[protocol.channels.smartcard]
+reader = "Reader 0"
+sign_in_without_nla = true
+
+[terminal]
+logging = "inherit"

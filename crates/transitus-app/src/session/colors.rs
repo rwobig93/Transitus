@@ -2,13 +2,14 @@
 //! and again when it reconnects.
 //!
 //! A session's own choice wins; a choice that no longer exists falls back to the default color
-//! profile, and with neither the terminal keeps following the app theme. A profile saved later
+//! profile, and with neither the terminal keeps following the app theme. A session that chose
+//! no profile follows the app theme whatever the default is. A profile saved later
 //! reaches the tabs opened afterwards and a tab when it reconnects; the profile editors also
 //! recolour the open tabs on a save (`Sessions::reapply_color_profiles`).
 
 use std::path::Path;
 
-use transitus_core::model::{ColorProfile, ColorProfileId, TerminalSettings};
+use transitus_core::model::{ColorProfile, ColorProfileId, ProfileChoice, TerminalSettings};
 use transitus_core::profiles::Profiles;
 use transitus_core::storage::LoadError;
 
@@ -25,10 +26,16 @@ impl<'a> ColorProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one, else none.
+    /// The profile `settings` selects, else the default one, else none; none when it selects no
+    /// profile.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<ColorProfile> {
         let dir = self.data_dir?;
-        if let Some(id) = settings.color_profile {
+        let chosen = match settings.color_profile {
+            Some(ProfileChoice::Off) => return None,
+            Some(ProfileChoice::Use(id)) => Some(id),
+            None => None,
+        };
+        if let Some(id) = chosen {
             if let Some(profile) = Self::load(dir, id) {
                 return Some(profile);
             }
@@ -40,7 +47,7 @@ impl<'a> ColorProfiles<'a> {
         let default = Profiles::<ColorProfile>::open(dir)
             .ok()?
             .default_id()
-            .filter(|id| Some(*id) != settings.color_profile)?;
+            .filter(|id| Some(*id) != chosen)?;
         Self::load(dir, default)
     }
 
@@ -115,7 +122,7 @@ mod tests {
 
     fn choosing(id: Option<ColorProfileId>) -> TerminalSettings {
         TerminalSettings {
-            color_profile: id,
+            color_profile: id.map(ProfileChoice::Use),
             ..TerminalSettings::default()
         }
     }
@@ -176,6 +183,26 @@ mod tests {
         }
         let app = TerminalTheme::default();
         assert_eq!(terminal.effective_theme(app), app);
+    }
+
+    #[test]
+    fn a_session_that_chose_no_profile_ignores_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile(33, 10);
+        store(dir.path(), &default);
+        make_default(dir.path(), default.id);
+        let off = TerminalSettings {
+            color_profile: Some(ProfileChoice::Off),
+            ..TerminalSettings::default()
+        };
+
+        assert_eq!(ColorProfiles::new(Some(dir.path())).for_session(&off), None);
+        assert_eq!(
+            ColorProfiles::new(Some(dir.path()))
+                .for_session(&choosing(None))
+                .map(|profile| profile.id),
+            Some(default.id)
+        );
     }
 
     #[test]

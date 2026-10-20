@@ -1,0 +1,13 @@
+id = "7a3c0000-0000-4000-8000-000000000007"
+name = "console"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Telnet"
+host = "console.example"
+port = 23
+terminal_type = "xterm"
+
+[terminal]
+logging = "inherit"

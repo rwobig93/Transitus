@@ -649,7 +649,7 @@ mod tests {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "bastion.lan".into(),
                 port: 22,
-                auth_method: SshAuthMethod::Password,
+                auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: None,
                 proxy: None,

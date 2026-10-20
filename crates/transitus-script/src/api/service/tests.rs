@@ -218,6 +218,39 @@ async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_uncha
     }
 }
 
+#[tokio::test]
+async fn a_script_created_session_without_inheritable_settings_is_stored_with_the_baselines() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let protocols = [
+        (
+            json!({ "protocol": "Ssh", "host": "h", "port": 22 }),
+            "auth_method = \"PublicKey\"",
+        ),
+        (
+            json!({ "protocol": "Telnet", "host": "h", "port": 23 }),
+            "terminal_type = \"xterm-256color\"",
+        ),
+        (
+            json!({ "protocol": "Serial", "port": "COM1" }),
+            "baud_rate = 115200",
+        ),
+    ];
+    for (protocol, line) in protocols {
+        let created = f
+            .call(
+                "sessions.create",
+                json!({ "name": "s", "folder": folder["id"], "protocol": protocol }),
+            )
+            .await
+            .expect("create");
+        let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+        let file = f.dir.path().join("sessions").join(format!("{}.toml", id.0));
+        let text = std::fs::read_to_string(file).expect("stored file");
+        assert!(text.contains(line), "{line} in {text}");
+    }
+}
+
 /// Whether `actual` has every object key of `sent` (to any depth) with the same value.
 fn holds_everything_sent(actual: &Value, sent: &Value) -> bool {
     match (actual, sent) {
@@ -252,7 +285,8 @@ async fn an_update_keeps_the_terminal_settings_and_order_the_gui_stored() {
     let gui_store = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
     let mut stored = gui_store.load(id).expect("load").into_value();
     stored.terminal.logging = domain::SessionLogging::On;
-    stored.terminal.color_profile = Some(domain::ColorProfileId::random());
+    stored.terminal.color_profile =
+        Some(domain::ProfileChoice::Use(domain::ColorProfileId::random()));
     stored.order = Some(4);
     gui_store.save(&stored).expect("save");
 

@@ -539,11 +539,11 @@ pub mod test_support {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: host.to_owned(),
                 port: 22,
-                auth_method: SshAuthMethod::Agent,
+                auth_method: Some(SshAuthMethod::Agent),
                 algorithm_profile: None,
                 credential: None,
                 proxy: None,
-                transfer_mode: transitus_core::model::TransferMode::default(),
+                transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
@@ -955,19 +955,19 @@ mod tests {
     fn saving_an_unrelated_edit_keeps_the_terminal_settings_order_and_ssh_options() {
         use super::super::form::{Edit, FieldPolicy};
         use transitus_core::model::{
-            ColorProfileId, ProtocolConfig, SessionLogging, TerminalSettings,
+            ColorProfileId, ProfileChoice, ProtocolConfig, SessionLogging, TerminalSettings,
         };
 
         let lab = folder("Lab", None);
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         sw.order = Some(3);
         sw.terminal = TerminalSettings {
-            color_profile: Some(ColorProfileId::random()),
+            color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
             logging: SessionLogging::On,
             ..TerminalSettings::default()
         };
         if let ProtocolConfig::Ssh(config) = &mut sw.protocol {
-            config.options.agent_forwarding = true;
+            config.options.agent_forwarding = Some(true);
         }
         let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut form = SessionForm::from_session(&sw, FieldPolicy::default());

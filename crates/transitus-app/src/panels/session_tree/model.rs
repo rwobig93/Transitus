@@ -1915,11 +1915,11 @@ mod tests {
         let mut console = session("console", f.core.id, "", &[]);
         console.protocol = ProtocolConfig::Serial(transitus_core::model::SerialSessionConfig {
             port: "/dev/ttyUSB0".into(),
-            baud_rate: 9600,
-            data_bits: transitus_core::model::DataBits::Eight,
-            parity: transitus_core::model::Parity::None,
-            stop_bits: transitus_core::model::StopBits::One,
-            flow_control: transitus_core::model::FlowControl::None,
+            baud_rate: Some(9600),
+            data_bits: Some(transitus_core::model::DataBits::Eight),
+            parity: Some(transitus_core::model::Parity::None),
+            stop_bits: Some(transitus_core::model::StopBits::One),
+            flow_control: Some(transitus_core::model::FlowControl::None),
             credential: None,
         });
         f.model.apply([Change::Session(console)]);

@@ -47,7 +47,7 @@ fn ssh_session(
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
             port: server.addr.port(),
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             proxy,
             options,
             ..SshSessionConfig::default()
@@ -324,7 +324,7 @@ async fn agent_forwarding_is_requested_only_when_the_session_asks_and_is_warned_
     close_tab(&mut h, plain);
 
     let options = SshSessionOptions {
-        agent_forwarding: true,
+        agent_forwarding: Some(true),
         ..SshSessionOptions::default()
     };
     let tab = connected(&mut h, spec_with(&server, options)).await;
@@ -335,11 +335,11 @@ async fn agent_forwarding_is_requested_only_when_the_session_asks_and_is_warned_
 
 fn x11(mode: X11Mode, display_override: String) -> SshSessionOptions {
     SshSessionOptions {
-        x11: X11Settings {
+        x11: Some(X11Settings {
             mode,
             screen: 3,
             display_override: Some(display_override),
-        },
+        }),
         ..SshSessionOptions::default()
     }
 }
@@ -710,7 +710,7 @@ async fn a_jump_hops_agent_and_x11_options_never_reach_the_destination() {
     let x = FakeXServer::start().await;
     let mut h = system_harness(Some(&server), FakeBackend::new());
     let everything = SshSessionOptions {
-        agent_forwarding: true,
+        agent_forwarding: Some(true),
         ..x11(X11Mode::Untrusted, format!("tcp:127.0.0.1:{}", x.port))
     };
 

@@ -1,0 +1,23 @@
+id = "7a3c0000-0000-4000-8000-000000000005"
+name = "router-scp"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Scp"
+host = "router.example"
+port = 22
+auth_method = "KeyboardInteractive"
+transfer_mode = "Scp"
+
+[protocol.proxy]
+kind = "Socks"
+
+[protocol.proxy.value]
+host = "socks.example"
+port = 1080
+username = "ops"
+version = "v4"
+
+[terminal]
+logging = "inherit"

@@ -789,12 +789,12 @@ impl MappedSession {
                 let config = SshSessionConfig {
                     host: host.clone(),
                     port,
-                    auth_method,
+                    auth_method: Some(auth_method),
                     algorithm_profile: None,
                     credential: key_file.as_ref().map(|entry| entry.id),
                     proxy: None,
                     username,
-                    transfer_mode: TransferMode::default(),
+                    transfer_mode: Some(TransferMode::default()),
                     ..Default::default()
                 };
                 if kind == Kind::Sftp {
@@ -820,7 +820,7 @@ impl MappedSession {
                 ProtocolConfig::Ftp(FtpSessionConfig {
                     host: host.clone(),
                     port,
-                    security: FtpSecurity::ExplicitTls,
+                    security: Some(FtpSecurity::ExplicitTls),
                     username,
                     ..FtpSessionConfig::default()
                 })
@@ -830,7 +830,7 @@ impl MappedSession {
                 ProtocolConfig::Telnet(TelnetSessionConfig {
                     host: host.clone(),
                     port,
-                    terminal_type: terminal_type(fields)?,
+                    terminal_type: Some(terminal_type(fields)?),
                     credential: None,
                     proxy: None,
                 })
@@ -907,11 +907,11 @@ impl MappedSession {
             default_name: port.to_owned(),
             protocol: ProtocolConfig::Serial(SerialSessionConfig {
                 port: port.to_owned(),
-                baud_rate,
-                data_bits,
-                parity,
-                stop_bits,
-                flow_control,
+                baud_rate: Some(baud_rate),
+                data_bits: Some(data_bits),
+                parity: Some(parity),
+                stop_bits: Some(stop_bits),
+                flow_control: Some(flow_control),
                 credential: None,
             }),
             key_file: None,

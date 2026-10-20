@@ -153,11 +153,11 @@ fn serial_spec() -> ConnectSpec {
         tags: Vec::new(),
         protocol: ProtocolConfig::Serial(SerialSessionConfig {
             port: SERIAL_PORT.into(),
-            baud_rate: 115_200,
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            flow_control: FlowControl::None,
+            baud_rate: Some(115_200),
+            data_bits: Some(DataBits::Eight),
+            parity: Some(Parity::None),
+            stop_bits: Some(StopBits::One),
+            flow_control: Some(FlowControl::None),
             credential: None,
         }),
         schema_version: Session::SCHEMA_VERSION,
@@ -421,11 +421,11 @@ fn ssh_config(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
     ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port,
-        auth_method: SshAuthMethod::Password,
+        auth_method: Some(SshAuthMethod::Password),
         algorithm_profile: None,
         credential: None,
         proxy,
-        transfer_mode: transitus_core::model::TransferMode::default(),
+        transfer_mode: Some(transitus_core::model::TransferMode::default()),
         ..Default::default()
     })
 }
@@ -475,7 +475,7 @@ fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectS
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port,
-        auth_method: SshAuthMethod::Password,
+        auth_method: Some(SshAuthMethod::Password),
         algorithm_profile: profile,
         ..Default::default()
     });
@@ -603,7 +603,7 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "127.0.0.1".into(),
             port: telnet.addr.port(),
-            terminal_type: "vt100".into(),
+            terminal_type: Some("vt100".into()),
             credential: None,
             proxy: Some(ProxyRef::Session(jump.id)),
         }),
@@ -743,7 +743,7 @@ fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
             port: 23,
-            terminal_type: "vt100".into(),
+            terminal_type: Some("vt100".into()),
             credential: None,
             proxy: Some(ProxyRef::http("proxy.lan", 3128, None)),
         }),
@@ -813,7 +813,7 @@ async fn only_a_connect_for_automation_is_unattended() {
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
             port: 23,
-            terminal_type: "vt100".into(),
+            terminal_type: Some("vt100".into()),
             credential: None,
             proxy: None,
         }),
@@ -1004,7 +1004,7 @@ fn telnet_config(host: &str, port: u16) -> ProtocolConfig {
     ProtocolConfig::Telnet(TelnetSessionConfig {
         host: host.into(),
         port,
-        terminal_type: "vt100".into(),
+        terminal_type: Some("vt100".into()),
         credential: None,
         proxy: None,
     })
@@ -1453,7 +1453,7 @@ fn the_terminals_a_registry_opens_use_the_color_profile_of_their_spec() {
     let mut sessions = Sessions::new(policy());
     sessions.set_data_dir(dir.path());
     let mut spec = quick(QuickProtocol::Telnet, 23);
-    spec.terminal.color_profile = Some(profile.id);
+    spec.terminal.color_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
 
     let colored = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
     let plain = sessions.terminal_for(
@@ -1555,7 +1555,7 @@ fn a_saved_color_profile_recolours_the_open_terminals_that_use_it_without_a_reco
     let mut f = Recolour::new();
     let profile = f.store(None, 10);
     let mut spec = quick(QuickProtocol::Telnet, 23);
-    spec.terminal.color_profile = Some(profile.id);
+    spec.terminal.color_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
     let tab = f.open(spec);
     let shade = |value: u8| transitus_term::osc::Rgb::new(value, value, value);
     assert_eq!(f.background(tab), shade(10));
@@ -1581,7 +1581,7 @@ fn deleting_the_color_profile_hands_the_terminal_back_to_the_app_theme() {
     let mut f = Recolour::new();
     let profile = f.store(None, 10);
     let mut spec = quick(QuickProtocol::Telnet, 23);
-    spec.terminal.color_profile = Some(profile.id);
+    spec.terminal.color_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
     let tab = f.open(spec);
     assert_ne!(f.background(tab), f.app_background());
 
@@ -1635,7 +1635,7 @@ fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
     let mut sessions = Sessions::new(policy());
     sessions.set_data_dir(dir.path());
     let mut spec = quick(QuickProtocol::Telnet, 23);
-    spec.terminal.highlight_profile = Some(profile.id);
+    spec.terminal.highlight_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
 
     let mut highlighted = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
     let mut plain = sessions.terminal_for(

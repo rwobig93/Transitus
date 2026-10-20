@@ -153,7 +153,7 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
         transitus_core::model::TelnetSessionConfig {
             host: "h".into(),
             port: 23,
-            terminal_type: "xterm".into(),
+            terminal_type: Some("xterm".into()),
             credential: None,
             proxy: None,
         },
@@ -165,7 +165,7 @@ fn jump_host(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
     let mut session = saved(ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port,
-        auth_method: SshAuthMethod::Password,
+        auth_method: Some(SshAuthMethod::Password),
         proxy,
         ..Default::default()
     }));

@@ -225,7 +225,7 @@ mod tests {
                 ProtocolConfig::Telnet(TelnetSessionConfig {
                     host: "h".to_owned(),
                     port: 23,
-                    terminal_type: "xterm".to_owned(),
+                    terminal_type: Some("xterm".to_owned()),
                     credential: None,
                     proxy: None,
                 }),

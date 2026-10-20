@@ -223,7 +223,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
             port: ssh.addr.port(),
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
             proxy: None,

@@ -6,8 +6,8 @@ use super::*;
 use crate::button_bar::BarAssignments;
 use crate::model::{
     ButtonBar, ButtonBarId, ColorProfile, FolderId, HighlightProfile, HighlightProfileId,
-    KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod, SshConfigProfile,
-    SshConfigProfileId, SshSessionConfig, TelnetSessionConfig, TerminalSettings,
+    KeepaliveProfile, ProfileChoice, ProtocolConfig, Session, SessionId, SshAuthMethod,
+    SshConfigProfile, SshConfigProfileId, SshSessionConfig, TelnetSessionConfig, TerminalSettings,
 };
 use crate::storage::{SingletonStore, TypedStore};
 
@@ -33,7 +33,7 @@ fn ssh_session(name: &str, profile: Option<SshConfigProfileId>) -> Session {
         ProtocolConfig::Ssh(SshSessionConfig {
             host: "h".to_owned(),
             port: 22,
-            auth_method: SshAuthMethod::Agent,
+            auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: profile,
             ..Default::default()
         }),
@@ -233,8 +233,8 @@ fn a_color_profile_is_guarded_over_the_terminal_settings_only() {
     let user = terminal_session(
         "core-sw",
         TerminalSettings {
-            color_profile: Some(used.id),
-            highlight_profile: Some(HighlightProfileId::random()),
+            color_profile: Some(ProfileChoice::Use(used.id)),
+            highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
             ..TerminalSettings::default()
         },
     );
@@ -267,8 +267,8 @@ fn highlight_and_keepalive_profiles_are_guarded_over_the_terminal_settings() {
     let user = terminal_session(
         "core-sw",
         TerminalSettings {
-            highlight_profile: Some(highlight.id),
-            keepalive_profile: Some(keepalive.id),
+            highlight_profile: Some(ProfileChoice::Use(highlight.id)),
+            keepalive_profile: Some(ProfileChoice::Use(keepalive.id)),
             ..TerminalSettings::default()
         },
     );
@@ -481,7 +481,7 @@ fn session_of_other_protocol() -> Session {
         ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "h".to_owned(),
             port: 23,
-            terminal_type: "xterm".to_owned(),
+            terminal_type: Some("xterm".to_owned()),
             credential: None,
             proxy: None,
         }),
@@ -725,14 +725,14 @@ fn a_builtin_is_a_valid_replacement_and_its_users_are_listed() {
     let on_user = terminal_session(
         "a",
         TerminalSettings {
-            highlight_profile: Some(used.id),
+            highlight_profile: Some(ProfileChoice::Use(used.id)),
             ..TerminalSettings::default()
         },
     );
     let on_builtin = terminal_session(
         "b",
         TerminalSettings {
-            highlight_profile: Some(common().id),
+            highlight_profile: Some(ProfileChoice::Use(common().id)),
             ..TerminalSettings::default()
         },
     );

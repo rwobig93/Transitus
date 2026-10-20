@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::credential_ref::CredentialRef;
+use super::{SshConnectionSettings, SshExtrasSettings};
 
 /// Longest host name a forward endpoint may carry.
 const MAX_HOST_LEN: usize = 255;
@@ -17,35 +18,62 @@ fn localhost() -> String {
 
 /// Everything an SSH session can ask of the engine beyond connecting: port forwards, agent
 /// and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key
-/// choice. Every field defaults to off or empty, and a session that keeps all of them at the
-/// default does not write the table at all.
+/// choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that
+/// sets none of the options does not write the table at all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionOptions {
     #[serde(default)]
     pub forwards: Vec<PortForwardSpec>,
     /// Forward the local SSH agent to the server.
-    #[serde(default)]
-    pub agent_forwarding: bool,
-    #[serde(default)]
-    pub x11: X11Settings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_forwarding: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x11: Option<X11Settings>,
     /// Algorithm lists stored on the session itself. When set it wins over
     /// `SshSessionConfig::algorithm_profile`, which is then ignored.
     #[serde(default)]
     pub algorithm_override: Option<InlineAlgorithms>,
     /// Delegate the Kerberos credential to the server (GSSAPI delegation).
-    #[serde(default)]
-    pub delegate_credentials: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate_credentials: Option<bool>,
     /// Which smart card key to sign with; `None` leaves the choice to the signer.
     #[serde(default)]
     pub smartcard_key: Option<SmartCardKeyChoice>,
 }
 
 impl SshSessionOptions {
-    /// Whether every option is at its default (used to keep old files byte-stable on re-save).
+    /// Whether no option is set, so the table is not written (as sessions saved before the
+    /// options existed). An option set to its off value is kept, so it reads back as set.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+
+    /// The options with every unset unit at its built-in baseline.
+    pub fn effective(&self) -> SshOptionSettings {
+        let extras = SshExtrasSettings::builtin();
+        SshOptionSettings {
+            forwards: self.forwards.clone(),
+            agent_forwarding: self.agent_forwarding.unwrap_or(extras.agent_forwarding),
+            x11: self.x11.clone().unwrap_or(extras.x11),
+            algorithm_override: self.algorithm_override.clone(),
+            delegate_credentials: self
+                .delegate_credentials
+                .unwrap_or(SshConnectionSettings::builtin().delegate_credentials),
+            smartcard_key: self.smartcard_key.clone(),
+        }
+    }
+}
+
+/// The resolved [`SshSessionOptions`] a connection uses: every value decided.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SshOptionSettings {
+    pub forwards: Vec<PortForwardSpec>,
+    pub agent_forwarding: bool,
+    pub x11: X11Settings,
+    pub algorithm_override: Option<InlineAlgorithms>,
+    pub delegate_credentials: bool,
+    pub smartcard_key: Option<SmartCardKeyChoice>,
 }
 
 /// A stored port forward, mirroring the engine's forward kinds with string addresses.
@@ -233,7 +261,7 @@ impl SshForwardingGate {
     /// Removes what the gate turns off from `options` and returns what that took away, in a
     /// fixed order. Forwards beyond loopback are not removed here: the engine refuses each one
     /// under its forward policy.
-    pub fn restrict(&self, options: &mut SshSessionOptions) -> Vec<ForwardingFeature> {
+    pub fn restrict(&self, options: &mut SshOptionSettings) -> Vec<ForwardingFeature> {
         let mut denied = Vec::new();
         if !self.port_forwarding && !options.forwards.is_empty() {
             options.forwards.clear();
@@ -597,7 +625,7 @@ mod tests {
 
     #[test]
     fn the_gate_removes_only_what_it_turns_off_and_names_it() {
-        let asked = || SshSessionOptions {
+        let asked = || SshOptionSettings {
             forwards: vec![local("127.0.0.1", "db", 1)],
             agent_forwarding: true,
             x11: X11Settings {
@@ -605,7 +633,7 @@ mod tests {
                 screen: 2,
                 display_override: None,
             },
-            ..SshSessionOptions::default()
+            ..SshOptionSettings::default()
         };
 
         let mut options = asked();
@@ -635,7 +663,7 @@ mod tests {
         assert_eq!(options.x11.mode, X11Mode::Off);
         assert_eq!(options.x11.screen, 2, "only the mode goes");
 
-        let mut plain = SshSessionOptions::default();
+        let mut plain = SshOptionSettings::default();
         assert!(
             gate.restrict(&mut plain).is_empty(),
             "nothing asked, nothing denied"
@@ -658,10 +686,45 @@ mod tests {
     fn default_options_are_default() {
         assert!(SshSessionOptions::default().is_default());
         let changed = SshSessionOptions {
-            agent_forwarding: true,
+            agent_forwarding: Some(true),
             ..Default::default()
         };
         assert!(!changed.is_default());
+    }
+
+    #[test]
+    fn an_option_set_to_its_off_value_is_kept_apart_from_an_unset_one() {
+        let explicit = SshSessionOptions {
+            agent_forwarding: Some(false),
+            x11: Some(X11Settings::default()),
+            delegate_credentials: Some(false),
+            ..SshSessionOptions::default()
+        };
+        assert!(!explicit.is_default(), "the table is written");
+        assert_eq!(
+            explicit.effective(),
+            SshSessionOptions::default().effective()
+        );
+    }
+
+    #[test]
+    fn unset_options_resolve_to_the_builtin_baseline() {
+        let unset = SshSessionOptions::default().effective();
+        assert_eq!(unset, SshOptionSettings::default());
+        assert!(!unset.agent_forwarding && !unset.delegate_credentials);
+        assert_eq!(unset.x11.mode, X11Mode::Off);
+        let set = SshSessionOptions {
+            agent_forwarding: Some(true),
+            delegate_credentials: Some(true),
+            x11: Some(X11Settings {
+                mode: X11Mode::Trusted,
+                ..X11Settings::default()
+            }),
+            ..SshSessionOptions::default()
+        }
+        .effective();
+        assert!(set.agent_forwarding && set.delegate_credentials);
+        assert_eq!(set.x11.mode, X11Mode::Trusted);
     }
 
     #[test]

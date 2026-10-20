@@ -48,12 +48,13 @@ impl From<&SerialSessionConfig> for SerialConfig {
     /// The port path of the session is not part of the line parameters; it is
     /// passed as the `ConnectTarget` at connect time.
     fn from(session: &SerialSessionConfig) -> Self {
+        let line = session.line();
         Self {
-            baud_rate: session.baud_rate,
-            data_bits: session.data_bits,
-            parity: session.parity,
-            stop_bits: session.stop_bits,
-            flow_control: session.flow_control,
+            baud_rate: line.baud_rate,
+            data_bits: line.data_bits,
+            parity: line.parity,
+            stop_bits: line.stop_bits,
+            flow_control: line.flow_control,
         }
     }
 }
@@ -477,11 +478,11 @@ mod tests {
     fn config_converts_from_session_config() {
         let session = SerialSessionConfig {
             port: "COM7".into(),
-            baud_rate: 115_200,
-            data_bits: DataBits::Seven,
-            parity: Parity::Even,
-            stop_bits: StopBits::Two,
-            flow_control: FlowControl::Hardware,
+            baud_rate: Some(115_200),
+            data_bits: Some(DataBits::Seven),
+            parity: Some(Parity::Even),
+            stop_bits: Some(StopBits::Two),
+            flow_control: Some(FlowControl::Hardware),
             credential: None,
         };
         assert_eq!(

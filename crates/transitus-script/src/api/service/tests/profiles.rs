@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use transitus_core::model::{
-    ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile, KeepaliveProfileId, Session,
-    SshConfigProfile, TerminalSettings,
+    ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile, KeepaliveProfileId, ProfileChoice,
+    Session, SshConfigProfile, TerminalSettings,
 };
 use transitus_core::profiles::{ProfileKind as CoreKind, ProfileValidator, Profiles};
 use transitus_core::storage::TypedStore;
@@ -66,7 +66,7 @@ impl Fixture {
         let created: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
         let mut session = store.load(created).expect("load").into_value();
         session.terminal = TerminalSettings {
-            keepalive_profile: Some(id),
+            keepalive_profile: Some(ProfileChoice::Use(id)),
             ..TerminalSettings::default()
         };
         store.save(&session).expect("save");
@@ -81,6 +81,7 @@ impl Fixture {
             .into_value()
             .terminal
             .keepalive_profile
+            .and_then(ProfileChoice::id)
     }
 }
 

@@ -7,8 +7,8 @@ use tempfile::TempDir;
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
-    SocksVersion, SshAuthMethod, StopBits,
+    DataBits, FlowControl, Parity, PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyRef,
+    Session, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_import::{
     ConflictResolution, ForwardKind, ForwardPort, ImportBundle, ImportError, ImportPreview,
@@ -86,7 +86,7 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
         panic!("ssh session");
     };
     assert_eq!((ssh.host.as_str(), ssh.port), ("web.example.invalid", 2222));
-    assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(
         ssh.proxy,
         Some(ProxyRef::Http {
@@ -101,16 +101,19 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
         panic!("telnet session");
     };
     assert_eq!((telnet.host.as_str(), telnet.port), ("192.0.2.10", 23));
-    assert_eq!(telnet.terminal_type, "vt100");
+    assert_eq!(telnet.terminal_type.as_deref(), Some("vt100"));
 
     let ProtocolConfig::Serial(serial) = &session(bundle, "console").protocol else {
         panic!("serial session");
     };
-    assert_eq!((serial.port.as_str(), serial.baud_rate), ("COM3", 115_200));
-    assert_eq!(serial.data_bits, DataBits::Eight);
-    assert_eq!(serial.parity, Parity::None);
-    assert_eq!(serial.stop_bits, StopBits::One);
-    assert_eq!(serial.flow_control, FlowControl::Hardware);
+    assert_eq!(
+        (serial.port.as_str(), serial.baud_rate),
+        ("COM3", Some(115_200))
+    );
+    assert_eq!(serial.data_bits, Some(DataBits::Eight));
+    assert_eq!(serial.parity, Some(Parity::None));
+    assert_eq!(serial.stop_bits, Some(StopBits::One));
+    assert_eq!(serial.flow_control, Some(FlowControl::Hardware));
 }
 
 #[test]
@@ -168,7 +171,7 @@ fn the_ping_interval_becomes_a_keepalive_profile() {
     );
     assert_eq!(
         session(&bundle, "web server").terminal.keepalive_profile,
-        Some(profile.id)
+        Some(ProfileChoice::Use(profile.id))
     );
 }
 
@@ -197,7 +200,7 @@ fn only_sessions_with_an_interval_link_a_keepalive_profile() {
     assert_eq!(telnet.entities.keepalive_profiles.len(), 1);
     assert_eq!(
         session(&telnet, "t").terminal.keepalive_profile,
-        Some(telnet.entities.keepalive_profiles[0].id)
+        Some(ProfileChoice::Use(telnet.entities.keepalive_profiles[0].id))
     );
 }
 

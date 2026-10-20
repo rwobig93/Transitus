@@ -1,0 +1,82 @@
+id = "7a3c0000-0000-4000-8000-000000000001"
+name = "core-sw-1"
+folder = "7a3c0000-0000-4000-8000-000000000065"
+tags = [
+    "core",
+    "datacenter-a",
+]
+schema_version = 1
+order = 3
+description = "Core switch, rack 4"
+notes = """
+Change window: Sunday.
+Ask the NOC first."""
+
+[protocol]
+protocol = "Ssh"
+host = "10.0.0.1"
+port = 2222
+auth_method = "PublicKey"
+algorithm_profile = "7a3c0000-0000-4000-8000-000000000069"
+credential = "7a3c0000-0000-4000-8000-00000000006a"
+username = "admin"
+transfer_mode = "SftpWithScpFallback"
+
+[protocol.proxy]
+kind = "Session"
+value = "7a3c0000-0000-4000-8000-00000000006b"
+
+[protocol.options]
+agent_forwarding = true
+delegate_credentials = true
+
+[[protocol.options.forwards]]
+kind = "local"
+bind_addr = "127.0.0.1"
+bind_port = 8080
+remote_host = "intranet"
+remote_port = 80
+allow_non_loopback_bind = false
+
+[[protocol.options.forwards]]
+kind = "remote"
+remote_bind_addr = "localhost"
+remote_bind_port = 9000
+local_host = "127.0.0.1"
+local_port = 9000
+allow_non_loopback_bind = false
+
+[[protocol.options.forwards]]
+kind = "dynamic"
+bind_addr = "127.0.0.1"
+bind_port = 1080
+allow_non_loopback_bind = false
+socks_auth_required = true
+credential = "7a3c0000-0000-4000-8000-00000000006c"
+
+[protocol.options.x11]
+mode = "untrusted"
+screen = 1
+display_override = "localhost:10.0"
+
+[protocol.options.algorithm_override]
+kex = ["curve25519-sha256"]
+host_key_algorithms = []
+ciphers = ["chacha20-poly1305@openssh.com"]
+macs = []
+compression = false
+allow_legacy = false
+
+[protocol.options.smartcard_key]
+token_label = "PIV"
+key_id = "01"
+
+[terminal]
+color_profile = "7a3c0000-0000-4000-8000-000000000066"
+highlight_profile = "7a3c0000-0000-4000-8000-000000000067"
+keepalive_profile = "7a3c0000-0000-4000-8000-000000000068"
+logging = "on"
+
+[terminal.tab_title]
+mode = "template"
+template = "{user}@{host}:{port}"

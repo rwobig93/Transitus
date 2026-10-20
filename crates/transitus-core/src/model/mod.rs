@@ -68,8 +68,8 @@ pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
 pub use ssh_options::{
     ForwardingFeature, InlineAlgorithms, InlineCompression, PortForwardSpec, SmartCardKeyChoice,
-    SmartCardKeyId, SmartCardKeyIdError, SpecError, SshForwardingGate, SshSessionOptions, X11Mode,
-    X11Settings,
+    SmartCardKeyId, SmartCardKeyIdError, SpecError, SshForwardingGate, SshOptionSettings,
+    SshSessionOptions, X11Mode, X11Settings,
 };
 pub use terminal_settings::{SessionLogging, TerminalSettings};
 

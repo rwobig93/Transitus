@@ -88,14 +88,15 @@ impl FtpConnectConfig {
             .or(credential_username.filter(|name| !name.is_empty()))
             .unwrap_or(ANONYMOUS);
         FtpSessionConfig::validate_username(username)?;
+        let settings = session.settings();
         let mut config = Self::new(
             session.host.trim(),
             session.port,
-            session.security,
+            settings.security,
             username,
             password.unwrap_or_else(|| Secret::new(String::new())),
         );
-        config.data_mode = if session.passive {
+        config.data_mode = if settings.passive {
             DataMode::Passive
         } else {
             DataMode::Active
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!(config.username, ANONYMOUS);
         assert_eq!(config.password.expose_secret(), "");
         let active = FtpSessionConfig {
-            passive: false,
+            passive: Some(false),
             ..session()
         };
         let config = FtpConnectConfig::from_session(&active, None, None).expect("ok");

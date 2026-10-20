@@ -136,13 +136,13 @@ fn a_realistic_config_becomes_one_session_per_named_host() {
     let bastion = ssh(&bundle, "bastion");
     assert_eq!(bastion.host, "bastion.example.com");
     assert_eq!(bastion.port, 2222);
-    assert_eq!(bastion.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(bastion.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(
         key_file(&bundle, bastion.credential),
         PathBuf::from("/home/ops/.ssh/id_ed25519")
     );
     assert!(
-        bastion.options.agent_forwarding,
+        bastion.options.effective().agent_forwarding,
         "the first ForwardAgent wins"
     );
     assert!(bastion.proxy.is_none());
@@ -157,8 +157,8 @@ fn the_first_value_wins_and_a_trailing_default_block_never_overrides() {
     let bundle = realistic();
     // `Host *` sets Port 22 and ForwardAgent no after the host's own blocks.
     assert_eq!(ssh(&bundle, "bastion").port, 2222);
-    assert!(ssh(&bundle, "bastion").options.agent_forwarding);
-    assert!(!ssh(&bundle, "app").options.agent_forwarding);
+    assert!(ssh(&bundle, "bastion").options.effective().agent_forwarding);
+    assert!(!ssh(&bundle, "app").options.effective().agent_forwarding);
     // Its identity file is the fallback for hosts with none of their own.
     let app = ssh(&bundle, "app");
     assert_eq!(
@@ -376,13 +376,21 @@ fn agent_x11_and_delegation_map_to_flags() {
     let bundle = parse(
         "Host a\n  ForwardX11 yes\nHost b\n  ForwardX11 yes\n  ForwardX11Trusted yes\nHost c\n  ForwardX11Trusted yes\nHost d\n  ForwardAgent yes\n  GSSAPIDelegateCredentials yes\nHost e\n  ForwardAgent /run/agent.sock\n  ForwardX11 maybe\n",
     );
-    assert_eq!(ssh(&bundle, "a").options.x11.mode, X11Mode::Untrusted);
-    assert_eq!(ssh(&bundle, "b").options.x11.mode, X11Mode::Trusted);
-    assert_eq!(ssh(&bundle, "c").options.x11.mode, X11Mode::Off);
+    assert_eq!(
+        ssh(&bundle, "a").options.effective().x11.mode,
+        X11Mode::Untrusted
+    );
+    assert_eq!(
+        ssh(&bundle, "b").options.effective().x11.mode,
+        X11Mode::Trusted
+    );
+    assert_eq!(ssh(&bundle, "c").options.effective().x11.mode, X11Mode::Off);
     let d = ssh(&bundle, "d");
-    assert!(d.options.agent_forwarding && d.options.delegate_credentials);
+    assert!(d.options.effective().agent_forwarding && d.options.effective().delegate_credentials);
     let e = ssh(&bundle, "e");
-    assert!(!e.options.agent_forwarding && e.options.x11.mode == X11Mode::Off);
+    assert!(
+        !e.options.effective().agent_forwarding && e.options.effective().x11.mode == X11Mode::Off
+    );
     assert_eq!(unmapped(&bundle, "e"), ["ForwardAgent", "ForwardX11"]);
     assert!(!ssh(&bundle, "a").options.is_default());
 }
@@ -481,7 +489,10 @@ fn identity_files_become_key_file_references_without_being_opened() {
     for name in ["d", "e", "g"] {
         assert!(ssh(&bundle, name).credential.is_none(), "{name}");
         assert_eq!(unmapped(&bundle, name), ["IdentityFile"], "{name}");
-        assert_eq!(ssh(&bundle, name).auth_method, SshAuthMethod::Password);
+        assert_eq!(
+            ssh(&bundle, name).auth_method,
+            Some(SshAuthMethod::Password)
+        );
     }
     assert!(ssh(&bundle, "f").credential.is_none() && unmapped(&bundle, "f").is_empty());
 
@@ -544,7 +555,7 @@ fn match_blocks_are_skipped_and_reported_and_end_at_the_next_host() {
         "Host a\n  Port 2201\nMatch host a\n  Port 2202\n  ForwardAgent yes\nHost b\n  HostName b.example\nMatch all\n  HostName late.example\n",
     );
     assert_eq!(ssh(&bundle, "a").port, 2201);
-    assert!(!ssh(&bundle, "a").options.agent_forwarding);
+    assert!(!ssh(&bundle, "a").options.effective().agent_forwarding);
     assert_eq!(ssh(&bundle, "b").host, "b.example");
     assert_eq!(unmapped(&bundle, "ssh_config"), ["Match", "Match"]);
     let defaults_after = parse("Match all\n  Port 2202\nHost a\n");

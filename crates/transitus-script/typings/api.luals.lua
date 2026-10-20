@@ -213,10 +213,10 @@
 ---@class FtpSessionConfig
 ---@field credential? string
 ---@field host string
----@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default.
+---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
 ---@field port? integer
 ---@field proxy? ProxyRef
----@field security? FtpSecurity
+---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
 ---@field username? string # The sign-in name; without one the user name of the credential is used.
 
 ---@class GetDefaultProfileRequest
@@ -436,13 +436,13 @@
 ---@class ProtocolConfigSsh
 ---@field protocol "Ssh"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
----@field auth_method SshAuthMethod
+---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field credential? string
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port integer
 ---@field proxy? ProxyRef
----@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 ---@class ProtocolConfigTelnet
@@ -451,17 +451,17 @@
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef
----@field terminal_type string
+---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
 
 ---@class ProtocolConfigSerial
 ---@field protocol "Serial"
----@field baud_rate integer
+---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
 ---@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
----@field data_bits DataBits
----@field flow_control FlowControl
----@field parity Parity
+---@field data_bits? DataBits
+---@field flow_control? FlowControl
+---@field parity? Parity
 ---@field port string
----@field stop_bits StopBits
+---@field stop_bits? StopBits
 
 ---@class ProtocolConfigRdp
 ---@field protocol "Rdp"
@@ -486,26 +486,26 @@
 ---@class ProtocolConfigSftp
 ---@field protocol "Sftp"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
----@field auth_method SshAuthMethod
+---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field credential? string
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port integer
 ---@field proxy? ProxyRef
----@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 --- A file session over legacy SCP, otherwise like [`Self::Sftp`].
 ---@class ProtocolConfigScp
 ---@field protocol "Scp"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
----@field auth_method SshAuthMethod
+---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field credential? string
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port integer
 ---@field proxy? ProxyRef
----@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
 --- A file session over FTP or FTPS.
@@ -513,10 +513,10 @@
 ---@field protocol "Ftp"
 ---@field credential? string
 ---@field host string
----@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default.
+---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
 ---@field port? integer
 ---@field proxy? ProxyRef
----@field security? FtpSecurity
+---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
 ---@field username? string # The sign-in name; without one the user name of the credential is used.
 
 --- Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
@@ -629,13 +629,13 @@
 ---@field text string|Secret # Sent exactly as given, as if typed; add `\r` to press Enter.
 
 ---@class SerialSessionConfig
----@field baud_rate integer
+---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
 ---@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
----@field data_bits DataBits
----@field flow_control FlowControl
----@field parity Parity
+---@field data_bits? DataBits
+---@field flow_control? FlowControl
+---@field parity? Parity
 ---@field port string
----@field stop_bits StopBits
+---@field stop_bits? StopBits
 
 --- A saved session.
 ---@class Session
@@ -687,16 +687,16 @@
 
 ---@class SshSessionConfig
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
----@field auth_method SshAuthMethod
+---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field credential? string
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port integer
 ---@field proxy? ProxyRef
----@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed.
 
---- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all.
+--- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that sets none of the options does not write the table at all.
 ---@class SshSessionOptions
 ---@field agent_forwarding? boolean # Forward the local SSH agent to the server.
 ---@field algorithm_override? InlineAlgorithms # Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored.
@@ -748,7 +748,7 @@
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef
----@field terminal_type string
+---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
 
 --- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 ---@alias TransferMode

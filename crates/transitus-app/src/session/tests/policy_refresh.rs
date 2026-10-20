@@ -33,7 +33,7 @@ fn connect_stored(h: &mut Harness, server: &SshServer) -> TabId {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port: server.addr.port(),
-        auth_method: SshAuthMethod::Password,
+        auth_method: Some(SshAuthMethod::Password),
         algorithm_profile: Some(LEGACY_NETWORK_GEAR_PROFILE_ID),
         username: Some("alice".into()),
         ..SshSessionConfig::default()

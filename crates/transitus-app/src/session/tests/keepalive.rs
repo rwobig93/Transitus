@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use transitus_core::model::{
-    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, ProxyRef, Session,
-    SessionId,
+    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, ProfileChoice,
+    ProxyRef, Session, SessionId,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
@@ -166,7 +166,7 @@ async fn the_sessions_keepalive_profile_is_used_instead_of_the_default() {
     profiles.make_default(&profiles.add(literal("DEFAULTKA"), QUICK));
     let chosen = profiles.add(literal("CHOSENKA"), QUICK);
     let mut spec = telnet_spec(&server);
-    spec.terminal.keepalive_profile = Some(chosen.id);
+    spec.terminal.keepalive_profile = Some(ProfileChoice::Use(chosen.id));
     let mut h = profiles.harness(None);
 
     let tab = connect(&mut h, spec);

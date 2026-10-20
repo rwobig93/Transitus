@@ -2,7 +2,7 @@
 //! the port and the color and highlight profiles, whichever path restarts it.
 
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, HighlightProfile, HighlightRule, Rgb, TextStyle,
+    ColorProfile, ColorProfileId, HighlightProfile, HighlightRule, ProfileChoice, Rgb, TextStyle,
 };
 use transitus_core::profiles::{ProfileKind, Profiles};
 
@@ -133,8 +133,8 @@ async fn reconnect_reads_the_color_and_highlight_profiles_again() {
     save_colors(&h, &colors);
     save_highlights(&h, &rules);
     let mut session = saved("switch", telnet_config("old.lan", 23));
-    session.terminal.color_profile = Some(colors.id);
-    session.terminal.highlight_profile = Some(rules.id);
+    session.terminal.color_profile = Some(ProfileChoice::Use(colors.id));
+    session.terminal.highlight_profile = Some(ProfileChoice::Use(rules.id));
     let tab = connect_saved(&mut h, &session).await;
     assert_eq!(background(&mut h, tab), grey(20));
     assert_eq!(highlighting(&mut h, tab), Some(1));
@@ -165,8 +165,8 @@ async fn reconnect_drops_the_profiles_the_session_no_longer_chooses() {
     save_colors(&h, &colors);
     save_highlights(&h, &rules);
     let mut session = saved("switch", telnet_config("old.lan", 23));
-    session.terminal.color_profile = Some(colors.id);
-    session.terminal.highlight_profile = Some(rules.id);
+    session.terminal.color_profile = Some(ProfileChoice::Use(colors.id));
+    session.terminal.highlight_profile = Some(ProfileChoice::Use(rules.id));
     let tab = connect_saved(&mut h, &session).await;
     let app = TerminalTheme::default().background;
 

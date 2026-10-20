@@ -17,7 +17,7 @@ use transitus_core::model::{
 
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list, note};
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
 use super::general::credential_options;
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::store::EditorContext;
@@ -345,10 +345,11 @@ pub struct ForwardingForm {
 
 impl ForwardingForm {
     pub fn from_options(options: &SshSessionOptions) -> Self {
+        let resolved = options.effective();
         Self {
             rows: options.forwards.iter().map(ForwardRow::from_spec).collect(),
-            agent: options.agent_forwarding,
-            x11: X11Draft::from_settings(&options.x11),
+            agent: resolved.agent_forwarding,
+            x11: X11Draft::from_settings(&resolved.x11),
         }
     }
 
@@ -428,16 +429,19 @@ impl ForwardingForm {
 
     /// Writes the editable, valid choices into `options`; the other options stay as they are.
     pub fn apply(&self, options: &mut SshSessionOptions, policy: &FieldPolicy) {
+        let resolved = options.effective();
         if policy.allows(FieldId::Forwarding) && self.row_errors(policy).is_empty() {
             options.forwards = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
         }
         if policy.allows(FieldId::AgentForwarding) {
-            options.agent_forwarding = self.agent;
+            options
+                .agent_forwarding
+                .write(self.agent, &resolved.agent_forwarding);
         }
         if policy.allows(FieldId::X11)
             && let Some(x11) = self.x11.settings()
         {
-            options.x11 = x11;
+            options.x11.write(x11, &resolved.x11);
         }
     }
 }
@@ -714,12 +718,12 @@ mod tests {
                     credential: Some(CredentialRef::random()),
                 },
             ],
-            agent_forwarding: true,
-            x11: X11Settings {
+            agent_forwarding: Some(true),
+            x11: Some(X11Settings {
                 mode: X11Mode::Trusted,
                 screen: 2,
                 display_override: Some("localhost:0".into()),
-            },
+            }),
             ..Default::default()
         }
     }
@@ -764,7 +768,7 @@ mod tests {
                 ciphers: vec!["aes256-gcm@openssh.com".into()],
                 ..Default::default()
             }),
-            delegate_credentials: true,
+            delegate_credentials: Some(true),
             ..Default::default()
         };
         let mut form = ForwardingForm::from_options(&stored);
@@ -775,9 +779,9 @@ mod tests {
 
         form.apply(&mut stored, &FieldPolicy::default());
 
-        assert!(stored.agent_forwarding);
+        assert!(stored.effective().agent_forwarding);
         assert_eq!(stored.forwards.len(), 1);
-        assert!(stored.delegate_credentials);
+        assert!(stored.effective().delegate_credentials);
         assert!(stored.algorithm_override.is_some());
     }
 
@@ -787,7 +791,7 @@ mod tests {
             host: "h".to_owned(),
             ..Default::default()
         };
-        ssh.options.delegate_credentials = true;
+        ssh.options.delegate_credentials = Some(true);
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
@@ -827,9 +831,9 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(saved.options.forwards.len(), 1);
-        assert!(saved.options.agent_forwarding);
-        assert_eq!(saved.options.x11.mode, X11Mode::Untrusted);
-        assert!(saved.options.delegate_credentials);
+        assert!(saved.options.effective().agent_forwarding);
+        assert_eq!(saved.options.effective().x11.mode, X11Mode::Untrusted);
+        assert!(saved.options.effective().delegate_credentials);
         assert_eq!(stored.terminal, before.terminal);
         assert_eq!(stored.order, Some(7));
         assert_eq!(stored.tags, before.tags);
@@ -1103,7 +1107,7 @@ mod tests {
     fn locked_fields_refuse_edits_and_keep_the_stored_values() {
         let mut ssh = SshSessionConfig::default();
         ssh.options.forwards = vec![local("127.0.0.1", 1, "keep", 1)];
-        ssh.options.agent_forwarding = true;
+        ssh.options.agent_forwarding = Some(true);
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
@@ -1131,8 +1135,8 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(saved.options.forwards.len(), 1);
-        assert!(saved.options.agent_forwarding);
-        assert_eq!(saved.options.x11.mode, X11Mode::Untrusted);
+        assert!(saved.options.effective().agent_forwarding);
+        assert_eq!(saved.options.effective().x11.mode, X11Mode::Untrusted);
     }
 
     /// The policy forbidding listeners beyond loopback: every exposed row is refused (even one

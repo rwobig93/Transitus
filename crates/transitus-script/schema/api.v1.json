@@ -858,9 +858,11 @@
           "type": "string"
         },
         "passive": {
-          "default": true,
-          "description": "Passive mode (the client opens the data connections), which works through NAT and\nfirewalls; on by default.",
-          "type": "boolean"
+          "description": "Passive mode (the client opens the data connections), which works through NAT and\nfirewalls; absent inherits (on).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "port": {
           "default": 21,
@@ -881,8 +883,15 @@
           "default": null
         },
         "security": {
-          "$ref": "#/$defs/FtpSecurity",
-          "default": "ExplicitTls"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FtpSecurity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the connections are protected; absent inherits (explicit TLS)."
         },
         "username": {
           "description": "The sign-in name; without one the user name of the credential is used.",
@@ -2300,9 +2309,14 @@
     "SerialSessionConfig": {
       "properties": {
         "baud_rate": {
+          "default": 115200,
+          "description": "The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit,\nno flow control).",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "credential": {
           "description": "No proxy field: a serial port is a local device, not reachable via\nan HTTP/SOCKS/session proxy.",
@@ -2313,28 +2327,55 @@
           ]
         },
         "data_bits": {
-          "$ref": "#/$defs/DataBits"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataBits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Eight"
         },
         "flow_control": {
-          "$ref": "#/$defs/FlowControl"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "None"
         },
         "parity": {
-          "$ref": "#/$defs/Parity"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Parity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "None"
         },
         "port": {
           "type": "string"
         },
         "stop_bits": {
-          "$ref": "#/$defs/StopBits"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StopBits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "One"
         }
       },
       "required": [
-        "port",
-        "baud_rate",
-        "data_bits",
-        "parity",
-        "stop_bits",
-        "flow_control"
+        "port"
       ],
       "type": "object"
     },
@@ -2570,7 +2611,16 @@
           ]
         },
         "auth_method": {
-          "$ref": "#/$defs/SshAuthMethod"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshAuthMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "PublicKey",
+          "description": "How the session signs in; absent inherits (public key)."
         },
         "credential": {
           "format": "uuid",
@@ -2603,9 +2653,15 @@
           ]
         },
         "transfer_mode": {
-          "$ref": "#/$defs/TransferMode",
-          "default": "Sftp",
-          "description": "File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it\nexisted."
         },
         "username": {
           "description": "The login name; used before the credential's name and the prompt, also when this session\nis a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it\nexisted.",
@@ -2617,18 +2673,19 @@
       },
       "required": [
         "host",
-        "port",
-        "auth_method"
+        "port"
       ],
       "type": "object"
     },
     "SshSessionOptions": {
-      "description": "Everything an SSH session can ask of the engine beyond connecting: port forwards, agent\nand X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key\nchoice. Every field defaults to off or empty, and a session that keeps all of them at the\ndefault does not write the table at all.",
+      "description": "Everything an SSH session can ask of the engine beyond connecting: port forwards, agent\nand X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key\nchoice. Agent and X11 forwarding and delegation inherit while absent (off); a session that\nsets none of the options does not write the table at all.",
       "properties": {
         "agent_forwarding": {
-          "default": false,
           "description": "Forward the local SSH agent to the server.",
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "algorithm_override": {
           "anyOf": [
@@ -2643,9 +2700,11 @@
           "description": "Algorithm lists stored on the session itself. When set it wins over\n`SshSessionConfig::algorithm_profile`, which is then ignored."
         },
         "delegate_credentials": {
-          "default": false,
           "description": "Delegate the Kerberos credential to the server (GSSAPI delegation).",
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "forwards": {
           "default": [],
@@ -2667,12 +2726,14 @@
           "description": "Which smart card key to sign with; `None` leaves the choice to the signer."
         },
         "x11": {
-          "$ref": "#/$defs/X11Settings",
-          "default": {
-            "display_override": null,
-            "mode": "off",
-            "screen": 0
-          }
+          "anyOf": [
+            {
+              "$ref": "#/$defs/X11Settings"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"
@@ -2843,13 +2904,17 @@
           ]
         },
         "terminal_type": {
-          "type": "string"
+          "default": "xterm-256color",
+          "description": "The terminal type sent to the server; absent inherits (`xterm-256color`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "host",
-        "port",
-        "terminal_type"
+        "port"
       ],
       "type": "object"
     },

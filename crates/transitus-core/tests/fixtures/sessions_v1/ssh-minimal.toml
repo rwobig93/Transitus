@@ -1,0 +1,14 @@
+id = "7a3c0000-0000-4000-8000-000000000003"
+name = "lab"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Ssh"
+host = "lab.example"
+port = 22
+auth_method = "Password"
+transfer_mode = "Sftp"
+
+[terminal]
+logging = "inherit"

@@ -1,0 +1,22 @@
+id = "7a3c0000-0000-4000-8000-000000000006"
+name = "old-switch"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Telnet"
+host = "10.0.0.2"
+port = 2323
+terminal_type = "vt100"
+credential = "7a3c0000-0000-4000-8000-00000000006f"
+
+[protocol.proxy]
+kind = "Session"
+value = "7a3c0000-0000-4000-8000-000000000003"
+
+[terminal]
+logging = "off"
+
+[terminal.tab_title]
+mode = "inherit"
+template = "{host} ({protocol})"

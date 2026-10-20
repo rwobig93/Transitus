@@ -370,12 +370,12 @@ impl<'a> ProfileMapper<'a> {
         Ok(SshSessionConfig {
             host,
             port,
-            auth_method: auth,
+            auth_method: Some(auth),
             algorithm_profile: None,
             credential,
             proxy: None,
             username,
-            transfer_mode: TransferMode::default(),
+            transfer_mode: Some(TransferMode::default()),
             ..Default::default()
         })
     }

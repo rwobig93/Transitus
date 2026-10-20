@@ -108,7 +108,7 @@ fn session(
 fn ssh(host: &str) -> ProtocolConfig {
     ProtocolConfig::Ssh(SshSessionConfig {
         host: host.to_owned(),
-        auth_method: SshAuthMethod::Agent,
+        auth_method: Some(SshAuthMethod::Agent),
         ..SshSessionConfig::default()
     })
 }
@@ -195,7 +195,7 @@ fn sessions() -> Vec<Session> {
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch-01.example.test".to_owned(),
                 port: 23,
-                terminal_type: "xterm-256color".to_owned(),
+                terminal_type: Some("xterm-256color".to_owned()),
                 credential: None,
                 proxy: None,
             }),

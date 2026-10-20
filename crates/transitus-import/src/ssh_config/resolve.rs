@@ -137,12 +137,13 @@ struct Pending<'a> {
     more_identities: bool,
     hops: Vec<Hop>,
     forwards: Vec<PortForwardSpec>,
-    agent: bool,
-    x11: bool,
+    /// The forwarding and delegation directives the host has; `None` leaves the setting unset.
+    agent: Option<bool>,
+    x11: Option<bool>,
     x11_trusted: bool,
     compression: bool,
     user: Option<String>,
-    delegate: bool,
+    delegate: Option<bool>,
     algorithms: AlgorithmChoice,
     unmapped: Vec<String>,
     skip: Option<&'static str>,
@@ -160,11 +161,11 @@ impl<'a> Pending<'a> {
             more_identities: false,
             hops: Vec::new(),
             forwards: Vec::new(),
-            agent: false,
-            x11: false,
+            agent: None,
+            x11: None,
             x11_trusted: false,
             compression: false,
-            delegate: false,
+            delegate: None,
             user: None,
             algorithms: AlgorithmChoice::default(),
             unmapped: Vec::new(),
@@ -282,12 +283,12 @@ impl<'a> Pending<'a> {
             // The command would run on this machine; it is never read, let alone run.
             ("proxycommand", Some(none)) if none.eq_ignore_ascii_case("none") => {}
             ("proxycommand", _) => self.fail("ProxyCommand"),
-            ("forwardagent", _) => self.agent = self.flag(directive).unwrap_or(false),
-            ("forwardx11", _) => self.x11 = self.flag(directive).unwrap_or(false),
+            ("forwardagent", _) => self.agent = Some(self.flag(directive).unwrap_or(false)),
+            ("forwardx11", _) => self.x11 = Some(self.flag(directive).unwrap_or(false)),
             ("forwardx11trusted", _) => self.x11_trusted = self.flag(directive).unwrap_or(false),
             ("compression", _) => self.compression = self.flag(directive).unwrap_or(false),
             ("gssapidelegatecredentials", _) => {
-                self.delegate = self.flag(directive).unwrap_or(false);
+                self.delegate = Some(self.flag(directive).unwrap_or(false));
             }
             // A `%` token is not guessed: it would need the connection context of a real run.
             ("user", Some(value)) => {
@@ -325,11 +326,14 @@ impl<'a> Pending<'a> {
         if self.identity.is_some() && key_file.is_none() {
             self.note("IdentityFile");
         }
-        let mode = match (self.x11, self.x11_trusted) {
-            (false, _) => X11Mode::Off,
-            (true, false) => X11Mode::Untrusted,
-            (true, true) => X11Mode::Trusted,
-        };
+        let x11 = self.x11.map(|forward| X11Settings {
+            mode: match (forward, self.x11_trusted) {
+                (false, _) => X11Mode::Off,
+                (true, false) => X11Mode::Untrusted,
+                (true, true) => X11Mode::Trusted,
+            },
+            ..X11Settings::default()
+        });
         HostSettings {
             host,
             port: self.port,
@@ -339,10 +343,7 @@ impl<'a> Pending<'a> {
             options: SshSessionOptions {
                 forwards: self.forwards,
                 agent_forwarding: self.agent,
-                x11: X11Settings {
-                    mode,
-                    ..X11Settings::default()
-                },
+                x11,
                 algorithm_override: self.algorithms.inline(self.compression),
                 delegate_credentials: self.delegate,
                 smartcard_key: None,

@@ -584,6 +584,8 @@ mod tests {
         let mut telnet = sw.clone();
         telnet.protocol = super::super::protocol_tabs::blank_config(ProtocolKind::Telnet);
         save_session(&store, &telnet);
+        // The file holds the terminal type the blank config inherits.
+        let telnet = stored(&dir, sw.id);
         state.edit(Edit::Name("renamed".to_owned()));
 
         assert_eq!(state.save(&store), SaveOutcome::Failed);
@@ -595,7 +597,7 @@ mod tests {
         let lab = folder("Lab", None);
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         if let ProtocolConfig::Ssh(config) = &mut sw.protocol {
-            config.auth_method = SshAuthMethod::KeyboardInteractive;
+            config.auth_method = Some(SshAuthMethod::KeyboardInteractive);
             config.credential = Some(CredentialRef::random());
         }
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));

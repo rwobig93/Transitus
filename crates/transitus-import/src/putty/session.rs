@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, Folder, FolderId, KeepaliveProfile, KeepaliveProfileId,
-    Parity, PortForwardSpec, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId,
-    SocksVersion, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
+    Parity, PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyRef, SerialSessionConfig, Session,
+    SessionId, SocksVersion, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
     TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
@@ -193,7 +193,7 @@ impl SessionMapper {
                 .keepalives
                 .entry(seconds)
                 .or_insert_with(|| keepalive_profile(seconds));
-            terminal.keepalive_profile = Some(profile.id);
+            terminal.keepalive_profile = Some(ProfileChoice::Use(profile.id));
         }
         self.bundle.entities.sessions.push(Session {
             id: SessionId(IDS.id("session", name)),
@@ -245,15 +245,15 @@ impl SessionMapper {
             host,
             port,
             auth_method: if credential.is_some() {
-                SshAuthMethod::PublicKey
+                Some(SshAuthMethod::PublicKey)
             } else {
-                SshAuthMethod::Password
+                Some(SshAuthMethod::Password)
             },
             algorithm_profile: None,
             credential,
             proxy,
             username,
-            transfer_mode: TransferMode::default(),
+            transfer_mode: Some(TransferMode::default()),
             options: SshSessionOptions {
                 forwards,
                 ..SshSessionOptions::default()
@@ -272,7 +272,7 @@ impl SessionMapper {
         Ok(TelnetSessionConfig {
             host,
             port,
-            terminal_type,
+            terminal_type: Some(terminal_type),
             credential: None,
             proxy,
         })
@@ -330,13 +330,15 @@ impl SessionMapper {
         };
         Ok(SerialSessionConfig {
             port,
-            baud_rate: baud_rate
-                .and_then(|rate| u32::try_from(rate).ok())
-                .unwrap_or(9600),
-            data_bits,
-            parity,
-            stop_bits,
-            flow_control,
+            baud_rate: Some(
+                baud_rate
+                    .and_then(|rate| u32::try_from(rate).ok())
+                    .unwrap_or(9600),
+            ),
+            data_bits: Some(data_bits),
+            parity: Some(parity),
+            stop_bits: Some(stop_bits),
+            flow_control: Some(flow_control),
             credential: None,
         })
     }

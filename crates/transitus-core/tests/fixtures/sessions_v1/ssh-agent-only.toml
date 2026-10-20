@@ -1,0 +1,23 @@
+id = "7a3c0000-0000-4000-8000-000000000002"
+name = "bastion"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Ssh"
+host = "bastion.example"
+port = 22
+auth_method = "Agent"
+transfer_mode = "Sftp"
+
+[protocol.options]
+forwards = []
+agent_forwarding = true
+delegate_credentials = false
+
+[protocol.options.x11]
+mode = "off"
+screen = 0
+
+[terminal]
+logging = "inherit"

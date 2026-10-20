@@ -233,11 +233,12 @@ class FtpSessionConfig(TypedDict):
 
 	credential: NotRequired[str | None]
 	host: str
-	passive: NotRequired[bool]
-	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default."""
+	passive: NotRequired[bool | None]
+	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on)."""
 	port: NotRequired[int]
 	proxy: NotRequired[ProxyRef | None]
-	security: NotRequired[FtpSecurity]
+	security: NotRequired[FtpSecurity | None]
+	"""How the connections are protected; absent inherits (explicit TLS)."""
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used."""
 
@@ -482,15 +483,16 @@ class ProtocolConfigSsh(TypedDict):
 	protocol: Literal["Ssh"]
 	algorithm_profile: NotRequired[str | None]
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
-	auth_method: SshAuthMethod
+	auth_method: NotRequired[SshAuthMethod | None]
+	"""How the session signs in; absent inherits (public key)."""
 	credential: NotRequired[str | None]
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	transfer_mode: NotRequired[TransferMode]
-	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+	transfer_mode: NotRequired[TransferMode | None]
+	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
 
@@ -500,18 +502,20 @@ class ProtocolConfigTelnet(TypedDict):
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	terminal_type: str
+	terminal_type: NotRequired[str | None]
+	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
 
 class ProtocolConfigSerial(TypedDict):
 	protocol: Literal["Serial"]
-	baud_rate: int
+	baud_rate: NotRequired[int | None]
+	"""The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control)."""
 	credential: NotRequired[str | None]
 	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
-	data_bits: DataBits
-	flow_control: FlowControl
-	parity: Parity
+	data_bits: NotRequired[DataBits | None]
+	flow_control: NotRequired[FlowControl | None]
+	parity: NotRequired[Parity | None]
 	port: str
-	stop_bits: StopBits
+	stop_bits: NotRequired[StopBits | None]
 
 class ProtocolConfigRdp(TypedDict):
 	protocol: Literal["Rdp"]
@@ -541,15 +545,16 @@ class ProtocolConfigSftp(TypedDict):
 	protocol: Literal["Sftp"]
 	algorithm_profile: NotRequired[str | None]
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
-	auth_method: SshAuthMethod
+	auth_method: NotRequired[SshAuthMethod | None]
+	"""How the session signs in; absent inherits (public key)."""
 	credential: NotRequired[str | None]
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	transfer_mode: NotRequired[TransferMode]
-	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+	transfer_mode: NotRequired[TransferMode | None]
+	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
 
@@ -559,15 +564,16 @@ class ProtocolConfigScp(TypedDict):
 	protocol: Literal["Scp"]
 	algorithm_profile: NotRequired[str | None]
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
-	auth_method: SshAuthMethod
+	auth_method: NotRequired[SshAuthMethod | None]
+	"""How the session signs in; absent inherits (public key)."""
 	credential: NotRequired[str | None]
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	transfer_mode: NotRequired[TransferMode]
-	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+	transfer_mode: NotRequired[TransferMode | None]
+	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
 
@@ -577,11 +583,12 @@ class ProtocolConfigFtp(TypedDict):
 	protocol: Literal["Ftp"]
 	credential: NotRequired[str | None]
 	host: str
-	passive: NotRequired[bool]
-	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; on by default."""
+	passive: NotRequired[bool | None]
+	"""Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on)."""
 	port: NotRequired[int]
 	proxy: NotRequired[ProxyRef | None]
-	security: NotRequired[FtpSecurity]
+	security: NotRequired[FtpSecurity | None]
+	"""How the connections are protected; absent inherits (explicit TLS)."""
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used."""
 
@@ -721,14 +728,15 @@ class SendTextRequest(TypedDict):
 	"""Sent exactly as given, as if typed; add `\\r` to press Enter."""
 
 class SerialSessionConfig(TypedDict):
-	baud_rate: int
+	baud_rate: NotRequired[int | None]
+	"""The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control)."""
 	credential: NotRequired[str | None]
 	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
-	data_bits: DataBits
-	flow_control: FlowControl
-	parity: Parity
+	data_bits: NotRequired[DataBits | None]
+	flow_control: NotRequired[FlowControl | None]
+	parity: NotRequired[Parity | None]
 	port: str
-	stop_bits: StopBits
+	stop_bits: NotRequired[StopBits | None]
 
 class Session(TypedDict):
 	"""A saved session."""
@@ -789,31 +797,32 @@ class SshConfigProfile(TypedDict):
 class SshSessionConfig(TypedDict):
 	algorithm_profile: NotRequired[str | None]
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
-	auth_method: SshAuthMethod
+	auth_method: NotRequired[SshAuthMethod | None]
+	"""How the session signs in; absent inherits (public key)."""
 	credential: NotRequired[str | None]
 	host: str
 	options: NotRequired[SshSessionOptions]
 	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	transfer_mode: NotRequired[TransferMode]
-	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+	transfer_mode: NotRequired[TransferMode | None]
+	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent in sessions saved before it existed."""
 
 class SshSessionOptions(TypedDict):
-	"""Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all."""
+	"""Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Agent and X11 forwarding and delegation inherit while absent (off); a session that sets none of the options does not write the table at all."""
 
-	agent_forwarding: NotRequired[bool]
+	agent_forwarding: NotRequired[bool | None]
 	"""Forward the local SSH agent to the server."""
 	algorithm_override: NotRequired[InlineAlgorithms | None]
 	"""Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored."""
-	delegate_credentials: NotRequired[bool]
+	delegate_credentials: NotRequired[bool | None]
 	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
 	forwards: NotRequired[list[PortForwardSpec]]
 	smartcard_key: NotRequired[SmartCardKeyChoice | None]
 	"""Which smart card key to sign with; `None` leaves the choice to the signer."""
-	x11: NotRequired[X11Settings]
+	x11: NotRequired[X11Settings | None]
 
 StopBits: TypeAlias = Literal["One", "Two"]
 
@@ -857,7 +866,8 @@ class TelnetSessionConfig(TypedDict):
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	terminal_type: str
+	terminal_type: NotRequired[str | None]
+	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
 
 # Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]

@@ -32,11 +32,11 @@ pub fn root_session(name: &str, host: &str, tags: &[&str]) -> Session {
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: host.to_owned(),
             port: 22,
-            auth_method: SshAuthMethod::Agent,
+            auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: None,
             credential: None,
             proxy: None,
-            transfer_mode: transitus_core::model::TransferMode::default(),
+            transfer_mode: Some(transitus_core::model::TransferMode::default()),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,

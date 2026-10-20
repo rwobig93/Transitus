@@ -1266,11 +1266,11 @@ mod tests {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{}.example", name.to_lowercase()),
                 port,
-                auth_method: SshAuthMethod::Password,
+                auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: Some(CredentialRef::random()),
                 proxy,
-                transfer_mode: transitus_core::model::TransferMode::default(),
+                transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
@@ -1391,7 +1391,7 @@ mod tests {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch".into(),
                 port: 23,
-                terminal_type: "vt100".into(),
+                terminal_type: Some("vt100".into()),
                 credential: None,
                 proxy: None,
             }),
@@ -1409,7 +1409,7 @@ mod tests {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch".into(),
                 port: 23,
-                terminal_type: "vt100".into(),
+                terminal_type: Some("vt100".into()),
                 credential: None,
                 proxy: Some(ProxyRef::Session(jump.id)),
             }),

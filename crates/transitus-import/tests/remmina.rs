@@ -217,7 +217,7 @@ fn an_ssh_profile_maps_the_target_and_its_key_file() {
     };
     assert_eq!(ssh.host, "bastion.example.test");
     assert_eq!(ssh.port, 22);
-    assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = bundle
         .credentials
         .iter()
@@ -247,7 +247,7 @@ fn ssh_authentication_numbers_map_to_methods() {
         let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
             panic!("an SSH session");
         };
-        assert_eq!(ssh.auth_method, method, "ssh_auth={auth}");
+        assert_eq!(ssh.auth_method, Some(method), "ssh_auth={auth}");
         assert_eq!(
             unmapped(&bundle, "p").contains(&"ssh_auth".to_owned()),
             auth == "4",
@@ -269,7 +269,7 @@ fn an_sftp_profile_maps_like_ssh_into_an_sftp_session() {
         panic!("an SFTP session");
     };
     assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 2200));
-    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = &bundle.credentials[..] else {
         panic!("exactly the identity file reference");
     };
@@ -613,7 +613,7 @@ fn a_keyboard_interactive_profile_keeps_its_stored_password() {
     let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
         panic!("an SSH session");
     };
-    assert_eq!(ssh.auth_method, SshAuthMethod::KeyboardInteractive);
+    assert_eq!(ssh.auth_method, Some(SshAuthMethod::KeyboardInteractive));
     let id = ssh.credential.expect("the stored password");
     assert_eq!(password_of(&bundle, id), RDP_PASSWORD);
     assert!(!unmapped(&bundle, "p").contains(&"password".to_owned()));

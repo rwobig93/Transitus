@@ -7331,7 +7331,7 @@ mod tests {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch.lan".into(),
                 port: 23,
-                terminal_type: "vt100".into(),
+                terminal_type: Some("vt100".into()),
                 credential: None,
                 proxy: None,
             }),

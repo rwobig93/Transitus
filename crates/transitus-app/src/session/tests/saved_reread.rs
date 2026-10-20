@@ -15,11 +15,11 @@ use super::{
 fn serial_config(port: &str, baud_rate: u32) -> ProtocolConfig {
     ProtocolConfig::Serial(SerialSessionConfig {
         port: port.into(),
-        baud_rate,
-        data_bits: DataBits::Eight,
-        parity: Parity::None,
-        stop_bits: StopBits::One,
-        flow_control: FlowControl::None,
+        baud_rate: Some(baud_rate),
+        data_bits: Some(DataBits::Eight),
+        parity: Some(Parity::None),
+        stop_bits: Some(StopBits::One),
+        flow_control: Some(FlowControl::None),
         credential: None,
     })
 }

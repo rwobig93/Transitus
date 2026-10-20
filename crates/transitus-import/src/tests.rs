@@ -156,11 +156,11 @@ fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
             port: 22,
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
             proxy: None,
-            transfer_mode: TransferMode::default(),
+            transfer_mode: Some(TransferMode::default()),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,

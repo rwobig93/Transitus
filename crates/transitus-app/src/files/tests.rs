@@ -92,7 +92,7 @@ fn scp_spec(server: &SshServer) -> ConnectSpec {
         protocol: ProtocolConfig::Scp(SshSessionConfig {
             host: "127.0.0.1".into(),
             port: server.addr.port(),
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
@@ -544,7 +544,7 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
         ProtocolConfig::Sftp(SshSessionConfig {
             host: "127.0.0.1".into(),
             port,
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             ..Default::default()
         })
     };

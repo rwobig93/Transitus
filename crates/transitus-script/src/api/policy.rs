@@ -167,7 +167,7 @@ mod tests {
                     ..LockedFields::default()
                 },
                 SshSessionOptions {
-                    agent_forwarding: true,
+                    agent_forwarding: Some(true),
                     ..SshSessionOptions::default()
                 },
                 "SSH agent forwarding",
@@ -178,10 +178,10 @@ mod tests {
                     ..LockedFields::default()
                 },
                 SshSessionOptions {
-                    x11: X11Settings {
+                    x11: Some(X11Settings {
                         mode: X11Mode::Untrusted,
                         ..X11Settings::default()
-                    },
+                    }),
                     ..SshSessionOptions::default()
                 },
                 "SSH X11 forwarding",

@@ -1482,7 +1482,7 @@ pub fn move_subject(name: Option<&str>, count: usize) -> String {
     }
 }
 
-pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
+pub fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
     protocol.kind_label()
 }
 

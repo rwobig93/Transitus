@@ -487,11 +487,11 @@ mod tests {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),
                 port: 22,
-                auth_method: SshAuthMethod::Password,
+                auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: Some(CredentialRef::random()),
                 proxy: None,
-                transfer_mode: TransferMode::Sftp,
+                transfer_mode: Some(TransferMode::Sftp),
                 ..Default::default()
             }),
             schema_version: domain::Session::SCHEMA_VERSION,

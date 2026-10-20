@@ -1,0 +1,20 @@
+id = "7a3c0000-0000-4000-8000-000000000008"
+name = "ups"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Serial"
+port = "COM3"
+baud_rate = 9600
+data_bits = "Seven"
+parity = "Even"
+stop_bits = "Two"
+flow_control = "Hardware"
+credential = "7a3c0000-0000-4000-8000-000000000070"
+
+[terminal]
+logging = "inherit"
+
+[terminal.tab_title]
+mode = "host"

@@ -42,10 +42,10 @@ impl Default for TelnetConfig {
 }
 
 impl TelnetConfig {
-    /// Settings for a saved Telnet session (its `terminal_type`).
+    /// Settings for a saved Telnet session (its resolved `terminal_type`).
     pub fn from_session(session: &TelnetSessionConfig) -> Self {
         Self {
-            terminal_type: session.terminal_type.clone(),
+            terminal_type: session.settings().terminal_type,
             ..Self::default()
         }
     }
@@ -68,7 +68,7 @@ mod tests {
         TelnetSessionConfig {
             host: host.into(),
             port: 2323,
-            terminal_type: "vt220".into(),
+            terminal_type: Some("vt220".into()),
             credential: None,
             proxy: None,
         }

@@ -286,6 +286,16 @@ pub enum ProfileChoice<Id> {
     Use(Id),
 }
 
+impl<Id: Copy> ProfileChoice<Id> {
+    /// The profile chosen; `None` for no profile.
+    pub fn id(self) -> Option<Id> {
+        match self {
+            Self::Off => None,
+            Self::Use(id) => Some(id),
+        }
+    }
+}
+
 // Wire: "off" or the id string; a v1 session stores a bare id here, which reads as `Use`. A
 // session file written before protocol profiles must stay readable by the previous build.
 impl<Id: Serialize> Serialize for ProfileChoice<Id> {
@@ -523,6 +533,100 @@ impl<'de> Deserialize<'de> for AlgorithmChoice {
 }
 
 wire_json_schema!(AlgorithmChoice, None, SshConfigProfileId, InlineAlgorithms);
+
+/// The session serialisers that keep every file this build writes readable by the build before
+/// field-level inheritance ("v1"): a unit v1 requires is written as its built-in baseline while
+/// unset, and a value v1 has no form for is written as v1's equivalent. They go when sessions
+/// move to schema 2.
+pub(crate) mod v1_wire {
+    use serde::{Serialize, Serializer};
+
+    use crate::model::{
+        DataBits, FlowControl, Parity, ProfileChoice, SerialLineSettings, SshAuthMethod,
+        SshConnectionSettings, StopBits, TelnetSettings,
+    };
+
+    /// `unit`, or `baseline` while it is unset.
+    fn required<T: Serialize, S: Serializer>(
+        unit: &Option<T>,
+        baseline: impl FnOnce() -> T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(value) => value.serialize(serializer),
+            None => baseline().serialize(serializer),
+        }
+    }
+
+    pub(crate) fn auth_method<S: Serializer>(
+        unit: &Option<SshAuthMethod>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(
+            unit,
+            || SshConnectionSettings::builtin().auth_method,
+            serializer,
+        )
+    }
+
+    pub(crate) fn terminal_type<S: Serializer>(
+        unit: &Option<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || TelnetSettings::builtin().terminal_type, serializer)
+    }
+
+    pub(crate) fn baud_rate<S: Serializer>(
+        unit: &Option<u32>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || SerialLineSettings::builtin().baud_rate, serializer)
+    }
+
+    pub(crate) fn data_bits<S: Serializer>(
+        unit: &Option<DataBits>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || SerialLineSettings::builtin().data_bits, serializer)
+    }
+
+    pub(crate) fn parity<S: Serializer>(
+        unit: &Option<Parity>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || SerialLineSettings::builtin().parity, serializer)
+    }
+
+    pub(crate) fn stop_bits<S: Serializer>(
+        unit: &Option<StopBits>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(unit, || SerialLineSettings::builtin().stop_bits, serializer)
+    }
+
+    pub(crate) fn flow_control<S: Serializer>(
+        unit: &Option<FlowControl>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        required(
+            unit,
+            || SerialLineSettings::builtin().flow_control,
+            serializer,
+        )
+    }
+
+    /// A profile unit: v1 stores the id, or nothing for "the default profile". "No profile" has
+    /// no v1 form and is written as nothing.
+    pub(crate) fn profile<Id: Serialize, S: Serializer>(
+        unit: &Option<ProfileChoice<Id>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(ProfileChoice::Use(id)) => serializer.serialize_some(id),
+            Some(ProfileChoice::Off) | None => serializer.serialize_none(),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

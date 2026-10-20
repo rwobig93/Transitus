@@ -300,6 +300,21 @@ impl Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejected(pub FieldId);
 
+/// Writing a draft value into an inheritable unit of the stored session (`None` inherits).
+pub trait UnitWrite<T> {
+    /// Stores `value` unless the unit already resolves to it (`resolved`), so a field left as
+    /// it was keeps its stored form and an inheriting unit stays unset.
+    fn write(&mut self, value: T, resolved: &T);
+}
+
+impl<T: PartialEq> UnitWrite<T> for Option<T> {
+    fn write(&mut self, value: T, resolved: &T) {
+        if value != *resolved {
+            *self = Some(value);
+        }
+    }
+}
+
 /// The editor's draft of one session.
 #[derive(Clone, Debug)]
 pub struct SessionForm {
@@ -734,7 +749,7 @@ mod tests {
         };
         assert_eq!(
             (config.host.as_str(), config.port, config.security),
-            ("10.0.0.1", 2121, FtpSecurity::ImplicitTls)
+            ("10.0.0.1", 2121, Some(FtpSecurity::ImplicitTls))
         );
         assert_eq!(session.protocol.kind_label(), "FTPS");
     }
@@ -754,7 +769,7 @@ mod tests {
             assert_eq!(session.protocol.kind_label(), label);
             let config = session.protocol.ssh().expect("ssh settings");
             assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", 22));
-            assert_eq!(config.auth_method, SshAuthMethod::Agent);
+            assert_eq!(config.auth_method, Some(SshAuthMethod::Agent));
             assert_eq!(session.terminal, TerminalSettings::default());
         }
     }
@@ -763,6 +778,58 @@ mod tests {
         match &session.protocol {
             ProtocolConfig::Ssh(config) => config.algorithm_profile,
             other => panic!("expected ssh, found {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod v1_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const STEMS: [&str; 14] = [
+        "ssh-full",
+        "ssh-agent-only",
+        "ssh-minimal",
+        "sftp",
+        "scp",
+        "telnet",
+        "telnet-xterm",
+        "serial",
+        "rdp",
+        "vnc",
+        "ftp-plain",
+        "ftp-explicit",
+        "ftp-implicit",
+        "ftp-implicit-no-port",
+    ];
+
+    /// A frozen session file of the shape the previous build writes, and the session it holds.
+    fn v1_fixture(stem: &str) -> (String, Session) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../transitus-core/tests/fixtures/sessions_v1");
+        let text = std::fs::read_to_string(dir.join(format!("{stem}.toml"))).expect("fixture");
+        let session = toml::from_str(&text).expect("a v1 session");
+        (text, session)
+    }
+
+    fn file(session: &Session) -> String {
+        toml::to_string_pretty(session).expect("toml")
+    }
+
+    #[test]
+    fn saving_an_untouched_v1_session_writes_the_same_bytes() {
+        for stem in STEMS {
+            let (text, session) = v1_fixture(stem);
+            let form = SessionForm::from_session(&session, FieldPolicy::default());
+            let mut saved = session.clone();
+            form.apply_to(&mut saved);
+            assert_eq!(saved, session, "{stem}");
+            assert_eq!(file(&saved), file(&session), "{stem}");
+            if stem != "ftp-implicit-no-port" {
+                assert_eq!(file(&saved), text, "{stem}");
+            }
         }
     }
 }

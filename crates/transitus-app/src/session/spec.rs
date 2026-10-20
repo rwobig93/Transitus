@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use transitus_core::model::{
     CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig, ProtocolConfig,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfileId,
-    SshForwardingGate, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
+    SshForwardingGate, SshOptionSettings, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
 use transitus_core::storage::{LoadError, TypedStore};
@@ -63,9 +63,9 @@ pub struct SshTarget {
     pub transfer_mode: TransferMode,
     /// Jump hosts and proxies before the destination; `None` connects directly.
     pub chain: Option<ProxyChain>,
-    /// Forwards, agent and X11 forwarding, inline algorithms and Kerberos delegation; all off
-    /// for a quick connect.
-    pub options: SshSessionOptions,
+    /// Forwards, agent and X11 forwarding, inline algorithms and Kerberos delegation, resolved;
+    /// all off for a quick connect.
+    pub options: SshOptionSettings,
     /// What the policy allows the session's forwards: loopback binds only until the connect
     /// path sets the effective policy ([`ConnectSpec::with_forward_policy`]).
     pub forward_policy: ForwardPolicy,
@@ -173,24 +173,24 @@ impl ConnectSpec {
                     host: ssh.host.clone(),
                     port: ssh.port,
                     username: ssh.login_name().map(str::to_owned),
-                    auth_method: ssh.auth_method.clone(),
+                    auth_method: ssh.connection_settings().auth_method,
                     credential: ssh.credential,
                     algorithm_profile: ssh.algorithm_profile,
-                    transfer_mode: ssh.transfer_mode,
+                    transfer_mode: ssh.extras_settings().transfer_mode,
                     chain: chain()?,
-                    options: ssh.options.clone(),
+                    options: ssh.options.effective(),
                     forward_policy: ForwardPolicy::LOOPBACK_ONLY,
                     denied: Vec::new(),
                 })
             }
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
-                config: telnet.clone(),
+                config: telnet.with_settings(telnet.settings()),
                 chain: chain()?,
                 username: None,
             },
-            ProtocolConfig::Serial(serial) => Target::Serial(serial.clone()),
+            ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
             ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget {
-                config: ftp.clone(),
+                config: ftp.with_settings(ftp.settings()),
                 chain: chain()?,
             }),
             ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
@@ -233,7 +233,7 @@ impl ConnectSpec {
                 algorithm_profile: None,
                 transfer_mode: TransferMode::default(),
                 chain,
-                options: SshSessionOptions::default(),
+                options: SshOptionSettings::default(),
                 forward_policy: ForwardPolicy::LOOPBACK_ONLY,
                 denied: Vec::new(),
             }),
@@ -241,7 +241,9 @@ impl ConnectSpec {
                 config: TelnetSessionConfig {
                     host: request.host.clone(),
                     port: request.port,
-                    terminal_type: transitus_telnet::negotiate::FALLBACK_TERMINAL_TYPE.to_owned(),
+                    terminal_type: Some(
+                        transitus_telnet::negotiate::FALLBACK_TERMINAL_TYPE.to_owned(),
+                    ),
                     credential: None,
                     proxy: None,
                 },
@@ -252,7 +254,7 @@ impl ConnectSpec {
                 config: FtpSessionConfig {
                     host: request.host.clone(),
                     port: request.port,
-                    security: FtpSecurity::ExplicitTls,
+                    security: Some(FtpSecurity::ExplicitTls),
                     username: request.username.clone(),
                     ..FtpSessionConfig::default()
                 },
@@ -286,7 +288,7 @@ impl ConnectSpec {
                 Some(ssh.port),
             ),
             Target::Ftp(ftp) => (
-                if ftp.config.security.is_tls() {
+                if ftp.config.settings().security.is_tls() {
                     "ftps"
                 } else {
                     "ftp"
@@ -914,8 +916,8 @@ mod tests {
     use std::collections::HashMap;
 
     use transitus_core::model::{
-        DataBits, FlowControl, FolderId, Parity, ProxyRef, SocksVersion, SshSessionConfig,
-        StopBits, TerminalSettings,
+        DataBits, FlowControl, FolderId, Parity, ProfileChoice, ProxyRef, SocksVersion,
+        SshSessionConfig, SshSessionOptions, StopBits, TerminalSettings,
     };
     use transitus_core::settings::{ProxyConfig, ProxyKind};
 
@@ -930,11 +932,11 @@ mod tests {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{name}.lan"),
                 port: 22,
-                auth_method: SshAuthMethod::Password,
+                auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: None,
                 proxy,
-                transfer_mode: transitus_core::model::TransferMode::default(),
+                transfer_mode: Some(transitus_core::model::TransferMode::default()),
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
@@ -1078,7 +1080,9 @@ mod tests {
     fn the_terminal_settings_of_a_saved_session_reach_the_spec() {
         let mut session = ssh_session("core", None);
         session.terminal = TerminalSettings {
-            color_profile: Some(transitus_core::model::ColorProfileId::random()),
+            color_profile: Some(ProfileChoice::Use(
+                transitus_core::model::ColorProfileId::random(),
+            )),
             logging: transitus_core::model::SessionLogging::On,
             ..TerminalSettings::default()
         };
@@ -1101,8 +1105,8 @@ mod tests {
     fn the_ssh_options_of_a_saved_session_reach_the_spec_under_a_loopback_policy() {
         let mut session = ssh_session("core", None);
         let options = SshSessionOptions {
-            agent_forwarding: true,
-            delegate_credentials: true,
+            agent_forwarding: Some(true),
+            delegate_credentials: Some(true),
             forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
                 bind_addr: "127.0.0.1".into(),
                 bind_port: 1080,
@@ -1119,7 +1123,7 @@ mod tests {
         let spec =
             ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
                 .unwrap();
-        assert_eq!(ssh_target(&spec).options, options);
+        assert_eq!(ssh_target(&spec).options, options.effective());
         assert_eq!(
             ssh_target(&spec).forward_policy,
             ForwardPolicy::LOOPBACK_ONLY
@@ -1138,14 +1142,14 @@ mod tests {
             &ProxyMode::System,
         )
         .unwrap();
-        assert!(ssh_target(&quick).options.is_default());
+        assert_eq!(ssh_target(&quick).options, SshOptionSettings::default());
     }
 
     #[test]
     fn the_forwarding_gate_strips_what_it_forbids_from_the_options_and_names_it() {
         let mut session = ssh_session("core", None);
         let options = SshSessionOptions {
-            agent_forwarding: true,
+            agent_forwarding: Some(true),
             forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
                 bind_addr: "127.0.0.1".into(),
                 bind_port: 1080,
@@ -1153,7 +1157,7 @@ mod tests {
                 socks_auth_required: false,
                 credential: None,
             }],
-            delegate_credentials: true,
+            delegate_credentials: Some(true),
             ..SshSessionOptions::default()
         };
         if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
@@ -1166,7 +1170,7 @@ mod tests {
         let open = spec
             .clone()
             .with_forwarding_gate(&SshForwardingGate::default());
-        assert_eq!(ssh_target(&open).options, options);
+        assert_eq!(ssh_target(&open).options, options.effective());
         assert!(ssh_target(&open).denied.is_empty());
 
         let gate = SshForwardingGate {
@@ -1193,6 +1197,212 @@ mod tests {
             ssh_target(&again).denied,
             target.denied,
             "a spec gated again (after a username prompt) keeps its notices"
+        );
+    }
+
+    /// A frozen session file of the shape the previous build writes.
+    fn v1_session(stem: &str) -> Session {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../transitus-core/tests/fixtures/sessions_v1");
+        let text = std::fs::read_to_string(dir.join(format!("{stem}.toml"))).expect("fixture");
+        toml::from_str(&text).expect("a v1 session")
+    }
+
+    fn v1_spec(stem: &str) -> ConnectSpec {
+        ConnectSpec::from_session(&v1_session(stem), &store(&[]), &ProxyMode::System, true)
+            .expect("a spec")
+    }
+
+    fn fixture_id(n: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(0x7a3c_0000_0000_4000_8000_0000_0000_0000 + n)
+    }
+
+    #[test]
+    fn a_v1_ssh_file_connects_with_the_values_it_stores() {
+        use transitus_core::model::{
+            ColorProfileId, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId,
+            PortForwardSpec, SessionLogging, SmartCardKeyChoice, X11Mode, X11Settings,
+        };
+        use transitus_core::tab_title::TabTitleMode;
+
+        let spec = v1_spec("ssh-full");
+        let ssh = ssh_target(&spec);
+        assert_eq!((ssh.host.as_str(), ssh.port), ("10.0.0.1", 2222));
+        assert_eq!(ssh.username.as_deref(), Some("admin"));
+        assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
+        assert_eq!(ssh.credential, Some(CredentialRef(fixture_id(106))));
+        assert_eq!(
+            ssh.algorithm_profile,
+            Some(SshConfigProfileId(fixture_id(105)))
+        );
+        assert_eq!(ssh.transfer_mode, TransferMode::SftpWithScpFallback);
+        assert_eq!(ssh.options.forwards.len(), 3);
+        assert!(matches!(
+            ssh.options.forwards[2],
+            PortForwardSpec::Dynamic {
+                socks_auth_required: true,
+                ..
+            }
+        ));
+        assert!(ssh.options.agent_forwarding);
+        assert_eq!(
+            ssh.options.x11,
+            X11Settings {
+                mode: X11Mode::Untrusted,
+                screen: 1,
+                display_override: Some("localhost:10.0".into()),
+            }
+        );
+        assert_eq!(
+            ssh.options.algorithm_override,
+            Some(InlineAlgorithms {
+                kex: vec!["curve25519-sha256".into()],
+                ciphers: vec!["chacha20-poly1305@openssh.com".into()],
+                ..InlineAlgorithms::default()
+            })
+        );
+        assert!(ssh.options.delegate_credentials);
+        assert_eq!(
+            ssh.options.smartcard_key,
+            Some(SmartCardKeyChoice {
+                token_label: Some("PIV".into()),
+                key_id: Some("01".into()),
+                ..SmartCardKeyChoice::default()
+            })
+        );
+        assert_eq!(
+            spec.terminal.color_profile,
+            Some(ProfileChoice::Use(ColorProfileId(fixture_id(102))))
+        );
+        assert_eq!(
+            spec.terminal.highlight_profile,
+            Some(ProfileChoice::Use(HighlightProfileId(fixture_id(103))))
+        );
+        assert_eq!(
+            spec.terminal.keepalive_profile,
+            Some(ProfileChoice::Use(KeepaliveProfileId(fixture_id(104))))
+        );
+        assert_eq!(spec.terminal.logging, SessionLogging::On);
+        assert_eq!(spec.terminal.tab_title.mode, TabTitleMode::Template);
+
+        let minimal = v1_spec("ssh-minimal");
+        let ssh = ssh_target(&minimal);
+        assert_eq!(ssh.auth_method, SshAuthMethod::Password);
+        assert_eq!(ssh.transfer_mode, TransferMode::Sftp);
+        assert!(ssh.options.forwards.is_empty() && !ssh.options.agent_forwarding);
+        assert!(!ssh.options.delegate_credentials && ssh.options.x11.mode == X11Mode::Off);
+        assert_eq!(minimal.terminal.logging, SessionLogging::Inherit);
+        assert_eq!(minimal.terminal.color_profile, None);
+
+        let agent = v1_spec("ssh-agent-only");
+        let ssh = ssh_target(&agent);
+        assert_eq!(ssh.auth_method, SshAuthMethod::Agent);
+        assert!(ssh.options.agent_forwarding && !ssh.options.delegate_credentials);
+    }
+
+    #[test]
+    fn v1_file_sessions_connect_with_the_values_they_store() {
+        let sftp = v1_spec("sftp");
+        assert_eq!(sftp.files, Some(FileProtocol::Sftp));
+        let ssh = ssh_target(&sftp);
+        assert_eq!(ssh.auth_method, SshAuthMethod::Agent);
+        assert_eq!(ssh.username.as_deref(), Some("deploy"));
+        assert_eq!(ssh.transfer_mode, TransferMode::Sftp);
+
+        let scp = v1_spec("scp");
+        assert_eq!(scp.files, Some(FileProtocol::Scp));
+        let ssh = ssh_target(&scp);
+        assert_eq!(ssh.auth_method, SshAuthMethod::KeyboardInteractive);
+        assert_eq!(ssh.transfer_mode, TransferMode::Scp);
+
+        for (stem, security, port, passive) in [
+            ("ftp-plain", FtpSecurity::Plain, 21, true),
+            ("ftp-explicit", FtpSecurity::ExplicitTls, 2121, false),
+            ("ftp-implicit", FtpSecurity::ImplicitTls, 990, true),
+            ("ftp-implicit-no-port", FtpSecurity::ImplicitTls, 990, true),
+        ] {
+            let spec = v1_spec(stem);
+            let Target::Ftp(ftp) = &spec.target else {
+                panic!("{stem}: {spec:?}");
+            };
+            let settings = ftp.config.settings();
+            assert_eq!(settings.security, security, "{stem}");
+            assert_eq!(ftp.config.port, port, "{stem}");
+            assert_eq!(settings.passive, passive, "{stem}");
+            assert_eq!(ftp.config.username.as_deref(), Some("upload"), "{stem}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_never_stored_the_auth_method_or_terminal_type_gets_the_new_baselines() {
+        let mut ssh = ssh_session("core", None);
+        if let Some(config) = ssh.protocol.ssh_mut() {
+            config.auth_method = None;
+            config.transfer_mode = None;
+        }
+        let spec =
+            ConnectSpec::from_session(&ssh, &store(&[]), &ProxyMode::System, false).expect("ssh");
+        assert_eq!(ssh_target(&spec).auth_method, SshAuthMethod::PublicKey);
+        assert_eq!(ssh_target(&spec).transfer_mode, TransferMode::Sftp);
+
+        let telnet = Session {
+            protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                host: "switch.lan".into(),
+                port: 23,
+                terminal_type: None,
+                credential: None,
+                proxy: None,
+            }),
+            ..ssh
+        };
+        let spec = ConnectSpec::from_session(&telnet, &store(&[]), &ProxyMode::System, false)
+            .expect("telnet");
+        let Target::Telnet { config, .. } = &spec.target else {
+            panic!("{spec:?}");
+        };
+        assert_eq!(config.terminal_type.as_deref(), Some("xterm-256color"));
+    }
+
+    #[test]
+    fn v1_telnet_and_serial_files_connect_with_the_values_they_store() {
+        for (stem, terminal_type) in [("telnet", "vt100"), ("telnet-xterm", "xterm")] {
+            let spec = v1_spec(stem);
+            let Target::Telnet { config, .. } = &spec.target else {
+                panic!("{stem}: {spec:?}");
+            };
+            assert_eq!(config.settings().terminal_type, terminal_type, "{stem}");
+        }
+        let telnet = v1_spec("telnet");
+        assert_eq!(
+            telnet.terminal.logging,
+            transitus_core::model::SessionLogging::Off
+        );
+        assert_eq!(
+            telnet.terminal.tab_title.mode,
+            transitus_core::tab_title::TabTitleMode::Inherit
+        );
+
+        let spec = v1_spec("serial");
+        let Target::Serial(serial) = &spec.target else {
+            panic!("{spec:?}");
+        };
+        assert_eq!(serial.port, "COM3");
+        let line = serial.line();
+        assert_eq!(
+            (
+                line.baud_rate,
+                line.data_bits,
+                line.parity,
+                line.stop_bits,
+                line.flow_control
+            ),
+            (
+                9600,
+                DataBits::Seven,
+                Parity::Even,
+                StopBits::Two,
+                FlowControl::Hardware
+            )
         );
     }
 
@@ -1286,7 +1496,7 @@ mod tests {
         target.protocol = ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "switch.lan".into(),
             port: 23,
-            terminal_type: "xterm".into(),
+            terminal_type: Some("xterm".into()),
             credential: None,
             proxy: Some(ProxyRef::Session(jump.id)),
         });
@@ -1323,11 +1533,11 @@ mod tests {
     fn serial_config(port: &str) -> ProtocolConfig {
         ProtocolConfig::Serial(SerialSessionConfig {
             port: port.into(),
-            baud_rate: 9600,
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            flow_control: FlowControl::None,
+            baud_rate: Some(9600),
+            data_bits: Some(DataBits::Eight),
+            parity: Some(Parity::None),
+            stop_bits: Some(StopBits::One),
+            flow_control: Some(FlowControl::None),
             credential: None,
         })
     }
@@ -1456,11 +1666,11 @@ mod tests {
         let mut serial = ssh_session("console", None);
         serial.protocol = ProtocolConfig::Serial(SerialSessionConfig {
             port: "COM3".into(),
-            baud_rate: 9600,
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            flow_control: FlowControl::None,
+            baud_rate: Some(9600),
+            data_bits: Some(DataBits::Eight),
+            parity: Some(Parity::None),
+            stop_bits: Some(StopBits::One),
+            flow_control: Some(FlowControl::None),
             credential: None,
         });
         let spec =
@@ -1547,7 +1757,7 @@ mod tests {
         let ftp = |security| {
             ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
                 host: "ftp.example".into(),
-                security,
+                security: Some(security),
                 ..Default::default()
             })
         };
@@ -1563,7 +1773,7 @@ mod tests {
                 .expect("an FTP session opens files");
             assert_eq!(spec.files, Some(FileProtocol::Ftp));
             assert!(
-                matches!(&spec.target, Target::Ftp(ftp) if ftp.config.security == security && ftp.chain.is_none())
+                matches!(&spec.target, Target::Ftp(ftp) if ftp.config.settings().security == security && ftp.chain.is_none())
             );
             assert!(!spec.needs_username(), "FTP falls back to anonymous");
             assert_eq!(spec.title_context().protocol, title);
@@ -1591,7 +1801,7 @@ mod tests {
         };
         assert_eq!(
             target.config.security,
-            FtpSecurity::ExplicitTls,
+            Some(FtpSecurity::ExplicitTls),
             "a quick connect never signs in unencrypted"
         );
         assert_eq!(target.config.username.as_deref(), Some("ops"));

@@ -208,7 +208,7 @@ impl FtpFiles {
 
     /// What the tab's status line calls the connection.
     pub fn label(&self) -> &'static str {
-        if self.inner.config.security.is_tls() {
+        if self.inner.config.settings().security.is_tls() {
             strings::FILES_FTPS
         } else {
             strings::FILES_FTP

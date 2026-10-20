@@ -2,9 +2,13 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::inherit::v1_wire;
 use crate::model::{
-    ProtocolProfileId, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
-    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
+    AlgorithmChoice, FtpOverrides, FtpSettings, ProtocolProfileId, SerialLineOverrides,
+    SerialLineSettings, SmartCardKey, SshConnectionOverrides, SshConnectionSettings,
+    SshExtrasOverrides, SshExtrasSettings, TelnetOverrides, TelnetSettings,
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
+    terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -196,7 +200,7 @@ impl ProtocolConfig {
 
     /// The short name of the session type shown to users (`SSH`, `SFTP`, ...); an FTP session
     /// that uses TLS is `FTPS`.
-    pub const fn kind_label(&self) -> &'static str {
+    pub fn kind_label(&self) -> &'static str {
         match self {
             ProtocolConfig::Ssh(_) => "SSH",
             ProtocolConfig::Telnet(_) => "Telnet",
@@ -205,8 +209,42 @@ impl ProtocolConfig {
             ProtocolConfig::Vnc(_) => "VNC",
             ProtocolConfig::Sftp(_) => "SFTP",
             ProtocolConfig::Scp(_) => "SCP",
-            ProtocolConfig::Ftp(c) if c.security.is_tls() => "FTPS",
+            ProtocolConfig::Ftp(c) if c.settings().security.is_tls() => "FTPS",
             ProtocolConfig::Ftp(_) => "FTP",
+        }
+    }
+
+    /// The resolved SSH connection settings of an SSH, SFTP or SCP session.
+    pub fn ssh_connection(&self) -> Option<SshConnectionSettings> {
+        self.ssh().map(SshSessionConfig::connection_settings)
+    }
+
+    /// The resolved SSH extras (transfer mode, forwarding) of an SSH, SFTP or SCP session.
+    pub fn ssh_extras(&self) -> Option<SshExtrasSettings> {
+        self.ssh().map(SshSessionConfig::extras_settings)
+    }
+
+    /// The resolved Telnet settings of a Telnet session.
+    pub fn telnet(&self) -> Option<TelnetSettings> {
+        match self {
+            ProtocolConfig::Telnet(c) => Some(c.settings()),
+            _ => None,
+        }
+    }
+
+    /// The resolved line settings of a serial session.
+    pub fn serial_line(&self) -> Option<SerialLineSettings> {
+        match self {
+            ProtocolConfig::Serial(c) => Some(c.line()),
+            _ => None,
+        }
+    }
+
+    /// The resolved FTP settings of an FTP session.
+    pub fn ftp(&self) -> Option<FtpSettings> {
+        match self {
+            ProtocolConfig::Ftp(c) => Some(c.settings()),
+            _ => None,
         }
     }
 }
@@ -243,7 +281,9 @@ pub enum TransferMode {
 pub struct SshSessionConfig {
     pub host: String,
     pub port: u16,
-    pub auth_method: SshAuthMethod,
+    /// How the session signs in; absent inherits (public key).
+    #[serde(default, serialize_with = "v1_wire::auth_method")]
+    pub auth_method: Option<SshAuthMethod>,
     /// Reference to the [`crate::model::SshConfigProfile`] governing
     /// KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,
     /// resolved via [`crate::model::resolve`]).
@@ -255,9 +295,10 @@ pub struct SshSessionConfig {
     /// existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
-    #[serde(default)]
-    pub transfer_mode: TransferMode,
+    /// File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_mode: Option<TransferMode>,
     /// Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card
     /// key; absent in sessions saved before they existed.
     #[serde(default, skip_serializing_if = "SshSessionOptions::is_default")]
@@ -269,12 +310,12 @@ impl Default for SshSessionConfig {
         Self {
             host: String::new(),
             port: 22,
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: None,
             proxy: None,
             username: None,
-            transfer_mode: TransferMode::default(),
+            transfer_mode: Some(TransferMode::default()),
             options: SshSessionOptions::default(),
         }
     }
@@ -293,6 +334,42 @@ impl SshSessionConfig {
     pub fn validate_username(name: &str) -> Result<(), FtpConfigError> {
         FtpSessionConfig::validate_username(name)
     }
+
+    /// The session's own units of the SSH connection group. The algorithm profile, inline
+    /// algorithms and smart card key keep their single-layer form here: a smart card key of
+    /// `None` reads as unset (the signer chooses).
+    pub fn connection_overrides(&self) -> SshConnectionOverrides {
+        SshConnectionOverrides {
+            auth_method: self.auth_method.clone(),
+            algorithms: AlgorithmChoice::from_parts(
+                self.algorithm_profile,
+                self.options.algorithm_override.clone(),
+            ),
+            delegate_credentials: self.options.delegate_credentials,
+            smartcard_key: self.options.smartcard_key.clone().map(SmartCardKey::Key),
+        }
+    }
+
+    /// The session's own units of the SSH extras group; the forwards list is the session's.
+    pub fn extras_overrides(&self) -> SshExtrasOverrides {
+        SshExtrasOverrides {
+            transfer_mode: self.transfer_mode,
+            agent_forwarding: self.options.agent_forwarding,
+            x11: self.options.x11.clone(),
+            forwards: Some(self.options.forwards.clone()),
+        }
+    }
+
+    /// How the session authenticates and negotiates: its own units over the built-in baseline.
+    pub fn connection_settings(&self) -> SshConnectionSettings {
+        self.connection_overrides().effective()
+    }
+
+    /// What an SSH terminal session asks for beyond connecting: its own units over the
+    /// built-in baseline.
+    pub fn extras_settings(&self) -> SshExtrasSettings {
+        self.extras_overrides().effective()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -300,9 +377,32 @@ impl SshSessionConfig {
 pub struct TelnetSessionConfig {
     pub host: String,
     pub port: u16,
-    pub terminal_type: String,
+    /// The terminal type sent to the server; absent inherits (`xterm-256color`).
+    #[serde(default, serialize_with = "v1_wire::terminal_type")]
+    pub terminal_type: Option<String>,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+}
+
+impl TelnetSessionConfig {
+    pub fn overrides(&self) -> TelnetOverrides {
+        TelnetOverrides {
+            terminal_type: self.terminal_type.clone(),
+        }
+    }
+
+    /// The Telnet negotiation: the session's own units over the built-in baseline.
+    pub fn settings(&self) -> TelnetSettings {
+        self.overrides().effective()
+    }
+
+    /// This config with every unit set to `settings` (a connection's resolved values).
+    pub fn with_settings(&self, settings: TelnetSettings) -> Self {
+        Self {
+            terminal_type: Some(settings.terminal_type),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,14 +441,50 @@ pub enum FlowControl {
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SerialSessionConfig {
     pub port: String,
-    pub baud_rate: u32,
-    pub data_bits: DataBits,
-    pub parity: Parity,
-    pub stop_bits: StopBits,
-    pub flow_control: FlowControl,
+    /// The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit,
+    /// no flow control).
+    #[serde(default, serialize_with = "v1_wire::baud_rate")]
+    pub baud_rate: Option<u32>,
+    #[serde(default, serialize_with = "v1_wire::data_bits")]
+    pub data_bits: Option<DataBits>,
+    #[serde(default, serialize_with = "v1_wire::parity")]
+    pub parity: Option<Parity>,
+    #[serde(default, serialize_with = "v1_wire::stop_bits")]
+    pub stop_bits: Option<StopBits>,
+    #[serde(default, serialize_with = "v1_wire::flow_control")]
+    pub flow_control: Option<FlowControl>,
     /// No proxy field: a serial port is a local device, not reachable via
     /// an HTTP/SOCKS/session proxy.
     pub credential: Option<CredentialRef>,
+}
+
+impl SerialSessionConfig {
+    pub fn line_overrides(&self) -> SerialLineOverrides {
+        SerialLineOverrides {
+            baud_rate: self.baud_rate,
+            data_bits: self.data_bits,
+            parity: self.parity,
+            stop_bits: self.stop_bits,
+            flow_control: self.flow_control,
+        }
+    }
+
+    /// The line settings: the session's own units over the built-in baseline.
+    pub fn line(&self) -> SerialLineSettings {
+        self.line_overrides().effective()
+    }
+
+    /// This config with every line unit set to `line` (a connection's resolved values).
+    pub fn with_line(&self, line: SerialLineSettings) -> Self {
+        Self {
+            baud_rate: Some(line.baud_rate),
+            data_bits: Some(line.data_bits),
+            parity: Some(line.parity),
+            stop_bits: Some(line.stop_bits),
+            flow_control: Some(line.flow_control),
+            ..self.clone()
+        }
+    }
 }
 
 /// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
@@ -719,27 +855,24 @@ pub struct FtpSessionConfig {
     pub host: String,
     #[serde(default = "ftp_default_port")]
     pub port: u16,
-    #[serde(default)]
-    pub security: FtpSecurity,
+    /// How the connections are protected; absent inherits (explicit TLS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<FtpSecurity>,
     /// The sign-in name; without one the user name of the credential is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default)]
     pub credential: Option<CredentialRef>,
     /// Passive mode (the client opens the data connections), which works through NAT and
-    /// firewalls; on by default.
-    #[serde(default = "ftp_default_passive")]
-    pub passive: bool,
+    /// firewalls; absent inherits (on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passive: Option<bool>,
     #[serde(default)]
     pub proxy: Option<ProxyRef>,
 }
 
 fn ftp_default_port() -> u16 {
-    FtpSecurity::default().default_port()
-}
-
-fn ftp_default_passive() -> bool {
-    true
+    FtpSettings::builtin().security.default_port()
 }
 
 impl Default for FtpSessionConfig {
@@ -747,16 +880,38 @@ impl Default for FtpSessionConfig {
         Self {
             host: String::new(),
             port: ftp_default_port(),
-            security: FtpSecurity::default(),
+            security: Some(FtpSecurity::default()),
             username: None,
             credential: None,
-            passive: true,
+            passive: Some(true),
             proxy: None,
         }
     }
 }
 
 impl FtpSessionConfig {
+    pub fn overrides(&self) -> FtpOverrides {
+        FtpOverrides {
+            security: self.security,
+            passive: self.passive,
+        }
+    }
+
+    /// The connection protection and data mode: the session's own units over the built-in
+    /// baseline.
+    pub fn settings(&self) -> FtpSettings {
+        self.overrides().effective()
+    }
+
+    /// This config with every unit set to `settings` (a connection's resolved values).
+    pub fn with_settings(&self, settings: FtpSettings) -> Self {
+        Self {
+            security: Some(settings.security),
+            passive: Some(settings.passive),
+            ..self.clone()
+        }
+    }
+
     /// Checks what the connection would send: a host, a port and a user name of at most 255
     /// bytes without control characters.
     pub fn validate(&self) -> Result<(), FtpConfigError> {
@@ -790,13 +945,13 @@ struct FtpSessionFields {
     #[serde(default)]
     port: Option<u16>,
     #[serde(default)]
-    security: FtpSecurity,
+    security: Option<FtpSecurity>,
     #[serde(default)]
     username: Option<String>,
     #[serde(default)]
     credential: Option<CredentialRef>,
-    #[serde(default = "ftp_default_passive")]
-    passive: bool,
+    #[serde(default)]
+    passive: Option<bool>,
     #[serde(default)]
     proxy: Option<ProxyRef>,
 }
@@ -804,11 +959,15 @@ struct FtpSessionFields {
 impl<'de> Deserialize<'de> for FtpSessionConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let fields = FtpSessionFields::deserialize(deserializer)?;
+        let security = FtpOverrides {
+            security: fields.security,
+            passive: None,
+        }
+        .effective()
+        .security;
         Ok(Self {
             host: fields.host,
-            port: fields
-                .port
-                .unwrap_or_else(|| fields.security.default_port()),
+            port: fields.port.unwrap_or_else(|| security.default_port()),
             security: fields.security,
             username: fields.username,
             credential: fields.credential,
@@ -823,8 +982,8 @@ mod tests {
     use super::*;
     use crate::model::{
         ColorProfileId, HighlightProfileId, InlineAlgorithms, InlineCompression,
-        KeepaliveProfileId, PortForwardSpec, SessionLogging, SmartCardKeyChoice, TabTitle,
-        TabTitleMode, X11Mode, X11Settings,
+        KeepaliveProfileId, PortForwardSpec, ProfileChoice, SessionLogging, SmartCardKeyChoice,
+        TabTitle, TabTitleMode, X11Mode, X11Settings,
     };
 
     fn sample_session() -> Session {
@@ -836,11 +995,11 @@ mod tests {
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),
                 port: 22,
-                auth_method: SshAuthMethod::PublicKey,
+                auth_method: Some(SshAuthMethod::PublicKey),
                 algorithm_profile: None,
                 credential: Some(CredentialRef::random()),
                 proxy: None,
-                transfer_mode: TransferMode::default(),
+                transfer_mode: Some(TransferMode::default()),
                 ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
@@ -855,14 +1014,15 @@ mod tests {
     fn populated_session() -> Session {
         Session {
             terminal: TerminalSettings {
-                color_profile: Some(ColorProfileId::random()),
-                highlight_profile: Some(HighlightProfileId::random()),
-                keepalive_profile: Some(KeepaliveProfileId::random()),
+                color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
+                highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
+                keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
                 logging: SessionLogging::On,
                 tab_title: TabTitle {
                     mode: TabTitleMode::Template,
                     template: "{user}@{host}:{port}".into(),
                 },
+                ..TerminalSettings::default()
             },
             order: Some(3),
             ..sample_session()
@@ -956,7 +1116,7 @@ mod tests {
         let resaved = toml::to_string(&older).expect("serialize");
         assert_eq!(resaved, text);
 
-        ssh_mut(&mut older).options.agent_forwarding = true;
+        ssh_mut(&mut older).options.agent_forwarding = Some(true);
         assert!(
             toml::to_string(&older)
                 .expect("serialize")
@@ -991,12 +1151,12 @@ mod tests {
                     credential: Some(CredentialRef::random()),
                 },
             ],
-            agent_forwarding: true,
-            x11: X11Settings {
+            agent_forwarding: Some(true),
+            x11: Some(X11Settings {
                 mode: X11Mode::Trusted,
                 screen: 1,
                 display_override: Some("localhost:0".into()),
-            },
+            }),
             algorithm_override: Some(InlineAlgorithms {
                 kex: vec!["curve25519-sha256".into()],
                 host_key_algorithms: vec!["ssh-ed25519".into()],
@@ -1005,7 +1165,7 @@ mod tests {
                 compression: InlineCompression::Both,
                 allow_legacy: false,
             }),
-            delegate_credentials: true,
+            delegate_credentials: Some(true),
             smartcard_key: Some(SmartCardKeyChoice {
                 token_label: Some("token".into()),
                 key_label: None,
@@ -1119,7 +1279,7 @@ mod tests {
         let ProtocolConfig::Ssh(config) = session.protocol else {
             panic!("ssh session");
         };
-        assert_eq!(config.transfer_mode, TransferMode::Sftp);
+        assert_eq!(config.transfer_mode, None, "unset");
     }
 
     #[test]
@@ -1133,7 +1293,7 @@ mod tests {
             let ProtocolConfig::Ssh(config) = &mut session.protocol else {
                 panic!("ssh session");
             };
-            config.transfer_mode = mode;
+            config.transfer_mode = Some(mode);
 
             let text = toml::to_string(&session).expect("serialize");
             let back: Session = toml::from_str(&text).expect("deserialize");
@@ -1436,27 +1596,27 @@ mod tests {
             ProtocolConfig::Ssh(SshSessionConfig {
                 host: "host".into(),
                 port: 22,
-                auth_method: SshAuthMethod::Password,
+                auth_method: Some(SshAuthMethod::Password),
                 algorithm_profile: None,
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
-                transfer_mode: TransferMode::default(),
+                transfer_mode: Some(TransferMode::default()),
                 ..Default::default()
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "host".into(),
                 port: 23,
-                terminal_type: "vt100".into(),
+                terminal_type: Some("vt100".into()),
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
             }),
             ProtocolConfig::Serial(SerialSessionConfig {
                 port: "COM1".into(),
-                baud_rate: 9600,
-                data_bits: DataBits::Eight,
-                parity: Parity::None,
-                stop_bits: StopBits::One,
-                flow_control: FlowControl::None,
+                baud_rate: Some(9600),
+                data_bits: Some(DataBits::Eight),
+                parity: Some(Parity::None),
+                stop_bits: Some(StopBits::One),
+                flow_control: Some(FlowControl::None),
                 credential: Some(credential),
             }),
             ProtocolConfig::Rdp(RdpSessionConfig {
@@ -1554,10 +1714,15 @@ mod tests {
 
         let plain = read("host = \"f\"\nsecurity = \"Plain\"\n");
         assert_eq!(
-            (plain.port, plain.passive, plain.username),
-            (21, true, None)
+            (plain.port, plain.passive, plain.username.clone()),
+            (21, None, None)
         );
-        assert_eq!(read("host = \"f\"\n").security, FtpSecurity::ExplicitTls);
+        assert!(plain.settings().passive);
+        assert_eq!(read("host = \"f\"\n").security, None, "unset");
+        assert_eq!(
+            read("host = \"f\"\n").settings().security,
+            FtpSecurity::ExplicitTls
+        );
         assert_eq!(read("host = \"f\"\n").port, 21);
         assert_eq!(read("host = \"f\"\nsecurity = \"ImplicitTls\"\n").port, 990);
         assert_eq!(
@@ -1594,12 +1759,12 @@ mod tests {
         assert_eq!(labels, ["SSH", "SFTP", "SCP", "FTPS"]);
 
         let plain = ProtocolConfig::Ftp(FtpSessionConfig {
-            security: FtpSecurity::Plain,
+            security: Some(FtpSecurity::Plain),
             ..Default::default()
         });
         assert_eq!(plain.kind_label(), "FTP");
         let implicit = ProtocolConfig::Ftp(FtpSessionConfig {
-            security: FtpSecurity::ImplicitTls,
+            security: Some(FtpSecurity::ImplicitTls),
             ..Default::default()
         });
         assert_eq!(implicit.kind_label(), "FTPS");

@@ -662,8 +662,8 @@ mod tests {
     #[test]
     fn saving_changes_only_the_override() {
         let mut stored = SshSessionOptions {
-            agent_forwarding: true,
-            delegate_credentials: true,
+            agent_forwarding: Some(true),
+            delegate_credentials: Some(true),
             ..Default::default()
         };
         let mut form = AlgorithmsForm::default();
@@ -675,7 +675,7 @@ mod tests {
         form.apply(&mut stored, &FieldPolicy::default());
 
         assert_eq!(stored.algorithm_override, Some(inline()));
-        assert!(stored.agent_forwarding && stored.delegate_credentials);
+        assert!(stored.effective().agent_forwarding && stored.effective().delegate_credentials);
     }
 
     #[test]

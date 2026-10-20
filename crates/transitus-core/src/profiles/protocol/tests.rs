@@ -64,17 +64,17 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
         ProfileProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "h".to_owned(),
             port: 23,
-            terminal_type: "xterm".to_owned(),
+            terminal_type: Some("xterm".to_owned()),
             credential: None,
             proxy: None,
         }),
         ProfileProtocol::Serial => ProtocolConfig::Serial(SerialSessionConfig {
             port: "COM1".to_owned(),
-            baud_rate: 9600,
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            flow_control: FlowControl::None,
+            baud_rate: Some(9600),
+            data_bits: Some(DataBits::Eight),
+            parity: Some(Parity::None),
+            stop_bits: Some(StopBits::One),
+            flow_control: Some(FlowControl::None),
             credential: None,
         }),
         ProfileProtocol::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
@@ -758,7 +758,7 @@ fn sessions_and_protocol_profiles_are_both_reported_and_rewritten() {
     let mut colors = data.profiles::<ColorProfile>();
     let used = add(&colors, "used");
     let mut with_color = session("s", ProfileProtocol::Ssh, None);
-    with_color.terminal.color_profile = Some(used.id);
+    with_color.terminal.color_profile = Some(ProfileChoice::Use(used.id));
     data.save(&with_color);
     let protocol_profiles = data.profiles::<TelnetProtocolProfile>();
     let mut holder = TelnetProtocolProfile::blank("Holder".to_owned());

@@ -1,0 +1,21 @@
+id = "7a3c0000-0000-4000-8000-00000000000a"
+name = "kiosk"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Vnc"
+host = "kiosk.example"
+port = 5901
+credential = "7a3c0000-0000-4000-8000-000000000072"
+
+[protocol.display]
+security = "VeNCrypt"
+allow_plaintext_credentials = true
+username = "viewer"
+view_only = true
+scale = "Fit"
+clipboard = "Both"
+
+[terminal]
+logging = "inherit"

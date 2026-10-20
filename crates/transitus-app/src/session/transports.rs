@@ -32,8 +32,9 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
-    CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
-    SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
+    CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileChoice,
+    SerialSessionConfig, SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+    SshSessionConfig,
 };
 use transitus_core::profiles::Profiles;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -813,15 +814,16 @@ pub struct ProfileSet {
 }
 
 impl ProfileSet {
-    /// Reads the session's keepalive profile (`keepalive`, else the default) and every SSH
-    /// algorithm profile. Problems are logged and leave the built-ins; an unreadable choice
-    /// falls back to the default.
-    pub fn load(data_dir: &Path, keepalive: Option<KeepaliveProfileId>) -> Self {
+    /// Reads the session's keepalive profile (`keepalive`: none when it says no profile, else
+    /// the one it names, else the default) and every SSH algorithm profile. Problems are logged
+    /// and leave the built-ins; an unreadable choice falls back to the default.
+    pub fn load(data_dir: &Path, keepalive: Option<ProfileChoice<KeepaliveProfileId>>) -> Self {
         let keepalives = Profiles::<KeepaliveProfile>::open(data_dir).ok();
-        let keepalive = keepalives.as_ref().and_then(|profiles| {
-            keepalive
-                .and_then(|id| Self::keepalive_profile(profiles, id))
-                .or_else(|| Self::keepalive_profile(profiles, profiles.default_id()?))
+        let keepalive = keepalives.as_ref().and_then(|profiles| match keepalive {
+            Some(ProfileChoice::Off) => None,
+            Some(ProfileChoice::Use(id)) => Self::keepalive_profile(profiles, id)
+                .or_else(|| Self::keepalive_profile(profiles, profiles.default_id()?)),
+            None => Self::keepalive_profile(profiles, profiles.default_id()?),
         });
         let ssh = Profiles::<SshConfigProfile>::open(data_dir).ok();
         let ssh_default = ssh.as_ref().and_then(Profiles::default_id);
@@ -978,7 +980,9 @@ impl ChainEnvironment for AppChainEnv {
             if let Some(name) = ssh.and_then(SshSessionConfig::login_name) {
                 config.username = name.to_owned();
             }
-            let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
+            let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| {
+                ssh.connection_settings().auth_method
+            });
             let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref());
             let registry = self
                 .0
@@ -1280,7 +1284,7 @@ pub struct SystemConnector {
 
 impl SystemConnector {
     /// The profiles a connection uses; `keepalive` is the session's own keepalive profile.
-    fn profiles(&self, keepalive: Option<KeepaliveProfileId>) -> ProfileSet {
+    fn profiles(&self, keepalive: Option<ProfileChoice<KeepaliveProfileId>>) -> ProfileSet {
         let mut profiles = self
             .env
             .data_dir
@@ -1332,7 +1336,7 @@ impl SystemConnector {
         &self,
         tab: TabId,
         ssh: &SshTarget,
-        keepalive: Option<KeepaliveProfileId>,
+        keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
@@ -1460,7 +1464,7 @@ impl SystemConnector {
     fn ssh_dialer(
         &self,
         ssh: &SshTarget,
-        keepalive: Option<KeepaliveProfileId>,
+        keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
     ) -> Result<SshDialer, String> {
         let username = ssh
             .username
@@ -1504,7 +1508,7 @@ impl SystemConnector {
         config: &transitus_core::model::TelnetSessionConfig,
         chain: Option<&ProxyChain>,
         username: Option<&str>,
-        keepalive_choice: Option<KeepaliveProfileId>,
+        keepalive_choice: Option<ProfileChoice<KeepaliveProfileId>>,
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
@@ -1659,8 +1663,8 @@ impl Connector for SystemConnector {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        FolderId, InlineCompression, ProtocolConfig, Session, SessionId, SshSessionConfig,
-        SshSessionOptions, TerminalSettings, TransferMode, X11Mode, X11Settings,
+        FolderId, InlineCompression, ProtocolConfig, Session, SessionId, SshOptionSettings,
+        SshSessionConfig, SshSessionOptions, TerminalSettings, TransferMode, X11Mode, X11Settings,
     };
     use transitus_core::storage::TypedStore;
     use transitus_ssh::forward::ForwardPolicy;
@@ -1902,13 +1906,22 @@ mod tests {
             Some(default.clone())
         );
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(chosen.id)).keepalive,
+            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id))).keepalive,
             Some(chosen)
         );
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(KeepaliveProfileId::random())).keepalive,
+            ProfileSet::load(
+                dir.path(),
+                Some(ProfileChoice::Use(KeepaliveProfileId::random()))
+            )
+            .keepalive,
             Some(default),
             "a choice that is gone falls back to the default"
+        );
+        assert_eq!(
+            ProfileSet::load(dir.path(), Some(ProfileChoice::Off)).keepalive,
+            None,
+            "no keepalive, whatever the default"
         );
     }
 
@@ -1918,7 +1931,7 @@ mod tests {
         let chosen = stored_keepalive(dir.path(), "chosen");
 
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(chosen.id)).keepalive,
+            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id))).keepalive,
             Some(chosen)
         );
         assert_eq!(ProfileSet::load(dir.path(), None).keepalive, None);
@@ -2040,11 +2053,11 @@ mod tests {
     #[tokio::test]
     async fn a_jump_hop_never_forwards_the_agent_or_x11() {
         let hop = saved_hop(SshSessionOptions {
-            agent_forwarding: true,
-            x11: X11Settings {
+            agent_forwarding: Some(true),
+            x11: Some(X11Settings {
                 mode: X11Mode::Untrusted,
                 ..X11Settings::default()
-            },
+            }),
             ..SshSessionOptions::default()
         });
 
@@ -2060,7 +2073,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_sessions_dialer_never_forwards_the_agent_x11_or_ports() {
         let target = SshTarget {
-            options: SshSessionOptions {
+            options: SshOptionSettings {
                 agent_forwarding: true,
                 x11: X11Settings {
                     mode: X11Mode::Untrusted,
@@ -2073,7 +2086,7 @@ mod tests {
                     socks_auth_required: false,
                     credential: None,
                 }],
-                ..SshSessionOptions::default()
+                ..SshOptionSettings::default()
             },
             ..direct_target(false)
         };
@@ -2191,9 +2204,9 @@ mod tests {
             transfer_mode: TransferMode::default(),
             chain: None,
             denied: Vec::new(),
-            options: SshSessionOptions {
+            options: SshOptionSettings {
                 delegate_credentials,
-                ..SshSessionOptions::default()
+                ..SshOptionSettings::default()
             },
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
         }
@@ -2218,7 +2231,7 @@ mod tests {
         DelegationLog::take();
         for delegate in [true, false] {
             let hop = saved_hop(SshSessionOptions {
-                delegate_credentials: delegate,
+                delegate_credentials: Some(delegate),
                 ..SshSessionOptions::default()
             });
             hop_setup(&connector, &hop)
@@ -2590,7 +2603,8 @@ mod tests {
         connector.env.auth.vault = VaultSlot::filled(vault);
         let mut hop = saved_hop(SshSessionOptions::default());
         assert_eq!(
-            hop.ssh_config().map(|ssh| ssh.auth_method.clone()),
+            hop.ssh_config()
+                .map(|ssh| ssh.connection_settings().auth_method),
             Some(SshAuthMethod::Password)
         );
         hop.credential = Some(ids[0]);

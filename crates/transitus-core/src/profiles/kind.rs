@@ -128,10 +128,11 @@ impl ProfileKind for ColorProfile {
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {
-        session.terminal.color_profile
+        session.terminal.color_profile.and_then(ProfileChoice::id)
     }
 
     fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let to = to.map(ProfileChoice::Use);
         let changed = session.terminal.color_profile != to;
         session.terminal.color_profile = to;
         changed
@@ -190,10 +191,14 @@ impl ProfileKind for HighlightProfile {
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {
-        session.terminal.highlight_profile
+        session
+            .terminal
+            .highlight_profile
+            .and_then(ProfileChoice::id)
     }
 
     fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let to = to.map(ProfileChoice::Use);
         let changed = session.terminal.highlight_profile != to;
         session.terminal.highlight_profile = to;
         changed
@@ -233,10 +238,14 @@ impl ProfileKind for KeepaliveProfile {
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {
-        session.terminal.keepalive_profile
+        session
+            .terminal
+            .keepalive_profile
+            .and_then(ProfileChoice::id)
     }
 
     fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let to = to.map(ProfileChoice::Use);
         let changed = session.terminal.keepalive_profile != to;
         session.terminal.keepalive_profile = to;
         changed

@@ -524,7 +524,7 @@ mod tests {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: host.to_owned(),
                 port: 23,
-                terminal_type: "vt220".to_owned(),
+                terminal_type: Some("vt220".to_owned()),
                 credential: None,
                 proxy: None,
             }),
@@ -740,7 +740,7 @@ mod tests {
             session.name = name.to_owned();
             if let Some(config) = session.protocol.ssh_mut() {
                 config.host = format!("{name}.test");
-                config.options.agent_forwarding = true;
+                config.options.agent_forwarding = Some(true);
             }
             session
         };
@@ -759,7 +759,34 @@ mod tests {
 
         for before in [a, b] {
             let mut expected = before.clone();
-            expected.protocol.ssh_mut().expect("ssh").auth_method = SshAuthMethod::Agent;
+            expected.protocol.ssh_mut().expect("ssh").auth_method = Some(SshAuthMethod::Agent);
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
+    }
+
+    #[test]
+    fn a_bulk_edit_sets_only_the_units_it_edits() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        let mut b = ssh_session("b", lab.id, "10.0.0.2");
+        if let (Some(a), Some(b)) = (a.protocol.ssh_mut(), b.protocol.ssh_mut()) {
+            a.transfer_mode = None;
+            b.transfer_mode = Some(transitus_core::model::TransferMode::Scp);
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        bulk.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Delegate(true))))
+            .expect("delegation");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [a, b] {
+            let mut expected = before.clone();
+            expected
+                .protocol
+                .ssh_mut()
+                .expect("ssh")
+                .options
+                .delegate_credentials = Some(true);
             assert_eq!(stored(dir.path(), before.id), expected);
         }
     }

@@ -181,15 +181,15 @@ impl SshConfigImporter {
                     host: host.host,
                     port: host.port,
                     auth_method: if credential.is_some() {
-                        SshAuthMethod::PublicKey
+                        Some(SshAuthMethod::PublicKey)
                     } else {
-                        SshAuthMethod::Password
+                        Some(SshAuthMethod::Password)
                     },
                     algorithm_profile: None,
                     credential,
                     proxy: proxy.map(|jump| ProxyRef::Session(aliases.list[jump].session_id())),
                     username: host.user,
-                    transfer_mode: TransferMode::default(),
+                    transfer_mode: Some(TransferMode::default()),
                     options: host.options,
                 }),
                 schema_version: Session::SCHEMA_VERSION,

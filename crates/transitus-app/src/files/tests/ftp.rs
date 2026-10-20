@@ -70,7 +70,7 @@ fn saved(
         protocol: ProtocolConfig::Ftp(FtpSessionConfig {
             host: "127.0.0.1".into(),
             port: server.addr.port(),
-            security,
+            security: Some(security),
             username: username.map(str::to_owned),
             credential,
             ..Default::default()

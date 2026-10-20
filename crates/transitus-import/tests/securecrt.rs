@@ -98,7 +98,7 @@ fn an_ssh2_session_maps_host_port_and_its_key_file() {
     };
     assert_eq!(ssh.host, "core-sw-1.example.test");
     assert_eq!(ssh.port, 2222);
-    assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
     assert_eq!(ssh.proxy, None);
 
     let [key] = bundle.credentials.as_slice() else {
@@ -120,7 +120,7 @@ fn a_telnet_session_maps_the_port_and_a_terminal_type() {
     };
     assert_eq!(telnet.host, "edge-rtr.example.test");
     assert_eq!(telnet.port, 23);
-    assert_eq!(telnet.terminal_type, "vt220");
+    assert_eq!(telnet.terminal_type.as_deref(), Some("vt220"));
 }
 
 #[test]
@@ -131,11 +131,11 @@ fn a_serial_session_maps_every_line_setting() {
         panic!("a serial session");
     };
     assert_eq!(serial.port, "COM7");
-    assert_eq!(serial.baud_rate, 115_200);
-    assert_eq!(serial.data_bits, DataBits::Seven);
-    assert_eq!(serial.parity, Parity::Even);
-    assert_eq!(serial.stop_bits, StopBits::Two);
-    assert_eq!(serial.flow_control, FlowControl::Hardware);
+    assert_eq!(serial.baud_rate, Some(115_200));
+    assert_eq!(serial.data_bits, Some(DataBits::Seven));
+    assert_eq!(serial.parity, Some(Parity::Even));
+    assert_eq!(serial.stop_bits, Some(StopBits::Two));
+    assert_eq!(serial.flow_control, Some(FlowControl::Hardware));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn an_sftp_session_maps_like_ssh2_into_an_sftp_session() {
         panic!("an SFTP session");
     };
     assert_eq!((sftp.host.as_str(), sftp.port), ("files.test", 22));
-    assert_eq!(sftp.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
     let [key] = bundle.credentials.as_slice() else {
         panic!("exactly the key file reference");
     };
@@ -181,8 +181,8 @@ fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
     };
     assert_eq!((ftp.host.as_str(), ftp.port), ("ftp.test", 2069));
     assert_eq!(ftp.username.as_deref(), Some("ops"));
-    assert_eq!(ftp.security, FtpSecurity::ExplicitTls, "fails closed");
-    assert!(ftp.passive);
+    assert_eq!(ftp.security, Some(FtpSecurity::ExplicitTls), "fails closed");
+    assert_eq!(ftp.passive, Some(true));
     assert!(!unmapped(&bundle, &session.name).contains(&"Username".to_owned()));
 
     let defaulted = parse("S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\n").expect("parse");
@@ -281,7 +281,7 @@ fn a_single_file_parses_into_the_root_folder_named_after_its_host() {
         panic!("an SSH session");
     };
     assert_eq!(ssh.port, 22);
-    assert_eq!(ssh.auth_method, SshAuthMethod::Password);
+    assert_eq!(ssh.auth_method, Some(SshAuthMethod::Password));
     assert_eq!(ssh.credential, None);
     assert!(bundle.credentials.is_empty());
 }
@@ -350,11 +350,11 @@ fn serial_settings_transitus_lacks_keep_a_default_and_are_reported() {
     let ProtocolConfig::Serial(serial) = &bundle.entities.sessions[0].protocol else {
         panic!("a serial session");
     };
-    assert_eq!(serial.parity, Parity::None);
-    assert_eq!(serial.stop_bits, StopBits::One);
-    assert_eq!(serial.flow_control, FlowControl::Software);
-    assert_eq!(serial.baud_rate, 38_400);
-    assert_eq!(serial.data_bits, DataBits::Eight);
+    assert_eq!(serial.parity, Some(Parity::None));
+    assert_eq!(serial.stop_bits, Some(StopBits::One));
+    assert_eq!(serial.flow_control, Some(FlowControl::Software));
+    assert_eq!(serial.baud_rate, Some(38_400));
+    assert_eq!(serial.data_bits, Some(DataBits::Eight));
     assert_eq!(
         unmapped(&bundle, "COM3"),
         ["Parity", "Stop Bits", "DTR Flow Control"]

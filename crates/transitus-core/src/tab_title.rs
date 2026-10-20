@@ -343,7 +343,7 @@ impl TitleContext {
             ProtocolConfig::Vnc(c) => ("vnc", Some(c.host.clone()), Some(c.port)),
             ProtocolConfig::Sftp(c) => ("sftp", Some(c.host.clone()), Some(c.port)),
             ProtocolConfig::Scp(c) => ("scp", Some(c.host.clone()), Some(c.port)),
-            ProtocolConfig::Ftp(c) if c.security.is_tls() => {
+            ProtocolConfig::Ftp(c) if c.settings().security.is_tls() => {
                 ("ftps", Some(c.host.clone()), Some(c.port))
             }
             ProtocolConfig::Ftp(c) => ("ftp", Some(c.host.clone()), Some(c.port)),

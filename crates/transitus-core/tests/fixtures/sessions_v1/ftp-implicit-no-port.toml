@@ -1,0 +1,15 @@
+id = "7a3c0000-0000-4000-8000-00000000000d"
+name = "files"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Ftp"
+host = "files.example"
+security = "ImplicitTls"
+username = "upload"
+credential = "7a3c0000-0000-4000-8000-000000000071"
+passive = true
+
+[terminal]
+logging = "inherit"

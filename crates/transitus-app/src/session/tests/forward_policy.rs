@@ -25,7 +25,7 @@ fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port: server.addr.port(),
-        auth_method: SshAuthMethod::Password,
+        auth_method: Some(SshAuthMethod::Password),
         options,
         ..SshSessionConfig::default()
     });
@@ -78,11 +78,11 @@ fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
 
 fn x11(mode: X11Mode, display: String) -> SshSessionOptions {
     SshSessionOptions {
-        x11: X11Settings {
+        x11: Some(X11Settings {
             mode,
             screen: 0,
             display_override: Some(display),
-        },
+        }),
         ..SshSessionOptions::default()
     }
 }
@@ -255,7 +255,7 @@ async fn forbidding_binds_beyond_loopback_refuses_them_even_with_the_forwards_op
 async fn turning_agent_forwarding_off_sends_no_agent_request_and_says_so() {
     let server = SshServer::start().await;
     let options = SshSessionOptions {
-        agent_forwarding: true,
+        agent_forwarding: Some(true),
         ..SshSessionOptions::default()
     };
     let gate = SshForwardingGate {
@@ -339,7 +339,7 @@ async fn turning_x11_off_requests_no_x11_in_either_mode_and_says_so() {
 async fn a_feature_the_policy_leaves_alone_still_works_beside_a_forbidden_one() {
     let server = SshServer::start().await;
     let mut options = forwarding(vec![remote()]);
-    options.agent_forwarding = true;
+    options.agent_forwarding = Some(true);
     let gate = SshForwardingGate {
         agent: false,
         ..SshForwardingGate::default()

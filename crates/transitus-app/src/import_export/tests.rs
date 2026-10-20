@@ -60,7 +60,7 @@ fn ssh_session(name: &str, folder: Option<FolderId>) -> Session {
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
             port: 22,
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,

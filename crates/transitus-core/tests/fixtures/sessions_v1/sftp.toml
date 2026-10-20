@@ -1,0 +1,25 @@
+id = "7a3c0000-0000-4000-8000-000000000004"
+name = "files-sftp"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Sftp"
+host = "files.example"
+port = 22
+auth_method = "Agent"
+credential = "7a3c0000-0000-4000-8000-00000000006d"
+username = "deploy"
+transfer_mode = "Sftp"
+
+[protocol.proxy]
+kind = "Http"
+
+[protocol.proxy.value]
+host = "proxy.example"
+port = 3128
+credential = "7a3c0000-0000-4000-8000-00000000006e"
+username = "bob"
+
+[terminal]
+logging = "inherit"

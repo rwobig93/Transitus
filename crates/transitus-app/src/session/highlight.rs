@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use transitus_core::model::{HighlightProfile, HighlightProfileId, TerminalSettings};
+use transitus_core::model::{
+    HighlightProfile, HighlightProfileId, ProfileChoice, TerminalSettings,
+};
 use transitus_core::profiles::{Profiles, builtin};
 use transitus_core::storage::LoadError;
 use transitus_term::highlight::CompiledProfile;
@@ -29,10 +31,16 @@ impl<'a> HighlightProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one, else none.
+    /// The profile `settings` selects, else the default one, else none; none when it selects no
+    /// profile.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<HighlightProfile> {
+        let chosen = match settings.highlight_profile {
+            Some(ProfileChoice::Off) => return None,
+            Some(ProfileChoice::Use(id)) => Some(id),
+            None => None,
+        };
         let profiles = Profiles::<HighlightProfile>::open(self.data_dir?).ok()?;
-        if let Some(id) = settings.highlight_profile {
+        if let Some(id) = chosen {
             match profiles.store.load(id) {
                 Ok(profile) => return Some(profile),
                 Err(LoadError::NotFound(_)) => tracing::debug!(
@@ -42,9 +50,7 @@ impl<'a> HighlightProfiles<'a> {
                 Err(err) => tracing::warn!(?id, error = %err, "highlight profile unreadable"),
             }
         }
-        let default = profiles
-            .default_id()
-            .filter(|id| Some(*id) != settings.highlight_profile)?;
+        let default = profiles.default_id().filter(|id| Some(*id) != chosen)?;
         profiles.store.load(default).ok()
     }
 
@@ -160,7 +166,7 @@ mod tests {
 
     fn choosing(id: Option<HighlightProfileId>) -> TerminalSettings {
         TerminalSettings {
-            highlight_profile: id,
+            highlight_profile: id.map(ProfileChoice::Use),
             ..TerminalSettings::default()
         }
     }
@@ -218,6 +224,22 @@ mod tests {
         let mut terminal = applied(dir.path(), &choosing(None));
 
         assert_eq!(active(&mut terminal), Some(("default".to_owned(), 1)));
+    }
+
+    #[test]
+    fn a_session_that_chose_no_profile_highlights_nothing_whatever_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile("default", vec![rule("ERROR")]);
+        store(dir.path(), &default);
+        make_default(dir.path(), default.id);
+        let off = TerminalSettings {
+            highlight_profile: Some(ProfileChoice::Off),
+            ..TerminalSettings::default()
+        };
+
+        let mut terminal = applied(dir.path(), &off);
+
+        assert_eq!(active(&mut terminal), None);
     }
 
     #[test]

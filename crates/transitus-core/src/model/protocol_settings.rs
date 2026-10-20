@@ -12,8 +12,8 @@ use crate::model::{
     FtpSecurity, HighlightProfileId, KeepaliveProfileId, Parity, PortForwardSpec, ProfileChoice,
     ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDriveShare,
     RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging,
-    SmartCardKey, SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard, VncScaleMode,
-    VncSecurityPreference, X11Settings,
+    SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard,
+    VncScaleMode, VncSecurityPreference, X11Settings,
 };
 
 inheritable! {
@@ -297,6 +297,37 @@ impl FtpSettings {
         }
     }
 }
+
+/// `effective()` for the groups with one built-in baseline: the overlay alone over that
+/// baseline, as a session resolves before it names a protocol profile.
+macro_rules! over_builtin {
+    ($($overrides:ident => $settings:ident),* $(,)?) => {
+        $(
+            impl $overrides {
+                #[doc = concat!("This overlay over [`", stringify!($settings), "::builtin`].")]
+                pub fn effective(&self) -> $settings {
+                    Self::fold(&[(Source::Session, self)], &$settings::builtin()).0
+                }
+            }
+        )*
+    };
+}
+
+over_builtin!(
+    SshConnectionOverrides => SshConnectionSettings,
+    SshExtrasOverrides => SshExtrasSettings,
+    LoginOverrides => LoginSettings,
+    ConnectThroughOverrides => ConnectThroughSettings,
+    TerminalOverrides => TerminalGroupSettings,
+    KeepaliveOverrides => KeepaliveSettings,
+    TabTitleOverrides => TabTitleSettings,
+    TelnetOverrides => TelnetSettings,
+    SerialLineOverrides => SerialLineSettings,
+    RdpOverrides => RdpSettings,
+    VncOverrides => VncSettings,
+    RemoteDesktopUiOverrides => RemoteDesktopUiSettings,
+    FtpOverrides => FtpSettings,
+);
 
 #[cfg(test)]
 mod tests {

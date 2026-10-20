@@ -3,7 +3,7 @@
 
 use super::LockedFields;
 use crate::model::{
-    PortForwardSpec, ProtocolConfig, RdpChannelSettings, RdpSecurity, Session, SshSessionOptions,
+    PortForwardSpec, ProtocolConfig, RdpChannelSettings, RdpSecurity, Session, SshOptionSettings,
     X11Mode,
 };
 
@@ -89,8 +89,8 @@ struct Edit<'a> {
     after: &'a ProtocolConfig,
     old: RdpChannelSettings,
     new: RdpChannelSettings,
-    old_ssh: SshSessionOptions,
-    new_ssh: SshSessionOptions,
+    old_ssh: SshOptionSettings,
+    new_ssh: SshOptionSettings,
 }
 
 impl<'a> Edit<'a> {
@@ -149,10 +149,10 @@ fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
     }
 }
 
-fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshSessionOptions {
+fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshOptionSettings {
     protocol
         .and_then(ProtocolConfig::ssh)
-        .map(|ssh| ssh.options.clone())
+        .map(|ssh| ssh.options.effective())
         .unwrap_or_default()
 }
 
@@ -179,8 +179,8 @@ mod tests {
     use super::*;
     use crate::model::{
         ClipboardSharing, FolderId, ProxyRef, RdpDisplaySettings, RdpDriveShare, RdpSecurity,
-        RdpSessionConfig, RdpSmartCardShare, SessionId, SshSessionConfig, TerminalSettings,
-        X11Settings,
+        RdpSessionConfig, RdpSmartCardShare, SessionId, SshSessionConfig, SshSessionOptions,
+        TerminalSettings, X11Settings,
     };
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
@@ -433,10 +433,10 @@ mod tests {
 
     fn x11(mode: X11Mode) -> SshSessionOptions {
         SshSessionOptions {
-            x11: X11Settings {
+            x11: Some(X11Settings {
                 mode,
                 ..X11Settings::default()
-            },
+            }),
             ..SshSessionOptions::default()
         }
     }
@@ -455,7 +455,7 @@ mod tests {
             locked
         };
         let agent = SshSessionOptions {
-            agent_forwarding: true,
+            agent_forwarding: Some(true),
             ..SshSessionOptions::default()
         };
         let cases = [
@@ -499,6 +499,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unset_forwarding_unit_counts_as_its_off_baseline() {
+        let locked = LockedFields {
+            ssh_agent_forwarding: true,
+            ssh_x11_forwarding: true,
+            ..LockedFields::default()
+        };
+        let unset = ssh(SshSessionOptions::default());
+        let explicit_off = ssh(SshSessionOptions {
+            agent_forwarding: Some(false),
+            x11: Some(X11Settings::default()),
+            ..SshSessionOptions::default()
+        });
+        assert!(changed_locked_fields(&locked, Some(&unset), &explicit_off).is_empty());
+        assert!(changed_locked_fields(&locked, Some(&explicit_off), &unset).is_empty());
+
+        let agent_on = ssh(SshSessionOptions {
+            agent_forwarding: Some(true),
+            ..SshSessionOptions::default()
+        });
+        assert_eq!(
+            changed_locked_fields(&locked, Some(&unset), &agent_on),
+            [LockedSessionField::SshAgentForwarding]
+        );
+        let x11_on = ssh(SshSessionOptions {
+            x11: Some(X11Settings {
+                mode: X11Mode::Untrusted,
+                ..X11Settings::default()
+            }),
+            ..SshSessionOptions::default()
+        });
+        assert_eq!(
+            changed_locked_fields(&locked, Some(&unset), &x11_on),
+            [LockedSessionField::SshX11Forwarding]
+        );
+    }
+
+    #[test]
     fn sftp_and_scp_sessions_are_locked_exactly_like_ssh_sessions() {
         let all = LockedFields {
             proxy: true,
@@ -510,7 +547,7 @@ mod tests {
         };
         let options = SshSessionOptions {
             forwards: vec![forward("0.0.0.0")],
-            agent_forwarding: true,
+            agent_forwarding: Some(true),
             ..x11(X11Mode::Untrusted)
         };
         let as_kind = |session: Session, wrap: fn(SshSessionConfig) -> ProtocolConfig| {

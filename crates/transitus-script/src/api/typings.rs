@@ -1046,11 +1046,11 @@ mod tests {
 
         let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
         for shape in [
-            // SSH: required connection fields, defaulted extras optional.
-            "{ protocol: \"Ssh\"; algorithm_profile?: string | null; auth_method: SshAuthMethod;",
+            // SSH: required connection fields; inheritable and defaulted settings optional.
+            "{ protocol: \"Ssh\"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null;",
             "options?: SshSessionOptions;",
-            "transfer_mode?: TransferMode; username?: string | null }",
-            "\tdelegate_credentials?: boolean;",
+            "transfer_mode?: TransferMode | null; username?: string | null }",
+            "\tdelegate_credentials?: boolean | null;",
             "\tforwards?: PortForwardSpec[];",
             "{ allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: \"local\"; remote_host: string; remote_port: number }",
             "export interface InlineAlgorithms {",
@@ -1069,8 +1069,9 @@ mod tests {
             // VNC and the other protocols.
             "{ protocol: \"Vnc\"; credential?: string | null; display: VncDisplaySettings;",
             "export type VncSecurityPreference =",
-            "{ protocol: \"Serial\"; baud_rate: number;",
+            "{ protocol: \"Serial\"; baud_rate?: number | null;",
             "{ protocol: \"Telnet\";",
+            "terminal_type?: string | null }",
         ] {
             assert!(ts.contains(shape), "typescript lacks `{shape}`");
         }
@@ -1084,7 +1085,7 @@ mod tests {
         let py = typings.render(TypingsTarget::Python).expect("py");
         assert!(py.contains("class ProtocolConfigSsh(TypedDict):"), "{py}");
         assert!(
-            py.contains("\tdelegate_credentials: NotRequired[bool]"),
+            py.contains("\tdelegate_credentials: NotRequired[bool | None]"),
             "{py}"
         );
         assert!(py.contains("\thost: str\n"), "{py}");

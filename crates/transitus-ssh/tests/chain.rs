@@ -150,11 +150,11 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),
             port,
-            auth_method: SshAuthMethod::Password,
+            auth_method: Some(SshAuthMethod::Password),
             algorithm_profile: None,
             credential: Some(CredentialRef::random()),
             proxy,
-            transfer_mode: transitus_core::model::TransferMode::default(),
+            transfer_mode: Some(transitus_core::model::TransferMode::default()),
             ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,

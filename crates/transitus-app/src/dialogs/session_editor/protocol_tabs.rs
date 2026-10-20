@@ -38,15 +38,16 @@ use transitus_core::model::{
     VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::model::{
-    InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SmartCardKeyChoice,
-    VncClipboard, VncScaleMode, VncSecurityPreference,
+    InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SerialLineSettings,
+    SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
+    TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference,
 };
 use transitus_display::Monitor;
 
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, framed};
 use super::form::SessionForm;
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
 use super::profiles::profile_options;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
@@ -214,12 +215,12 @@ impl Default for SshForm {
     fn default() -> Self {
         Self {
             username: String::new(),
-            auth_method: SshAuthMethod::PublicKey,
+            auth_method: SshConnectionSettings::builtin().auth_method,
             algorithm_profile: None,
             algorithms: AlgorithmsForm::default(),
-            delegate_credentials: false,
+            delegate_credentials: SshConnectionSettings::builtin().delegate_credentials,
             smartcard_key: None,
-            transfer_mode: TransferMode::default(),
+            transfer_mode: SshExtrasSettings::builtin().transfer_mode,
             forwarding: ForwardingForm::default(),
         }
     }
@@ -227,12 +228,13 @@ impl Default for SshForm {
 
 impl SshForm {
     fn from_config(config: &SshSessionConfig) -> Self {
+        let connection = config.connection_settings();
         Self {
             username: config.username.clone().unwrap_or_default(),
-            auth_method: config.auth_method.clone(),
+            auth_method: connection.auth_method,
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
-            delegate_credentials: config.options.delegate_credentials,
+            delegate_credentials: connection.delegate_credentials,
             // A choice that restricts nothing is the same as none, and a blank key id no id.
             smartcard_key: config
                 .options
@@ -243,7 +245,7 @@ impl SshForm {
                     choice
                 })
                 .filter(|choice| *choice != SmartCardKeyChoice::default()),
-            transfer_mode: config.transfer_mode,
+            transfer_mode: config.extras_settings().transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
         }
     }
@@ -282,7 +284,8 @@ impl SshForm {
     fn apply(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
         self.apply_connection(config, policy);
         if policy.allows(FieldId::SshTransferMode) {
-            config.transfer_mode = self.transfer_mode;
+            let resolved = config.extras_settings().transfer_mode;
+            config.transfer_mode.write(self.transfer_mode, &resolved);
         }
         self.forwarding.apply(&mut config.options, policy);
     }
@@ -290,6 +293,7 @@ impl SshForm {
     /// Writes how the session connects and signs in: everything an SFTP or SCP session uses.
     /// The transfer mode and the forwarding stay as stored.
     fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
+        let resolved = config.connection_settings();
         if policy.allows(FieldId::SshUsername) {
             let name = self.username.trim();
             if SshSessionConfig::validate_username(name).is_ok() {
@@ -297,14 +301,19 @@ impl SshForm {
             }
         }
         if policy.allows(FieldId::SshAuthMethod) {
-            config.auth_method = self.auth_method.clone();
+            config
+                .auth_method
+                .write(self.auth_method.clone(), &resolved.auth_method);
         }
         if policy.allows(FieldId::SshProfile) {
             config.algorithm_profile = self.algorithm_profile;
         }
         self.algorithms.apply(&mut config.options, policy);
         if policy.allows(FieldId::SshDelegation) {
-            config.options.delegate_credentials = self.delegate_credentials;
+            config
+                .options
+                .delegate_credentials
+                .write(self.delegate_credentials, &resolved.delegate_credentials);
         }
         if policy.allows(FieldId::SshSmartCardKey) {
             config.options.smartcard_key = self.smartcard_key.clone();
@@ -367,7 +376,7 @@ pub struct TelnetForm {
 impl Default for TelnetForm {
     fn default() -> Self {
         Self {
-            terminal_type: "xterm".to_owned(),
+            terminal_type: TelnetSettings::builtin().terminal_type,
         }
     }
 }
@@ -375,7 +384,7 @@ impl Default for TelnetForm {
 impl TelnetForm {
     fn from_config(config: &TelnetSessionConfig) -> Self {
         Self {
-            terminal_type: config.terminal_type.clone(),
+            terminal_type: config.settings().terminal_type,
         }
     }
 
@@ -387,7 +396,10 @@ impl TelnetForm {
 
     fn apply(&self, config: &mut TelnetSessionConfig, policy: &FieldPolicy) {
         if policy.allows(FieldId::TelnetTerminalType) {
-            config.terminal_type = self.terminal_type.trim().to_owned();
+            let resolved = config.settings().terminal_type;
+            config
+                .terminal_type
+                .write(self.terminal_type.trim().to_owned(), &resolved);
         }
     }
 
@@ -446,26 +458,23 @@ pub struct SerialForm {
 
 impl Default for SerialForm {
     fn default() -> Self {
-        Self {
-            device: String::new(),
-            baud_rate: "115200".to_owned(),
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            flow_control: FlowControl::None,
-        }
+        Self::with_line(String::new(), SerialLineSettings::builtin())
     }
 }
 
 impl SerialForm {
     fn from_config(config: &SerialSessionConfig) -> Self {
+        Self::with_line(config.port.clone(), config.line())
+    }
+
+    fn with_line(device: String, line: SerialLineSettings) -> Self {
         Self {
-            device: config.port.clone(),
-            baud_rate: config.baud_rate.to_string(),
-            data_bits: config.data_bits,
-            parity: config.parity,
-            stop_bits: config.stop_bits,
-            flow_control: config.flow_control,
+            device,
+            baud_rate: line.baud_rate.to_string(),
+            data_bits: line.data_bits,
+            parity: line.parity,
+            stop_bits: line.stop_bits,
+            flow_control: line.flow_control,
         }
     }
 
@@ -485,25 +494,28 @@ impl SerialForm {
     }
 
     fn apply(&self, config: &mut SerialSessionConfig, policy: &FieldPolicy) {
+        let resolved = config.line();
         if policy.allows(FieldId::SerialDevice) {
             config.port = self.device.trim().to_owned();
         }
         if policy.allows(FieldId::SerialBaudRate)
             && let Some(baud) = self.baud()
         {
-            config.baud_rate = baud;
+            config.baud_rate.write(baud, &resolved.baud_rate);
         }
         if policy.allows(FieldId::SerialDataBits) {
-            config.data_bits = self.data_bits;
+            config.data_bits.write(self.data_bits, &resolved.data_bits);
         }
         if policy.allows(FieldId::SerialParity) {
-            config.parity = self.parity;
+            config.parity.write(self.parity, &resolved.parity);
         }
         if policy.allows(FieldId::SerialStopBits) {
-            config.stop_bits = self.stop_bits;
+            config.stop_bits.write(self.stop_bits, &resolved.stop_bits);
         }
         if policy.allows(FieldId::SerialFlowControl) {
-            config.flow_control = self.flow_control;
+            config
+                .flow_control
+                .write(self.flow_control, &resolved.flow_control);
         }
     }
 
@@ -957,16 +969,17 @@ pub struct FtpForm {
 
 impl Default for FtpForm {
     fn default() -> Self {
-        Self::from_config(&FtpSessionConfig::default())
+        Self::from_config(&blank_ftp(FtpSecurity::default().default_port()))
     }
 }
 
 impl FtpForm {
     fn from_config(config: &FtpSessionConfig) -> Self {
+        let settings = config.settings();
         Self {
-            security: config.security,
+            security: settings.security,
             username: config.username.clone().unwrap_or_default(),
-            passive: config.passive,
+            passive: settings.passive,
         }
     }
 
@@ -979,8 +992,9 @@ impl FtpForm {
     }
 
     fn apply(&self, config: &mut FtpSessionConfig, policy: &FieldPolicy) {
+        let resolved = config.settings();
         if policy.allows(FieldId::FtpSecurity) {
-            config.security = self.security;
+            config.security.write(self.security, &resolved.security);
         }
         if policy.allows(FieldId::FtpUsername) {
             let name = self.username.trim();
@@ -989,7 +1003,7 @@ impl FtpForm {
             }
         }
         if policy.allows(FieldId::FtpPassive) {
-            config.passive = self.passive;
+            config.passive.write(self.passive, &resolved.passive);
         }
     }
 
@@ -1083,51 +1097,61 @@ impl ProtocolForms {
     }
 }
 
-/// A new SSH connection config on `port` with an empty host and no credential or proxy.
+/// A new SSH connection config on `port` with an empty host, no credential or proxy and every
+/// inheritable setting unset.
 fn blank_ssh(port: u16) -> SshSessionConfig {
     SshSessionConfig {
         host: String::new(),
         port,
-        auth_method: SshForm::default().auth_method,
+        auth_method: None,
         algorithm_profile: None,
         credential: None,
         proxy: None,
-        transfer_mode: transitus_core::model::TransferMode::default(),
-        ..Default::default()
+        username: None,
+        transfer_mode: None,
+        options: SshSessionOptions::default(),
     }
 }
 
-/// A new config of `kind` with empty address fields and no credential or proxy; the form
-/// writes its values over it.
+/// A new FTP config on `port` with an empty host, no credential or proxy and every inheritable
+/// setting unset.
+fn blank_ftp(port: u16) -> FtpSessionConfig {
+    FtpSessionConfig {
+        host: String::new(),
+        port,
+        security: None,
+        username: None,
+        credential: None,
+        passive: None,
+        proxy: None,
+    }
+}
+
+/// A new config of `kind` with empty address fields, no credential or proxy and every
+/// inheritable setting unset; the form writes its values over it.
 pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
     let default_port = kind.default_port().unwrap_or_default();
     match kind {
         ProtocolKind::Ssh => ProtocolConfig::Ssh(blank_ssh(default_port)),
         ProtocolKind::Sftp => ProtocolConfig::Sftp(blank_ssh(default_port)),
         ProtocolKind::Scp => ProtocolConfig::Scp(blank_ssh(default_port)),
-        ProtocolKind::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
-            port: default_port,
-            ..FtpSessionConfig::default()
-        }),
+        ProtocolKind::Ftp => ProtocolConfig::Ftp(blank_ftp(default_port)),
         ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: String::new(),
             port: default_port,
-            terminal_type: TelnetForm::default().terminal_type,
+            terminal_type: None,
             credential: None,
             proxy: None,
         }),
-        ProtocolKind::Serial => {
-            let serial = SerialForm::default();
-            ProtocolConfig::Serial(SerialSessionConfig {
-                port: String::new(),
-                baud_rate: serial.baud().unwrap_or(115_200),
-                data_bits: serial.data_bits,
-                parity: serial.parity,
-                stop_bits: serial.stop_bits,
-                flow_control: serial.flow_control,
-                credential: None,
-            })
-        }
+        ProtocolKind::Serial => ProtocolConfig::Serial(SerialSessionConfig {
+            port: String::new(),
+            baud_rate: None,
+            data_bits: None,
+            parity: None,
+            stop_bits: None,
+            flow_control: None,
+            credential: None,
+        }),
         ProtocolKind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
             host: String::new(),
             port: default_port,
@@ -1976,10 +2000,10 @@ mod tests {
     #[test]
     fn a_file_session_over_ssh_saves_the_connection_rows_and_keeps_the_terminal_ones() {
         let mut stored = SshSessionConfig {
-            transfer_mode: TransferMode::Scp,
+            transfer_mode: Some(TransferMode::Scp),
             ..blank_ssh(22)
         };
-        stored.options.agent_forwarding = true;
+        stored.options.agent_forwarding = Some(true);
         for wrap in [ProtocolConfig::Sftp, ProtocolConfig::Scp] {
             let mut forms = ProtocolForms::from_config(&wrap(stored.clone()));
             forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent)));
@@ -1992,9 +2016,9 @@ mod tests {
             forms.apply(&mut config, &none());
 
             let saved = config.ssh().expect("an ssh connection");
-            assert_eq!(saved.auth_method, SshAuthMethod::Agent);
-            assert_eq!(saved.transfer_mode, TransferMode::Scp, "hidden, kept");
-            assert!(saved.options.agent_forwarding, "hidden, kept");
+            assert_eq!(saved.auth_method, Some(SshAuthMethod::Agent));
+            assert_eq!(saved.transfer_mode, Some(TransferMode::Scp), "hidden, kept");
+            assert!(saved.options.effective().agent_forwarding, "hidden, kept");
             assert_eq!(
                 ProtocolKind::of(&config),
                 ProtocolKind::of(&wrap(stored.clone()))
@@ -2158,9 +2182,9 @@ mod tests {
         forms.apply(&mut config, &none());
 
         let expected = FtpSessionConfig {
-            security: FtpSecurity::ImplicitTls,
+            security: Some(FtpSecurity::ImplicitTls),
             username: Some("ops".into()),
-            passive: false,
+            passive: Some(false),
             ..stored.clone()
         };
         assert_eq!(config, ProtocolConfig::Ftp(expected.clone()));
@@ -2234,11 +2258,11 @@ mod tests {
     fn applying_a_draft_keeps_the_stored_fields_the_tab_does_not_edit() {
         let mut stored = SerialSessionConfig {
             port: "COM1".to_owned(),
-            baud_rate: 9600,
-            data_bits: DataBits::Seven,
-            parity: Parity::Even,
-            stop_bits: StopBits::Two,
-            flow_control: FlowControl::Hardware,
+            baud_rate: Some(9600),
+            data_bits: Some(DataBits::Seven),
+            parity: Some(Parity::Even),
+            stop_bits: Some(StopBits::Two),
+            flow_control: Some(FlowControl::Hardware),
             credential: Some(transitus_core::model::CredentialRef::random()),
         };
         let credential = stored.credential;
@@ -2250,7 +2274,7 @@ mod tests {
         let mut config = ProtocolConfig::Serial(stored.clone());
         forms.apply(&mut config, &none());
 
-        stored.baud_rate = 57_600;
+        stored.baud_rate = Some(57_600);
         assert_eq!(config, ProtocolConfig::Serial(stored));
         assert_eq!(config.credential(), credential);
     }
@@ -2260,11 +2284,11 @@ mod tests {
         let stored = SshSessionConfig {
             host: "h".to_owned(),
             port: 22,
-            auth_method: SshAuthMethod::Agent,
+            auth_method: Some(SshAuthMethod::Agent),
             algorithm_profile: None,
             credential: None,
             proxy: None,
-            transfer_mode: transitus_core::model::TransferMode::default(),
+            transfer_mode: Some(transitus_core::model::TransferMode::default()),
             ..Default::default()
         };
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
@@ -2277,7 +2301,7 @@ mod tests {
         let ProtocolConfig::Ssh(saved) = config else {
             panic!("ssh config");
         };
-        assert_eq!(saved.auth_method, SshAuthMethod::Agent);
+        assert_eq!(saved.auth_method, Some(SshAuthMethod::Agent));
     }
 
     fn stored_ssh() -> SshSessionConfig {
@@ -2311,8 +2335,8 @@ mod tests {
             forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(mode)));
             forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
             let saved = saved_ssh(&forms, stored.clone(), &none());
-            assert_eq!(saved.transfer_mode, mode);
-            assert!(saved.options.delegate_credentials);
+            assert_eq!(saved.transfer_mode, Some(mode));
+            assert!(saved.options.effective().delegate_credentials);
 
             let reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved));
             assert_eq!(reopened.ssh.transfer_mode, mode);
@@ -2321,17 +2345,17 @@ mod tests {
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
         let mut had_both = stored.clone();
-        had_both.transfer_mode = TransferMode::Scp;
-        had_both.options.delegate_credentials = true;
+        had_both.transfer_mode = Some(TransferMode::Scp);
+        had_both.options.delegate_credentials = Some(true);
         let saved = saved_ssh(&forms, had_both, &none());
-        assert_eq!(saved.transfer_mode, TransferMode::Sftp);
-        assert!(!saved.options.delegate_credentials);
+        assert_eq!(saved.transfer_mode, Some(TransferMode::Sftp));
+        assert!(!saved.options.effective().delegate_credentials);
     }
 
     #[test]
     fn the_new_ssh_fields_leave_the_other_options_alone() {
         let mut stored = stored_ssh();
-        stored.options.agent_forwarding = true;
+        stored.options.agent_forwarding = Some(true);
         stored.options.smartcard_key = Some(transitus_core::model::SmartCardKeyChoice {
             token_label: Some("token".to_owned()),
             key_label: None,
@@ -2344,7 +2368,7 @@ mod tests {
 
         let saved = saved_ssh(&forms, stored.clone(), &none());
 
-        assert!(saved.options.agent_forwarding);
+        assert!(saved.options.effective().agent_forwarding);
         assert_eq!(saved.options.smartcard_key, stored.options.smartcard_key);
         assert_eq!(saved.options.forwards, stored.options.forwards);
         assert_eq!(saved.auth_method, stored.auth_method);
@@ -2477,7 +2501,7 @@ mod tests {
     #[test]
     fn locked_transfer_and_delegation_fields_stay_as_stored() {
         let mut stored = stored_ssh();
-        stored.transfer_mode = TransferMode::Scp;
+        stored.transfer_mode = Some(TransferMode::Scp);
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
@@ -2485,8 +2509,8 @@ mod tests {
 
         let saved = saved_ssh(&forms, stored, &policy);
 
-        assert_eq!(saved.transfer_mode, TransferMode::Scp);
-        assert!(!saved.options.delegate_credentials);
+        assert_eq!(saved.transfer_mode, Some(TransferMode::Scp));
+        assert!(!saved.options.effective().delegate_credentials);
     }
 
     #[test]
@@ -3227,5 +3251,96 @@ mod tests {
 
         assert_eq!(forms.serial.device, "COM9");
         assert_eq!(forms.telnet.terminal_type, "vt220");
+    }
+
+    /// `config` with the draft written over it, as a save does.
+    fn saved(forms: &ProtocolForms, config: ProtocolConfig) -> ProtocolConfig {
+        let mut config = config;
+        forms.apply(&mut config, &none());
+        config
+    }
+
+    #[test]
+    fn an_inheriting_unit_is_set_only_when_its_field_moves_off_the_resolved_value() {
+        let blank = blank_config(ProtocolKind::Ssh);
+        let mut forms = ProtocolForms::from_config(&blank);
+        assert_eq!(forms.ssh.auth_method, SshAuthMethod::PublicKey, "baseline");
+        assert_eq!(saved(&forms, blank.clone()), blank, "untouched stays unset");
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
+            ForwardingEdit::Agent(true),
+        )));
+        let changed = saved(&forms, blank.clone());
+        let ssh = changed.ssh().expect("ssh");
+        assert_eq!(ssh.auth_method, Some(SshAuthMethod::Agent));
+        assert_eq!(ssh.options.delegate_credentials, Some(true));
+        assert_eq!(ssh.options.agent_forwarding, Some(true));
+        assert_eq!(ssh.transfer_mode, None, "an untouched unit stays unset");
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::PublicKey)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
+            ForwardingEdit::Agent(false),
+        )));
+        assert_eq!(
+            saved(&forms, blank.clone()),
+            blank,
+            "back to the resolved value restores unset"
+        );
+    }
+
+    #[test]
+    fn a_unit_stored_at_the_baseline_stays_stored() {
+        let mut stored = blank_ssh(22);
+        stored.auth_method = Some(SshAuthMethod::PublicKey);
+        stored.transfer_mode = Some(TransferMode::Sftp);
+        let config = ProtocolConfig::Ssh(stored);
+        let forms = ProtocolForms::from_config(&config);
+        assert_eq!(saved(&forms, config.clone()), config);
+    }
+
+    #[test]
+    fn a_new_telnet_session_gets_the_baseline_terminal_type_and_an_old_one_keeps_its_own() {
+        let blank = blank_config(ProtocolKind::Telnet);
+        let forms = ProtocolForms::from_config(&blank);
+        assert_eq!(forms.telnet.terminal_type, "xterm-256color");
+        let ProtocolConfig::Telnet(new) = saved(&forms, blank) else {
+            panic!("telnet");
+        };
+        assert_eq!(new.terminal_type, None);
+        assert_eq!(new.settings().terminal_type, "xterm-256color");
+
+        let old = ProtocolConfig::Telnet(TelnetSessionConfig {
+            terminal_type: Some("xterm".to_owned()),
+            ..new
+        });
+        let forms = ProtocolForms::from_config(&old);
+        assert_eq!(saved(&forms, old.clone()), old);
+    }
+
+    #[test]
+    fn serial_and_ftp_units_follow_the_same_rule() {
+        let serial = blank_config(ProtocolKind::Serial);
+        let mut forms = ProtocolForms::from_config(&serial);
+        assert_eq!(saved(&forms, serial.clone()), serial);
+        forms.edit(ProtocolEdit::Serial(SerialEdit::BaudRate(
+            "9600".to_owned(),
+        )));
+        let ProtocolConfig::Serial(changed) = saved(&forms, serial.clone()) else {
+            panic!("serial");
+        };
+        assert_eq!(changed.baud_rate, Some(9600));
+        assert_eq!(changed.parity, None);
+
+        let ftp = blank_config(ProtocolKind::Ftp);
+        let mut forms = ProtocolForms::from_config(&ftp);
+        assert_eq!(saved(&forms, ftp.clone()), ftp);
+        forms.edit(ProtocolEdit::Ftp(FtpEdit::Passive(false)));
+        let ProtocolConfig::Ftp(changed) = saved(&forms, ftp) else {
+            panic!("ftp");
+        };
+        assert_eq!((changed.security, changed.passive), (None, Some(false)));
     }
 }

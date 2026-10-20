@@ -313,7 +313,7 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
         &session(ProtocolConfig::Telnet(TelnetSessionConfig {
             host: "t".to_owned(),
             port: 23,
-            terminal_type: "xterm".to_owned(),
+            terminal_type: Some("xterm".to_owned()),
             credential: None,
             proxy: None,
         })),
@@ -324,11 +324,11 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
     let serial = TitleContext::of(
         &session(ProtocolConfig::Serial(SerialSessionConfig {
             port: "COM3".to_owned(),
-            baud_rate: 9600,
-            data_bits: crate::model::DataBits::Eight,
-            parity: crate::model::Parity::None,
-            stop_bits: crate::model::StopBits::One,
-            flow_control: crate::model::FlowControl::None,
+            baud_rate: Some(9600),
+            data_bits: Some(crate::model::DataBits::Eight),
+            parity: Some(crate::model::Parity::None),
+            stop_bits: Some(crate::model::StopBits::One),
+            flow_control: Some(crate::model::FlowControl::None),
             credential: None,
         })),
         None,
@@ -369,8 +369,12 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
     for (protocol, name, port) in [
         (ProtocolConfig::Sftp(ssh_config.clone()), "sftp", 22),
         (ProtocolConfig::Scp(ssh_config), "scp", 22),
-        (ftp(crate::model::FtpSecurity::Plain), "ftp", 21),
-        (ftp(crate::model::FtpSecurity::ExplicitTls), "ftps", 21),
+        (ftp(Some(crate::model::FtpSecurity::Plain)), "ftp", 21),
+        (
+            ftp(Some(crate::model::FtpSecurity::ExplicitTls)),
+            "ftps",
+            21,
+        ),
     ] {
         let context = TitleContext::of(&session(protocol), None, None, None);
         assert_eq!(

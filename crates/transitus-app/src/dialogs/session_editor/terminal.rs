@@ -3,14 +3,15 @@
 //! serial).
 //!
 //! [`TerminalForm`] is the draft of `Session::terminal`. A profile choice of `None` is "use
-//! default" and stores no override; the logging choice is "use the app setting", off or on. An
+//! default" and stores no override (a stored "no profile" is shown as the default too, nothing
+//! here creates one); the logging choice is "use the app setting", off or on. An
 //! RDP or VNC session neither shows nor changes these values, and a locked logging choice
 //! (the administrator manages the session logging default) is never written.
 
 use iced::Element;
 use iced::widget::{column, text};
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, Session, SessionLogging,
+    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, Session, SessionLogging,
     TerminalSettings,
 };
 
@@ -22,12 +23,12 @@ use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use crate::strings;
 
-/// One edit of the terminal choices.
+/// One edit of the terminal choices; a profile choice of `None` is "use default".
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEdit {
-    ColorProfile(Option<ColorProfileId>),
-    HighlightProfile(Option<HighlightProfileId>),
-    KeepaliveProfile(Option<KeepaliveProfileId>),
+    ColorProfile(Option<ProfileChoice<ColorProfileId>>),
+    HighlightProfile(Option<ProfileChoice<HighlightProfileId>>),
+    KeepaliveProfile(Option<ProfileChoice<KeepaliveProfileId>>),
     Logging(SessionLogging),
 }
 
@@ -166,10 +167,11 @@ fn profile_row<'a, Id: Copy + PartialEq + 'a>(
     field: FieldId,
     label: &'static str,
     profiles: &[ProfileInfo<Id>],
-    selected: Option<Id>,
+    unit: Option<ProfileChoice<Id>>,
     default: Option<Id>,
-    edit: fn(Option<Id>) -> TerminalEdit,
+    edit: fn(Option<ProfileChoice<Id>>) -> TerminalEdit,
 ) -> Element<'a, Message> {
+    let selected = unit.and_then(ProfileChoice::id);
     let options = profile_options(profiles, selected, default);
     let shown = options
         .iter()
@@ -177,8 +179,8 @@ fn profile_row<'a, Id: Copy + PartialEq + 'a>(
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
     fields.row(field, label, shown, move || {
-        fields.choice(field, options, Some(&selected), move |id| {
-            Message::Edit(Edit::Terminal(edit(id)))
+        fields.choice(field, options, Some(&selected), move |id: Option<Id>| {
+            Message::Edit(Edit::Terminal(edit(id.map(ProfileChoice::Use))))
         })
     })
 }
@@ -212,9 +214,9 @@ mod tests {
 
     fn chosen() -> TerminalSettings {
         TerminalSettings {
-            color_profile: Some(ColorProfileId::random()),
-            highlight_profile: Some(HighlightProfileId::random()),
-            keepalive_profile: Some(KeepaliveProfileId::random()),
+            color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
+            highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
+            keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
             logging: SessionLogging::On,
             ..TerminalSettings::default()
         }
@@ -229,7 +231,7 @@ mod tests {
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "h".to_owned(),
                 port: 23,
-                terminal_type: "xterm".to_owned(),
+                terminal_type: Some("xterm".to_owned()),
                 credential: None,
                 proxy: None,
             }),
@@ -281,7 +283,7 @@ mod tests {
             host: "h".to_owned(),
             ..Default::default()
         };
-        ssh.options.agent_forwarding = true;
+        ssh.options.agent_forwarding = Some(true);
         let mut stored = session(ProtocolConfig::Ssh(ssh), chosen());
         let before = stored.clone();
         let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
@@ -298,7 +300,7 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(saved.options, original.options);
-        assert!(saved.options.agent_forwarding);
+        assert!(saved.options.effective().agent_forwarding);
     }
 
     #[test]
@@ -416,19 +418,28 @@ mod tests {
         let mut stored = session(
             terminal_protocols().remove(0),
             TerminalSettings {
-                color_profile: Some(gone),
+                color_profile: Some(ProfileChoice::Use(gone)),
                 ..TerminalSettings::default()
             },
         );
         let form = SessionForm::from_session(&stored, FieldPolicy::default());
 
-        let options = profile_options(&[], form.general().terminal.settings().color_profile, None);
+        let selected = form
+            .general()
+            .terminal
+            .settings()
+            .color_profile
+            .and_then(ProfileChoice::id);
+        let options = profile_options(&[], selected, None);
         apply(&form, &mut stored);
 
         let kept = options.last().expect("an option");
         assert_eq!(kept.value, Some(gone));
         assert_eq!(kept.label, strings::EDITOR_PROFILE_MISSING);
-        assert_eq!(stored.terminal.color_profile, Some(gone));
+        assert_eq!(
+            stored.terminal.color_profile,
+            Some(ProfileChoice::Use(gone))
+        );
     }
 
     #[test]

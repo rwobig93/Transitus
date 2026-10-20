@@ -1,0 +1,10 @@
+# Golden lines for the Windows / PowerShell profile; {{role:text}} must be coloured with that role.
+{{warn:Stopped}}  Spooler  Print Spooler
+Get-Service : {{err:Cannot find}} any service with service name 'x'.
+{{err:At line:1 char:1}}
+{{err:+ CategoryInfo          :}} ObjectNotFound: (x:String) [Get-Service], ServiceCommandException
+{{sec:Event ID: 4625}} {{sec:An account failed to log on}}. {{id:0x80070005}} {{id:S-1-5-21-1-2-3-500}}
+{{link:C:\Windows\System32\drivers\etc\hosts}} {{err:access is denied}}
+the service is being installed by the administrator today
+copying files to the share, please wait
+settings saved to the profile for this session

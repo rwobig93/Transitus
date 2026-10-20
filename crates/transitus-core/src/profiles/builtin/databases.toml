@@ -1,2 +1,118 @@
 slug = "databases"
 name = "Databases"
+summary = "PostgreSQL, MySQL, Oracle, MongoDB and Redis errors, replication state, slow queries, readiness"
+sample = '''
+2026-10-17 12:00:00.123 UTC [1234] FATAL:  password authentication failed for user "app"
+ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)
+1 row in set (2.31 sec)
+Slave_IO_Running: Yes
+Seconds_Behind_Master: 120
+127.0.0.1:6379> (error) WRONGTYPE Operation against a key holding the wrong kind of value
+'''
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\b(?:panic|fatal|corrupt(?:ed|ion)?|crashed|out of memory|checksum (?:mismatch|failed)|invalid page header|could not write to file|no space left on device|disk full)\b'
+note = "data loss and server death"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\bERROR\b(?: [0-9]{3,5} \([0-9A-Z]{5}\))?'
+note = "ERROR level and MySQL error numbers"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:ORA|TNS|SP2|PLS|RMAN|DBV|EXP|IMP)-[0-9]{3,5}\b'
+note = "Oracle error codes"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:Mongo[A-Za-z]*Error|WriteConcernError|BulkWriteError|E QUERY)\b'
+note = "MongoDB errors"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\(error\)(?: [A-Z]+)?|\b(?:MISCONF|NOAUTH|NOPERM|WRONGTYPE|READONLY|CLUSTERDOWN|OOM)\b'
+note = "Redis errors"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:Slave|Replica)_(?:IO|SQL)_Running: No\b'
+note = "MySQL replication stopped"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\b(?:Slave|Replica)_(?:IO|SQL)_Running: Yes\b'
+note = "MySQL replication running"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\bSeconds_Behind_(?:Master|Source): [1-9][0-9]*\b'
+note = "MySQL replication lag"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\((?:[1-9][0-9]*)(?:\.[0-9]+)? sec\)|\bTime: [0-9]{4,}\.[0-9]+ ms\b'
+note = "queries slower than one second (mysql, psql timing)"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:access denied|permission denied|authentication failed|password authentication failed|syntax error|deadlock (?:detected|found)|duplicate key|violates (?:unique|foreign key|not-null|check) constraint|lock wait timeout exceeded|too many connections|could not connect|connection refused|server closed the connection unexpectedly|terminating connection|canceling statement|does not exist|unknown (?:column|table|database))\b'
+note = "failure phrases"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\bWARNING\b'
+note = "WARNING level"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)\b(?:slow query|long running|waiting for (?:table )?(?:metadata )?lock|replication lag|replica lag|checkpoints are occurring too frequently|autovacuum|temporary file|read[- ]only|failover|promot(?:ed|ing)|throttl(?:ed|ing)|rolled back|rollback|aborted)\b'
+note = "warning phrases"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:ready to accept connections|query ok|checkpoint complete|recovery complete|[0-9]+ rows? (?:affected|in set|selected)|committed|synchronized|in sync)\b'
+note = "success phrases"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\bOK\b'
+note = "Redis and client OK"
+
+[[rule]]
+role = "info"
+regex = '(?-u)\b(?:LOG|NOTICE|INFO|DETAIL|HINT|CONTEXT|STATEMENT|QUERY|LOCATION):'
+note = "PostgreSQL log levels and detail labels"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\[[0-9]+\]'
+note = "PostgreSQL pid in brackets"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

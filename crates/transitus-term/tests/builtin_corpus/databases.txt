@@ -1,0 +1,10 @@
+# Golden lines for the Databases profile; {{role:text}} must be coloured with that role.
+{{muted:2026-10-17 12:00:00.123 UTC}} {{muted:[1234]}} {{crit:FATAL}}:  {{err:password authentication failed}} for user "app"
+{{err:ERROR 1045 (28000)}}: {{err:Access denied}} for user 'root'@'localhost' (using password: YES)
+{{ok:1 row in set}} {{warn:(2.31 sec)}}
+{{ok:Slave_IO_Running: Yes}}
+{{warn:Seconds_Behind_Master: 120}}
+{{addr:127.0.0.1:6379}}> {{err:(error) WRONGTYPE}} Operation against a key holding the wrong kind of value
+the migration script will run on the replica tomorrow
+backup finished, restore was not required
+please review the schema before the release

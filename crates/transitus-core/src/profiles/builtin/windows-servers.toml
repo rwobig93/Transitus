@@ -1,2 +1,98 @@
 slug = "windows-servers"
 name = "Windows / PowerShell"
+summary = "logon failures and security event ids, error phrases, PowerShell errors, HRESULT names, service states, registry, UNC and drive paths, SIDs"
+sample = '''
+Stopped  Spooler  Print Spooler
+Get-Service : Cannot find any service with service name 'x'.
+At line:1 char:1
++ CategoryInfo          : ObjectNotFound: (x:String) [Get-Service], ServiceCommandException
+Event ID: 4625 An account failed to log on. 0x80070005 S-1-5-21-1-2-3-500
+C:\Windows\System32\drivers\etc\hosts access is denied
+'''
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\b(?:critical|fatal|bugcheck|stop error|unexpected shutdown|data corruption|file system corruption|volume (?:is )?dirty|disk (?:is )?(?:failing|failure)|panic)\b'
+note = "system-level failures"
+
+[[rule]]
+role = "sec"
+regex = '(?i-u)\b(?:audit failure|logon failure|failed logon|an account failed to log on|unknown user name or bad password|account (?:has been )?locked ?out|account lockout|logon type [0-9]+ failed|credentials (?:were )?rejected|brute force|pass[- ]the[- ]hash|kerberos pre-authentication failed)\b'
+note = "failed logons and attacks"
+
+[[rule]]
+role = "sec"
+regex = '(?i-u)\b(?:event ?id|eventid|id)[:= ]+(?:4625|4740|4771|4776|1102|4719|4697|7045)\b'
+note = "security event ids"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:error|errors|failed|failure|denied|access is denied|is not recognized|cannot find|could not|unable to|exception|terminating error|rpc server is unavailable|the system cannot find (?:the )?(?:path|file)(?: specified)?|stopped unexpectedly|terminated unexpectedly|not responding|cannot be loaded|cannot be found|is not digitally signed|execution of scripts is disabled)\b'
+note = "error phrases"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\bAt line:[0-9]+ char:[0-9]+|^\+ +(?:CategoryInfo|FullyQualifiedErrorId|PositionMessage) *:'
+note = "PowerShell error scaffolding"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b(?:0x[0-9A-Fa-f]{8}|STATUS_[A-Z0-9_]+|ERROR_[A-Z0-9_]+|E_[A-Z][A-Z0-9_]{2,}|HRESULT)\b'
+note = "HRESULT, NTSTATUS and Win32 error names"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)\b(?:warning|warn|degraded|pending|startpending|stoppending|continuepending|pausepending|paused|stopped|disabled|expired|expiring|unsigned|untrusted|reboot required|restart required|low disk space|timeout|timed out|not ready)\b'
+note = "warnings and service transition states"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:running|started|succeeded|success|ok|healthy|enabled|connected|ready|completed|up|online|audit success|compliant)\b'
+note = "healthy states"
+
+[[rule]]
+role = "info"
+regex = '(?-u)\b(?:Information|Verbose)\b'
+note = "event levels"
+
+[[rule]]
+role = "id"
+regex = '(?-u:\b)(?:HKEY_[A-Z_]+|HK(?:LM|CU|CR|U|CC):?)\\[^ \t"<>|?*]*'
+note = "registry paths"
+
+[[rule]]
+role = "id"
+regex = '\\\\[A-Za-z0-9._$-]+\\[^ \t"<>|?*]*'
+note = "UNC paths"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\bS-1-[0-9]+(?:-[0-9]+){1,14}\b'
+note = "SIDs"
+
+[[rule]]
+use = "u-winpath"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

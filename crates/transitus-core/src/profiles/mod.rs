@@ -10,6 +10,7 @@
 //! - [`Profiles`] is the store of one type together with its default, the unit the profile
 //!   editors dialog and the automation API both work on.
 
+pub mod builtin;
 pub mod defaults;
 pub mod kind;
 pub mod store;

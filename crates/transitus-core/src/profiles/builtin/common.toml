@@ -1,0 +1,57 @@
+slug = "common"
+name = "Common"
+summary = "errors, warnings, success, levels, addresses, URLs, paths and timestamps for any host"
+sample = '''
+2026-10-17T12:34:56Z ERROR service failed to reach https://api.example.com/v1/health (10.0.0.9:443)
+WARN retrying in 5s: connection refused
+INFO server started on [::1]:8080 pid 4321
+see /var/log/app/error.log or C:\logs\app.log
+'''
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "u-winpath"
+
+[[rule]]
+use = "u-path"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "s-ok"
+
+[[rule]]
+use = "s-info"
+
+[[rule]]
+use = "s-debug"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"

@@ -1,0 +1,247 @@
+# Shared rule fragments of the built-in highlight profiles; a profile pulls one in with `use = "<id>"`.
+
+[[fragment]]
+id = "t-iso"
+role = "muted"
+regex = '(?-u)\b[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?(?: ?(?:Z|UTC|GMT|[+-][0-9]{2}:?[0-9]{2}))?)?\b'
+note = 'ISO / nginx date and time'
+
+[[fragment]]
+id = "t-syslog"
+role = "muted"
+regex = '(?-u)[*.]?\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}[0-9]{1,2}(?: [0-9]{4})? [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?'
+note = 'syslog / IOS timestamp'
+
+[[fragment]]
+id = "t-hms"
+role = "muted"
+regex = '(?-u)\b[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,6})?\b'
+note = 'time of day'
+
+[[fragment]]
+id = "a-mac"
+role = "mac"
+regex = '(?i-u)\b(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}(?:\.[0-9a-f]{4}){2})\b'
+note = 'MAC (colon, dash, Cisco dotted)'
+
+[[fragment]]
+id = "a-v6"
+role = "addr"
+regex = '(?i-u)(?:\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}\b|\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}\b)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\b)(?:/[0-9]{1,3})?'
+note = 'IPv6, optional /prefix'
+
+[[fragment]]
+id = "a-v4"
+role = "addr"
+regex = '(?-u)\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:/[0-9]{1,2})?(?::[0-9]{1,5})?\b'
+note = 'IPv4, optional /prefix or :port'
+
+[[fragment]]
+id = "u-url"
+role = "link"
+regex = '(?i-u)\b(?:https?|ftps?|sftp|ssh|tftp|rtsp|ldaps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[A-Za-z0-9._~:/?#@!$&\x27()*+,;=%\[\]-]*[A-Za-z0-9/_~=&%#@+\]-]'
+note = 'URL'
+
+[[fragment]]
+id = "u-path"
+role = "link"
+regex = '(?-u)/(?:etc|var|usr|opt|home|root|tmp|bin|sbin|lib|lib64|dev|proc|sys|run|srv|mnt|boot|media|snap)\b(?:/[A-Za-z0-9._@+:~-]+)*'
+note = 'Unix path under a well-known top directory'
+
+[[fragment]]
+id = "u-winpath"
+role = "link"
+regex = '(?-u:\b)[A-Za-z]:\\[^ \t"<>|?*]+'
+note = 'Windows drive path'
+
+[[fragment]]
+id = "s-crit"
+role = "crit"
+regex = '(?i-u)\b(?:fatal|panic|emerg(?:ency)?|crit(?:ical)?|segfault|segmentation fault|core dumped|out of memory|oom[- ]kill(?:er|ed)?)\b'
+note = 'unrecoverable / critical'
+
+[[fragment]]
+id = "s-err"
+role = "err"
+regex = '(?i-u)\b(?:errors?|fail(?:ed|ure|ures|s|ing)?|denied|refused|rejected|invalid|unreachable|unavailable|exception|abort(?:ed)?|corrupt(?:ed|ion)?|unable|cannot|no such)\b'
+note = 'error words'
+
+[[fragment]]
+id = "s-warn"
+role = "warn"
+regex = '(?i-u)\b(?:warn(?:ing|ings)?|deprecated|retry(?:ing)?|retries|degraded|timeouts?|timed out|flapping|unstable|expired|expiring|stale|throttl(?:ed|ing)|overloaded?|dropped|discards?|drops?)\b'
+note = 'warning words'
+
+[[fragment]]
+id = "s-ok"
+role = "ok"
+regex = '(?i-u)\b(?:ok|success(?:ful(?:ly)?)?|succeeded|passed|healthy|ready|started|completed?|connected|established|online)\b'
+note = 'success words'
+
+[[fragment]]
+id = "s-err-net"
+role = "err"
+regex = '(?i-u)\b(?:fail(?:ed|ure|ures|s|ing)?|denied|refused|rejected|invalid|unreachable|unavailable|exception|abort(?:ed)?|corrupt(?:ed|ion)?|unable|cannot)\b'
+note = 'error words without bare "errors" (counters print "0 errors")'
+
+[[fragment]]
+id = "s-warn-net"
+role = "warn"
+regex = '(?i-u)\b(?:warn(?:ing|ings)?|deprecated|retry(?:ing)?|retries|degraded|timeouts?|timed out|flapping|unstable|expired|expiring|stale|throttl(?:ed|ing)|overloaded?)\b'
+note = 'warning words without drops and discards'
+
+[[fragment]]
+id = "s-info"
+role = "info"
+regex = '(?-u)\b(?:INFO|NOTICE)\b'
+note = 'info and notice level words (upper case only)'
+
+[[fragment]]
+id = "s-debug"
+role = "muted"
+regex = '(?-u)\b(?:DEBUG|TRACE|VERBOSE)\b'
+note = 'debug level words (upper case only)'
+
+[[fragment]]
+id = "s-kv-err"
+role = "err"
+regex = '(?i-u)\blevel=(?:error|err|fatal|panic|crit(?:ical)?|emerg(?:ency)?|alert)\b|"level" ?: ?"(?:error|err|fatal|panic|crit(?:ical)?|emerg(?:ency)?|alert)"'
+note = 'logfmt / JSON level error or worse'
+
+[[fragment]]
+id = "s-kv-warn"
+role = "warn"
+regex = '(?i-u)\blevel=warn(?:ing)?\b|"level" ?: ?"warn(?:ing)?"'
+note = 'logfmt / JSON level warn'
+
+[[fragment]]
+id = "n-errdis"
+role = "err"
+regex = '(?i-u)\b(?:err-?disabled?|notconnect(?:ed)?|inactive|suspended|xcvrabsn|sfp-absent|bpduguard|loopback detected|link-flap|psecure-violation|security-violation|pagp-flap|channel-misconfig)\b'
+note = 'err-disabled and not-connected ports'
+
+[[fragment]]
+id = "n-admin"
+role = "warn"
+regex = '(?i-u)\b(?:administratively down|admin(?: |-)down|disabled)\b'
+note = 'shut by an administrator'
+
+[[fragment]]
+id = "n-down"
+role = "err"
+regex = '(?i-u)\b(?:down|dn|lowerlayerdown|not ?present|disconnected|off-?line|dead|lost)\b'
+note = 'link, neighbour or session down'
+
+[[fragment]]
+id = "n-up"
+role = "ok"
+regex = '(?i-u)\b(?:up|connected|forwarding|fwd|established|full|bundled|reachable|operational|in-sync|alive|on-?line)\b'
+note = 'link, neighbour or session up'
+
+[[fragment]]
+id = "n-half"
+role = "warn"
+regex = '(?i-u)\b(?:a-)?half(?:-duplex)?\b|\b(?:duplex|native vlan|vlan|mtu|speed) mismatch\b'
+note = 'half duplex and mismatches'
+
+[[fragment]]
+id = "n-stp"
+role = "warn"
+regex = '(?-u)\b(?:BLK|BLOCKING|LRN|LEARNING|LIS|LISTENING|DIS)\b'
+note = 'spanning-tree transitional or blocked'
+
+[[fragment]]
+id = "n-ospf"
+role = "warn"
+regex = '(?-u)\b(?:INIT|2WAY|2-WAY|EXSTART|EXCHANGE|LOADING|ATTEMPT|Init|ExStart|Exchange|Loading|2Way|Attempt)\b'
+note = 'OSPF/IS-IS adjacency not yet full'
+
+[[fragment]]
+id = "n-bgp-warn"
+role = "warn"
+regex = '(?-u)\bIdle \(Admin\)|\b(?:Connect|Active|OpenSent|OpenConfirm)\b'
+note = 'BGP session not established'
+
+[[fragment]]
+id = "n-bgp-idle"
+role = "err"
+regex = '(?-u)\bIdle\b'
+note = 'BGP session idle'
+
+[[fragment]]
+id = "n-counters"
+role = "err"
+regex = '(?-u)\b[1-9][0-9]* (?:input errors|CRC|frame|overrun|ignored|output errors|collisions|interface resets|underruns|lost carrier|no carrier|runts|giants|throttles|babbles|late collision|output buffer failures)\b'
+note = 'non-zero error counters'
+
+[[fragment]]
+id = "n-drops"
+role = "warn"
+regex = '(?i-u)\b(?:total output drops|output drops|input queue drops|input drops): ?[1-9][0-9]*\b'
+note = 'non-zero drops'
+
+[[fragment]]
+id = "n-config"
+role = "warn"
+regex = '(?-u)\(config(?:-[A-Za-z0-9-]+)*\)#'
+note = 'configuration mode prompt'
+
+[[fragment]]
+id = "n-clierr"
+role = "err"
+regex = '^% ?(?:Invalid|Incomplete command|Ambiguous command|Unknown command|Unrecognized command|Access denied|Authorization failed|Command rejected|Bad [A-Za-z]+|Error)[^\n]*'
+note = 'rejected CLI input, whole line'
+
+[[fragment]]
+id = "n-ifname"
+role = "id"
+regex = '(?-u)\b(?:[Pp]ort-channel|Loopback|Vlan|Tunnel|Ethernet|FastEthernet|GigabitEthernet|TenGigabitEthernet|TwentyFiveGigE|FortyGigabitEthernet|HundredGigE|Serial|Management|mgmt|Te|Gi|Fa|Eth|Et|Ma|Po|Vl|Lo|Tu|Hu|Fo|Twe|Se|BDI|nve)[0-9]+(?:/[0-9]+){0,4}(?:\.[0-9]+)?(?::[0-9]+)?\b'
+note = 'interface names'
+
+[[fragment]]
+id = "n-asn"
+role = "id"
+regex = '(?-u)\bAS ?[0-9]{1,10}\b'
+note = 'AS numbers'
+
+[[fragment]]
+id = "n-cpu"
+role = "warn"
+regex = '(?-u)\b(?:9[0-9]|100)%'
+note = 'utilisation at or above 90 percent'
+
+[[fragment]]
+id = "x-auth"
+role = "sec"
+regex = '(?i-u)\b(?:failed password|failed publickey|authentication failures?|invalid user|illegal user|incorrect password attempts?|account locked|too many authentication failures|maximum authentication attempts exceeded|is not in the sudoers file|incident will be reported|refused connect from|disconnecting (?:invalid|authenticating) user|connection closed by (?:invalid|authenticating) user|did not receive identification string)\b'
+note = 'authentication failures and probes'
+
+[[fragment]]
+id = "n-tag-crit"
+role = "crit"
+regex = '(?-u)%[A-Z][A-Z0-9_]*-[0-2]-[A-Z0-9_]+'
+note = 'syslog severity 0-2'
+
+[[fragment]]
+id = "n-tag-err"
+role = "err"
+regex = '(?-u)%[A-Z][A-Z0-9_]*-3-[A-Z0-9_]+'
+note = 'syslog severity 3'
+
+[[fragment]]
+id = "n-tag-warn"
+role = "warn"
+regex = '(?-u)%[A-Z][A-Z0-9_]*-4-[A-Z0-9_]+'
+note = 'syslog severity 4'
+
+[[fragment]]
+id = "n-tag-info"
+role = "info"
+regex = '(?-u)%[A-Z][A-Z0-9_]*-5-[A-Z0-9_]+'
+note = 'syslog severity 5'
+
+[[fragment]]
+id = "n-tag-muted"
+role = "muted"
+regex = '(?-u)%[A-Z][A-Z0-9_]*-[67]-[A-Z0-9_]+'
+note = 'syslog severity 6-7'

@@ -741,8 +741,8 @@ impl App {
 
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
     /// last one closes; hands on what that released (a remote display's held keys). Opening one
-    /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and ends an SFTP
-    /// row drag in flight.
+    /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and button bar
+    /// sends whose delay ends meanwhile, and ends an SFTP row drag in flight.
     fn sync_modal_keyboard(&mut self) -> Task<Message> {
         let modal = self.modal_open();
         if self.windows.set_modal(modal) {
@@ -751,7 +751,10 @@ impl App {
             } else {
                 Task::none()
             };
-            Task::batch([self.after_windows_changed(), drags])
+            let held_sends = self.route(Message::ButtonBar(
+                button_bar_panel::Message::ModalChanged(modal),
+            ));
+            Task::batch([self.after_windows_changed(), drags, held_sends])
         } else {
             Task::none()
         }
@@ -4030,6 +4033,86 @@ mod tests {
         assert!(!shows_paste_review(&app, main));
     }
 
+    fn held_bar_sends(app: &App) -> usize {
+        app.panels
+            .host::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .expect("the button bar panel")
+            .held_sends()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_button_bar_delay_that_ends_under_the_paste_review_writes_once_it_closes() {
+        use crate::panels::send_sink::SendSink;
+        use crate::session::test_support::{RecordingTransport, wait_until};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = RecordingTransport::new();
+        let mut app = app_linked_by(&dir, Box::new(SharedLink(transport.clone())));
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let session = SendTabs::new(&app.windows, &app.sessions)
+            .session(tab)
+            .expect("a tab that takes sent text");
+        let resume = || {
+            Message::ButtonBar(button_bar_panel::Message::Resume(
+                button_bar_panel::SendPlan::resuming(&session, "a{delay:1s}b", 2),
+            ))
+        };
+
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.modal_open());
+        let _ = app.update(resume());
+        assert_eq!(held_bar_sends(&app), 1);
+        // Written after the held send: had that gone out, it would come first.
+        assert!(app.sessions.send(tab, b"z"));
+        wait_until(|| transport.written() == b"z").await;
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::Cancel(tab)));
+        assert!(!app.modal_open());
+        assert_eq!(held_bar_sends(&app), 0);
+        wait_until(|| transport.written() == b"zb").await;
+
+        let _ = app.update(resume());
+        wait_until(|| transport.written() == b"zbb").await;
+        assert_eq!(held_bar_sends(&app), 0, "no modal: written at once");
+    }
+
+    #[test]
+    fn every_modal_reaches_the_button_bar_through_the_update() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_nested_folders(&dir);
+        let session = ActiveSession {
+            tab: TabId::test(9),
+            kind: crate::panels::send_sink::TabKind::Terminal,
+            session: None,
+            connected: true,
+            context: transitus_core::variables::SessionContext {
+                session: "gone".into(),
+                host: None,
+                port: None,
+                user: None,
+                now: transitus_core::variables::DateTime::from_unix(0),
+            },
+        };
+        let resume = || {
+            Message::ButtonBar(button_bar_panel::Message::Resume(
+                button_bar_panel::SendPlan::resuming(&session, "a{delay:1s}b", 2),
+            ))
+        };
+
+        ask_where_row_1_goes(&mut app);
+        settle(&mut app);
+        let _ = app.update(resume());
+        assert_eq!(held_bar_sends(&app), 1, "the folder picker holds it");
+        let _ = app.update(Message::FolderPicker(folder_picker::Message::Cancel));
+        assert!(!app.modal_open());
+        assert_eq!(held_bar_sends(&app), 0, "released as the picker closes");
+    }
+
     #[test]
     fn the_session_tree_is_docked_left_and_its_messages_reach_it() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6986,9 +7069,35 @@ mod tests {
     /// An app whose terminal sessions connect to an in-memory transport, with properties
     /// windows that read the store in `dir`.
     fn app_with_links(dir: &tempfile::TempDir) -> App {
+        app_linked_by(dir, Box::new(Linked))
+    }
+
+    /// Launches every connection on a clone of one recording transport, which the test keeps.
+    struct SharedLink(crate::session::test_support::RecordingTransport);
+
+    impl crate::session::transports::Connector for SharedLink {
+        fn launch(
+            &self,
+            _tab: TabId,
+            _spec: &crate::session::spec::ConnectSpec,
+            _cols: u16,
+            _rows: u16,
+        ) -> Result<crate::session::transports::Launch, String> {
+            Ok(crate::session::transports::Launch::spawn(
+                self.0.clone(),
+                transitus_proto::transport::ConnectTarget::new("test"),
+                transitus_proto::lifecycle::ReconnectPolicy::default(),
+                None,
+            ))
+        }
+    }
+
+    fn app_linked_by(
+        dir: &tempfile::TempDir,
+        connector: Box<dyn crate::session::transports::Connector>,
+    ) -> App {
         let mut app = app_with_editors(dir);
-        app.sessions =
-            Sessions::new(app.escape_policy.clone()).with_connector(Box::new(Linked), None);
+        app.sessions = Sessions::new(app.escape_policy.clone()).with_connector(connector, None);
         app.sessions.set_tracker(app.windows.live_tracker().clone());
         app.sessions.collect_pumps();
         app.sessions.set_data_dir(dir.path());

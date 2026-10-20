@@ -21,6 +21,7 @@ mod import_export;
 mod keyboard_layout;
 mod layout;
 mod local_time;
+mod modal_gate;
 mod monitor_windows;
 mod monitors;
 mod opener;

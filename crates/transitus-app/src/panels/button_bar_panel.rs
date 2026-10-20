@@ -24,6 +24,10 @@
 //! `{delay:...}` is sent chunk by chunk: each
 //! chunk is resolved when it is written, and a [`Message::Resume`] task carries the rest across
 //! the pause. Strings with prompts first ask for the values in the panel, once per click.
+//! While a modal dialog is open a delay that ends writes nothing: the panel holds the rest
+//! ([`ModalGate`], told by [`Message::ModalChanged`]) and writes it, in the order the delays
+//! ended, when the last modal closes. A held send whose tab is gone by then fails as any
+//! resumed send does.
 //!
 //! [`ButtonBarPanel::invoke`] runs a button against a given tab for the automation API, through
 //! the same code; it cannot answer prompts, so a button with prompts is refused.
@@ -88,6 +92,7 @@ use super::command_panel::{OpenTabs, PREFS_FILE};
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
+use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::session_lock::UnlockHub;
@@ -302,6 +307,18 @@ impl SendPlan {
     }
 }
 
+#[cfg(test)]
+impl SendPlan {
+    /// `text` to `session` as it resumes after the delay before chunk `next`.
+    pub fn resuming(session: &ActiveSession, text: &str, next: usize) -> Self {
+        let text = EscapedString::parse(text).expect("parses");
+        Self {
+            next,
+            ..Self::new(session, text)
+        }
+    }
+}
+
 impl std::fmt::Debug for SendPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SendPlan")
@@ -461,6 +478,8 @@ pub enum Message {
     EditBars,
     /// Read every bar and the assignments again, as the bar editor may have changed any of them.
     Reload,
+    /// A modal dialog opened (`true`) or the last one closed; `App` sends it.
+    ModalChanged(bool),
 }
 
 impl std::fmt::Debug for Message {
@@ -488,6 +507,7 @@ impl std::fmt::Debug for Message {
             Self::Tick => f.write_str("Tick"),
             Self::EditBars => f.write_str("EditBars"),
             Self::Reload => f.write_str("Reload"),
+            Self::ModalChanged(open) => f.debug_tuple("ModalChanged").field(open).finish(),
         }
     }
 }
@@ -586,6 +606,8 @@ pub struct ButtonBarPanel {
     /// The text of the unreadable-files notice, cleared again once those files load cleanly.
     unreadable_notice: Option<String>,
     visible: bool,
+    /// Sends whose delay ended while a modal dialog was open.
+    modal: ModalGate<SendPlan>,
 }
 
 impl Default for ButtonBarPanel {
@@ -606,6 +628,7 @@ impl Default for ButtonBarPanel {
             notice: None,
             unreadable_notice: None,
             visible: false,
+            modal: ModalGate::default(),
         }
     }
 }
@@ -613,6 +636,12 @@ impl Default for ButtonBarPanel {
 impl ButtonBarPanel {
     pub fn panel_id() -> PanelId {
         PanelId::new(PANEL_ID)
+    }
+
+    /// How many sends wait for the modal dialogs to close.
+    #[cfg(test)]
+    pub fn held_sends(&self) -> usize {
+        self.modal.held()
     }
 
     /// Opens the bar stores under `data_dir` and reads every bar; `vault` is where vault
@@ -920,7 +949,15 @@ impl ButtonBarPanel {
                 }
             }
             Message::PromptCancelled => self.pending = None,
-            Message::Resume(plan) => return self.run(plan, sink),
+            Message::Resume(plan) => {
+                if let Some(plan) = self.modal.admit(plan) {
+                    return self.run(plan, sink);
+                }
+            }
+            Message::ModalChanged(open) => {
+                let released = self.modal.set_open(open);
+                return Task::batch(released.into_iter().map(|plan| self.run(plan, sink)));
+            }
             Message::VaultAnswered(plans, true) => {
                 return Task::batch(plans.into_iter().map(|mut plan| {
                     plan.asked_unlock = true;
@@ -2217,6 +2254,111 @@ mod tests {
         resume.next = 2;
         let _ = panel.run(resume, &sink);
         assert_eq!(sink.written(), format!("a{PASSWORD}").into_bytes());
+    }
+
+    /// `plan` as the [`Message::Resume`] after the delay before chunk `next` carries it.
+    fn resumed(plan: &SendPlan, next: usize) -> Message {
+        Message::Resume(SendPlan {
+            next,
+            ..plan.clone()
+        })
+    }
+
+    /// Two strings of two buttons on one tab: the first waits twice, the second once.
+    fn two_delayed_plans() -> (SendPlan, SendPlan) {
+        let plan = |text| SendPlan::new(&active(None), EscapedString::parse(text).expect("parses"));
+        (plan("a{delay:10ms}b{delay:10ms}c"), plan("x{delay:10ms}y"))
+    }
+
+    #[test]
+    fn a_delay_that_ends_under_a_modal_writes_only_after_it_closes_and_in_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, second) = two_delayed_plans();
+
+        // Without a modal: each resume writes at once.
+        let mut panel = panel_with(&dir, Vec::new());
+        let straight = Recorder::default();
+        let _ = panel.run(first.clone(), &straight);
+        let _ = panel.run(second.clone(), &straight);
+        let _ = panel.update(resumed(&first, 2), &straight);
+        let _ = panel.update(resumed(&second, 2), &straight);
+        let _ = panel.update(resumed(&first, 4), &straight);
+        assert_eq!(straight.written(), b"axbyc");
+
+        let mut panel = panel_with(&dir, Vec::new());
+        let sink = Recorder::default();
+        let _ = panel.run(first.clone(), &sink);
+        let _ = panel.run(second.clone(), &sink);
+        assert_eq!(sink.written(), b"ax");
+
+        let opened = panel.update(Message::ModalChanged(true), &sink);
+        assert_eq!(opened.units(), 0);
+        for resume in [resumed(&first, 2), resumed(&second, 2)] {
+            assert_eq!(panel.update(resume, &sink).units(), 0, "no further timer");
+        }
+        assert_eq!(sink.written(), b"ax", "nothing is written behind the modal");
+        assert_eq!(panel.modal.held(), 2);
+        let _ = panel.update(Message::Reload, &sink);
+        assert_eq!(panel.modal.held(), 2, "a reload keeps the held sends");
+
+        let released = panel.update(Message::ModalChanged(false), &sink);
+        assert_eq!(sink.written(), b"axby", "in the order the delays ended");
+        assert_eq!(
+            released.units(),
+            1,
+            "the first string waits for its second delay on the timer again"
+        );
+        assert_eq!(panel.modal.held(), 0);
+        let _ = panel.update(Message::ModalChanged(false), &sink);
+        assert_eq!(sink.written(), b"axby", "nothing is released twice");
+
+        let _ = panel.update(resumed(&first, 4), &sink);
+        assert_eq!(
+            sink.written(),
+            straight.written(),
+            "the bytes of a run with no modal"
+        );
+        assert_eq!(panel.notice, None);
+    }
+
+    /// A sink whose tabs have all closed.
+    struct NoTabs;
+
+    impl SendSink for NoTabs {
+        fn kind(&self, _tab: TabId) -> Option<TabKind> {
+            None
+        }
+
+        fn send(&self, _tab: TabId, _bytes: &[u8]) -> bool {
+            false
+        }
+
+        fn type_pieces(&self, _tab: TabId, _pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+            Err(Refusal::NotConnected)
+        }
+
+        fn session(&self, _tab: TabId) -> Option<ActiveSession> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_held_send_whose_tab_closed_fails_like_any_resumed_send() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, _) = two_delayed_plans();
+        let mut panel = panel_with(&dir, Vec::new());
+        let _ = panel.update(resumed(&first, 2), &NoTabs);
+        let unheld = panel.notice.take();
+        assert_eq!(unheld.as_deref(), Some(strings::BUTTON_BARS_SEND_FAILED));
+
+        let _ = panel.update(Message::ModalChanged(true), &NoTabs);
+        let _ = panel.update(resumed(&first, 2), &NoTabs);
+        assert_eq!(panel.notice, None, "held, not tried yet");
+        let released = panel.update(Message::ModalChanged(false), &NoTabs);
+
+        assert_eq!(panel.notice, unheld);
+        assert_eq!(released.units(), 0, "dropped: no timer for the rest");
+        assert_eq!(panel.modal.held(), 0);
     }
 
     #[test]

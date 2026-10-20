@@ -1285,6 +1285,11 @@ impl Terminal {
         }
     }
 
+    /// Whether a paste is in flight but held behind a modal dialog.
+    fn paste_paused(&self) -> bool {
+        self.modal && self.paste.is_some()
+    }
+
     /// (bytes sent, total) of the paste in flight.
     pub fn paste_progress(&self) -> Option<(usize, usize)> {
         self.paste.as_ref().map(PasteJob::progress)

@@ -57,6 +57,7 @@ pub mod reflow;
 mod row_links;
 pub mod scrollback;
 pub mod selection;
+pub mod shell_capture;
 
 pub mod charset;
 pub mod csi;

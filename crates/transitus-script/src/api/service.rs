@@ -75,6 +75,7 @@ impl Api {
             Request::MoveFolder(p) => to_json(self.store.move_folder(p.id, p.parent)?),
             Request::DeleteFolder(p) => to_json(self.store.delete_folder(p.id)?),
             Request::ListProfiles(p) => to_json(self.store.profiles(p.kind)?),
+            Request::GetDefaultProfile(p) => to_json(self.store.default_profile(p.kind)?),
             Request::GetProfile(p) => to_json(self.store.profile(p.kind, p.id)?),
             Request::CreateProfile(p) => to_json(self.store.create_profile(p.kind, p.profile)?),
             Request::UpdateProfile(p) => {

@@ -86,6 +86,7 @@ impl Scope {
             | R::GetSession(_)
             | R::ListFolders(_)
             | R::ListProfiles(_)
+            | R::GetDefaultProfile(_)
             | R::GetProfile(_)
             | R::ListButtonBars(_) => Some(Scope::SessionsRead),
             R::CreateProfile(_)

@@ -339,6 +339,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::MoveFolder(_)
         | R::DeleteFolder(_)
         | R::ListProfiles(_)
+        | R::GetDefaultProfile(_)
         | R::GetProfile(_)
         | R::CreateProfile(_)
         | R::UpdateProfile(_)

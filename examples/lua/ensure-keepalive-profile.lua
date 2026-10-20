@@ -4,6 +4,7 @@
 -- Creates a keepalive profile that probes the SSH connection every few seconds, unless a
 -- keepalive profile with that name exists, so running it twice changes nothing. It is granted
 -- no files, programs, endpoints or tabs.
+-- The API assigns the new profile's id and schema version, so the call leaves them out.
 --
 -- Arguments (transitus.args, all optional):
 --   name     name of the profile                                  (default Keepalive)
@@ -23,14 +24,11 @@ end
 if profile then
 	print("unchanged " .. name)
 else
-	-- The API assigns the id and schema version, so any values do for them.
 	profile = transitus.profiles.create{
 		kind = "keepalive",
 		profile = {
 			kind = "keepalive",
-			id = "00000000-0000-0000-0000-000000000000",
 			name = name,
-			schema_version = 1,
 			protocol_keepalive = { secs = seconds, nanos = 0 },
 		},
 	}

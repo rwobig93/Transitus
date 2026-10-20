@@ -87,8 +87,8 @@ export interface CreateFolderRequest {
 
 export interface CreateProfileRequest {
 	kind: ProfileKind;
-	/** The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored. */
-	profile: Profile;
+	/** The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent. */
+	profile: NewProfile;
 }
 
 export interface CreateSessionRequest {
@@ -215,6 +215,10 @@ export interface FtpSessionConfig {
 	username?: string | null;
 }
 
+export interface GetDefaultProfileRequest {
+	kind: ProfileKind;
+}
+
 /** A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. */
 export interface HighlightProfile {
 	id: string;
@@ -289,6 +293,14 @@ export interface MoveSessionRequest {
 	folder?: FolderId | null;
 	id: SessionId;
 }
+
+/** A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored. */
+export type NewProfile =
+	| { background: Rgb; cursor: Rgb; foreground: Rgb; id?: string; kind: "color"; name: string; palette: Rgb[]; schema_version?: number }
+	| { id?: string; kind: "highlight"; name: string; rules: HighlightRule[]; schema_version?: number }
+	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
+	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
+	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number };
 
 /** Parameters of a method that takes none. */
 export interface NoParams {
@@ -832,6 +844,8 @@ export interface Transitus {
 	profiles: {
 		/** Profiles of one kind by id and name. */
 		list(params: ListProfilesRequest): Promise<ProfileSummary[]>;
+		/** The default profile of a kind by id and name, or null while the kind has none. */
+		get_default(params: GetDefaultProfileRequest): Promise<ProfileSummary | null>;
 		/** One saved profile in full. */
 		get(params: ProfileRequest): Promise<Profile>;
 		/** Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. */

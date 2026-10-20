@@ -489,6 +489,11 @@ async fn profile_writes_need_the_profiles_write_scope() {
         .await
         .expect("reading profiles needs sessions:read only");
     assert_eq!(listed, json!([]));
+    let default = client
+        .call("profiles.get_default", json!({ "kind": "color" }))
+        .await
+        .expect("reading the default needs sessions:read only");
+    assert_eq!(default, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

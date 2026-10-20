@@ -206,6 +206,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
         ),
         ("button_bars.list", Value::Null, Scope::SessionsRead),
         (
+            "profiles.get_default",
+            json!({ "kind": "keepalive" }),
+            Scope::SessionsRead,
+        ),
+        (
             "profiles.get",
             json!({ "kind": "keepalive", "id": profile }),
             Scope::SessionsRead,

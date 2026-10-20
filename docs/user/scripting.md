@@ -45,7 +45,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.api` | `version` |
 | `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
-| `transitus.profiles` | `list`, `get`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
+| `transitus.profiles` | `list`, `get`, `get_default`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` |
@@ -63,11 +63,11 @@ The `protocol` of a session is an object with a `protocol` field (`Ssh`, `Telnet
 
 ### Profiles
 
-`profiles.get` returns a profile in full, and `profiles.create` and `profiles.update` take one: an object with the same `kind` as the call, holding the fields the profile has when stored (see the typings for each kind). The API gives a new profile its own id and sets the schema version, so whatever a script puts in `id` and `schema_version` is ignored; `update` replaces the profile named by its `id` parameter. Reading profiles needs `sessions:read`; creating, changing, deleting and setting defaults need `profiles:write`
+`profiles.get` returns a profile in full, and `profiles.create` and `profiles.update` take one: an object with the same `kind` as the call, holding the fields the profile has when stored (see the typings for each kind). `profiles.create` may leave out `id` and `schema_version`: the API gives a new profile its own id and sets the schema version, and whatever a script sends for them is ignored (`update` still takes a full profile); `update` replaces the profile named by its `id` parameter. Reading profiles needs `sessions:read`; creating, changing, deleting and setting defaults need `profiles:write`
 
 A profile is checked as in the profile editors before it is saved: its name must be unused among the profiles of its kind (ignoring case) and at most 80 characters, keepalive intervals and payloads must be within the editor's limits, highlight rules must compile, and an SSH algorithm profile may list only algorithms Transitus supports and legacy ones only when it allows them. A rejected write changes nothing and fails with `invalid_request` naming each problem. A color with a channel outside 0 to 255 or a button with an invalid string is rejected the same way
 
-`profiles.delete` refuses a profile that saved sessions use, naming some of them, unless the call says what they use instead: `replacement` is the id of another profile of the same kind, or `use_default = true` points them at the default. It returns how many sessions were reassigned. `profiles.set_default` makes a profile the default of its kind, and without an `id` it leaves the kind with no default; deleting the default profile clears it. A button bar's default is the default bar. Terminals that are already open are not updated when a profile changes
+`profiles.delete` refuses a profile that saved sessions use, naming some of them, unless the call says what they use instead: `replacement` is the id of another profile of the same kind, or `use_default = true` points them at the default. It returns how many sessions were reassigned. `profiles.set_default` makes a profile the default of its kind, and without an `id` it leaves the kind with no default; deleting the default profile clears it. `profiles.get_default` takes a `kind` and returns the default profile as `{ id, name }`, or nothing (`nil` in Lua, `null` in JavaScript and `None` in Python) while the kind has none. A button bar's default is the default bar. Terminals that are already open are not updated when a profile changes
 
 ### Events
 

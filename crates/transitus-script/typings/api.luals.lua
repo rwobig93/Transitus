@@ -86,7 +86,7 @@
 
 ---@class CreateProfileRequest
 ---@field kind ProfileKind
----@field profile Profile # The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
+---@field profile NewProfile # The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent.
 
 ---@class CreateSessionRequest
 ---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
@@ -218,6 +218,9 @@
 ---@field security? FtpSecurity
 ---@field username? string # The sign-in name; without one the user name of the credential is used.
 
+---@class GetDefaultProfileRequest
+---@field kind ProfileKind
+
 --- A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip.
 ---@class HighlightProfile
 ---@field id string
@@ -276,6 +279,55 @@
 ---@class MoveSessionRequest
 ---@field folder? FolderId # The folder to move the session to; top level when absent.
 ---@field id SessionId
+
+---@class NewProfileColor
+---@field background Rgb
+---@field cursor Rgb
+---@field foreground Rgb
+---@field id? string
+---@field kind "color"
+---@field name string
+---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
+---@field schema_version? integer
+
+---@class NewProfileHighlight
+---@field id? string
+---@field kind "highlight"
+---@field name string
+---@field rules HighlightRule[]
+---@field schema_version? integer
+
+---@class NewProfileKeepalive
+---@field custom? CustomKeepalive
+---@field id? string
+---@field kind "keepalive"
+---@field name string
+---@field protocol_keepalive? Duration
+---@field protocol_keepalive_count_max? integer
+---@field schema_version? integer
+---@field tcp_keepalive? Duration
+
+---@class NewProfileSshConfig
+---@field allow_legacy boolean
+---@field ciphers string[]
+---@field compression string[] # Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list.
+---@field host_key_algorithms string[]
+---@field id? string
+---@field kex string[]
+---@field kind "ssh_config"
+---@field macs string[]
+---@field name string
+---@field schema_version? integer
+
+---@class NewProfileButtonBar
+---@field buttons Button[]
+---@field id? string
+---@field kind "button_bar"
+---@field name string
+---@field schema_version? integer
+
+--- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
+---@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar
 
 --- Parameters of a method that takes none.
 ---@class NoParams
@@ -828,6 +880,7 @@
 
 ---@class TransitusProfiles
 ---@field list fun(params: ListProfilesRequest): ProfileSummary[] # Profiles of one kind by id and name.
+---@field get_default fun(params: GetDefaultProfileRequest): ProfileSummary|nil # The default profile of a kind by id and name, or null while the kind has none.
 ---@field get fun(params: ProfileRequest): Profile # One saved profile in full.
 ---@field create fun(params: CreateProfileRequest): Profile # Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.
 ---@field update fun(params: UpdateProfileRequest): Profile # Replaces a saved profile under the same checks as creating one.

@@ -32,18 +32,19 @@ pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
 pub use host::{Host, HostFuture, SecretGrant};
 pub use model::{
-    BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, Profile,
-    ProfileDeleted, ProfileKind, ProfileSummary, ScreenText, Session, TabId, TabInfo, TabKind,
-    TabState, VaultRef, WaitMatch,
+    BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, NewProfile,
+    Profile, ProfileDeleted, ProfileKind, ProfileSummary, ScreenText, Session, TabId, TabInfo,
+    TabKind, TabState, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use request::{
     BroadcastRequest, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,
-    DeleteProfileRequest, FolderRequest, InvokeButtonRequest, ListProfilesRequest,
-    ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo, MoveFolderRequest,
-    MoveSessionRequest, NoParams, ProfileRequest, ReadScrollbackRequest, RenameFolderRequest,
-    Request, SendKeysRequest, SendTextRequest, SessionRequest, SetDefaultProfileRequest,
-    TabRequest, UpdateProfileRequest, UpdateSessionRequest, WaitForRequest, WaitPattern,
+    DeleteProfileRequest, FolderRequest, GetDefaultProfileRequest, InvokeButtonRequest,
+    ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo,
+    MoveFolderRequest, MoveSessionRequest, NoParams, ProfileRequest, ReadScrollbackRequest,
+    RenameFolderRequest, Request, SendKeysRequest, SendTextRequest, SessionRequest,
+    SetDefaultProfileRequest, TabRequest, UpdateProfileRequest, UpdateSessionRequest,
+    WaitForRequest, WaitPattern,
 };
 pub use schema::ApiSchema;
 pub use service::Api;

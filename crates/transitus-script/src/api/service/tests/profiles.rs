@@ -548,3 +548,156 @@ async fn profile_writes_publish_events_carrying_ids_only() {
         "create, set default, delete, then the default it cleared"
     );
 }
+
+#[tokio::test]
+async fn get_default_reads_the_default_of_the_asked_kind() {
+    let f = fixture();
+    let get = |kind: &str| f.call("profiles.get_default", json!({ "kind": kind }));
+    let first = f
+        .create("keepalive", keepalive("First"))
+        .await
+        .expect("first");
+    f.create("color", color("Dark")).await.expect("color");
+
+    assert_eq!(get("keepalive").await.expect("none yet"), Value::Null);
+
+    f.call(
+        "profiles.set_default",
+        json!({ "kind": "keepalive", "id": first["id"] }),
+    )
+    .await
+    .expect("set");
+    assert_eq!(
+        get("keepalive").await.expect("default"),
+        json!({ "id": first["id"], "name": "First" })
+    );
+    assert_eq!(
+        get("color").await.expect("other kind"),
+        Value::Null,
+        "another kind has its own default"
+    );
+
+    f.call("profiles.set_default", json!({ "kind": "keepalive" }))
+        .await
+        .expect("clear");
+    assert_eq!(get("keepalive").await.expect("cleared"), Value::Null);
+}
+
+#[tokio::test]
+async fn get_default_reads_none_once_the_default_profile_is_gone() {
+    let f = fixture();
+    let profile = f
+        .create("keepalive", keepalive("Gone"))
+        .await
+        .expect("create");
+    f.call(
+        "profiles.set_default",
+        json!({ "kind": "keepalive", "id": profile["id"] }),
+    )
+    .await
+    .expect("set");
+    f.call(
+        "profiles.delete",
+        json!({ "kind": "keepalive", "id": profile["id"] }),
+    )
+    .await
+    .expect("delete");
+    assert_eq!(
+        f.call("profiles.get_default", json!({ "kind": "keepalive" }))
+            .await
+            .expect("after delete"),
+        Value::Null
+    );
+
+    // A default whose file vanished behind the API's back reads as none as well.
+    let other = f
+        .create("keepalive", keepalive("Other"))
+        .await
+        .expect("create");
+    f.call(
+        "profiles.set_default",
+        json!({ "kind": "keepalive", "id": other["id"] }),
+    )
+    .await
+    .expect("set");
+    let store = TypedStore::<KeepaliveProfile>::open(f.dir.path(), 1).expect("store");
+    let id: Uuid = other["id"].as_str().expect("id").parse().expect("uuid");
+    store.delete(KeepaliveProfileId(id)).expect("remove file");
+    assert_eq!(
+        f.call("profiles.get_default", json!({ "kind": "keepalive" }))
+            .await
+            .expect("dangling"),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn create_fills_in_the_id_and_schema_version_when_they_are_left_out() {
+    let f = fixture();
+    let mut bare = keepalive("Bare");
+    let object = bare.as_object_mut().expect("object");
+    object.remove("id");
+    object.remove("schema_version");
+
+    let created = f.create("keepalive", bare).await.expect("create");
+
+    let id: Uuid = created["id"].as_str().expect("id").parse().expect("uuid");
+    assert!(!id.is_nil());
+    assert_eq!(created["schema_version"], KeepaliveProfile::SCHEMA_VERSION);
+    let stored = f
+        .call("profiles.get", json!({ "kind": "keepalive", "id": id }))
+        .await
+        .expect("get");
+    assert_eq!(stored, created);
+}
+
+#[tokio::test]
+async fn create_still_accepts_and_ignores_a_sent_id_and_schema_version() {
+    let f = fixture();
+    let mut sent = keepalive("Old form");
+    sent["id"] = json!("00000000-0000-0000-0000-000000000000");
+    sent["schema_version"] = json!(1);
+
+    let created = f.create("keepalive", sent).await.expect("create");
+
+    assert_ne!(created["id"], "00000000-0000-0000-0000-000000000000");
+    assert_eq!(created["schema_version"], KeepaliveProfile::SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn create_without_a_name_is_still_refused() {
+    let f = fixture();
+    let mut nameless = keepalive("x");
+    let object = nameless.as_object_mut().expect("object");
+    object.remove("id");
+    object.remove("schema_version");
+    object.remove("name");
+
+    let err = f
+        .create("keepalive", nameless)
+        .await
+        .expect_err("a profile needs a name");
+
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn update_still_requires_a_full_profile() {
+    let f = fixture();
+    let created = f
+        .create("keepalive", keepalive("Whole"))
+        .await
+        .expect("create");
+    let mut bare = keepalive("Whole");
+    bare.as_object_mut().expect("object").remove("id");
+
+    let err = f
+        .call(
+            "profiles.update",
+            json!({ "kind": "keepalive", "id": created["id"], "profile": bare }),
+        )
+        .await
+        .expect_err("update keeps its full shape");
+
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+}

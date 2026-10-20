@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
-    LineEnding, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, ScreenText,
-    Session, SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+    LineEnding, NewProfile, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary,
+    ScreenText, Session, SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
 };
 use super::version::ApiVersion;
 
@@ -130,6 +130,12 @@ pub struct ListProfilesRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GetDefaultProfileRequest {
+    pub kind: ProfileKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileRequest {
     pub kind: ProfileKind,
     #[schemars(with = "ProfileIdSchema")]
@@ -140,8 +146,9 @@ pub struct ProfileRequest {
 #[serde(deny_unknown_fields)]
 pub struct CreateProfileRequest {
     pub kind: ProfileKind,
-    /// The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
-    pub profile: Profile,
+    /// The profile to store, of the same `kind`; it gets a new id and the current schema version,
+    /// so `id` and `schema_version` may be left out and are ignored when sent.
+    pub profile: NewProfile,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -475,6 +482,8 @@ methods! {
     DeleteFolder = "folders.delete", FolderRequest => ();
     /// Profiles of one kind by id and name.
     ListProfiles = "profiles.list", ListProfilesRequest => Vec<ProfileSummary>;
+    /// The default profile of a kind by id and name, or null while the kind has none.
+    GetDefaultProfile = "profiles.get_default", GetDefaultProfileRequest => Option<ProfileSummary>;
     /// One saved profile in full.
     GetProfile = "profiles.get", ProfileRequest => Profile;
     /// Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.

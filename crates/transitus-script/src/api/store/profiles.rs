@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{ApiStore, missing, valid_name};
 use crate::api::error::{ApiError, ErrorKind};
-use crate::api::model::{Event, Profile, ProfileDeleted, ProfileKind};
+use crate::api::model::{Event, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary};
 use crate::api::validators::ProfileValidators;
 
 /// How many session names a refused delete lists.
@@ -104,8 +104,12 @@ impl ApiStore {
     }
 
     /// Stores `profile` under a new id.
-    pub fn create_profile(&self, kind: ProfileKind, profile: Profile) -> Result<Profile, ApiError> {
-        by_kind!(kind, P => self.write::<P>(Self::of_kind::<P>(profile)?.stamped(Uuid::new_v4())))
+    pub fn create_profile(
+        &self,
+        kind: ProfileKind,
+        profile: NewProfile,
+    ) -> Result<Profile, ApiError> {
+        by_kind!(kind, P => self.write::<P>(Self::of_kind::<P>(profile.0)?.stamped(Uuid::new_v4())))
     }
 
     /// Replaces profile `id` with `profile`.
@@ -142,6 +146,22 @@ impl ApiStore {
     /// Makes profile `id` the default of `kind`; `None` leaves no default.
     pub fn set_default_profile(&self, kind: ProfileKind, id: Option<Uuid>) -> Result<(), ApiError> {
         by_kind!(kind, P => self.default_to::<P>(id))
+    }
+
+    /// The default profile of `kind` by id and name; an id that no longer loads reads as none.
+    pub fn default_profile(&self, kind: ProfileKind) -> Result<Option<ProfileSummary>, ApiError> {
+        by_kind!(kind, P => self.default_summary::<P>())
+    }
+
+    fn default_summary<P: ApiProfile>(&self) -> Result<Option<ProfileSummary>, ApiError> {
+        let profiles = self.open_profiles::<P>()?;
+        let Some(id) = profiles.default_id() else {
+            return Ok(None);
+        };
+        Ok(profiles.store.load(id).ok().map(|loaded| ProfileSummary {
+            id: P::id_uuid(id),
+            name: loaded.name().to_owned(),
+        }))
     }
 
     fn open_profiles<P: ApiProfile>(&self) -> Result<Profiles<P>, ApiError> {

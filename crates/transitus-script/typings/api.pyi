@@ -105,8 +105,8 @@ class CreateFolderRequest(TypedDict):
 
 class CreateProfileRequest(TypedDict):
 	kind: ProfileKind
-	profile: Profile
-	"""The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."""
+	profile: NewProfile
+	"""The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent."""
 
 class CreateSessionRequest(TypedDict):
 	description: NotRequired[str]
@@ -239,6 +239,9 @@ class FtpSessionConfig(TypedDict):
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used."""
 
+class GetDefaultProfileRequest(TypedDict):
+	kind: ProfileKind
+
 class HighlightProfile(TypedDict):
 	"""A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip."""
 
@@ -308,6 +311,57 @@ class MoveSessionRequest(TypedDict):
 	folder: NotRequired[FolderId | None]
 	"""The folder to move the session to; top level when absent."""
 	id: SessionId
+
+class NewProfileColor(TypedDict):
+	background: Rgb
+	cursor: Rgb
+	foreground: Rgb
+	id: NotRequired[str]
+	kind: Literal["color"]
+	name: str
+	palette: list[Rgb]
+	"""Exactly 16 colors: the ANSI palette, black first."""
+	schema_version: NotRequired[int]
+
+class NewProfileHighlight(TypedDict):
+	id: NotRequired[str]
+	kind: Literal["highlight"]
+	name: str
+	rules: list[HighlightRule]
+	schema_version: NotRequired[int]
+
+class NewProfileKeepalive(TypedDict):
+	custom: NotRequired[CustomKeepalive | None]
+	id: NotRequired[str]
+	kind: Literal["keepalive"]
+	name: str
+	protocol_keepalive: NotRequired[Duration | None]
+	protocol_keepalive_count_max: NotRequired[int | None]
+	schema_version: NotRequired[int]
+	tcp_keepalive: NotRequired[Duration | None]
+
+class NewProfileSshConfig(TypedDict):
+	allow_legacy: bool
+	ciphers: list[str]
+	compression: list[str]
+	"""Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list."""
+	host_key_algorithms: list[str]
+	id: NotRequired[str]
+	kex: list[str]
+	kind: Literal["ssh_config"]
+	macs: list[str]
+	name: str
+	schema_version: NotRequired[int]
+
+class NewProfileButtonBar(TypedDict):
+	buttons: list[Button]
+	id: NotRequired[str]
+	kind: Literal["button_bar"]
+	name: str
+	schema_version: NotRequired[int]
+
+# A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
+NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar
 
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
@@ -912,9 +966,11 @@ class TransitusFolders:
 class TransitusProfiles:
 	def list(self, *, kind: ProfileKind) -> builtins.list[ProfileSummary]:
 		"""Profiles of one kind by id and name."""
+	def get_default(self, *, kind: ProfileKind) -> ProfileSummary | None:
+		"""The default profile of a kind by id and name, or null while the kind has none."""
 	def get(self, *, id: ProfileId, kind: ProfileKind) -> Profile:
 		"""One saved profile in full."""
-	def create(self, *, kind: ProfileKind, profile: Profile) -> Profile:
+	def create(self, *, kind: ProfileKind, profile: NewProfile) -> Profile:
 		"""Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor."""
 	def update(self, *, id: ProfileId, kind: ProfileKind, profile: Profile) -> Profile:
 		"""Replaces a saved profile under the same checks as creating one."""

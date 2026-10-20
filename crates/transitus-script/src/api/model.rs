@@ -176,6 +176,91 @@ impl Profile {
     }
 }
 
+/// A profile to create: a [`Profile`] whose `id` and `schema_version` may be left out, as the
+/// API sets both anyway. A caller that sends them still gets the profile stored; they are ignored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewProfile(pub Profile);
+
+impl NewProfile {
+    /// The kinds in the order [`Profile`] lists them, with the schema of each one's struct.
+    fn variants(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
+        vec![
+            ("color", domain::ColorProfile::json_schema(generator)),
+            (
+                "highlight",
+                domain::HighlightProfile::json_schema(generator),
+            ),
+            (
+                "keepalive",
+                domain::KeepaliveProfile::json_schema(generator),
+            ),
+            (
+                "ssh_config",
+                domain::SshConfigProfile::json_schema(generator),
+            ),
+            ("button_bar", domain::ButtonBar::json_schema(generator)),
+        ]
+    }
+}
+
+impl JsonSchema for NewProfile {
+    fn schema_name() -> Cow<'static, str> {
+        "NewProfile".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let variants: Vec<serde_json::Value> = Self::variants(generator)
+            .into_iter()
+            .map(|(kind, schema)| {
+                let mut variant = schema.to_value();
+                if let Some(object) = variant.as_object_mut() {
+                    object.remove("description");
+                    if let Some(properties) =
+                        object.get_mut("properties").and_then(|v| v.as_object_mut())
+                    {
+                        properties.insert(
+                            "kind".into(),
+                            serde_json::json!({ "const": kind, "type": "string" }),
+                        );
+                    }
+                    if let Some(required) =
+                        object.get_mut("required").and_then(|v| v.as_array_mut())
+                    {
+                        required.retain(|name| name != "id" && name != "schema_version");
+                        required.insert(0, "kind".into());
+                    }
+                }
+                variant
+            })
+            .collect();
+        json_schema!({
+            "description": "A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.",
+            "oneOf": variants,
+        })
+    }
+}
+
+impl Serialize for NewProfile {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NewProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        if let Some(object) = value.as_object_mut() {
+            object
+                .entry("id")
+                .or_insert_with(|| Uuid::nil().to_string().into());
+            object.entry("schema_version").or_insert(0.into());
+        }
+        Profile::deserialize(value)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// What deleting a profile did to the sessions that used it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileDeleted {

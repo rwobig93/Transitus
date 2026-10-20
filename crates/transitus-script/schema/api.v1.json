@@ -326,8 +326,8 @@
           "$ref": "#/$defs/ProfileKind"
         },
         "profile": {
-          "$ref": "#/$defs/Profile",
-          "description": "The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."
+          "$ref": "#/$defs/NewProfile",
+          "description": "The profile to store, of the same `kind`; it gets a new id and the current schema version,\nso `id` and `schema_version` may be left out and are ignored when sent."
         }
       },
       "required": [
@@ -890,6 +890,18 @@
       ],
       "type": "object"
     },
+    "GetDefaultProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "HighlightProfile": {
       "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.",
       "properties": {
@@ -1189,6 +1201,250 @@
         "id"
       ],
       "type": "object"
+    },
+    "NewProfile": {
+      "description": "A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.",
+      "oneOf": [
+        {
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/Rgb"
+            },
+            "cursor": {
+              "$ref": "#/$defs/Rgb"
+            },
+            "foreground": {
+              "$ref": "#/$defs/Rgb"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "color",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "palette": {
+              "description": "Exactly 16 colors: the ANSI palette, black first.",
+              "items": {
+                "$ref": "#/$defs/Rgb"
+              },
+              "maxItems": 16,
+              "minItems": 16,
+              "type": "array"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "palette",
+            "background",
+            "foreground",
+            "cursor"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "highlight",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "rules": {
+              "items": {
+                "$ref": "#/$defs/HighlightRule"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "rules"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "custom": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CustomKeepalive"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "keepalive",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "protocol_keepalive": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Duration"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "protocol_keepalive_count_max": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tcp_keepalive": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Duration"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "allow_legacy": {
+              "type": "boolean"
+            },
+            "ciphers": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "compression": {
+              "description": "Compression algorithm names in preference order; `none` is a valid entry. Profiles\nsaved when this was an on/off flag load as the matching canonical list.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "host_key_algorithms": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kex": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ssh_config",
+              "type": "string"
+            },
+            "macs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "kex",
+            "host_key_algorithms",
+            "ciphers",
+            "macs",
+            "compression",
+            "allow_legacy"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "buttons": {
+              "items": {
+                "$ref": "#/$defs/Button"
+              },
+              "type": "array"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "button_bar",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "buttons"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "NoParams": {
       "additionalProperties": false,
@@ -3050,6 +3306,23 @@
           "$ref": "#/$defs/ProfileSummary"
         },
         "type": "array"
+      }
+    },
+    {
+      "description": "The default profile of a kind by id and name, or null while the kind has none.",
+      "name": "profiles.get_default",
+      "params": {
+        "$ref": "#/$defs/GetDefaultProfileRequest"
+      },
+      "result": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProfileSummary"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     {

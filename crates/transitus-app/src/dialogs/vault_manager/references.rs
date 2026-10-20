@@ -23,6 +23,7 @@ type PolicyLoader = fn() -> (AdminPolicy, Vec<PolicyIssue>);
 pub struct Sources {
     config_dir: PathBuf,
     data_dir: PathBuf,
+    library_root: PathBuf,
     policy: PolicyLoader,
 }
 
@@ -84,11 +85,19 @@ impl Sources {
         Self::with_policy(config_dir, data_dir, AdminPolicy::load)
     }
 
+    /// Looks for library scripts in `root` instead of `<data dir>/scripts`.
+    #[must_use]
+    pub fn with_library_root(mut self, root: PathBuf) -> Self {
+        self.library_root = root;
+        self
+    }
+
     /// Like [`Self::new`], reading the administrator's policy through `policy`.
     pub fn with_policy(config_dir: &Path, data_dir: &Path, policy: PolicyLoader) -> Self {
         Self {
             config_dir: config_dir.to_owned(),
             data_dir: data_dir.to_owned(),
+            library_root: data_dir.join(ScriptLibrary::DIR_NAME),
             policy,
         }
     }
@@ -168,7 +177,7 @@ impl Sources {
     /// makes the count unknown: it may name the entry once fixed. Python manifests have no
     /// vault key, and the built-in registry lists only Lua and JavaScript.
     fn scripts(&self, id: CredentialRef) -> Option<usize> {
-        let library = ScriptLibrary::in_data_dir(&self.data_dir);
+        let library = ScriptLibrary::new(self.library_root.clone());
         let mut count = 0;
         for script in library.list(&EngineRegistry::builtin()).ok()? {
             let comment = match script.engine {

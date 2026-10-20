@@ -992,7 +992,7 @@ fn the_vault_is_free_while_an_attempt_waits_out_its_minimum_time() {
 /// an in-memory keyring.
 fn without_a_vault(dir: &Path) -> SessionLock {
     let mut lock = SessionLock::new(None);
-    lock.set_dirs(dir, dir, dir.join("vault"));
+    lock.set_dirs(dir, dir, dir.join("scripts"), dir.join("vault"));
     let keyring = MemoryKeyring::default();
     lock.keks = Keks::for_tests(move |id| KeyringKek::with_store(Box::new(keyring.clone()), id));
     lock
@@ -1096,7 +1096,12 @@ fn create_is_offered_only_without_a_vault_and_an_existing_one_is_never_replaced(
     let before = std::fs::read(vault_dir.join(VAULT_FILE)).expect("vault file");
 
     let mut opened = locked_at_start(&vault_dir);
-    opened.set_dirs(dir.path(), dir.path(), vault_dir.clone());
+    opened.set_dirs(
+        dir.path(),
+        dir.path(),
+        dir.path().join("scripts"),
+        vault_dir.clone(),
+    );
     let _ = opened.open_setup();
     assert!(!opened.setup.is_open(), "there is a vault");
 

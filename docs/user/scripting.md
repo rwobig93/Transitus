@@ -23,6 +23,8 @@ Scripts create and organise sessions, open connections, type into terminals and 
 
 An empty library shows `No scripts yet: put .lua, .js, .mjs or .py files in the scripts folder and press Refresh`. Sub-folders are listed too, up to eight levels, and a script is named by its path below the folder, for example `network/backup.lua`. Symbolic links are not followed. A `.mjs` script can import other `.mjs` files from the folder by relative path, for example `import { host } from "./lib/hosts.mjs"`; nothing outside the folder can be imported
 
+The library is the `scripts` folder inside the data folder unless you choose another one in **Settings > Automation > Script folder**: type an absolute path or choose **Browse...**, then **Apply**. A relative path is not used; the default folder stays in effect and the settings problems list names the value. Empty or `Default` restores the default. The change applies after Transitus restarts, and the Scripts panel, the script buttons of [button bars](button-bars.md), the credential delete check and the import check all use the folder in effect. Transitus does not move scripts for you; copy the existing ones to the new folder yourself. On Linux a warning appears in the settings problems list when other users can write to the folder (group or other write permission), because scripts there run with your permissions; the folder is still used. Windows folder permissions are not checked.
+
 ## Languages
 
 | Extension | Engine | Notes |

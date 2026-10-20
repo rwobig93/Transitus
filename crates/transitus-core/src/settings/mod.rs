@@ -16,6 +16,7 @@
 mod locks;
 mod merge;
 mod policy;
+mod script_library;
 mod system_proxy;
 mod user_settings;
 
@@ -29,6 +30,7 @@ pub use policy::{
     MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
     merge_policy_files,
 };
+pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{
     ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
@@ -83,6 +85,9 @@ pub fn load_effective(
     let (policy, mut issues) = AdminPolicy::load();
     if let Err(err) = user.as_ref().map_or(Ok(()), |user| user.proxy.validate()) {
         issues.push(PolicyIssue::user_setting("proxy", err.to_string()));
+    }
+    if let Some(user) = &user {
+        issues.extend(ScriptLibrarySetting::new(user.script_library_dir.as_deref()).issues());
     }
     let default = UserSettings::default();
 
@@ -157,5 +162,42 @@ b"
             ..ours[0].clone()
         };
         assert!(!admin.is_user_setting());
+    }
+
+    #[test]
+    fn load_effective_reports_a_relative_script_library_dir_and_resolves_to_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("portable"), b"").expect("marker");
+        let paths = crate::paths::AppPaths::resolve_from(dir.path()).expect("paths");
+        let save = |script_library_dir: Option<std::path::PathBuf>| {
+            open_store(dir.path())
+                .expect("open store")
+                .save(&UserSettings {
+                    script_library_dir,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            load_effective(dir.path()).expect("load")
+        };
+
+        let (effective, _, issues) = save(Some("relative/scripts".into()));
+        let ours: Vec<_> = issues
+            .iter()
+            .filter(|issue| issue.key == "script_library_dir")
+            .collect();
+        assert_eq!(ours.len(), 1, "{issues:?}");
+        assert!(ours[0].is_user_setting());
+        assert_eq!(effective.script_library_root(&paths), paths.scripts_dir());
+
+        let library = dir.path().join("elsewhere");
+        let (effective, _, issues) = save(Some(library.clone()));
+        assert!(
+            issues.iter().all(|issue| issue.key != "script_library_dir"),
+            "{issues:?}"
+        );
+        assert_eq!(effective.script_library_root(&paths), library);
+
+        let (effective, _, _) = save(None);
+        assert_eq!(effective.script_library_root(&paths), paths.scripts_dir());
     }
 }

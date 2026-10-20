@@ -320,12 +320,26 @@ impl fmt::Display for ExportError {
 #[derive(Clone, Default)]
 pub struct ImportExport {
     data_dir: Option<PathBuf>,
+    /// Where the script library is when it is not `<data dir>/scripts`.
+    library_root: Option<PathBuf>,
     vault: Option<Arc<Mutex<Vault>>>,
 }
 
 impl ImportExport {
     pub fn set_data_dir(&mut self, data_dir: &Path) {
         self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The script library folder imported button bars are checked against.
+    pub fn set_library_root(&mut self, root: &Path) {
+        self.library_root = Some(root.to_owned());
+    }
+
+    fn library(&self) -> Result<ScriptLibrary, ImportError> {
+        Ok(match &self.library_root {
+            Some(root) => ScriptLibrary::new(root.clone()),
+            None => ScriptLibrary::in_data_dir(self.data_dir()?),
+        })
     }
 
     /// The vault credentials are read from; `None` without one.
@@ -481,7 +495,7 @@ impl ImportExport {
     /// unlocked; everything else is checked either way.
     pub fn prepare(&self, loaded: Loaded) -> Result<Prepared, ImportFailure> {
         let stores = self.stores().map_err(ImportFailure::Check)?;
-        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Check)?);
+        let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Check)?);
         let Loaded { bundle, host_keys } = loaded;
         let mut vault = self.lock_vault();
         let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
@@ -518,7 +532,7 @@ impl ImportExport {
             return Err(ImportFailure::Cancelled);
         }
         let stores = self.stores().map_err(ImportFailure::Apply)?;
-        let hooks = ImportHooks::new(self.data_dir().map_err(ImportFailure::Apply)?);
+        let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Apply)?);
         let mut vault = self.lock_vault();
         let mut target = Self::target(&stores, &hooks, vault.as_deref_mut());
         job.preview
@@ -762,9 +776,9 @@ struct ImportHooks {
 }
 
 impl ImportHooks {
-    fn new(data_dir: &Path) -> Self {
+    fn new(library: ScriptLibrary) -> Self {
         Self {
-            library: ScriptLibrary::in_data_dir(data_dir),
+            library,
             registry: EngineRegistry::builtin(),
         }
     }
@@ -803,5 +817,35 @@ pub fn with_export_extension(path: PathBuf) -> PathBuf {
         path
     } else {
         path.with_extension(EXPORT_EXTENSION)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_button_bars_are_checked_against_the_configured_library_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let data = dir.path().join("data");
+        let custom = dir.path().join("library");
+        std::fs::create_dir_all(data.join("scripts")).expect("default folder");
+        std::fs::write(data.join("scripts").join("default.lua"), "").expect("default script");
+        std::fs::create_dir_all(custom.join("net")).expect("custom folder");
+        std::fs::write(custom.join("net").join("backup.lua"), "").expect("custom script");
+        std::fs::write(dir.path().join("outside.lua"), "").expect("outside");
+        let hook = |name: &str| ScriptHookId(name.to_owned());
+
+        let mut service = ImportExport::default();
+        service.set_data_dir(&data);
+        let hooks = ImportHooks::new(service.library().expect("library"));
+        assert!(hooks.is_registered(&hook("default.lua")));
+        assert!(!hooks.is_registered(&hook("net/backup.lua")));
+
+        service.set_library_root(&custom);
+        let hooks = ImportHooks::new(service.library().expect("library"));
+        assert!(hooks.is_registered(&hook("net/backup.lua")));
+        assert!(!hooks.is_registered(&hook("default.lua")));
+        assert!(!hooks.is_registered(&hook("../outside.lua")));
     }
 }

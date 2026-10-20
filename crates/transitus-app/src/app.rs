@@ -66,8 +66,8 @@
 //! may rely on a disabled control for protection.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use iced::theme::Mode;
@@ -96,6 +96,7 @@ use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
 use crate::file_browser::{FileCache, HostEvent};
 use crate::files::{self, FileSessions};
+use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKind};
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
@@ -279,6 +280,8 @@ pub struct App {
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
+    /// The native dialog the settings window's Browse button opens.
+    file_picker: Arc<dyn FilePicker>,
     /// Opens and routes the per-session SFTP panels (registered in `panels` as sessions
     /// connect).
     sftp: SftpHost,
@@ -330,8 +333,14 @@ impl App {
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
-        app.session_lock
-            .set_dirs(paths.config_dir(), paths.data_dir(), paths.vault_dir());
+        // Read once: a change of the folder applies on the next start.
+        let library_root = app.settings.effective().script_library_root(paths);
+        app.session_lock.set_dirs(
+            paths.config_dir(),
+            paths.data_dir(),
+            library_root.clone(),
+            paths.vault_dir(),
+        );
         let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
         let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.
@@ -360,6 +369,9 @@ impl App {
         app.import_export
             .service_mut()
             .set_data_dir(paths.data_dir());
+        app.import_export
+            .service_mut()
+            .set_library_root(&library_root);
         app.profile_editors.set_data_dir(paths.data_dir());
         // Copies of server files opened from a browser; a killed run left its folders behind.
         let file_cache = FileCache::new(paths.data_dir().join("file-cache"));
@@ -390,6 +402,7 @@ impl App {
             .automation
             .open(
                 paths.data_dir(),
+                &library_root,
                 *app.settings.locked(),
                 app.session_lock.vault_slot(),
                 &mut app.panels,
@@ -518,6 +531,7 @@ impl App {
             viewers: Viewers::default(),
             failure_details: FailureDetails::default(),
             folder_picker: None,
+            file_picker: NativePicker::shared(),
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
@@ -1553,9 +1567,25 @@ impl App {
                     tasks.push(self.open_import_export(direction));
                 }
                 SettingsRequest::OpenUpdateWindow => tasks.push(self.open_update_window()),
+                SettingsRequest::PickScriptLibrary(from) => {
+                    tasks.push(self.pick_script_library(from));
+                }
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Shows the folder dialog in front of the settings window; the chosen folder comes back as
+    /// the settings screen's `ScriptLibraryPicked`. The dialog belongs to that window, so the
+    /// other windows' modals (`modal_open`) are not involved.
+    fn pick_script_library(&self, from: Option<PathBuf>) -> Task<Message> {
+        let mut request = FileRequest::new(PickKind::Folder, strings::SCRIPT_LIBRARY_PICK_TITLE);
+        if let Some(folder) = from.filter(|folder| folder.is_dir()) {
+            request = request.directory(folder);
+        }
+        self.file_picker
+            .pick(self.settings_window(), request)
+            .map(|picked| Message::Settings(settings_screen::Message::ScriptLibraryPicked(picked)))
     }
 
     /// Shows the settings window what the panels use now (the send panel's own line ending
@@ -3897,7 +3927,12 @@ mod tests {
         .expect("kek");
         let vault_dir = dir.path().join("vault");
         app.session_lock = SessionLock::new(Some(Vault::create(&vault_dir, &kek).expect("vault")));
-        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app.session_lock.set_dirs(
+            dir.path(),
+            dir.path(),
+            dir.path().join("scripts"),
+            vault_dir,
+        );
         app.session_lock.lock();
         focus_window(&mut app, bravo);
         let _ = manage(&mut app);
@@ -4283,6 +4318,30 @@ mod tests {
     }
 
     #[test]
+    fn browsing_for_the_script_folder_shows_the_folder_dialog_starting_at_the_typed_one() {
+        use crate::import_export::picker::{PickKind, test_support::RecordingPicker};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let picker = RecordingPicker::default();
+        app.file_picker = Arc::new(picker.clone());
+        let _ = app.update(Message::OpenSettings);
+        let message = Message::Settings;
+
+        let _ = app.update(message(settings_screen::Message::ScriptLibraryBrowse));
+        let _ = app.update(message(settings_screen::Message::ScriptLibraryEdited(
+            dir.path().display().to_string(),
+        )));
+        let _ = app.update(message(settings_screen::Message::ScriptLibraryBrowse));
+
+        let requests = picker.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| r.kind == PickKind::Folder));
+        assert_eq!(requests[0].directory, None);
+        assert_eq!(requests[1].directory.as_deref(), Some(dir.path()));
+    }
+
+    #[test]
     fn stepping_the_settings_section_list_moves_keyboard_focus_with_the_selection() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -4629,8 +4688,12 @@ mod tests {
         // Without a vault, the manager starts with the "Create vault" dialog.
         let without_vault = || {
             let mut app = app_with_editors(&dir);
-            app.session_lock
-                .set_dirs(dir.path(), dir.path(), dir.path().join("vault"));
+            app.session_lock.set_dirs(
+                dir.path(),
+                dir.path(),
+                dir.path().join("scripts"),
+                dir.path().join("vault"),
+            );
             app
         };
         let mut app = without_vault();
@@ -4678,7 +4741,12 @@ mod tests {
         let vault_dir = dir.path().join("vault");
         let vault = Vault::create(&vault_dir, &kek).expect("create vault");
         app.session_lock = SessionLock::new(Some(vault));
-        app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+        app.session_lock.set_dirs(
+            dir.path(),
+            dir.path(),
+            dir.path().join("scripts"),
+            vault_dir,
+        );
         app
     }
 
@@ -4687,8 +4755,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_editors(&dir);
         let vault_dir = dir.path().join("vault");
-        app.session_lock
-            .set_dirs(dir.path(), dir.path(), vault_dir.clone());
+        app.session_lock.set_dirs(
+            dir.path(),
+            dir.path(),
+            dir.path().join("scripts"),
+            vault_dir.clone(),
+        );
         let handed_out = app.session_lock.vault_slot();
         assert!(!app.sessions.has_prompt());
 
@@ -4919,7 +4991,12 @@ mod tests {
                 .expect("username");
             vault.lock();
             app.session_lock = SessionLock::new(Some(vault));
-            app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+            app.session_lock.set_dirs(
+                dir.path(),
+                dir.path(),
+                dir.path().join("scripts"),
+                vault_dir,
+            );
             app.sessions.set_data_dir(dir.path());
             app.rdp
                 .open_system(dir.path(), app.session_lock.vault_slot(), false);
@@ -8579,9 +8656,13 @@ mod tests {
             ChildWindows::default(),
         )
         .0;
-        let _ = app
-            .automation
-            .open(dir.path(), locked, VaultSlot::default(), &mut app.panels);
+        let _ = app.automation.open(
+            dir.path(),
+            &dir.path().join("scripts"),
+            locked,
+            VaultSlot::default(),
+            &mut app.panels,
+        );
         app.automation.set_local_api(local_api);
         app.sync_local_api();
         app

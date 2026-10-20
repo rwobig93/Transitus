@@ -26,6 +26,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Hyperlinks | Confirm | Fixed | What happens when a link a program drew is activated (OSC 8). Shown for information |
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
+| Script folder | An absolute folder path, or empty | `Default` (`scripts` in the data folder) | Under **Automation**. Where the [script library](scripting.md) lives. Type a path and choose **Apply**, or choose **Browse...** to pick a folder. Empty or `Default` restores the default; a relative path is not used and is listed under the settings problems. Applies after Transitus restarts; existing scripts are not moved. On Linux a warning is listed when other users can write to the folder; Windows permissions are not checked. Stored as `script_library_dir` in `settings.toml`; no administrator policy governs it |
 | Copy on select | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
 | Confirm multiline paste | On, Off | On | Under **Terminal input**. Pasting text with a line break opens a popup where you can edit the text and choose Paste or Cancel. The popup has the same switch as a checkbox, which takes effect at once. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
 | Wheel as arrows | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
@@ -128,7 +129,7 @@ The section starts with **Delete logs older than**, a day count. Leave it empty 
 | Logs | The application log |
 | Backups | Backup copies kept for the data |
 | Vault | The [credential vault](vault.md#files) |
-| Scripts | The script library, inside the data folder |
+| Scripts | The script library: inside the data folder, or the Script folder chosen under Automation |
 | Session logs | Session transcripts, inside the data folder |
 | Themes | Custom theme files, inside the configuration folder |
 
@@ -212,7 +213,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Data: `profiles/` | One file per profile in `color`, `highlight`, `keepalive` and `ssh-config`, plus `defaults.toml` |
 | Data: `button-bars/`, `button-bar-assignments.toml`, `broadcast-groups/` | Button bars, which bar each session shows, and send groups |
 | Data: `ssh/known_hosts`, `rdp/certificates`, `vnc/known_servers` | Trusted SSH host keys, RDP certificates and VNC identities |
-| Data: `scripts/` | The script library |
+| Data: `scripts/` | The script library, unless a Script folder is set |
 | Data: `session-logs/` | Session transcripts, when logging is on |
 | Data: `updates/` | Downloaded update packages, the update state (`state.toml`) and Windows Installer logs |
 | Data: `vault/` | The [credential vault](vault.md#files), when one exists |

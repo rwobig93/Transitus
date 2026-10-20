@@ -828,6 +828,33 @@ fn the_administrators_proxy_is_listed_only_for_the_entry_it_names() {
 }
 
 #[test]
+fn scripts_are_counted_in_the_configured_library_folder_and_not_the_data_folder_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    let custom = dir.path().join("elsewhere");
+    let script = |folder: &Path| {
+        std::fs::create_dir_all(folder).expect("folder");
+        std::fs::write(
+            folder.join("login.lua"),
+            format!(
+                "-- transitus:capabilities\n-- vault = [\"{}\"]\nprint(1)\n",
+                id.0
+            ),
+        )
+        .expect("script");
+    };
+    script(&dir.path().join("scripts"));
+
+    let sources = sources(dir.path());
+    assert_eq!(sources.uses(id).scripts, Some(1));
+    let custom_sources = sources.clone().with_library_root(custom.clone());
+    assert_eq!(custom_sources.uses(id).scripts, Some(0));
+
+    script(&custom);
+    assert_eq!(custom_sources.uses(id).scripts, Some(1));
+}
+
+#[test]
 fn a_rejected_policy_value_leaves_the_administrators_proxy_not_checked() {
     let dir = tempfile::tempdir().expect("dir");
     write_policy(

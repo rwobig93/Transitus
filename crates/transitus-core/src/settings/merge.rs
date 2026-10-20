@@ -5,9 +5,11 @@
 use std::path::PathBuf;
 
 use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
+use crate::paths::AppPaths;
 use crate::tab_title::TabTitle;
 
 use super::policy::AdminPolicy;
+use super::script_library::ScriptLibrarySetting;
 use super::user_settings::{
     ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings,
     ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
@@ -77,6 +79,9 @@ pub struct EffectiveSettings {
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     pub pkcs11_module_path: Option<PathBuf>,
+    /// The script library folder as the user typed it; resolve it with
+    /// [`super::ScriptLibrarySetting`]. Only the user sets it.
+    pub script_library_dir: Option<PathBuf>,
     /// Terminal input options; only the user sets them.
     pub terminal_input: TerminalInputSettings,
     /// RDP and VNC displays show the remote action bar; only the user sets it.
@@ -116,6 +121,14 @@ pub struct EffectiveSettings {
     /// a value.
     pub ssh_host_key_user: SshHostKeySettings,
     pub ssh_host_key_admin: SshHostKeySettings,
+}
+
+impl EffectiveSettings {
+    /// The script library folder: the user's absolute `script_library_dir`, else
+    /// `<data dir>/scripts`. Everything that lists, resolves or scans library scripts uses it.
+    pub fn script_library_root(&self, paths: &AppPaths) -> PathBuf {
+        ScriptLibrarySetting::new(self.script_library_dir.as_deref()).root_or(paths.scripts_dir())
+    }
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -315,6 +328,7 @@ pub fn resolve_settings(
             proxy,
             log_level,
             pkcs11_module_path,
+            script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
             terminal_input,
             remote_action_bar: user.unwrap_or(default).remote_action_bar,
             tab_title,
@@ -396,6 +410,7 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
+            script_library_dir: None,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -649,6 +664,28 @@ mod tests {
                 .0
                 .connect_bar_chord,
             ConnectBarChord::AltR
+        );
+    }
+
+    #[test]
+    fn the_script_library_dir_is_the_users_and_unset_without_a_settings_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let user = UserSettings {
+            script_library_dir: Some(PathBuf::from("/srv/scripts")),
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .script_library_dir,
+            Some(PathBuf::from("/srv/scripts"))
+        );
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .script_library_dir,
+            None
         );
     }
 

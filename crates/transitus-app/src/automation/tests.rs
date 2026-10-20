@@ -616,6 +616,7 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
     let mut panels = Panels::default();
     let _ = automation.open(
         h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
         &mut panels,
@@ -758,6 +759,50 @@ fn an_empty_library_lists_no_scripts_where_a_missing_one_lists_none() {
     assert_eq!(automation.script_names().as_deref(), Some(&[][..]));
 }
 
+#[tokio::test]
+async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_folder_one() {
+    let data = tempfile::tempdir().expect("data");
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    let custom = elsewhere.path().join("library");
+    let default = data.path().join(ScriptLibrary::DIR_NAME);
+    std::fs::create_dir_all(&default).expect("default folder");
+    std::fs::write(default.join("default.lua"), "").expect("default script");
+    std::fs::create_dir_all(custom.join("net")).expect("custom folder");
+    std::fs::write(custom.join("net").join("backup.lua"), "").expect("custom script");
+    std::fs::write(elsewhere.path().join("outside.lua"), "").expect("outside");
+
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(
+        data.path(),
+        &custom,
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+
+    let library = automation.library.clone().expect("library");
+    assert_eq!(library.root(), custom);
+    assert_eq!(
+        *automation.script_names().expect("listed"),
+        ["net/backup.lua"],
+        "the data folder's scripts are not offered"
+    );
+    let hooks = LibraryHooks {
+        library,
+        scripts: automation.scripts.clone().expect("script host"),
+        events: automation.events.clone(),
+    };
+    let hook = |name: &str| ScriptHookId(name.to_owned());
+    assert!(hooks.is_registered(&hook("net/backup.lua")));
+    assert!(!hooks.is_registered(&hook("default.lua")));
+    assert!(!hooks.is_registered(&hook("../outside.lua")));
+    assert_eq!(
+        hooks.run(&hook("../outside.lua")),
+        Err(HookError::NotRegistered(hook("../outside.lua")))
+    );
+}
+
 #[test]
 fn a_run_log_is_capped_for_the_panel() {
     let (events, mut rx) = mpsc::unbounded_channel();
@@ -799,6 +844,7 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
     let mut panels = Panels::default();
     let _ = automation.open(
         dir.path(),
+        &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
         &mut panels,
@@ -887,6 +933,7 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
     let mut panels = Panels::default();
     let _ = automation.open(
         dir.path(),
+        &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
         &mut panels,
@@ -944,6 +991,7 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
     let mut panels = Panels::default();
     let _ = automation.open(
         dir.path(),
+        &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
         &mut panels,
@@ -985,6 +1033,7 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
         .expect("register");
     let _ = automation.open(
         h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
         &mut panels,

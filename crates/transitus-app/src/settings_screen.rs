@@ -96,6 +96,8 @@ pub enum RowId {
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
+    /// The folder the script library lives in; applies on the next start.
+    ScriptLibraryDir,
     CopyOnSelect,
     ConfirmMultilinePaste,
     AlternateScroll,
@@ -222,6 +224,7 @@ impl RowId {
             Self::EscapeStrict => strings::DESC_ESCAPE_STRICT,
             Self::Hyperlinks => strings::DESC_HYPERLINKS,
             Self::LocalApi => strings::DESC_LOCAL_API,
+            Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::CopyOnSelect => strings::DESC_COPY_ON_SELECT,
             Self::ConfirmMultilinePaste => strings::DESC_CONFIRM_MULTILINE_PASTE,
             Self::AlternateScroll => strings::DESC_ALTERNATE_SCROLL,
@@ -486,6 +489,19 @@ impl std::fmt::Display for TooltipDelayChoice {
     }
 }
 
+/// A script library folder typed into the settings: empty or the word "Default" restores
+/// `<data dir>/scripts`, anything else is saved as typed (a relative one is reported by the
+/// settings issues line and not used).
+struct ScriptLibraryDraft;
+
+impl ScriptLibraryDraft {
+    fn parse(text: &str) -> Option<PathBuf> {
+        let text = text.trim();
+        (!text.is_empty() && !text.eq_ignore_ascii_case(strings::SCRIPT_LIBRARY_DEFAULT))
+            .then(|| PathBuf::from(text))
+    }
+}
+
 /// A session log retention typed into the settings: empty or `0` is off, else a whole number of
 /// days up to [`MAX_SESSION_LOG_RETENTION_DAYS`].
 struct RetentionDays;
@@ -617,6 +633,9 @@ pub enum SettingsRequest {
     OpenImportExport(Direction),
     /// Open the update window on the update on offer (Update now).
     OpenUpdateWindow,
+    /// Show the folder dialog for the script library, starting in this folder when given; the
+    /// answer comes back as [`Message::ScriptLibraryPicked`].
+    PickScriptLibrary(Option<PathBuf>),
 }
 
 /// What the screen shows for one setting.
@@ -667,6 +686,7 @@ enum Edit {
     ConnectBarChord(ConnectBarChord),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
+    ScriptLibraryDir(Option<PathBuf>),
     LocalApi(bool),
     CopyOnSelect(bool),
     ConfirmMultilinePaste(bool),
@@ -696,6 +716,7 @@ impl Edit {
             Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
+            Edit::ScriptLibraryDir(_) => RowId::ScriptLibraryDir,
             Edit::LocalApi(_) => RowId::LocalApi,
             Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
             Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
@@ -732,6 +753,7 @@ impl Edit {
             Edit::ConnectBarChord(chord) => user.connect_bar_chord = *chord,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
+            Edit::ScriptLibraryDir(path) => user.script_library_dir = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
             Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
             Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
@@ -855,6 +877,13 @@ pub enum Message {
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
+    ScriptLibraryEdited(String),
+    /// Saves the typed folder; empty or "Default" restores `<data dir>/scripts`.
+    ScriptLibrarySubmitted,
+    /// The Browse button: the app shows the folder dialog.
+    ScriptLibraryBrowse,
+    /// The folder dialog's answer (`None` when it was cancelled); a folder is saved at once.
+    ScriptLibraryPicked(Option<PathBuf>),
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
     CopyOnSelectToggled(bool),
@@ -987,8 +1016,8 @@ impl FolderKind {
         }
     }
 
-    /// Where the folder is for `paths`.
-    pub fn path(self, paths: &AppPaths) -> PathBuf {
+    /// Where the folder is for `paths`; the script library follows the user's setting.
+    pub fn path(self, paths: &AppPaths, effective: &EffectiveSettings) -> PathBuf {
         match self {
             Self::Application => paths.app_dir().to_path_buf(),
             Self::Configuration => paths.config_dir().to_path_buf(),
@@ -996,7 +1025,7 @@ impl FolderKind {
             Self::Logs => paths.log_dir().to_path_buf(),
             Self::Backups => paths.backup_dir().to_path_buf(),
             Self::Vault => paths.vault_dir(),
-            Self::Scripts => paths.scripts_dir(),
+            Self::Scripts => effective.script_library_root(paths),
             Self::SessionLogs => paths.session_log_dir(),
             Self::Themes => paths.themes_dir(),
         }
@@ -1032,6 +1061,7 @@ pub struct SettingsModel {
     load_error: Option<String>,
     save_error: Option<String>,
     pkcs11_draft: String,
+    script_library_draft: String,
     /// The tab text template being typed, and why the last submitted one was not saved.
     tab_title_draft: String,
     tab_title_error: Option<TemplateError>,
@@ -1100,6 +1130,7 @@ impl SettingsModel {
         policy_issues: Vec<PolicyIssue>,
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
+        let script_library_draft = path_text(effective.script_library_dir.as_deref());
         let tab_title_draft = effective.tab_title.template.clone();
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
         let selected = SettingsSection::first(
@@ -1117,6 +1148,7 @@ impl SettingsModel {
             load_error: None,
             save_error: None,
             pkcs11_draft,
+            script_library_draft,
             tab_title_draft,
             tab_title_error: None,
             window_mode_request: None,
@@ -1169,7 +1201,7 @@ impl SettingsModel {
         FolderKind::ALL
             .into_iter()
             .map(|kind| {
-                let path = kind.path(paths);
+                let path = kind.path(paths, &self.effective);
                 let exists = path.is_dir();
                 FolderRow { kind, path, exists }
             })
@@ -1182,7 +1214,7 @@ impl SettingsModel {
         let Some(paths) = &self.paths else {
             return;
         };
-        let path = kind.path(paths);
+        let path = kind.path(paths, &self.effective);
         self.open_error = match self.opener.open_folder(&path) {
             Ok(()) => None,
             Err(err) => {
@@ -1363,7 +1395,8 @@ impl SettingsModel {
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
             // No administrator policy governs these.
-            RowId::TitleBar
+            RowId::ScriptLibraryDir
+            | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
             | RowId::CopyOnSelect
@@ -1546,6 +1579,16 @@ impl SettingsModel {
                 strings::LABEL_LOCAL_API,
                 strings::on_off_label(self.effective.local_api_enabled).to_owned(),
                 status_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
+            ),
+            row(
+                RowId::ScriptLibraryDir,
+                strings::LABEL_SCRIPT_LIBRARY_DIR,
+                if self.effective.script_library_dir.is_some() {
+                    path_text(self.effective.script_library_dir.as_deref())
+                } else {
+                    strings::SCRIPT_LIBRARY_DEFAULT.to_owned()
+                },
+                None,
             ),
             row(
                 RowId::CopyOnSelect,
@@ -2036,6 +2079,30 @@ impl SettingsModel {
                 let path = self.pkcs11_draft.trim();
                 Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
             }
+            Message::ScriptLibraryEdited(draft) => {
+                if self.is_editable(RowId::ScriptLibraryDir) {
+                    self.script_library_draft = draft;
+                }
+                return;
+            }
+            Message::ScriptLibrarySubmitted => {
+                Edit::ScriptLibraryDir(ScriptLibraryDraft::parse(&self.script_library_draft))
+            }
+            Message::ScriptLibraryBrowse => {
+                if self.is_editable(RowId::ScriptLibraryDir) {
+                    let from = ScriptLibraryDraft::parse(&self.script_library_draft)
+                        .or_else(|| self.effective.script_library_dir.clone());
+                    self.requests.push(SettingsRequest::PickScriptLibrary(from));
+                }
+                return;
+            }
+            Message::ScriptLibraryPicked(picked) => {
+                let Some(folder) = picked else {
+                    return;
+                };
+                self.script_library_draft = path_text(Some(&folder));
+                Edit::ScriptLibraryDir(Some(folder))
+            }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
             Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
             Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
@@ -2284,6 +2351,7 @@ impl SettingsModel {
         })?;
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
+        self.script_library_draft = path_text(effective.script_library_dir.as_deref());
         self.tab_title_draft = effective.tab_title.template.clone();
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
@@ -2523,7 +2591,12 @@ impl SettingsModel {
                 RowId::Hyperlinks,
             ]),
             SettingsSection::SmartCard => rows_card(&[RowId::Pkcs11Module]),
-            SettingsSection::Automation => rows_card(&[RowId::LocalApi]),
+            SettingsSection::Automation => rows_card(&[RowId::LocalApi, RowId::ScriptLibraryDir])
+                .push(
+                    text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
+                        .size(12)
+                        .style(secondary_text),
+                ),
             SettingsSection::TerminalInput => rows_card(&RowId::TERMINAL_INPUT),
             SettingsSection::RemoteDesktop => rows_card(&[RowId::RemoteActionBar]),
             SettingsSection::TabTitles => rows_card(&RowId::TAB_TITLES),
@@ -2700,6 +2773,16 @@ impl SettingsModel {
                     .on_submit(Message::Pkcs11Submitted)
                     .width(Length::Fill),
                 key_button(text(strings::BUTTON_APPLY)).on_press(Message::Pkcs11Submitted),
+            ]
+            .spacing(8)
+            .into(),
+            (RowId::ScriptLibraryDir, true) => row![
+                style::text_field(strings::SCRIPT_LIBRARY_DEFAULT, &self.script_library_draft)
+                    .on_input(Message::ScriptLibraryEdited)
+                    .on_submit(Message::ScriptLibrarySubmitted)
+                    .width(Length::Fill),
+                key_button(text(strings::BUTTON_BROWSE)).on_press(Message::ScriptLibraryBrowse),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::ScriptLibrarySubmitted),
             ]
             .spacing(8)
             .into(),
@@ -4043,6 +4126,122 @@ mod tests {
             ..LockedFields::default()
         });
         assert_eq!(find(&all_locked, RowId::TitleBar).state, RowState::Editable);
+    }
+
+    #[test]
+    fn the_script_folder_row_saves_the_typed_path_and_empty_or_default_restores_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::ScriptLibraryDir);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Default");
+        assert_eq!(model.effective().script_library_dir, None);
+        let library = dir.path().join("my scripts");
+
+        model.update(Message::ScriptLibraryEdited(format!(
+            "  {}  ",
+            library.display()
+        )));
+        model.update(Message::ScriptLibrarySubmitted);
+
+        assert_eq!(model.effective().script_library_dir, Some(library.clone()));
+        assert_eq!(
+            find(&model, RowId::ScriptLibraryDir).value,
+            library.display().to_string()
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .script_library_dir,
+            Some(library.clone()),
+            "reached the disk"
+        );
+
+        for restore in ["", "  ", "Default", "default"] {
+            model.update(Message::ScriptLibraryEdited(library.display().to_string()));
+            model.update(Message::ScriptLibrarySubmitted);
+            assert!(model.effective().script_library_dir.is_some());
+            model.update(Message::ScriptLibraryEdited(restore.to_owned()));
+            model.update(Message::ScriptLibrarySubmitted);
+            assert_eq!(model.effective().script_library_dir, None, "{restore:?}");
+            assert_eq!(find(&model, RowId::ScriptLibraryDir).value, "Default");
+        }
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::ScriptLibraryDir).state,
+            RowState::Editable,
+            "no policy governs it"
+        );
+    }
+
+    #[test]
+    fn a_relative_script_folder_is_reported_in_the_issues_line_and_not_used() {
+        let (mut model, _dir) = saving_model();
+
+        model.update(Message::ScriptLibraryEdited("scripts/mine".to_owned()));
+        model.update(Message::ScriptLibrarySubmitted);
+
+        let ours: Vec<_> = model
+            .settings_issues()
+            .filter(|issue| issue.key == "script_library_dir")
+            .collect();
+        assert_eq!(ours.len(), 1, "{:?}", model.policy_issues);
+        assert!(ours[0].reason.contains("not an absolute path"));
+        assert!(model.is_shown(SettingsSection::SettingsIssues));
+        let paths = portable_library_paths();
+        assert_eq!(
+            model.effective().script_library_root(&paths),
+            paths.scripts_dir(),
+            "the default folder is used"
+        );
+    }
+
+    fn portable_library_paths() -> AppPaths {
+        let exe = tempfile::tempdir().expect("tempdir");
+        std::fs::write(exe.path().join("portable"), b"").expect("marker");
+        AppPaths::resolve_from(exe.path()).expect("paths")
+    }
+
+    #[test]
+    fn browsing_asks_the_app_for_the_folder_dialog_and_the_answer_sets_the_path() {
+        let (mut model, dir) = saving_model();
+        let library = dir.path().join("picked");
+
+        model.update(Message::ScriptLibraryBrowse);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::PickScriptLibrary(None)]
+        );
+
+        model.update(Message::ScriptLibraryEdited(library.display().to_string()));
+        model.update(Message::ScriptLibraryBrowse);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::PickScriptLibrary(Some(library.clone()))],
+            "the dialog starts at the typed folder"
+        );
+        assert_eq!(
+            model.effective().script_library_dir,
+            None,
+            "browsing alone saves nothing"
+        );
+
+        model.update(Message::ScriptLibraryPicked(None));
+        assert_eq!(model.effective().script_library_dir, None, "cancelled");
+
+        let chosen = dir.path().join("chosen");
+        model.update(Message::ScriptLibraryPicked(Some(chosen.clone())));
+        assert_eq!(model.effective().script_library_dir, Some(chosen.clone()));
+        assert_eq!(model.script_library_draft, chosen.display().to_string());
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .script_library_dir,
+            Some(chosen)
+        );
     }
 
     #[test]
@@ -6427,8 +6626,8 @@ mod tests {
             (SettingsSection::Security, 1),
             // The PKCS#11 field and its Apply button.
             (SettingsSection::SmartCard, 2),
-            // The local API switch.
-            (SettingsSection::Automation, 1),
+            // The local API switch, the script folder field with its Browse and Apply buttons.
+            (SettingsSection::Automation, 4),
             // The three terminal input switches.
             (SettingsSection::TerminalInput, 3),
             // The remote action bar switch.
@@ -7104,7 +7303,7 @@ mod tests {
 
         fn create_all(paths: &AppPaths) {
             for kind in FolderKind::ALL {
-                std::fs::create_dir_all(kind.path(paths)).expect("folder");
+                std::fs::create_dir_all(kind.path(paths, &resolve_defaults())).expect("folder");
             }
         }
 
@@ -7145,6 +7344,40 @@ mod tests {
         }
 
         #[test]
+        fn the_scripts_folder_is_the_configured_script_library() {
+            let (paths, exe) = portable_paths();
+            let log = FolderLog::default();
+            let (mut model, _dir) = model_for(&paths, &log);
+            let scripts = |model: &SettingsModel| {
+                model
+                    .folders()
+                    .into_iter()
+                    .find(|f| f.kind == FolderKind::Scripts)
+                    .expect("scripts folder")
+            };
+            assert_eq!(
+                scripts(&model).path,
+                paths.scripts_dir(),
+                "unset: unchanged"
+            );
+
+            let library = exe.path().join("elsewhere");
+            std::fs::create_dir_all(&library).expect("folder");
+            model.update(Message::ScriptLibraryPicked(Some(library.clone())));
+
+            let row = scripts(&model);
+            assert_eq!(row.path, library);
+            assert!(row.exists);
+            model.update(Message::OpenFolder(FolderKind::Scripts));
+            assert_eq!(log.opened(), [library], "Open shows the configured folder");
+
+            model.update(Message::ScriptLibraryPicked(None));
+            model.update(Message::ScriptLibraryEdited(String::new()));
+            model.update(Message::ScriptLibrarySubmitted);
+            assert_eq!(scripts(&model).path, paths.scripts_dir());
+        }
+
+        #[test]
         fn each_open_button_opens_its_own_folder() {
             let (paths, _exe) = portable_paths();
             create_all(&paths);
@@ -7165,7 +7398,10 @@ mod tests {
                 );
                 model.update(Message::OpenFolder(kind));
             }
-            let expected: Vec<_> = FolderKind::ALL.iter().map(|k| k.path(&paths)).collect();
+            let expected: Vec<_> = FolderKind::ALL
+                .iter()
+                .map(|k| k.path(&paths, &resolve_defaults()))
+                .collect();
             assert_eq!(log.opened(), expected);
             assert!(model.open_error.is_none());
         }

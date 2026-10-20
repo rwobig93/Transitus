@@ -152,18 +152,19 @@ impl Default for Automation {
 }
 
 impl Automation {
-    /// Builds the host, the API over the stores in `data_dir` and the script host, gives the
-    /// button bars their script hooks and lists the library; returns the task that delivers
-    /// [`Event`]s, to start once.
+    /// Builds the host, the API over the stores in `data_dir` and the script host over the
+    /// library folder `library_root`, gives the button bars their script hooks and lists the
+    /// library; returns the task that delivers [`Event`]s, to start once.
     pub fn open(
         &mut self,
         data_dir: &Path,
+        library_root: &Path,
         locked: LockedFields,
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
         let host = Arc::new(GuiHost::new(self.events.clone(), vault));
-        let library = ScriptLibrary::in_data_dir(data_dir);
+        let library = ScriptLibrary::new(library_root.to_owned());
         if let Err(err) = library.ensure() {
             tracing::warn!(error = %err, "the script library folder could not be created");
         }

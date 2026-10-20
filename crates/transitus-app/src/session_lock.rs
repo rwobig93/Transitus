@@ -570,13 +570,19 @@ impl SessionLock {
         lock
     }
 
-    /// Where a new vault is created (`vault_dir`) and where the settings (`config_dir`) and the
-    /// sessions, button bars and scripts (`data_dir`) the credential manager checks for uses of
-    /// an entry are.
-    pub fn set_dirs(&mut self, config_dir: &Path, data_dir: &Path, vault_dir: PathBuf) {
+    /// Where a new vault is created (`vault_dir`) and where the settings (`config_dir`), the
+    /// sessions and button bars (`data_dir`) and the scripts (`library_root`) the credential
+    /// manager checks for uses of an entry are.
+    pub fn set_dirs(
+        &mut self,
+        config_dir: &Path,
+        data_dir: &Path,
+        library_root: PathBuf,
+        vault_dir: PathBuf,
+    ) {
         self.dirs = Some(Dirs {
             vault: vault_dir,
-            sources: Sources::new(config_dir, data_dir),
+            sources: Sources::new(config_dir, data_dir).with_library_root(library_root),
         });
     }
 

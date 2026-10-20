@@ -472,6 +472,11 @@ pub struct UserSettings {
     /// Override path to a PKCS#11 module for smart-card auth (2-7). `None`
     /// means auto-discovery of the platform's default module.
     pub pkcs11_module_path: Option<PathBuf>,
+    /// The script library folder, an absolute path; `None` keeps `<data dir>/scripts`. Only the
+    /// user sets it and it applies from the next start. A relative path is not used (see
+    /// [`crate::settings::ScriptLibrarySetting`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_library_dir: Option<PathBuf>,
     /// Terminal input options. A file written before these existed loads with the defaults.
     #[serde(default)]
     pub terminal_input: TerminalInputSettings,
@@ -557,6 +562,7 @@ impl Default for UserSettings {
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
+            script_library_dir: None,
             terminal_input: TerminalInputSettings::default(),
             remote_action_bar: default_remote_action_bar(),
             tab_title: TabTitle::app_default(),
@@ -1209,6 +1215,37 @@ mod tests {
     }
 
     #[test]
+    fn the_script_library_dir_loads_as_none_from_an_old_file_and_round_trips() {
+        assert_eq!(UserSettings::default().script_library_dir, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        store.save(&UserSettings::default()).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("script_library_dir"), "{text}");
+        assert_eq!(
+            store.load().expect("load").into_value().script_library_dir,
+            None
+        );
+
+        let library = dir.path().join("my scripts");
+        store
+            .save(&UserSettings {
+                script_library_dir: Some(library.clone()),
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("script_library_dir"), "{text}");
+        let loaded = store.load().expect("load").into_value();
+        assert_eq!(loaded.script_library_dir, Some(library));
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_remote_action_bar_is_on_by_default_persists_and_loads_on_from_an_old_file() {
         assert!(UserSettings::default().remote_action_bar);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1271,6 +1308,7 @@ mod tests {
             }),
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
+            script_library_dir: Some(PathBuf::from("/srv/scripts")),
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -1337,6 +1375,7 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
+            script_library_dir: Some(PathBuf::from(r"C:\scripts")),
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: true,

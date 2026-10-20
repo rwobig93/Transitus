@@ -150,6 +150,7 @@ pub const LABEL_REMOTE_ACTION_BAR: &str = "Remote action bar";
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
 pub const BUTTON_APPLY: &str = "Apply";
+pub const BUTTON_BROWSE: &str = "Browse...";
 pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soon as it ends";
 pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
 pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
@@ -4327,6 +4328,12 @@ pub fn scripts_manifest_error(message: &str) -> String {
 // Local automation API (8-3)
 pub const SECTION_AUTOMATION: &str = "Automation";
 pub const LABEL_LOCAL_API: &str = "Automation API";
+pub const LABEL_SCRIPT_LIBRARY_DIR: &str = "Script folder";
+pub const DESC_SCRIPT_LIBRARY_DIR: &str = "The folder the Scripts panel and button bar script buttons read scripts from, an absolute path. Moving existing scripts there is up to you";
+pub const NOTE_SCRIPT_LIBRARY_RESTART: &str =
+    "A changed script folder applies after Transitus restarts";
+pub const SCRIPT_LIBRARY_DEFAULT: &str = "Default";
+pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
 pub const LOCAL_API_NO_API: &str =

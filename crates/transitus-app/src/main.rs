@@ -9,6 +9,8 @@
 
 mod app;
 mod automation;
+#[cfg(test)]
+mod builtin_palette;
 mod child_window;
 mod chrome_keys;
 mod console;

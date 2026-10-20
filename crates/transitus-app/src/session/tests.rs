@@ -8,8 +8,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_core::model::{
     DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
-    Session, SessionId, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
-    TelnetSessionConfig, TerminalSettings, TransferMode,
+    Session, SessionId, SessionLogging, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
+    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
@@ -23,6 +23,7 @@ use transitus_ssh::transfer::{
 };
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
+use transitus_term::session_log::SessionLogPolicy;
 
 use super::connect::{ConnectionState, DisconnectReason};
 use super::prompt::PromptHub;
@@ -37,7 +38,7 @@ use super::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, Shared,
     SystemConnector,
 };
-use super::{Message, Sessions};
+use super::{LogSettings, Message, Sessions};
 use crate::app;
 use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
@@ -1165,6 +1166,93 @@ async fn an_admin_lock_keeps_session_logging_off() {
         !dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)
             .exists()
     );
+}
+
+/// Connects a quick Telnet session whose own logging choice is `choice` and reports how many
+/// transcript files that wrote, `None` when no `session-logs` folder exists.
+async fn logs_written(
+    choice: SessionLogging,
+    default: bool,
+    default_locked: bool,
+) -> Option<usize> {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = default;
+    h.locked.session_logging_default = default_locked;
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.logging = choice;
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+    close_tab(&mut h, tab);
+
+    std::fs::read_dir(dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME))
+        .ok()
+        .map(Iterator::count)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_set_to_on_logs_although_the_default_is_off() {
+    assert_eq!(
+        logs_written(SessionLogging::On, false, false).await,
+        Some(1)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_set_to_off_does_not_log_although_the_default_is_on() {
+    assert_eq!(logs_written(SessionLogging::Off, true, false).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_set_to_inherit_follows_the_default() {
+    assert_eq!(
+        logs_written(SessionLogging::Inherit, true, false).await,
+        Some(1)
+    );
+    assert_eq!(
+        logs_written(SessionLogging::Inherit, false, false).await,
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_lock_beats_a_session_set_to_on() {
+    assert_eq!(logs_written(SessionLogging::On, false, true).await, None);
+}
+
+#[test]
+fn log_settings_decide_by_choice_default_and_admin_lock() {
+    for (choice, default, forced_off, expected) in [
+        (SessionLogging::Inherit, false, false, false),
+        (SessionLogging::Inherit, false, true, false),
+        (SessionLogging::Inherit, true, false, true),
+        (SessionLogging::Inherit, true, true, false),
+        (SessionLogging::Off, false, false, false),
+        (SessionLogging::Off, false, true, false),
+        (SessionLogging::Off, true, false, false),
+        (SessionLogging::Off, true, true, false),
+        (SessionLogging::On, false, false, true),
+        (SessionLogging::On, false, true, false),
+        (SessionLogging::On, true, false, true),
+        (SessionLogging::On, true, true, false),
+    ] {
+        let settings = LogSettings {
+            enabled: default,
+            policy: if forced_off {
+                SessionLogPolicy::forced_off()
+            } else {
+                SessionLogPolicy::unrestricted()
+            },
+            directory: None,
+        };
+        assert_eq!(
+            settings.wanted(choice),
+            expected,
+            "{choice:?}, default {default}, forced off {forced_off}"
+        );
+    }
 }
 
 #[test]

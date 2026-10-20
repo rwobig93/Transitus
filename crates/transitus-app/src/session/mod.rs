@@ -67,7 +67,7 @@ use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{SessionId, TerminalSettings};
+use transitus_core::model::{SessionId, SessionLogging, TerminalSettings};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
@@ -225,6 +225,20 @@ struct LogSettings {
     enabled: bool,
     policy: SessionLogPolicy,
     directory: Option<PathBuf>,
+}
+
+impl LogSettings {
+    /// Whether a session with the logging `choice` writes a transcript; an admin lock beats it.
+    fn wanted(&self, choice: SessionLogging) -> bool {
+        if self.policy.is_forced_off() {
+            return false;
+        }
+        match choice {
+            SessionLogging::On => true,
+            SessionLogging::Off => false,
+            SessionLogging::Inherit => self.enabled,
+        }
+    }
 }
 
 /// How a connect goes on once [`Sessions::resolve_username`] looked for its username.
@@ -1014,7 +1028,7 @@ impl Sessions {
     }
 
     fn start_log(&self, spec: &ConnectSpec, status: &mut SessionStatus) -> Option<SessionLogger> {
-        if !self.log.enabled || self.log.policy.is_forced_off() {
+        if !self.log.wanted(spec.terminal.logging) {
             return None;
         }
         let directory = self.log.directory.clone()?;

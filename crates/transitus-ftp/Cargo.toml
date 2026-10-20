@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 # `ring` only: aws-lc-sys carries the OpenSSL license, which `deny.toml` does not allow.
 rustls-platform-verifier = "0.7.1"
-sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

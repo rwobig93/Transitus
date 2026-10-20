@@ -1,0 +1,458 @@
+//! Certificate pin files: the text files where the protocol crates remember the server
+//! certificates and keys the user chose to trust, like SSH's known_hosts.
+//!
+//! [`PinFile`] owns the file handling every pin file shares: reads capped at
+//! [`PinFile::MAX_BYTES`] (a missing file has no pins), and writes that create the private
+//! directory, lock it against other processes, re-read the file, replace or remove the matching
+//! lines and write the result atomically. Lines a store cannot read (comments, hand edits, a
+//! newer build's format) are kept on every rewrite. A file that is too large or unreadable is
+//! never rewritten: the write fails instead of losing its lines.
+//!
+//! # Line formats
+//!
+//! - Endpoint pins ([`EndpointPinFile`], RDP and FTPS): `<endpoint> sha256:<hex>`, the
+//!   endpoint `host:port` ASCII-lowercased ([`EndpointPinFile::key`]) and the fingerprint as
+//!   64 lowercase hex digits. The first write puts a `#` header line on top. Lines starting
+//!   with `#` are comments; when an endpoint has several lines the last one counts.
+//! - VNC identities (`transitus-app` `vnc/pins.rs`): `host port kind fingerprint
+//!   [display=<text>]`, `kind` `tls` or `ra2`, the fingerprint in colon-separated hex, no
+//!   header; the first matching line counts. That grammar stays with its store and uses
+//!   [`PinFile`] for the I/O.
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use super::{AtomicWriteError, AtomicWriter, FileLock, LockError, ensure_private_dir};
+
+/// The SHA-256 fingerprint of a DER certificate.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint([u8; 32]);
+
+impl Fingerprint {
+    pub fn of(der: &[u8]) -> Self {
+        Self(Sha256::digest(der).into())
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// `sha256:<64 hex digits>`, the form [`fmt::Debug`] writes; anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix("sha256:")?;
+        if hex.len() != 64 || !hex.is_ascii() {
+            return None;
+        }
+        let mut bytes = [0; 32];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+
+    /// `AB:CD:...`, the way certificate dialogs show it.
+    pub fn colon_hex(&self) -> String {
+        self.0
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+}
+
+impl fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("sha256:")?;
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// Why a pin file could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum PinFileError {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{0} is larger than 1 MiB")]
+    TooLarge(PathBuf),
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(transparent)]
+    Write(#[from] AtomicWriteError),
+}
+
+/// One pin file (see the module docs). Keep it in a directory of its own: the write lock is
+/// per directory.
+#[derive(Debug)]
+pub struct PinFile {
+    path: PathBuf,
+    header: Option<&'static str>,
+    lock_timeout: Duration,
+}
+
+impl PinFile {
+    /// Largest file read; anything bigger is refused rather than parsed.
+    pub const MAX_BYTES: u64 = 1024 * 1024;
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            header: None,
+            lock_timeout: Self::LOCK_TIMEOUT,
+        }
+    }
+
+    /// `header` (whole lines, ending in a newline) goes on top when a write starts a new file.
+    #[must_use]
+    pub fn with_header(mut self, header: &'static str) -> Self {
+        self.header = Some(header);
+        self
+    }
+
+    /// How long a write waits for another writer's lock (5 s unless changed).
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The whole file; empty when it does not exist.
+    pub fn read(&self) -> Result<String, PinFileError> {
+        let io = |source| PinFileError::Io {
+            path: self.path.clone(),
+            source,
+        };
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.len() > Self::MAX_BYTES => {
+                Err(PinFileError::TooLarge(self.path.clone()))
+            }
+            Ok(_) => std::fs::read_to_string(&self.path).map_err(io),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) => Err(io(err)),
+        }
+    }
+
+    /// Drops every line `is_replaced` matches and appends `new_line` (without its newline),
+    /// under the lock. Lines are rewritten with `\n` endings; an empty file gets the header.
+    pub fn replace(
+        &self,
+        is_replaced: impl Fn(&str) -> bool,
+        new_line: &str,
+    ) -> Result<(), PinFileError> {
+        let _lock = self.lock()?;
+        let old = self.read()?;
+        let mut text = String::with_capacity(old.len() + new_line.len() + 1);
+        if old.is_empty() {
+            text.push_str(self.header.unwrap_or_default());
+        }
+        for line in old.lines().filter(|line| !is_replaced(line)) {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text.push_str(new_line);
+        text.push('\n');
+        AtomicWriter::write(&self.path, text.as_bytes())?;
+        Ok(())
+    }
+
+    /// Drops every line `is_removed` matches (it sees the line without its line ending) and
+    /// keeps all other bytes as they are. `false`, with the file not rewritten (nor created),
+    /// when nothing matched.
+    pub fn remove(&self, is_removed: impl Fn(&str) -> bool) -> Result<bool, PinFileError> {
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let _lock = self.lock()?;
+        let old = self.read()?;
+        let mut removed = false;
+        let kept: String = old
+            .split_inclusive('\n')
+            .filter(|raw| {
+                let line = raw.strip_suffix('\n').unwrap_or(raw);
+                let matched = is_removed(line.strip_suffix('\r').unwrap_or(line));
+                removed |= matched;
+                !matched
+            })
+            .collect();
+        if removed {
+            AtomicWriter::write(&self.path, kept.as_bytes())?;
+        }
+        Ok(removed)
+    }
+
+    /// The file's directory (created private when missing) locked against other writers.
+    fn lock(&self) -> Result<FileLock, PinFileError> {
+        let dir = match self.path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        ensure_private_dir(dir).map_err(|source| PinFileError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        Ok(FileLock::acquire_timeout(dir, self.lock_timeout)?)
+    }
+}
+
+/// A pin file of `<endpoint> sha256:<hex>` lines (see the module docs), the format the RDP
+/// and FTPS stores share.
+#[derive(Debug)]
+pub struct EndpointPinFile {
+    file: PinFile,
+}
+
+impl EndpointPinFile {
+    /// `header` names the store, e.g. `# Transitus RDP server certificates (...)\n`.
+    pub fn new(path: impl Into<PathBuf>, header: &'static str) -> Self {
+        Self::from_file(PinFile::new(path).with_header(header))
+    }
+
+    pub fn from_file(file: PinFile) -> Self {
+        Self { file }
+    }
+
+    /// The form endpoints are compared and stored in: ASCII-lowercased, so `Host:3389` and
+    /// `host:3389` share a pin.
+    pub fn key(endpoint: &str) -> String {
+        endpoint.to_ascii_lowercase()
+    }
+
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+
+    /// The fingerprint pinned for `endpoint`; the last line wins when there are several.
+    pub fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinFileError> {
+        let wanted = Self::key(endpoint);
+        Ok(self
+            .file
+            .read()?
+            .lines()
+            .filter_map(Self::parse_line)
+            .filter(|(line_endpoint, _)| Self::key(line_endpoint) == wanted)
+            .map(|(_, fingerprint)| fingerprint)
+            .next_back())
+    }
+
+    /// Pins `fingerprint` for `endpoint`, replacing its older lines.
+    pub fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinFileError> {
+        let wanted = Self::key(endpoint);
+        self.file.replace(
+            |line| Self::parse_line(line).is_some_and(|(e, _)| Self::key(e) == wanted),
+            &format!("{wanted} {fingerprint:?}"),
+        )
+    }
+
+    /// Removes the pin of `endpoint`; `false` when it had none.
+    pub fn forget(&self, endpoint: &str) -> Result<bool, PinFileError> {
+        let wanted = Self::key(endpoint);
+        self.file
+            .remove(|line| Self::parse_line(line).is_some_and(|(e, _)| Self::key(e) == wanted))
+    }
+
+    /// The endpoint and fingerprint of a pin line, `None` for comments and unreadable lines.
+    fn parse_line(line: &str) -> Option<(&str, Fingerprint)> {
+        let line = line.trim();
+        if line.starts_with('#') {
+            return None;
+        }
+        let (endpoint, fingerprint) = line.split_once(char::is_whitespace)?;
+        Some((endpoint, Fingerprint::parse(fingerprint.trim())?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = "# Test pins (endpoint sha256:<fingerprint>)\n";
+    const AB: &str = "sha256:abababababababababababababababababababababababababababababababab";
+    const CD: &str = "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+    fn fp(byte: u8) -> Fingerprint {
+        Fingerprint::from_bytes([byte; 32])
+    }
+
+    fn endpoint_pins(dir: &Path) -> EndpointPinFile {
+        EndpointPinFile::new(dir.join("store").join("certificates"), HEADER)
+    }
+
+    fn file_text(path: &Path) -> String {
+        std::fs::read_to_string(path).expect("pin file")
+    }
+
+    #[test]
+    fn fingerprints_round_trip_and_reject_garbage() {
+        let of = Fingerprint::of(b"certificate");
+        assert_eq!(Fingerprint::parse(&format!("{of:?}")), Some(of));
+        assert_eq!(Fingerprint::parse(AB), Some(fp(0xab)));
+        assert_eq!(format!("{:?}", fp(0xab)), AB);
+        assert_eq!(of.colon_hex().len(), 32 * 3 - 1);
+        assert!(fp(0xab).colon_hex().starts_with("AB:AB:"));
+        let short = &AB[..AB.len() - 2];
+        let long = format!("{of:?}0");
+        let wide = format!("sha256:{}\u{e9}", &AB[7..69]);
+        for bad in ["sha256:zz", "md5:00", "", "sha256:", short, &long, &wide] {
+            assert_eq!(Fingerprint::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn replace_keeps_other_lines_and_comments_and_appends_the_new_line() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pins");
+        std::fs::write(&path, "# comment\r\nkeep 1\ndrop 1\nnot a pin").expect("write");
+        let file = PinFile::new(&path).with_header("# unused\n");
+        file.replace(|line| line.starts_with("drop "), "new 2")
+            .expect("replace");
+        assert_eq!(file_text(&path), "# comment\nkeep 1\nnot a pin\nnew 2\n");
+    }
+
+    #[test]
+    fn the_header_is_written_once_on_the_first_write() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        pins.pin("a:1", fp(1)).expect("pin");
+        pins.pin("b:1", fp(2)).expect("pin");
+        pins.pin("a:1", fp(3)).expect("pin");
+        let text = file_text(pins.path());
+        assert!(text.starts_with(HEADER), "{text}");
+        assert_eq!(text.matches(HEADER).count(), 1, "{text}");
+
+        let bare = PinFile::new(dir.path().join("bare"));
+        bare.replace(|_| false, "x").expect("replace");
+        assert_eq!(file_text(bare.path()), "x\n");
+    }
+
+    #[test]
+    fn endpoint_keys_are_case_folded_and_the_last_line_wins() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        assert_eq!(pins.pinned("host:1").expect("read"), None);
+        pins.pin("Host:1", fp(1)).expect("pin");
+        assert_eq!(pins.pinned("HOST:1").expect("read"), Some(fp(1)));
+        assert_eq!(EndpointPinFile::key("HoSt.Example:22"), "host.example:22");
+
+        std::fs::write(
+            pins.path(),
+            format!("host:1 {AB}\nHOST:1 {CD}\nother:1 {AB}\n"),
+        )
+        .expect("write");
+        assert_eq!(pins.pinned("host:1").expect("read"), Some(fp(0xcd)));
+        pins.pin("hOst:1", fp(1)).expect("replace");
+        let text = file_text(pins.path());
+        assert_eq!(text, format!("other:1 {AB}\nhost:1 {:?}\n", fp(1)));
+    }
+
+    #[test]
+    fn a_corrupt_line_is_skipped_on_read_and_kept_on_rewrite() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        std::fs::create_dir_all(pins.path().parent().expect("dir")).expect("dir");
+        let corrupt = format!("host:1 {}zz", &AB[..AB.len() - 2]);
+        std::fs::write(pins.path(), format!("{corrupt}\nhost:1\n# host:1 {AB}\n")).expect("write");
+        assert_eq!(pins.pinned("host:1").expect("read"), None);
+        pins.pin("host:1", fp(1)).expect("pin");
+        assert_eq!(
+            file_text(pins.path()),
+            format!("{corrupt}\nhost:1\n# host:1 {AB}\nhost:1 {:?}\n", fp(1))
+        );
+    }
+
+    #[test]
+    fn an_oversized_file_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        std::fs::create_dir_all(pins.path().parent().expect("dir")).expect("dir");
+        let big = vec![b'#'; PinFile::MAX_BYTES as usize + 1];
+        std::fs::write(pins.path(), &big).expect("write");
+        assert!(matches!(pins.pinned("h:1"), Err(PinFileError::TooLarge(_))));
+        assert!(matches!(
+            pins.pin("h:1", fp(1)),
+            Err(PinFileError::TooLarge(_))
+        ));
+        assert!(matches!(pins.forget("h:1"), Err(PinFileError::TooLarge(_))));
+        assert_eq!(std::fs::read(pins.path()).expect("file"), big);
+    }
+
+    #[test]
+    fn a_write_fails_while_another_handle_holds_the_lock() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pins");
+        std::fs::write(&path, "keep 1\n").expect("write");
+        let file = PinFile::new(&path).with_lock_timeout(Duration::ZERO);
+        let held = FileLock::try_acquire(dir.path()).expect("lock");
+        assert!(matches!(
+            file.replace(|_| false, "new 1"),
+            Err(PinFileError::Lock(_))
+        ));
+        assert!(matches!(file.remove(|_| true), Err(PinFileError::Lock(_))));
+        drop(held);
+        assert_eq!(file_text(&path), "keep 1\n");
+        file.replace(|_| false, "new 1").expect("free again");
+    }
+
+    #[test]
+    fn remove_drops_the_matching_lines_and_keeps_every_other_byte() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        assert!(!pins.forget("a:1").expect("missing file"));
+        assert!(!pins.path().exists(), "forgetting creates no file");
+
+        pins.pin("a:1", fp(1)).expect("pin");
+        pins.pin("b:1", fp(2)).expect("pin");
+        let mut text = file_text(pins.path());
+        text.push_str("garbage line\r\n# comment");
+        std::fs::write(pins.path(), &text).expect("write");
+
+        assert!(!pins.forget("c:1").expect("forget"));
+        assert_eq!(file_text(pins.path()), text, "nothing matched");
+        assert!(pins.forget("A:1").expect("forget"));
+        assert_eq!(pins.pinned("a:1").expect("read"), None);
+        assert_eq!(pins.pinned("b:1").expect("read"), Some(fp(2)));
+        let expected = text.replace(&format!("a:1 {:?}\n", fp(1)), "");
+        assert_eq!(file_text(pins.path()), expected);
+        assert!(expected.ends_with("garbage line\r\n# comment"));
+    }
+
+    #[test]
+    fn remove_sees_lines_without_their_line_endings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pins");
+        std::fs::write(&path, "a\r\nb\nc").expect("write");
+        let file = PinFile::new(&path);
+        assert!(
+            file.remove(|line| line == "a" || line == "c")
+                .expect("remove")
+        );
+        assert_eq!(file_text(&path), "b\n");
+    }
+
+    #[test]
+    fn the_endpoint_format_matches_the_golden_bytes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        pins.pin("Host.Example:3389", fp(0xab)).expect("pin");
+        pins.pin("other:3389", fp(0xcd)).expect("pin");
+        let golden = format!("{HEADER}host.example:3389 {AB}\nother:3389 {CD}\n");
+        assert_eq!(file_text(pins.path()), golden);
+
+        // A file of an earlier build: comments, a blank line, CRLF and a superseded line.
+        std::fs::write(
+            pins.path(),
+            format!("{HEADER}\nHOST:1 {AB}\r\nother:2  {CD} \nhost:1 {CD}\n"),
+        )
+        .expect("write");
+        assert_eq!(pins.pinned("host:1").expect("read"), Some(fp(0xcd)));
+        assert_eq!(pins.pinned("Other:2").expect("read"), Some(fp(0xcd)));
+        assert_eq!(pins.pinned("other:1").expect("read"), None);
+    }
+}

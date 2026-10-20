@@ -10,24 +10,21 @@
 //! the previous display unknown. A line with it is ignored by a build that predates it (the
 //! pin is then unknown there and asked again). Lines that do not parse are kept on rewrite and
 //! otherwise ignored; a changed identity replaces its pin only after the user accepted it
-//! (7-13).
+//! (7-13). The file I/O (size cap, lock, atomic rewrite) is the shared [`PinFile`]; a file it
+//! cannot read (larger than 1 MiB, unreadable) has no pins, and writes to it fail rather than
+//! replace it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
-use transitus_core::storage::{AtomicWriter, FileLock, ensure_private_dir};
+use transitus_core::storage::PinFile;
 use transitus_rfb::security::{Fingerprint, IdentityKind, PinDisplay, PinStore};
-
-/// Largest file read; a bigger one is treated as empty rather than loaded.
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The on-disk pin store. Reads go to the file every time (pins are rare and small), so
 /// several windows or instances see each other's pins.
 #[derive(Debug)]
 pub struct FilePinStore {
-    path: PathBuf,
+    file: PinFile,
     /// Serialises this process's writers; the file lock covers other processes.
     write: Mutex<()>,
 }
@@ -35,7 +32,7 @@ pub struct FilePinStore {
 impl FilePinStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
-            path: path.into(),
+            file: PinFile::new(path),
             write: Mutex::new(()),
         }
     }
@@ -46,23 +43,7 @@ impl FilePinStore {
     }
 
     fn read(&self) -> String {
-        match std::fs::metadata(&self.path) {
-            Ok(meta) if meta.len() <= MAX_FILE_BYTES => {
-                std::fs::read_to_string(&self.path).unwrap_or_default()
-            }
-            _ => String::new(),
-        }
-    }
-
-    /// The store's directory (created when missing) locked against other processes.
-    fn lock_dir(&self) -> Result<FileLock, String> {
-        let dir = self
-            .path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        ensure_private_dir(dir).map_err(|err| err.to_string())?;
-        FileLock::acquire_timeout(dir, LOCK_TIMEOUT).map_err(|err| err.to_string())
+        self.file.read().unwrap_or_default()
     }
 }
 
@@ -106,6 +87,11 @@ impl<'a> Entry<'a> {
     fn is(&self, host: &str, port: u16, kind: &str) -> bool {
         self.host.eq_ignore_ascii_case(host) && self.port == port && self.kind == kind
     }
+
+    /// Whether `line` is a well-formed pin of that server and kind.
+    fn line_is(line: &str, host: &str, port: u16, kind: &str) -> bool {
+        Entry::parse(line).is_some_and(|entry| entry.is(host, port, kind))
+    }
 }
 
 impl PinStore for FilePinStore {
@@ -137,43 +123,24 @@ impl PinStore for FilePinStore {
             return Err(format!("cannot pin an identity for host {host:?}"));
         }
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let _lock = self.lock_dir()?;
         let name = kind_name(kind);
-        let mut text: String = self
-            .read()
-            .lines()
-            .filter(|line| {
-                // Replace an earlier pin for the same server and kind (the user accepted a
-                // changed identity).
-                Entry::parse(line).is_none_or(|entry| !entry.is(host, port, name))
-            })
-            .map(|line| format!("{line}\n"))
-            .collect();
-        text.push_str(&format!("{host} {port} {name} {fingerprint}"));
+        let mut line = format!("{host} {port} {name} {fingerprint}");
         if let Some(display) = display.and_then(PinDisplay::clean) {
-            text.push_str(&format!(" display={display}"));
+            line.push_str(&format!(" display={display}"));
         }
-        text.push('\n');
-        AtomicWriter::write(&self.path, text.as_bytes()).map_err(|err| err.to_string())
+        // Replaces an earlier pin for the same server and kind (the user accepted a changed
+        // identity).
+        self.file
+            .replace(|old| Entry::line_is(old, host, port, name), &line)
+            .map_err(|err| err.to_string())
     }
 
     fn forget(&self, host: &str, port: u16, kind: IdentityKind) -> Result<bool, String> {
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.path.exists() {
-            return Ok(false);
-        }
-        let _lock = self.lock_dir()?;
         let name = kind_name(kind);
-        let before = self.read();
-        let kept: String = before
-            .split_inclusive('\n')
-            .filter(|line| Entry::parse(line).is_none_or(|entry| !entry.is(host, port, name)))
-            .collect();
-        if kept.len() == before.len() {
-            return Ok(false);
-        }
-        AtomicWriter::write(&self.path, kept.as_bytes()).map_err(|err| err.to_string())?;
-        Ok(true)
+        self.file
+            .remove(|line| Entry::line_is(line, host, port, name))
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -474,5 +441,66 @@ mod tests {
             store.pinned_display("big", 2, IdentityKind::TlsCertificate),
             Some("b".repeat(PinDisplay::MAX_LEN))
         );
+    }
+
+    /// The bytes the store wrote before the shared pin file (lines with and without a display
+    /// form): both builds read each other's files.
+    #[test]
+    fn the_file_matches_the_golden_bytes_of_earlier_builds() {
+        const AB: &str = "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB";
+        const CD: &str = "CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD";
+        let golden = format!("vnc.lan 5900 tls {AB}\nvnc.lan 5900 ra2 {CD} display=12-34-56\n");
+        let (ab, cd) = (
+            Fingerprint::from_bytes([0xab; 32]),
+            Fingerprint::from_bytes([0xcd; 32]),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = FilePinStore::default_path(dir.path());
+        let store = FilePinStore::new(&path);
+        store
+            .pin("vnc.lan", 5900, IdentityKind::TlsCertificate, ab, None)
+            .unwrap();
+        store
+            .pin(
+                "vnc.lan",
+                5900,
+                IdentityKind::Ra2PublicKey,
+                cd,
+                Some("12-34-56"),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), golden);
+
+        std::fs::write(&path, format!("{golden}VNC.lan 5900 tls {CD}\n")).unwrap();
+        assert_eq!(
+            store.pinned("vnc.lan", 5900, IdentityKind::TlsCertificate),
+            Some(ab),
+            "the first line wins"
+        );
+        assert_eq!(
+            store.pinned("vnc.lan", 5900, IdentityKind::Ra2PublicKey),
+            Some(cd)
+        );
+        assert_eq!(ra2_display(&store), Some("12-34-56".into()));
+    }
+
+    #[test]
+    fn an_oversized_file_reads_as_no_pins_and_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_servers");
+        let mut big = format!("vnc.lan 5900 tls {}\n", Fingerprint::of(b"cert")).into_bytes();
+        big.resize(PinFile::MAX_BYTES as usize + 1, b'#');
+        std::fs::write(&path, &big).unwrap();
+        let store = FilePinStore::new(&path);
+        let tls = IdentityKind::TlsCertificate;
+
+        assert_eq!(store.pinned("vnc.lan", 5900, tls), None);
+        assert!(
+            store
+                .pin("other", 5900, tls, Fingerprint::of(b"x"), None)
+                .is_err()
+        );
+        assert!(store.forget("vnc.lan", 5900, tls).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), big, "the file is untouched");
     }
 }

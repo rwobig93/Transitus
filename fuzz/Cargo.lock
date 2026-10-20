@@ -3080,6 +3080,7 @@ dependencies = [
  "bitflags",
  "semver",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml",

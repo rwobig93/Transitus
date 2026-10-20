@@ -241,8 +241,9 @@ pub struct PreeditGlyph {
     pub slot: AtlasSlot,
 }
 
-/// Rasterizes the preedit's clusters into `atlas`. Clusters that no longer fit are dropped
-/// (drawn as blank cells); the next grid rebuild resets a full atlas anyway.
+/// Rasterizes the preedit's clusters into `atlas` right after a frame build, as part of it: the
+/// atlas may evict pages the build did not use, never the frame's glyphs. Clusters that still
+/// do not fit are dropped (drawn as blank cells).
 pub fn rasterize(
     cells: &[PreeditCell],
     atlas: &mut GlyphAtlas,

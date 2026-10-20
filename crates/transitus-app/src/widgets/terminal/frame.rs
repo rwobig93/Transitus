@@ -189,7 +189,7 @@ pub struct FrameInputs<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildStats {
     pub rows_changed: usize,
-    /// Glyphs dropped because even a maximum-size atlas was full.
+    /// Glyphs dropped because this frame needed more than a maximum-size atlas holds.
     pub glyphs_dropped: usize,
 }
 
@@ -242,7 +242,10 @@ pub struct FrameBuilder {
 
 impl FrameBuilder {
     /// Rebuilds every visible row into `frame`, bumping the revision of rows that changed.
-    /// With `allow_overflow` a full atlas drops glyphs instead of failing.
+    /// Every row is looked up again, so a glyph the atlas evicted since the last build never
+    /// lingers in `frame`, and the atlas never evicts a glyph of this build. `AtlasFull` means
+    /// the frame does not fit even after eviction; with `allow_overflow` the excess glyphs are
+    /// dropped instead.
     pub fn build(
         &mut self,
         inputs: &FrameInputs<'_>,
@@ -267,6 +270,7 @@ impl FrameBuilder {
             frame.reshape(rows, cols);
         }
         let revision = frame.revision + 1;
+        atlas.begin_build();
         frame.top_abs = inputs.top_abs;
         frame.link_table.clear();
 
@@ -631,5 +635,80 @@ pub(crate) mod tests {
             .build(&inputs, &mut tiny, &mut raster, &metrics, &mut frame, true)
             .expect("overflow allowed");
         assert!(lenient.glyphs_dropped > 0);
+
+        // At its maximum size eviction cannot make room for a frame of 52 distinct glyphs
+        // when the whole atlas holds 12.
+        let mut max = GlyphAtlas::with_limits(64, 64, 32);
+        let strict = builder.build(&inputs, &mut max, &mut raster, &metrics, &mut frame, false);
+        assert_eq!(strict, Err(AtlasFull));
+        let lenient = builder
+            .build(&inputs, &mut max, &mut raster, &metrics, &mut frame, true)
+            .expect("overflow allowed");
+        assert!(lenient.glyphs_dropped >= 40);
+    }
+
+    #[test]
+    fn a_corpus_larger_than_the_atlas_draws_every_frame_without_drops() {
+        use super::super::glyph_atlas::tests::{InkRasterizer, SimTexture};
+
+        // 128x128 at its maximum in 64x64 pages: at most 84 narrow glyphs at a time, while the
+        // frames below show 146 distinct ones, 30 per frame.
+        let mut atlas = GlyphAtlas::with_limits(128, 128, 64);
+        let mut texture = SimTexture::new(128);
+        let metrics = test_metrics(1.0);
+        let highlight = HighlightEngine::new(ProfileSelection::new(None));
+        let mut frame = CellFrame::default();
+        let mut builder = FrameBuilder::default();
+        let mut narrow = '\u{100}'..='\u{17f}';
+        let mut wide = '\u{4e00}'..;
+        let epoch = atlas.epoch();
+
+        for _ in 0..5 {
+            // `A` on every frame, 23 new narrow glyphs and 6 new wide ones.
+            let rows: [Vec<char>; 3] = [
+                std::iter::once('A')
+                    .chain(narrow.by_ref().take(11))
+                    .collect(),
+                narrow.by_ref().take(12).collect(),
+                wide.by_ref().take(6).collect(),
+            ];
+            let text = rows
+                .iter()
+                .map(|row| row.iter().collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let parser = parser(3, 12, text.as_bytes());
+            let inputs = FrameInputs {
+                parser: &parser,
+                highlight: &highlight,
+                top_abs: 0,
+            };
+            let stats = builder
+                .build(
+                    &inputs,
+                    &mut atlas,
+                    &mut InkRasterizer,
+                    &metrics,
+                    &mut frame,
+                    false,
+                )
+                .expect("each frame fits");
+            assert_eq!(stats.glyphs_dropped, 0);
+            texture.apply(&atlas.take_pending());
+
+            for (r, row) in rows.iter().enumerate() {
+                let is_wide = r == 2;
+                let step = if is_wide { 2 } else { 1 };
+                for (i, c) in row.iter().enumerate() {
+                    let cell = frame.cell(r, i * step).expect("cell");
+                    let style = GlyphStyle::new(false, false, is_wide);
+                    let ink = InkRasterizer::ink(&c.to_string(), style);
+                    assert!(!cell.glyph.is_empty(), "{c} has a glyph");
+                    assert!(texture.holds(&cell.glyph, ink), "{c} shows its own pixels");
+                }
+            }
+        }
+        assert_eq!(atlas.epoch(), epoch, "no reset, no texture recreation");
+        assert!(atlas.evictions() > 0);
     }
 }

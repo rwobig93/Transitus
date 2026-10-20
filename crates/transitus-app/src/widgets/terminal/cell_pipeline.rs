@@ -169,6 +169,8 @@ impl SyncState {
                 atlas.reset_requested = true;
             }
         }
+        // Page eviction keeps the epoch: uploads into a reclaimed page come after the ones they
+        // replace (push order), so the overwrites win on this entry's texture.
         if !atlas.reset_requested && !atlas.pending.is_empty() {
             plan.atlas_uploads = std::mem::take(&mut atlas.pending);
             atlas.consumed = true;
@@ -830,6 +832,64 @@ mod tests {
         let mut first = SyncState::default();
         first.plan(&mut shared, 1, globals(1.0));
         assert!(shared.atlas.consumed);
+
+        let mut late = SyncState::default();
+        let plan = late.plan(&mut shared, 1, globals(1.0));
+        assert!(shared.atlas.reset_requested);
+        assert!(plan.atlas_uploads.is_empty());
+    }
+
+    #[test]
+    fn an_eviction_keeps_the_texture_and_a_late_consumer_still_resets() {
+        use transitus_term::grid::Grapheme;
+
+        use super::super::glyph_atlas::tests::{InkRasterizer, SimTexture};
+        use super::super::glyph_atlas::{AtlasSlot, GlyphAtlas, GlyphStyle};
+
+        fn build(
+            atlas: &mut GlyphAtlas,
+            chars: std::ops::RangeInclusive<char>,
+        ) -> Vec<(char, AtlasSlot)> {
+            atlas.begin_build();
+            chars
+                .map(|c| {
+                    let slot = atlas
+                        .glyph(
+                            Grapheme::Char(c),
+                            GlyphStyle::default(),
+                            &mut InkRasterizer,
+                            &test_metrics(1.0),
+                        )
+                        .expect("fits");
+                    (c, slot)
+                })
+                .collect()
+        }
+
+        // Four 32x32 pages of three glyphs; the second build evicts two of them.
+        let mut atlas = GlyphAtlas::with_limits(64, 64, 32);
+        let mut texture = SimTexture::new(64);
+        let mut shared = shared(1, 2);
+        shared.atlas = AtlasSync::default();
+        let mut first = SyncState::default();
+
+        let survivors = build(&mut atlas, 'A'..='L').split_off(9);
+        shared.atlas.absorb(&mut atlas);
+        let plan = first.plan(&mut shared, 1, globals(1.0));
+        assert_eq!(plan.atlas_recreate, Some((64, 64)));
+        texture.apply(&plan.atlas_uploads);
+
+        let evicting = build(&mut atlas, 'M'..='R');
+        assert_eq!(atlas.evictions(), 2);
+        shared.atlas.absorb(&mut atlas);
+        let plan = first.plan(&mut shared, 1, globals(1.0));
+        assert_eq!(plan.atlas_recreate, None, "same epoch, same texture");
+        assert_eq!(plan.atlas_uploads.len(), 6);
+        texture.apply(&plan.atlas_uploads);
+        for (c, slot) in survivors.iter().chain(&evicting) {
+            let ink = InkRasterizer::ink(&c.to_string(), GlyphStyle::default());
+            assert!(texture.holds(slot, ink), "{c} reads its own texels");
+        }
 
         let mut late = SyncState::default();
         let plan = late.plan(&mut shared, 1, globals(1.0));

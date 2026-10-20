@@ -25,6 +25,17 @@
 //! on a background thread at start-up so the UI thread does not pay for it. Tests use
 //! [`Fonts::embedded`], which loads only the bundled fonts, so their metrics are identical on
 //! every host.
+//!
+//! # Pages and eviction
+//!
+//! The atlas is tiled into square pages ([`ATLAS_PAGE_SIZE`]), each packed on its own. Every
+//! frame build starts with [`GlyphAtlas::begin_build`], and each glyph lookup stamps its page
+//! with that build. Below the maximum size a full atlas asks the caller to grow it (a reset).
+//! At the maximum size the least recently used page that the current build has not touched is
+//! cleared and reused instead: its glyphs are forgotten, the epoch stays, and the uploads of
+//! new glyphs overwrite the page's texels on the GPU (nearest sampling of exact glyph
+//! rectangles never reads the stale texels around them). Only when every page holds a glyph
+//! of the current build does the atlas report [`AtlasFull`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
@@ -54,6 +65,10 @@ pub const ATLAS_INITIAL_SIZE: u16 = 512;
 /// Largest atlas side. 2048 is the `max_texture_dimension_2d` every wgpu backend iced may pick
 /// guarantees (`Limits::downlevel_defaults`).
 pub const ATLAS_MAX_SIZE: u16 = 2048;
+
+/// Side of one eviction page: sixteen pages at the maximum size. A page holds about 300 wide
+/// CJK glyphs at 1.5x, so one eviction re-rasterizes at most that many.
+pub const ATLAS_PAGE_SIZE: u16 = 512;
 
 /// Empty pixels kept between packed glyphs.
 const ATLAS_GUTTER: u16 = 1;
@@ -610,13 +625,23 @@ impl ShelfPacker {
         (self.width, self.height)
     }
 
+    /// Whether a `width` x `height` rectangle (plus gutter) fits an empty packer of this size.
+    pub fn fits(&self, width: u16, height: u16) -> bool {
+        match (
+            width.checked_add(ATLAS_GUTTER),
+            height.checked_add(ATLAS_GUTTER),
+        ) {
+            (Some(w), Some(h)) => w <= self.width && h <= self.height,
+            _ => false,
+        }
+    }
+
     /// Reserves a `width` x `height` rectangle (plus gutter); `None` when full.
     pub fn allocate(&mut self, width: u16, height: u16) -> Option<(u16, u16)> {
-        let w = width.checked_add(ATLAS_GUTTER)?;
-        let h = height.checked_add(ATLAS_GUTTER)?;
-        if w > self.width || h > self.height {
+        if !self.fits(width, height) {
             return None;
         }
+        let (w, h) = (width + ATLAS_GUTTER, height + ATLAS_GUTTER);
         // Tightest existing shelf that fits, wasting at most a third of its height.
         let best = self
             .shelves
@@ -642,6 +667,66 @@ impl ShelfPacker {
     }
 }
 
+/// One page of the atlas: its own packer and the last build that used one of its glyphs.
+#[derive(Clone, Debug)]
+struct Page {
+    x: u16,
+    y: u16,
+    packer: ShelfPacker,
+    used: u64,
+}
+
+impl Page {
+    /// Reserves space in this page, in atlas coordinates.
+    fn allocate(&mut self, width: u16, height: u16) -> Option<(u16, u16)> {
+        let (x, y) = self.packer.allocate(width, height)?;
+        Some((self.x + x, self.y + y))
+    }
+
+    fn clear(&mut self) {
+        let (width, height) = self.packer.size();
+        self.packer = ShelfPacker::new(width, height);
+    }
+}
+
+/// How an atlas of one size is tiled into pages (edge pages are cut to the atlas size).
+#[derive(Clone, Copy, Debug)]
+struct PageGrid {
+    side: u16,
+    per_row: u16,
+}
+
+impl PageGrid {
+    fn new(size: u16, page: u16) -> Self {
+        let side = page.clamp(1, size.max(1));
+        Self {
+            side,
+            per_row: size.div_ceil(side),
+        }
+    }
+
+    /// Page holding the top-left texel of `slot`.
+    fn index(self, slot: &AtlasSlot) -> usize {
+        usize::from(slot.y / self.side) * usize::from(self.per_row)
+            + usize::from(slot.x / self.side)
+    }
+
+    fn pages(self, size: u16) -> Vec<Page> {
+        (0..self.per_row)
+            .flat_map(|row| (0..self.per_row).map(move |col| (col, row)))
+            .map(|(col, row)| {
+                let (x, y) = (col * self.side, row * self.side);
+                Page {
+                    x,
+                    y,
+                    packer: ShelfPacker::new(self.side.min(size - x), self.side.min(size - y)),
+                    used: 0,
+                }
+            })
+            .collect()
+    }
+}
+
 /// Pixels to copy into the atlas texture at (`x`, `y`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlyphUpload {
@@ -652,7 +737,8 @@ pub struct GlyphUpload {
     pub pixels: Vec<u8>,
 }
 
-/// The atlas ran out of room; the caller grows or resets it and rebuilds.
+/// The atlas ran out of room and no page could be evicted; the caller grows or resets it and
+/// rebuilds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtlasFull;
 
@@ -662,7 +748,10 @@ type StyleSlots = [Option<AtlasSlot>; STYLE_COUNT];
 /// has not received yet. The texture itself is created by the pipeline from [`Self::size`].
 #[derive(Debug)]
 pub struct GlyphAtlas {
-    packer: ShelfPacker,
+    size: u16,
+    max: u16,
+    page: u16,
+    pages: Vec<Page>,
     /// Bumped by every reset; the GPU recreates its texture when it sees a new epoch.
     epoch: u64,
     ascii: Box<[StyleSlots; 128]>,
@@ -670,6 +759,9 @@ pub struct GlyphAtlas {
     clusters: HashMap<Box<str>, StyleSlots>,
     pending: Vec<GlyphUpload>,
     rasterized: u64,
+    /// Stamp of the build in progress; pages it touched are never evicted.
+    build: u64,
+    evictions: u64,
 }
 
 impl Default for GlyphAtlas {
@@ -680,14 +772,24 @@ impl Default for GlyphAtlas {
 
 impl GlyphAtlas {
     pub fn new(size: u16) -> Self {
+        Self::with_limits(size, ATLAS_MAX_SIZE, ATLAS_PAGE_SIZE)
+    }
+
+    /// An atlas of `size` that grows up to `max` and, once there, evicts `page`-sided pages.
+    pub(crate) fn with_limits(size: u16, max: u16, page: u16) -> Self {
         Self {
-            packer: ShelfPacker::new(size, size),
+            size,
+            max,
+            page,
+            pages: PageGrid::new(size, page).pages(size),
             epoch: 0,
             ascii: Box::new([[None; STYLE_COUNT]; 128]),
             chars: HashMap::new(),
             clusters: HashMap::new(),
             pending: Vec::new(),
             rasterized: 0,
+            build: 0,
+            evictions: 0,
         }
     }
 
@@ -696,7 +798,17 @@ impl GlyphAtlas {
     }
 
     pub fn size(&self) -> (u16, u16) {
-        self.packer.size()
+        (self.size, self.size)
+    }
+
+    /// Pages reclaimed since creation (resets do not count).
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    /// Starts a frame build: glyphs looked up from now on are not evicted until the next call.
+    pub fn begin_build(&mut self) {
+        self.build += 1;
     }
 
     /// Clusters rasterized since creation (a cache-miss counter for tests and diagnostics).
@@ -707,8 +819,9 @@ impl GlyphAtlas {
 
     /// Forgets every glyph and starts a new epoch with a `size` x `size` texture.
     pub fn reset(&mut self, size: u16) {
-        let size = size.clamp(1, ATLAS_MAX_SIZE);
-        self.packer = ShelfPacker::new(size, size);
+        let size = size.clamp(1, self.max);
+        self.size = size;
+        self.pages = PageGrid::new(size, self.page).pages(size);
         self.epoch += 1;
         *self.ascii = [[None; STYLE_COUNT]; 128];
         self.chars.clear();
@@ -718,12 +831,72 @@ impl GlyphAtlas {
 
     /// Grows (resetting) when possible; returns false when already at the maximum size.
     pub fn grow(&mut self) -> bool {
-        let (size, _) = self.size();
-        if size >= ATLAS_MAX_SIZE {
+        if self.size >= self.max {
             return false;
         }
-        self.reset(size.saturating_mul(2).min(ATLAS_MAX_SIZE));
+        self.reset(self.size.saturating_mul(2).min(self.max));
         true
+    }
+
+    /// Marks the page of `slot` as used by the current build.
+    fn touch(&mut self, slot: &AtlasSlot) {
+        if slot.is_empty() {
+            return;
+        }
+        let index = PageGrid::new(self.size, self.page).index(slot);
+        if let Some(page) = self.pages.get_mut(index) {
+            page.used = self.build;
+        }
+    }
+
+    /// Space for a `width` x `height` bitmap; a full maximum-size atlas first evicts the least
+    /// recently used page the current build has not touched.
+    fn allocate(&mut self, width: u16, height: u16) -> Result<(u16, u16), AtlasFull> {
+        if let Some(at) = self
+            .pages
+            .iter_mut()
+            .find_map(|page| page.allocate(width, height))
+        {
+            return Ok(at);
+        }
+        if self.size < self.max {
+            return Err(AtlasFull);
+        }
+        let victim = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.used < self.build && page.packer.fits(width, height))
+            .min_by_key(|(_, page)| page.used)
+            .map(|(index, _)| index)
+            .ok_or(AtlasFull)?;
+        self.evict(victim);
+        self.pages[victim].allocate(width, height).ok_or(AtlasFull)
+    }
+
+    /// Forgets every glyph on page `index` and empties the page for reuse.
+    fn evict(&mut self, index: usize) {
+        let grid = PageGrid::new(self.size, self.page);
+        let on_page = |slot: &Option<AtlasSlot>| {
+            slot.is_some_and(|slot| !slot.is_empty() && grid.index(&slot) == index)
+        };
+        let cached = self
+            .ascii
+            .iter_mut()
+            .chain(self.chars.values_mut())
+            .chain(self.clusters.values_mut());
+        for slots in cached {
+            for slot in slots.iter_mut().filter(|slot| on_page(slot)) {
+                *slot = None;
+            }
+        }
+        self.chars
+            .retain(|_, slots| slots.iter().any(Option::is_some));
+        self.clusters
+            .retain(|_, slots| slots.iter().any(Option::is_some));
+        self.pages[index].clear();
+        self.evictions += 1;
+        tracing::debug!(page = index, "glyph atlas page evicted");
     }
 
     /// Uploads not yet taken by the GPU.
@@ -757,6 +930,7 @@ impl GlyphAtlas {
         metrics: &CellMetrics,
     ) -> Result<AtlasSlot, AtlasFull> {
         if let Some(slot) = self.cached(grapheme).and_then(|s| s[style.index()]) {
+            self.touch(&slot);
             return Ok(slot);
         }
         let mut buf = [0_u8; 4];
@@ -768,10 +942,7 @@ impl GlyphAtlas {
         let slot = match rasterizer.rasterize(text, style, metrics) {
             None => AtlasSlot::EMPTY,
             Some(bitmap) => {
-                let (x, y) = self
-                    .packer
-                    .allocate(bitmap.width, bitmap.height)
-                    .ok_or(AtlasFull)?;
+                let (x, y) = self.allocate(bitmap.width, bitmap.height)?;
                 self.pending.push(GlyphUpload {
                     x,
                     y,
@@ -790,6 +961,7 @@ impl GlyphAtlas {
                 }
             }
         };
+        self.touch(&slot);
         self.store(grapheme, style, slot);
         Ok(slot)
     }
@@ -825,6 +997,76 @@ pub(crate) mod tests {
                 top: 0,
                 color: false,
                 pixels: vec![255; usize::from(width) * usize::from(height) * 4],
+            })
+        }
+    }
+
+    /// A rasterizer whose pixels identify the cluster and style, so a texel mix-up shows.
+    #[derive(Default)]
+    pub(crate) struct InkRasterizer;
+
+    impl InkRasterizer {
+        pub(crate) fn ink(text: &str, style: GlyphStyle) -> [u8; 4] {
+            let hash = text.bytes().chain([style.0]).fold(0x811c_9dc5_u32, |h, b| {
+                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+            });
+            let [r, g, b, _] = hash.to_le_bytes();
+            [r, g, b, 255]
+        }
+    }
+
+    impl Rasterizer for InkRasterizer {
+        fn rasterize(
+            &mut self,
+            text: &str,
+            style: GlyphStyle,
+            metrics: &CellMetrics,
+        ) -> Option<GlyphBitmap> {
+            let mut boxed = BoxRasterizer::default().rasterize(text, style, metrics)?;
+            let ink = Self::ink(text, style);
+            for pixel in boxed.pixels.chunks_mut(4) {
+                pixel.copy_from_slice(&ink);
+            }
+            Some(boxed)
+        }
+    }
+
+    /// The GPU atlas texture as a CPU buffer: uploads applied in order, as `write_glyph` does.
+    pub(crate) struct SimTexture {
+        side: usize,
+        pixels: Vec<u8>,
+    }
+
+    impl SimTexture {
+        pub(crate) fn new(side: u16) -> Self {
+            let side = usize::from(side);
+            Self {
+                side,
+                pixels: vec![0; side * side * 4],
+            }
+        }
+
+        pub(crate) fn apply(&mut self, uploads: &[GlyphUpload]) {
+            for upload in uploads {
+                let row_bytes = usize::from(upload.width) * 4;
+                for row in 0..usize::from(upload.height) {
+                    let dst =
+                        ((usize::from(upload.y) + row) * self.side + usize::from(upload.x)) * 4;
+                    let src = row * row_bytes;
+                    self.pixels[dst..dst + row_bytes]
+                        .copy_from_slice(&upload.pixels[src..src + row_bytes]);
+                }
+            }
+        }
+
+        /// Whether every texel of `slot` is `ink`.
+        pub(crate) fn holds(&self, slot: &AtlasSlot, ink: [u8; 4]) -> bool {
+            (0..usize::from(slot.height)).all(|row| {
+                (0..usize::from(slot.width)).all(|col| {
+                    let at =
+                        ((usize::from(slot.y) + row) * self.side + usize::from(slot.x) + col) * 4;
+                    self.pixels[at..at + 4] == ink
+                })
             })
         }
     }
@@ -1036,6 +1278,95 @@ pub(crate) mod tests {
 
         let mut max = GlyphAtlas::new(ATLAS_MAX_SIZE);
         assert!(!max.grow());
+    }
+
+    fn cached_slot(atlas: &GlyphAtlas, c: char) -> Option<AtlasSlot> {
+        atlas
+            .cached(Grapheme::Char(c))
+            .and_then(|slots| slots[GlyphStyle::default().index()])
+    }
+
+    /// Looks up each of `chars` as one build would, panicking on a full atlas.
+    fn lookup_all(
+        atlas: &mut GlyphAtlas,
+        chars: impl IntoIterator<Item = char>,
+    ) -> Vec<(char, AtlasSlot)> {
+        let metrics = test_metrics(1.0);
+        chars
+            .into_iter()
+            .map(|c| {
+                let slot = atlas
+                    .glyph(
+                        Grapheme::Char(c),
+                        GlyphStyle::default(),
+                        &mut InkRasterizer,
+                        &metrics,
+                    )
+                    .unwrap_or_else(|_| panic!("{c} fits"));
+                (c, slot)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_full_max_size_atlas_evicts_the_least_recently_used_page_without_a_new_epoch() {
+        // 64x64 at its maximum, in 32x32 pages: four pages of three 8x19 glyphs each.
+        let mut atlas = GlyphAtlas::with_limits(64, 64, 32);
+        let mut texture = SimTexture::new(64);
+        atlas.begin_build();
+        let first = lookup_all(&mut atlas, 'A'..='L');
+        texture.apply(&atlas.take_pending());
+        let epoch = atlas.epoch();
+
+        atlas.begin_build();
+        let kept = lookup_all(&mut atlas, ['A']);
+        let second = lookup_all(&mut atlas, 'M'..='R');
+        texture.apply(&atlas.take_pending());
+
+        assert_eq!(atlas.epoch(), epoch, "eviction keeps the GPU texture");
+        assert_eq!(atlas.evictions(), 2);
+        assert_eq!(kept[0], first[0], "a glyph of this build keeps its slot");
+        assert_eq!(atlas.rasterized(), 18, "`A` was not rasterized again");
+        assert_eq!(cached_slot(&atlas, 'D'), None, "unused page 1 was evicted");
+        assert_eq!(cached_slot(&atlas, 'G'), None, "unused page 2 was evicted");
+        assert_eq!(
+            cached_slot(&atlas, 'J'),
+            Some(first[9].1),
+            "page 3 survives"
+        );
+        for (c, slot) in kept.iter().chain(&second) {
+            let ink = InkRasterizer::ink(&c.to_string(), GlyphStyle::default());
+            assert!(texture.holds(slot, ink), "{c} reads its own texels");
+        }
+    }
+
+    #[test]
+    fn glyphs_of_the_current_build_are_never_evicted() {
+        let metrics = test_metrics(1.0);
+        let style = GlyphStyle::default();
+        let mut atlas = GlyphAtlas::with_limits(64, 64, 32);
+        atlas.begin_build();
+        let first = lookup_all(&mut atlas, 'A'..='L');
+        let full = atlas.glyph(Grapheme::Char('M'), style, &mut InkRasterizer, &metrics);
+        assert_eq!(full, Err(AtlasFull));
+        assert_eq!(atlas.evictions(), 0);
+        for (c, slot) in &first {
+            assert_eq!(cached_slot(&atlas, *c), Some(*slot));
+        }
+
+        atlas.begin_build();
+        let next = atlas.glyph(Grapheme::Char('M'), style, &mut InkRasterizer, &metrics);
+        assert!(next.is_ok(), "a later build may evict them");
+        assert_eq!(atlas.evictions(), 1);
+
+        // Below its maximum size the atlas grows instead of evicting.
+        let mut small = GlyphAtlas::with_limits(32, 64, 32);
+        small.begin_build();
+        lookup_all(&mut small, 'A'..='C');
+        small.begin_build();
+        let grow = small.glyph(Grapheme::Char('D'), style, &mut InkRasterizer, &metrics);
+        assert_eq!(grow, Err(AtlasFull));
+        assert_eq!(small.evictions(), 0);
     }
 
     #[test]

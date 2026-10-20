@@ -389,9 +389,12 @@ pub struct RenderStats {
     pub builds: u64,
     /// Rows whose instances changed across all builds.
     pub rows_changed: u64,
-    /// Atlas grows/resets forced by a full atlas.
+    /// Builds that found the atlas full even after eviction: each grows it, or at the maximum
+    /// size resets it (a new GPU texture) and rebuilds.
     pub atlas_overflows: u64,
-    /// Glyphs dropped because even the largest atlas was full.
+    /// Atlas pages reclaimed for new glyphs without a reset.
+    pub atlas_evictions: u64,
+    /// Glyphs dropped because one frame needed more than the largest atlas holds.
     pub glyphs_dropped: u64,
 }
 
@@ -1065,6 +1068,8 @@ impl Terminal {
                     }
                     Err(AtlasFull) => {
                         render.stats.atlas_overflows += 1;
+                        // At the maximum size eviction already failed: a fresh atlas packs
+                        // only this frame's glyphs, and drops what still does not fit.
                         if !render.atlas.grow() {
                             render.atlas.reset(ATLAS_MAX_SIZE);
                             reset_at_max = true;
@@ -1089,6 +1094,7 @@ impl Terminal {
         render.stats.builds += 1;
         render.stats.rows_changed += stats.rows_changed as u64;
         render.stats.glyphs_dropped += stats.glyphs_dropped as u64;
+        render.stats.atlas_evictions = render.atlas.evictions();
         // Deferred highlighting needs another pass even without a new change.
         render.built = (!deferred).then_some(self.generation);
         render.wants_redraw = deferred;

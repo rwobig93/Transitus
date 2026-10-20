@@ -208,6 +208,8 @@ pub struct VncTab {
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
     /// password field started), unless the tab is view-only.
     claim_on_connect: bool,
+    /// A restored tab behind another waits for its first showing before it connects.
+    start_pending: bool,
     /// 7-6: the monitor framebuffers the session also draws into, the server's last screen
     /// layout, how the desktop is split (source, windows) and the last layout problem.
     split: MonitorSplit,
@@ -261,6 +263,7 @@ impl VncTab {
             clock: None,
             failure: None,
             claim_on_connect: false,
+            start_pending: false,
             split: MonitorSplit::default(),
             layout: None,
             split_shown: None,
@@ -375,6 +378,18 @@ impl VncTab {
         warnings
     }
 
+    /// Gives the tab its id without connecting: it connects at `start` or at the user's
+    /// Reconnect.
+    pub fn defer_start(&mut self, tab: TabId) {
+        self.tab = Some(tab);
+        self.start_pending = true;
+    }
+
+    /// Whether the tab waits for its first showing to connect (`defer_start`).
+    pub fn start_pending(&self) -> bool {
+        self.start_pending
+    }
+
     /// Starts the first connection once the tab has its id.
     pub fn start(&mut self, tab: TabId) {
         self.tab = Some(tab);
@@ -392,6 +407,7 @@ impl VncTab {
         let Some(tab) = self.tab else {
             return;
         };
+        self.start_pending = false;
         self.live = None;
         self.prompt = None;
         self.needs_password = false;
@@ -811,8 +827,14 @@ impl VncTab {
             // The window size is not requested from the server (SetDesktopSize is sent only
             // for "Fit remote to monitors", 7-6); the scale mode fits the image and the
             // negotiated scale stays 1.0. Full screen belongs to the window, which `WindowModes`
-            // toggles.
-            remote_display::Event::Resize(_) | remote_display::Event::ToggleFullscreen => {}
+            // toggles. Only a tab waiting for its first showing reacts: a display that is not
+            // drawn reports no size, so the first one means the tab is shown.
+            remote_display::Event::Resize(_) => {
+                if let (true, Some(tab)) = (self.start_pending, self.tab) {
+                    self.start(tab);
+                }
+            }
+            remote_display::Event::ToggleFullscreen => {}
         }
     }
 

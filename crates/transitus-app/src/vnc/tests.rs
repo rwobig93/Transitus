@@ -21,6 +21,7 @@ use transitus_core::model::{
 use transitus_core::settings::{ProxyMode, WindowMode};
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::{TabTitle, TabTitleMode};
+use transitus_display::DisplayRequest;
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
 use transitus_serial::fake::FakeBackend;
@@ -40,6 +41,7 @@ use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
 use crate::strings;
+use crate::widgets::remote_display;
 use crate::window_modes::WindowModes;
 use crate::workspace::{self, Content, TabId};
 
@@ -1185,9 +1187,193 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
     // The same tabs, in the same places, now with a display each.
     assert_eq!(tab_ids(&windows, main), tabs);
     assert_eq!(tab_keys(&windows, main), before);
+    // The shown tab connects at once; the one behind it waits for its first showing.
+    let (shown, hidden) = shown_and_hidden(&windows, main);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, shown) == TabState::Connected
+    })
+    .await;
+    assert_eq!(connections(&mut windows, hidden), 0);
+    assert!(waiting(&mut windows, hidden));
+
+    show(&mut windows, main, hidden);
+    resize(&mut vnc, &mut windows, hidden);
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         tabs.iter()
             .all(|tab| state(windows, *tab) == TabState::Connected)
+    })
+    .await;
+}
+
+/// Restores a layout of two saved VNC tabs of one fake server into a relaunched window.
+async fn restored_pair(
+    data: &Data,
+    config: &Path,
+) -> (
+    WindowModes,
+    window::Id,
+    VncSessions,
+    mpsc::UnboundedReceiver<Message>,
+) {
+    let (addr, _closed) = fake_vnc_server().await;
+    let (first, second) = (
+        vnc_session("first", addr.port(), Some(data.credential)),
+        vnc_session("second", addr.port(), Some(data.credential)),
+    );
+    data.save(&first);
+    data.save(&second);
+    save_layout(
+        config,
+        &[
+            ("first", VncKey::Saved(first.id).to_string()),
+            ("second", VncKey::Saved(second.id).to_string()),
+        ],
+    );
+    let (mut windows, main) = relaunched(config);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut vnc = VncSessions::default();
+    let hub = vnc.take_hub();
+    let restored = vnc.restore(main, &env, &mut windows);
+    assert!(restored.notices.is_empty(), "{:?}", restored.notices);
+    (windows, main, vnc, hub)
+}
+
+/// The tab drawn in `window`'s only tile and the other one, which is behind it.
+fn shown_and_hidden(windows: &WindowModes, window: window::Id) -> (TabId, TabId) {
+    let workspace = windows.workspace(window).expect("workspace");
+    let shown: Vec<TabId> = workspace.visible_tabs().map(|tab| tab.id()).collect();
+    assert_eq!(shown.len(), 1, "one tile shows one tab");
+    let hidden = workspace
+        .tabs()
+        .map(|tab| tab.id())
+        .find(|tab| *tab != shown[0])
+        .expect("a tab behind");
+    (shown[0], hidden)
+}
+
+/// Makes `tab` the drawn tab of its tile, as a click on it does.
+fn show(windows: &mut WindowModes, window: window::Id, tab: TabId) {
+    let workspace = windows.workspace_mut(window).expect("workspace");
+    let pane = workspace.focused_pane();
+    let _ = workspace.update(workspace::Message::TabPressed(pane, tab));
+    assert!(workspace.visible_tabs().any(|shown| shown.id() == tab));
+}
+
+/// How many connections `tab` started so far.
+fn connections(windows: &mut WindowModes, tab: TabId) -> u64 {
+    let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    (0..=3)
+        .find(|count| vnc.is_current(*count))
+        .unwrap_or(u64::MAX)
+}
+
+/// Whether `tab` waits for its first showing, with no connection yet.
+fn waiting(windows: &mut WindowModes, tab: TabId) -> bool {
+    let idle = state(windows, tab) == TabState::Idle;
+    let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    idle && vnc.start_pending()
+}
+
+/// The display of `tab` reports its first size, as a drawn display does.
+fn resize(vnc: &mut VncSessions, windows: &mut WindowModes, tab: TabId) {
+    let event = workspace::Event::RemoteDisplay {
+        tab,
+        event: remote_display::Event::Resize(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        }),
+    };
+    let _ = vnc.on_workspace_event(&event, windows);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_tab_behind_another_connects_when_its_display_first_reports_a_size() {
+    let data = Data::new();
+    let config = tempfile::tempdir().expect("tempdir");
+    let (mut windows, main, mut vnc, mut hub) = restored_pair(&data, config.path()).await;
+    let (shown, hidden) = shown_and_hidden(&windows, main);
+
+    assert_eq!(connections(&mut windows, shown), 1);
+    assert_eq!(connections(&mut windows, hidden), 0);
+    assert!(waiting(&mut windows, hidden));
+    // The tab behind never touches the server before it is shown.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(waiting(&mut windows, hidden));
+
+    // A size of the shown tab does not start the hidden one, nor start the shown one again.
+    resize(&mut vnc, &mut windows, shown);
+    assert_eq!(connections(&mut windows, shown), 1);
+    assert_eq!(connections(&mut windows, hidden), 0);
+
+    show(&mut windows, main, hidden);
+    resize(&mut vnc, &mut windows, hidden);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    assert!(!waiting(&mut windows, hidden));
+    // Later sizes (a window resize) do not connect again.
+    resize(&mut vnc, &mut windows, hidden);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        [shown, hidden]
+            .iter()
+            .all(|tab| state(windows, *tab) == TabState::Connected)
+    })
+    .await;
+    assert_eq!(connections(&mut windows, hidden), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_start_timer_connects_a_waiting_tab_only_while_it_is_shown_and_only_once() {
+    let data = Data::new();
+    let config = tempfile::tempdir().expect("tempdir");
+    let (mut windows, main, mut vnc, mut hub) = restored_pair(&data, config.path()).await;
+    let (shown, hidden) = shown_and_hidden(&windows, main);
+
+    // Behind another tab it keeps waiting for its first size.
+    let _ = vnc.update(Message::StartDue { tab: hidden }, &mut windows);
+    assert!(waiting(&mut windows, hidden));
+
+    // Once shown, a display that never reports a size still connects.
+    show(&mut windows, main, hidden);
+    let _ = vnc.update(Message::StartDue { tab: hidden }, &mut windows);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    assert!(!waiting(&mut windows, hidden));
+
+    // Neither another timer, nor the shown tab's, nor a size starts a second connection.
+    let _ = vnc.update(Message::StartDue { tab: hidden }, &mut windows);
+    let _ = vnc.update(Message::StartDue { tab: shown }, &mut windows);
+    resize(&mut vnc, &mut windows, hidden);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    assert_eq!(connections(&mut windows, shown), 1);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        [shown, hidden]
+            .iter()
+            .all(|tab| state(windows, *tab) == TabState::Connected)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnecting_a_waiting_tab_connects_it_at_once_and_once() {
+    let data = Data::new();
+    let config = tempfile::tempdir().expect("tempdir");
+    let (mut windows, main, mut vnc, mut hub) = restored_pair(&data, config.path()).await;
+    let (_, hidden) = shown_and_hidden(&windows, main);
+    assert!(waiting(&mut windows, hidden));
+
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    assert_eq!(vnc.reconnect(hidden, &env, &mut windows), None);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    assert!(!waiting(&mut windows, hidden));
+
+    show(&mut windows, main, hidden);
+    resize(&mut vnc, &mut windows, hidden);
+    let _ = vnc.update(Message::StartDue { tab: hidden }, &mut windows);
+    assert_eq!(connections(&mut windows, hidden), 1);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, hidden) == TabState::Connected
     })
     .await;
 }
@@ -1450,7 +1636,15 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
 
     // Both servers need a password nobody stored: no tab connects silently, and each one shows
-    // its own question.
+    // its own question, the one behind the other when it is first shown.
+    let (shown, hidden) = shown_and_hidden(&windows, main);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, shown), TabState::Closed { .. })
+    })
+    .await;
+    assert!(waiting(&mut windows, hidden));
+    show(&mut windows, main, hidden);
+    resize(&mut vnc, &mut windows, hidden);
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         tabs.iter()
             .all(|tab| matches!(state(windows, *tab), TabState::Closed { .. }))

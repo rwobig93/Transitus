@@ -27,7 +27,9 @@
 //! The tab carries a [`VncKey`] (a session id or `host:port`, never a credential) as its session
 //! key, so a saved layout can bring it back: the restored tab is a placeholder until
 //! [`VncSessions::restore`] rebuilds the target, swaps the placeholder for the display in place
-//! and connects it with the usual identity and password questions.
+//! and connects it with the usual identity and password questions. A restored tab behind another
+//! waits for its first showing (its display's first size, or [`VncSessions::update`] of a
+//! [`Message::StartDue`] while it is shown) so its questions are not asked unseen.
 //!
 //! # Security
 //!
@@ -78,6 +80,7 @@ use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::rdp_session::START_FALLBACK;
 use crate::session::spec::folder_for_title;
 use crate::strings;
 use crate::widgets::remote_display;
@@ -201,6 +204,9 @@ pub enum Message {
     },
     /// The tab's bar asked to split, span or fit its monitor windows (7-6).
     Monitors { tab: TabId, request: Request },
+    /// The wait of a restored tab behind another is over: it connects now if it is shown, else
+    /// at its first showing.
+    StartDue { tab: TabId },
 }
 
 /// What connecting needs from the rest of the app, read at connect time.
@@ -356,7 +362,7 @@ impl VncSessions {
         // The tab exists only now: its jump chain asks its prompts for it.
         vnc.bind_chains(|recipe| Self::chains(recipe, env, placement.tab));
         windows.set_tab_title_rule(placement.tab, rule);
-        Self::start_tab(placement.tab, vnc, windows);
+        Self::start_tab(placement.tab, vnc, false, windows);
         Opened {
             task: self.listen(),
             windows: window_task,
@@ -447,13 +453,26 @@ impl VncSessions {
         notice
     }
 
-    /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it.
-    fn start_tab(tab: TabId, vnc: VncTab, windows: &mut WindowModes) {
+    /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it, or
+    /// leaves it waiting for its first showing when `deferred`.
+    fn start_tab(tab: TabId, vnc: VncTab, deferred: bool, windows: &mut WindowModes) {
         if windows.attach_chrome(tab, Box::new(vnc))
             && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab)
         {
-            vnc.start(tab);
+            if deferred {
+                vnc.defer_start(tab);
+            } else {
+                vnc.start(tab);
+            }
         }
+    }
+
+    /// Whether `tab` is the active tab of a tile, so its display is drawn and reports its size.
+    fn is_shown(windows: &WindowModes, tab: TabId) -> bool {
+        windows
+            .find_tab(tab)
+            .and_then(|window| windows.workspace(window))
+            .is_some_and(|workspace| workspace.visible_tabs().any(|shown| shown.id() == tab))
     }
 
     /// Reconnects the restored VNC tabs of `window` in place: each placeholder becomes the
@@ -484,6 +503,7 @@ impl VncSessions {
             .unwrap_or_default();
         let mut notices = Vec::new();
         let mut restored = false;
+        let mut waiting = Vec::new();
         for (tab, title, key) in keys {
             let target = match key {
                 VncKey::Saved(id) => Self::saved_target(id, env),
@@ -517,17 +537,42 @@ impl VncSessions {
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {
                 windows.set_tab_title_rule(tab, rule);
-                Self::start_tab(tab, vnc, windows);
+                // A tab behind another reports no size, so it would connect unseen and ask
+                // its questions there: it waits for its first showing.
+                let deferred = !Self::is_shown(windows, tab);
+                Self::start_tab(tab, vnc, deferred, windows);
+                if deferred {
+                    waiting.push(tab);
+                }
                 restored = true;
             }
         }
+        // A shown tab whose display never reports a size connects after the fallback.
+        let due = waiting.into_iter().map(|tab| {
+            // The timer is created when iced runs the task (on its runtime), not here.
+            let wait = async { tokio::time::sleep(START_FALLBACK).await };
+            Task::perform(wait, move |()| Message::StartDue { tab })
+        });
         Restored {
             task: if restored {
-                self.listen()
+                Task::batch(std::iter::once(self.listen()).chain(due))
             } else {
                 Task::none()
             },
             notices,
+        }
+    }
+
+    /// Connects the waiting tab `tab` when it is shown now; a hidden one keeps waiting for its
+    /// first size.
+    fn start_due(tab: TabId, windows: &mut WindowModes) {
+        if !Self::is_shown(windows, tab) {
+            return;
+        }
+        if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab)
+            && vnc.start_pending()
+        {
+            vnc.start(tab);
         }
     }
 
@@ -693,10 +738,15 @@ impl VncSessions {
             Message::Session { tab, .. }
             | Message::Identity { tab, .. }
             | Message::ClipboardReceived { tab, .. }
-            | Message::Monitors { tab, .. } => *tab,
+            | Message::Monitors { tab, .. }
+            | Message::StartDue { tab } => *tab,
         };
         if let Message::Monitors { request, .. } = message {
             return self.monitors_request(tab, request, windows);
+        }
+        if let Message::StartDue { .. } = message {
+            Self::start_due(tab, windows);
+            return Task::none();
         }
         // A closed tab's events are dropped (its identity question fails closed).
         let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
@@ -752,7 +802,7 @@ impl VncSessions {
             Message::ClipboardReceived {
                 generation, result, ..
             } => vnc.on_clipboard_received(generation, result),
-            Message::Monitors { .. } => Task::none(),
+            Message::Monitors { .. } | Message::StartDue { .. } => Task::none(),
         }
     }
 }

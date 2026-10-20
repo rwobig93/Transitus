@@ -1124,3 +1124,55 @@ fn importing_twice_finds_the_earlier_items_identical() {
         second.items()
     );
 }
+
+fn parse_with_usernames(text: &str) -> ImportBundle {
+    RemminaImporter::new()
+        .with_usernames(true)
+        .parse(text.as_bytes())
+        .expect("parse")
+}
+
+fn login_of(bundle: &ImportBundle) -> Option<&str> {
+    match &bundle.entities.sessions[0].protocol {
+        ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) => ssh.username.as_deref(),
+        other => panic!("not an SSH or SFTP session: {other:?}"),
+    }
+}
+
+#[test]
+fn ssh_and_sftp_user_names_are_imported_only_when_asked_and_reported_otherwise() {
+    for protocol in ["SSH", "SFTP"] {
+        let text = profile(protocol, "server=h.test\nusername=deploy");
+
+        let off = parse(&text).expect("parse");
+        assert_eq!(login_of(&off), None, "{protocol}");
+        assert_eq!(unmapped(&off, "p"), ["username"]);
+
+        let on = parse_with_usernames(&text);
+        assert_eq!(login_of(&on), Some("deploy"), "{protocol}");
+        assert!(unmapped(&on, "p").is_empty());
+    }
+}
+
+#[test]
+fn a_user_name_a_session_refuses_stays_unmapped_and_the_profile_is_kept() {
+    for name in ["u".repeat(256), r"ops\rx".to_owned()] {
+        let bundle =
+            parse_with_usernames(&profile("SSH", &format!("server=h.test\nusername={name}")));
+
+        assert_eq!(login_of(&bundle), None);
+        assert_eq!(unmapped(&bundle, "p"), ["username"]);
+    }
+}
+
+#[test]
+fn the_option_leaves_rdp_and_vnc_names_alone() {
+    let rdp = parse_with_usernames(&profile("RDP", "server=h.test\nusername=bob"));
+    assert_eq!(unmapped(&rdp, "p"), ["username"]);
+
+    let vnc = parse_with_usernames(&profile("VNC", "server=h.test\nusername=bob"));
+    let ProtocolConfig::Vnc(vnc) = &vnc.entities.sessions[0].protocol else {
+        panic!("a VNC session");
+    };
+    assert_eq!(vnc.display.username.as_deref(), Some("bob"));
+}

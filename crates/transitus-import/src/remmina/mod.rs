@@ -7,7 +7,8 @@
 //! under one root folder, so an import stays together in the session tree. Everything the
 //! session model has no field for is listed in [`ImportBundle::unmapped`] by key name, never
 //! with its value: RDP resolution and color depth, window and view settings, and the user
-//! names of RDP and SSH sessions (only VNC has one). A profile that goes through an SSH
+//! names of RDP sessions (VNC has one, and SSH and SFTP keep theirs only after
+//! [`RemminaImporter::with_usernames`]). A profile that goes through an SSH
 //! tunnel, an RD gateway or a VNC repeater cannot be expressed, so it is left out and
 //! reported, because importing it would connect around that hop. Other protocols (SPICE, NX,
 //! X2Go, WWW, ...) are skipped and reported as an unmapped `protocol`, and a profile
@@ -51,6 +52,7 @@ use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::ids::IdNamespace;
 use crate::importer::{Importer, UnmappedField};
+use crate::login::LoginNames;
 
 use ini::{MAX_FILE_LEN, ProfileFile};
 use profile::ProfileMapper;
@@ -80,6 +82,7 @@ pub struct RemminaImporter {
     root_name: String,
     max_entries: usize,
     secret: Option<RemminaSecret>,
+    usernames: bool,
 }
 
 impl Default for RemminaImporter {
@@ -95,6 +98,7 @@ impl RemminaImporter {
             root_name: DEFAULT_ROOT_NAME.to_owned(),
             max_entries: MAX_ENTRIES,
             secret: None,
+            usernames: false,
         }
     }
 
@@ -107,6 +111,13 @@ impl RemminaImporter {
     /// Caps the files [`Self::import_files`] and [`Self::import_dir`] will read.
     pub fn with_max_entries(mut self, max_entries: usize) -> Self {
         self.max_entries = max_entries;
+        self
+    }
+
+    /// Opts in to importing the SSH and SFTP user names (default off); a name a session does
+    /// not accept stays unmapped and is reported.
+    pub fn with_usernames(mut self, usernames: bool) -> Self {
+        self.usernames = usernames;
         self
     }
 
@@ -215,7 +226,10 @@ impl<'a> Collector<'a> {
     /// Adds the profile in `bytes`; `source` is its file name when it came from a file.
     fn add(&mut self, source: Option<&str>, bytes: &[u8]) -> Result<()> {
         let file = ProfileFile::parse(bytes)?;
-        let mapper = ProfileMapper::new(self.importer.secret.as_ref());
+        let mapper = ProfileMapper::new(
+            self.importer.secret.as_ref(),
+            LoginNames::new(self.importer.usernames),
+        );
         let mapped = mapper.map(file, source)?;
         let label = mapped.label();
         for field in &mapped.unmapped {

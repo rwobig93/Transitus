@@ -46,9 +46,16 @@ pub struct PuttyImport {
 }
 
 impl PuttyImport {
-    /// Maps `records` to a bundle. Fails on the first malformed value.
+    /// Maps `records` to a bundle; no user names are imported. Fails on the first malformed
+    /// value.
     pub fn from_records(records: PuttyRecords) -> Result<Self> {
-        let mut mapper = SessionMapper::new();
+        Self::from_records_with_usernames(records, false)
+    }
+
+    /// Like [`Self::from_records`]; with `usernames` an SSH session keeps its `UserName` when
+    /// a session accepts it, and it is reported as unmapped otherwise.
+    pub fn from_records_with_usernames(records: PuttyRecords, usernames: bool) -> Result<Self> {
+        let mut mapper = SessionMapper::new(usernames);
         for session in &records.sessions {
             mapper.add(session)?;
         }
@@ -60,7 +67,12 @@ impl PuttyImport {
 
     /// Reads everything `source` holds (a PuTTY directory or the registry).
     pub fn from_source(source: &impl PuttySource) -> Result<Self> {
-        Self::from_records(source.records()?)
+        Self::from_source_with_usernames(source, false)
+    }
+
+    /// Like [`Self::from_source`], with the user names of [`Self::from_records_with_usernames`].
+    pub fn from_source_with_usernames(source: &impl PuttySource, usernames: bool) -> Result<Self> {
+        Self::from_records_with_usernames(source.records()?, usernames)
     }
 }
 
@@ -77,12 +89,14 @@ enum Input {
 #[derive(Clone, Debug)]
 pub struct PuttyImporter {
     input: Input,
+    usernames: bool,
 }
 
 impl PuttyImporter {
     pub fn reg_export() -> Self {
         Self {
             input: Input::RegExport,
+            usernames: false,
         }
     }
 
@@ -90,7 +104,14 @@ impl PuttyImporter {
     pub fn session_file(name: impl Into<String>) -> Self {
         Self {
             input: Input::SessionFile(name.into()),
+            usernames: false,
         }
+    }
+
+    /// Imports the SSH user names (default off): see [`PuttyImport::from_records_with_usernames`].
+    pub fn with_usernames(mut self, usernames: bool) -> Self {
+        self.usernames = usernames;
+        self
     }
 
     /// Like [`Importer::parse`], keeping the host keys for the caller.
@@ -102,7 +123,7 @@ impl PuttyImporter {
                 host_keys: Vec::new(),
             },
         };
-        PuttyImport::from_records(records)
+        PuttyImport::from_records_with_usernames(records, self.usernames)
     }
 }
 

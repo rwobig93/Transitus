@@ -21,6 +21,7 @@ mod export;
 pub mod format;
 mod ids;
 mod importer;
+mod login;
 mod native;
 mod putty;
 mod remmina;

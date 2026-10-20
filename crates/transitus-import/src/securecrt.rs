@@ -24,11 +24,11 @@
 //! the connection rather than receiving the password in clear text.
 //!
 //! Passwords are never decrypted: password and login-script fields are reported as unmapped by
-//! name, and their values are dropped while parsing. Transitus has no username (except on FTP
-//! sessions) or port-forward fields on a session, so `Username` and the port-forward tables are
-//! unmapped too. The
-//! multi-line `Description` becomes the session notes and its first non-empty line the
-//! description.
+//! name, and their values are dropped while parsing. An FTP `Username` is always imported; an SSH
+//! or SFTP one only after [`SecureCrtImporter::with_usernames`] (and when a session accepts it),
+//! else it is unmapped. Transitus has no port-forward fields on a session, so the port-forward
+//! tables are unmapped. The multi-line `Description` becomes the session notes and its first
+//! non-empty line the description.
 //!
 //! The XML file of SecureCRT's "Export Settings" is read by [`xml`] into the same entries, so the
 //! mapping and the unmapped report are shared.
@@ -50,6 +50,7 @@ use transitus_vault::{EntryKind, VaultEntry};
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::importer::{Importer, UnmappedField};
+use crate::login::LoginNames;
 
 use self::xml::XmlExport;
 
@@ -84,6 +85,7 @@ const DESCRIPTION_KEY: &str = "Description";
 pub struct SecureCrtImporter {
     root_name: String,
     max_entries: usize,
+    usernames: bool,
 }
 
 impl Default for SecureCrtImporter {
@@ -97,6 +99,7 @@ impl SecureCrtImporter {
         Self {
             root_name: DEFAULT_ROOT_NAME.to_owned(),
             max_entries: MAX_ENTRIES,
+            usernames: false,
         }
     }
 
@@ -104,6 +107,17 @@ impl SecureCrtImporter {
     pub fn with_root_name(mut self, name: impl Into<String>) -> Self {
         self.root_name = name.into();
         self
+    }
+
+    /// Imports the SSH and SFTP user names (default off); anything a session does not accept
+    /// stays unmapped and is reported.
+    pub fn with_usernames(mut self, usernames: bool) -> Self {
+        self.usernames = usernames;
+        self
+    }
+
+    fn collector(&self) -> Collector {
+        Collector::new(&self.root_name, LoginNames::new(self.usernames))
     }
 
     /// Caps the session files plus folders [`Self::import_dir`] will visit.
@@ -123,7 +137,7 @@ impl SecureCrtImporter {
             dir.to_path_buf()
         };
         let mut walk = Walk {
-            collector: Collector::new(&self.root_name),
+            collector: self.collector(),
             max_entries: self.max_entries,
             entries: 0,
             total_len: 0,
@@ -136,7 +150,7 @@ impl SecureCrtImporter {
     /// key, folders kept). Pure and bounded like [`Importer::parse`]: DTDs are refused, and the
     /// input size, node count, nesting, key count and text length are capped.
     pub fn parse_xml(&self, bytes: &[u8]) -> Result<ImportBundle> {
-        let mut collector = Collector::new(&self.root_name);
+        let mut collector = self.collector();
         XmlExport::new(&mut collector, self.max_entries).read(bytes)?;
         collector.finish()
     }
@@ -149,7 +163,7 @@ impl SecureCrtImporter {
             return self.parse_xml(&bytes);
         }
         let stem = file.file_stem().and_then(|stem| stem.to_str());
-        let mut collector = Collector::new(&self.root_name);
+        let mut collector = self.collector();
         collector
             .add(&[], stem, &bytes)
             .map_err(|error| Collector::labelled(error, &[], stem.unwrap_or("session")))?;
@@ -159,7 +173,7 @@ impl SecureCrtImporter {
 
 impl Importer for SecureCrtImporter {
     fn parse(&self, bytes: &[u8]) -> Result<ImportBundle> {
-        let mut collector = Collector::new(&self.root_name);
+        let mut collector = self.collector();
         collector.add(&[], None, bytes)?;
         collector.finish()
     }
@@ -251,14 +265,16 @@ impl Walk {
 /// Accumulates sessions and the folder tree they hang from.
 struct Collector {
     root_name: String,
+    names: LoginNames,
     folders: HashMap<Vec<String>, FolderId>,
     bundle: ImportBundle,
 }
 
 impl Collector {
-    fn new(root_name: &str) -> Self {
+    fn new(root_name: &str, names: LoginNames) -> Self {
         Self {
             root_name: root_name.to_owned(),
+            names,
             folders: HashMap::new(),
             bundle: ImportBundle::default(),
         }
@@ -313,7 +329,7 @@ impl Collector {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Default_* template without Hostname".to_owned()]);
         }
-        let Some(mapped) = MappedSession::from_ini(ini)? else {
+        let Some(mapped) = MappedSession::from_ini(ini, self.names)? else {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Protocol Name".to_owned()]);
         };
@@ -638,6 +654,17 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The `Username` of an SSH or SFTP session when `names` accepts it; otherwise it stays
+    /// unread, so it is reported as unmapped.
+    fn login_name(&mut self, names: LoginNames) -> Option<String> {
+        let Value::Text(text) = &self.ini.get("Username")?.value else {
+            return None;
+        };
+        let name = names.accept(text)?;
+        self.mark("Username");
+        Some(name)
+    }
+
     /// A DWORD used as an on/off switch.
     fn flag(&mut self, name: &str) -> Result<bool> {
         Ok(self.dword(name)?.is_some_and(|value| value != 0))
@@ -715,7 +742,7 @@ struct MappedSession {
 
 impl MappedSession {
     /// `None` for a valid session of a protocol Transitus has no equivalent for.
-    fn from_ini(ini: &IniFile) -> Result<Option<Self>> {
+    fn from_ini(ini: &IniFile, names: LoginNames) -> Result<Option<Self>> {
         let mut fields = Fields::new(ini);
         let protocol = fields
             .text("Protocol Name")?
@@ -728,7 +755,7 @@ impl MappedSession {
 
         let mut mapped = match kind {
             Kind::Serial => Self::serial(&mut fields)?,
-            _ => Self::network(kind, &mut fields)?,
+            _ => Self::network(kind, &mut fields, names)?,
         };
         mapped.read_notes(&mut fields);
         mapped.unmapped = fields.unread();
@@ -747,7 +774,7 @@ impl MappedSession {
             .to_owned();
     }
 
-    fn network(kind: Kind, fields: &mut Fields<'_>) -> Result<Self> {
+    fn network(kind: Kind, fields: &mut Fields<'_>, names: LoginNames) -> Result<Self> {
         let host = host(fields.text("Hostname")?)?;
         let port = port(kind, fields)?;
         let mut key_file = None;
@@ -757,6 +784,7 @@ impl MappedSession {
                 let auth_method =
                     ssh_auth_method(fields.text("SSH2 Authentications V2")?, &key_file);
                 read_firewall(fields)?;
+                let username = fields.login_name(names);
                 let config = SshSessionConfig {
                     host: host.clone(),
                     port,
@@ -764,6 +792,7 @@ impl MappedSession {
                     algorithm_profile: None,
                     credential: key_file.as_ref().map(|entry| entry.id),
                     proxy: None,
+                    username,
                     transfer_mode: TransferMode::default(),
                     ..Default::default()
                 };

@@ -742,3 +742,66 @@ fn a_missing_folder_is_an_io_error() {
 
     assert!(matches!(error, ImportError::Io(_)), "{error}");
 }
+
+fn parse_with_usernames(text: &str) -> ImportBundle {
+    SecureCrtImporter::new()
+        .with_usernames(true)
+        .parse(text.as_bytes())
+        .expect("parse")
+}
+
+fn login_of(session: &Session) -> Option<&str> {
+    match &session.protocol {
+        ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) => ssh.username.as_deref(),
+        other => panic!("not an SSH or SFTP session: {other:?}"),
+    }
+}
+
+#[test]
+fn ssh_and_sftp_user_names_are_imported_only_when_asked_and_reported_otherwise() {
+    for protocol in ["SSH2", "SFTP"] {
+        let text = format!(
+            "S:\"Protocol Name\"={protocol}\nS:\"Hostname\"=box.test\nS:\"Username\"=deploy\n"
+        );
+
+        let off = parse(&text).expect("parse");
+        let session = &off.entities.sessions[0];
+        assert_eq!(login_of(session), None, "{protocol}");
+        assert!(unmapped(&off, &session.name).contains(&"Username".to_owned()));
+
+        let on = parse_with_usernames(&text);
+        let session = &on.entities.sessions[0];
+        assert_eq!(login_of(session), Some("deploy"), "{protocol}");
+        assert!(!unmapped(&on, &session.name).contains(&"Username".to_owned()));
+    }
+}
+
+#[test]
+fn a_user_name_a_session_refuses_stays_unmapped() {
+    let too_long = "u".repeat(256);
+    for name in [too_long.as_str(), "ops\u{1}x"] {
+        let text =
+            format!("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=box.test\nS:\"Username\"={name}\n");
+        let bundle = parse_with_usernames(&text);
+
+        let session = &bundle.entities.sessions[0];
+        assert_eq!(login_of(session), None);
+        assert!(unmapped(&bundle, &session.name).contains(&"Username".to_owned()));
+    }
+}
+
+#[test]
+fn the_option_leaves_ftp_names_and_other_sessions_alone() {
+    let bundle = parse_with_usernames(
+        "S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\nS:\"Username\"=ops\n",
+    );
+    let ProtocolConfig::Ftp(ftp) = &bundle.entities.sessions[0].protocol else {
+        panic!("an FTP session");
+    };
+    assert_eq!(ftp.username.as_deref(), Some("ops"));
+
+    let telnet = parse_with_usernames(
+        "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=t.test\nS:\"Username\"=ops\n",
+    );
+    assert!(unmapped(&telnet, "t.test").contains(&"Username".to_owned()));
+}

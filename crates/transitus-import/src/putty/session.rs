@@ -14,6 +14,7 @@ use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::ids::IdNamespace;
 use crate::importer::UnmappedField;
+use crate::login::LoginNames;
 
 use super::forward::{AcceptAll, PortForward};
 use super::records::{RawSession, SessionName};
@@ -111,14 +112,16 @@ pub(super) struct SessionMapper {
     folder: FolderId,
     bundle: ImportBundle,
     keepalives: BTreeMap<u64, KeepaliveProfile>,
+    names: LoginNames,
 }
 
 impl SessionMapper {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(usernames: bool) -> Self {
         Self {
             folder: FolderId(IDS.id("folder", FOLDER_NAME)),
             bundle: ImportBundle::default(),
             keepalives: BTreeMap::new(),
+            names: LoginNames::new(usernames),
         }
     }
 
@@ -176,7 +179,7 @@ impl SessionMapper {
         let mut extra = Extra::default();
         let mut credentials = Vec::new();
         let protocol = match protocol.as_str() {
-            "ssh" => ProtocolConfig::Ssh(Self::ssh(name, fields, &mut extra, &mut credentials)?),
+            "ssh" => ProtocolConfig::Ssh(self.ssh(name, fields, &mut extra, &mut credentials)?),
             "telnet" => ProtocolConfig::Telnet(Self::telnet(fields, &mut extra)?),
             "serial" => ProtocolConfig::Serial(Self::serial(fields, &mut extra)?),
             // raw, rlogin, sshconn and supdup have no counterpart.
@@ -209,6 +212,7 @@ impl SessionMapper {
     }
 
     fn ssh(
+        &self,
         name: &str,
         fields: &mut Fields<'_>,
         extra: &mut Extra,
@@ -218,7 +222,7 @@ impl SessionMapper {
         let port = fields.take_port("PortNumber", 22)?;
         let proxy = Self::proxy(fields, extra)?;
         let forwards = Self::forwards(fields, extra)?;
-        extra.unmapped_if_set(fields, "UserName");
+        let username = extra.login_name(fields, self.names);
         // Only a path: the key file itself is never opened.
         let key_file = fields.take_text("PublicKeyFile");
         let credential = key_file
@@ -247,7 +251,7 @@ impl SessionMapper {
             algorithm_profile: None,
             credential,
             proxy,
-            username: None,
+            username,
             transfer_mode: TransferMode::default(),
             options: SshSessionOptions {
                 forwards,
@@ -470,10 +474,13 @@ struct Extra {
 }
 
 impl Extra {
-    /// Reports `key` when the session sets it; an empty value loses nothing.
-    fn unmapped_if_set(&mut self, fields: &mut Fields<'_>, key: &'static str) {
-        if fields.take_text(key).is_some() {
-            self.unmapped.push(key);
+    /// The session's `UserName` when `names` accepts it; otherwise reported when it is set.
+    fn login_name(&mut self, fields: &mut Fields<'_>, names: LoginNames) -> Option<String> {
+        let raw = fields.take_text("UserName")?;
+        let name = names.accept(raw);
+        if name.is_none() {
+            self.unmapped.push("UserName");
         }
+        name
     }
 }

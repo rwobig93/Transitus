@@ -8,7 +8,7 @@
 //! - Source: the program an import comes from ([`SourceKind`]), where in its data
 //!   ([`Origin`]), the path (prefilled from [`Locations`]) and what the source needs besides
 //!   (the passphrase of a Transitus export, the `remmina.pref` that decrypts Remmina's saved
-//!   passwords). Preview reads the source and checks it against the stores in the background;
+//!   passwords), and whether SSH user names are imported. Preview reads the source and checks it against the stores in the background;
 //!   a source that cannot be read stays on this step with the reason.
 //! - Preview: every item as new, identical or a conflict; one resolution per conflict or one
 //!   for all; the fields that were not imported and PuTTY's host keys, which never are.
@@ -70,6 +70,11 @@ impl SourceKind {
         Self::Remmina,
         Self::SshConfig,
     ];
+
+    /// Whether the source holds SSH login names that can be imported on request.
+    pub fn has_usernames(self) -> bool {
+        !matches!(self, Self::Transitus)
+    }
 
     /// Where this program's data can be read from, the default first.
     pub fn origins(self) -> &'static [Origin] {
@@ -257,6 +262,8 @@ pub enum Message {
     RevealExpired(u64),
     /// "Import saved passwords" (Remmina).
     Passwords(bool),
+    /// "Import user names" (SecureCRT, PuTTY, Remmina and OpenSSH config).
+    Usernames(bool),
     Pref(String),
     /// Reads and checks the source.
     Preview,
@@ -290,6 +297,7 @@ impl fmt::Debug for Message {
             Self::RevealToggled(on) => write!(f, "RevealToggled({on})"),
             Self::RevealExpired(generation) => write!(f, "RevealExpired({generation})"),
             Self::Passwords(on) => write!(f, "Passwords({on})"),
+            Self::Usernames(on) => write!(f, "Usernames({on})"),
             Self::Pref(path) => write!(f, "Pref({path:?})"),
             Self::Preview => f.write_str("Preview"),
             Self::Prepared(generation, result) => write!(f, "Prepared({generation}, {result:?})"),
@@ -511,6 +519,8 @@ pub struct ImportWizard {
     pub(super) reveal: Reveal,
     /// Remmina's saved passwords are decrypted and imported.
     pub(super) passwords: bool,
+    /// The SSH login names of the source become the sessions' user names.
+    pub(super) usernames: bool,
     pub(super) pref: String,
     locations: Locations,
     pub(super) vault: VaultState,
@@ -535,6 +545,7 @@ impl ImportWizard {
             passphrase: SecretField::default(),
             reveal: Reveal::default(),
             passwords: false,
+            usernames: false,
             pref: path_text(locations.remmina_pref.as_deref()),
             locations,
             vault,
@@ -648,6 +659,10 @@ impl ImportWizard {
                 self.passwords = on;
                 self.error = None;
             }
+            Message::Usernames(on) if self.can_edit() => {
+                self.usernames = on;
+                self.error = None;
+            }
             Message::Pref(path) if self.can_edit() => {
                 self.pref = path;
                 self.error = None;
@@ -725,6 +740,7 @@ impl ImportWizard {
             | Message::Path(_)
             | Message::Browse(_)
             | Message::Passwords(_)
+            | Message::Usernames(_)
             | Message::Pref(_)
             | Message::Preview
             | Message::Close => {}
@@ -791,16 +807,17 @@ impl ImportWizard {
                 Origin::File | Origin::Registry => strings::IMPORT_FILE_EMPTY,
             });
         }
+        let usernames = self.usernames;
         Ok(match (self.kind, self.origin) {
             (SourceKind::Transitus, _) => ImportSource::Native {
                 path,
                 passphrase: Passphrase::new(self.passphrase.to_secret())
                     .map_err(|_| strings::EXPORT_PASSPHRASE_EMPTY)?,
             },
-            (SourceKind::SecureCrt, _) => ImportSource::SecureCrt(path),
-            (SourceKind::Putty, Origin::Registry) => ImportSource::PuttyRegistry,
-            (SourceKind::Putty, Origin::File) => ImportSource::PuttyRegFile(path),
-            (SourceKind::Putty, Origin::Folder) => ImportSource::PuttyFolder(path),
+            (SourceKind::SecureCrt, _) => ImportSource::SecureCrt { path, usernames },
+            (SourceKind::Putty, Origin::Registry) => ImportSource::PuttyRegistry { usernames },
+            (SourceKind::Putty, Origin::File) => ImportSource::PuttyRegFile { path, usernames },
+            (SourceKind::Putty, Origin::Folder) => ImportSource::PuttyFolder { path, usernames },
             (SourceKind::Remmina, _) => {
                 let pref = self.pref.trim();
                 if self.passwords && pref.is_empty() {
@@ -809,9 +826,10 @@ impl ImportWizard {
                 ImportSource::Remmina {
                     path,
                     secret: self.passwords.then(|| PathBuf::from(pref)),
+                    usernames,
                 }
             }
-            (SourceKind::SshConfig, _) => ImportSource::SshConfig(path),
+            (SourceKind::SshConfig, _) => ImportSource::SshConfig { path, usernames },
         })
     }
 

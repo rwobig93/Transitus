@@ -712,7 +712,14 @@ fn the_import_mode_opens_and_asks_before_closing_while_it_writes() {
     service.set_data_dir(&dir.path().join("data"));
     service.set_vault(Some(vault(dir.path()).0));
     let config = fixture("ssh_config/config");
-    let mut window = previewed(&service, &config, ImportSource::SshConfig(config.clone()));
+    let mut window = previewed(
+        &service,
+        &config,
+        ImportSource::SshConfig {
+            path: config.clone(),
+            usernames: false,
+        },
+    );
     let send = |window: &mut ImportExportWindow, message| {
         window.update(Message::Import(message), None).request
     };
@@ -766,14 +773,14 @@ fn the_import_mode_draws_a_keyboard_stop_for_every_control() {
     let cases = [
         // path, Browse, passphrase, Show
         (SourceKind::Transitus, 4),
-        // origin list, path, Browse
-        (SourceKind::SecureCrt, 3),
-        // origin list, and on Linux path and Browse; the registry has no path
-        (SourceKind::Putty, if cfg!(windows) { 1 } else { 3 }),
-        // origin list, path, Browse, Import saved passwords
-        (SourceKind::Remmina, 4),
-        // path, Browse
-        (SourceKind::SshConfig, 2),
+        // origin list, path, Browse, Import user names
+        (SourceKind::SecureCrt, 4),
+        // origin list, and on Linux path and Browse (the registry has no path), Import user names
+        (SourceKind::Putty, if cfg!(windows) { 2 } else { 4 }),
+        // origin list, path, Browse, Import saved passwords, Import user names
+        (SourceKind::Remmina, 5),
+        // path, Browse, Import user names
+        (SourceKind::SshConfig, 3),
     ];
     for (kind, extra) in cases {
         let mut window = ImportExportWindow::with_picker(Arc::new(RecordingPicker::default()));
@@ -834,4 +841,114 @@ fn the_preview_offers_a_resolution_list_per_conflict_and_apply_to_all() {
         focusables.iter().any(|(id, _)| *id == import),
         "every conflict has a choice: {focusables:?}"
     );
+}
+
+#[test]
+fn import_user_names_is_off_by_default_flips_only_while_editable_and_rides_with_the_source() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut wizard = Wizard::empty(dir.path(), None, VaultState::Unlocked);
+    wizard.choose(
+        SourceKind::SshConfig,
+        Origin::File,
+        &fixture("ssh_config/config"),
+    );
+    assert!(!wizard.wizard.usernames);
+
+    let Some(Effect::Read(_, source)) = wizard.wizard.update(Import::Preview) else {
+        panic!("a read");
+    };
+    assert!(matches!(
+        source,
+        ImportSource::SshConfig {
+            usernames: false,
+            ..
+        }
+    ));
+    let _ = wizard.wizard.update(Import::Usernames(true));
+    assert!(!wizard.wizard.usernames, "not while the source is read");
+
+    let mut wizard = Wizard::empty(dir.path(), None, VaultState::Unlocked);
+    wizard.choose(
+        SourceKind::SshConfig,
+        Origin::File,
+        &fixture("ssh_config/config"),
+    );
+    let _ = wizard.wizard.update(Import::Usernames(true));
+    assert!(wizard.wizard.usernames);
+    let Some(Effect::Read(_, source)) = wizard.wizard.update(Import::Preview) else {
+        panic!("a read");
+    };
+    assert!(matches!(
+        source,
+        ImportSource::SshConfig {
+            usernames: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn every_source_but_the_transitus_export_offers_the_user_names_option() {
+    for kind in SourceKind::ALL {
+        assert_eq!(
+            kind.has_usernames(),
+            kind != SourceKind::Transitus,
+            "{kind:?}"
+        );
+    }
+}
+
+/// The fields of `item` the preview lists as not imported.
+fn unmapped_of(prepared: &super::super::service::Prepared, item: &str) -> Vec<String> {
+    prepared
+        .unmapped()
+        .iter()
+        .filter(|field| field.item == item)
+        .map(|field| field.field.clone())
+        .collect()
+}
+
+#[test]
+fn reading_passes_the_user_names_option_to_each_importer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut service = ImportExport::default();
+    service.set_data_dir(&dir.path().join("data"));
+    type SourceFor = fn(bool) -> ImportSource;
+    let cases: [(&str, &str, SourceFor); 4] = [
+        ("bastion", "User", |usernames| ImportSource::SshConfig {
+            path: fixture("ssh_config/config"),
+            usernames,
+        }),
+        ("web server", "UserName", |usernames| {
+            ImportSource::PuttyRegFile {
+                path: fixture("putty/sessions.reg"),
+                usernames,
+            }
+        }),
+        ("Datacenter/Core/core-sw-1", "Username", |usernames| {
+            ImportSource::SecureCrt {
+                path: fixture("securecrt"),
+                usernames,
+            }
+        }),
+        ("Lab/Edge/bastion", "username", |usernames| {
+            ImportSource::Remmina {
+                path: fixture("remmina"),
+                secret: None,
+                usernames,
+            }
+        }),
+    ];
+    for (item, field, source) in cases {
+        let off = read(&service, source(false)).expect("reads");
+        assert!(
+            unmapped_of(&off, item).contains(&field.to_owned()),
+            "{item}: {field} is reported without the option"
+        );
+        let on = read(&service, source(true)).expect("reads");
+        assert!(
+            !unmapped_of(&on, item).contains(&field.to_owned()),
+            "{item}: {field} is imported with the option"
+        );
+    }
 }

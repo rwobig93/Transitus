@@ -357,6 +357,9 @@ pub const IMPORT_BROWSE: &str = "Browse...";
 pub const IMPORT_PASSPHRASE: &str = "Passphrase of the export file";
 pub const IMPORT_REMMINA_PASSWORDS: &str = "Import saved passwords";
 pub const IMPORT_REMMINA_PASSWORDS_NOTE: &str = "Remmina's remmina.pref holds the key its saved passwords are encrypted with. They are decrypted in memory and go straight into the vault, which must be unlocked";
+pub const IMPORT_USERNAMES: &str = "Import user names";
+pub const IMPORT_USERNAMES_NOTE: &str =
+    "The SSH login names of the source are saved as the user name of each imported session";
 pub const IMPORT_PREF_PLACEHOLDER: &str = "Path to remmina.pref";
 pub const IMPORT_PREVIEW_BUTTON: &str = "Preview";
 pub const IMPORT_READING: &str = "Reading the source...";

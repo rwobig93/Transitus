@@ -439,36 +439,51 @@ impl ImportExport {
             ImportSource::Native { path, passphrase } => read_bounded(&path, format::MAX_FILE_LEN)
                 .and_then(|bytes| NativeImporter::new(passphrase).parse(&bytes))
                 .map(Loaded::new),
-            ImportSource::SecureCrt(path) if path.is_dir() => {
-                SecureCrtImporter::new().import_dir(&path).map(Loaded::new)
+            ImportSource::SecureCrt { path, usernames } => {
+                let importer = SecureCrtImporter::new().with_usernames(usernames);
+                if path.is_dir() {
+                    importer.import_dir(&path)
+                } else {
+                    importer.import_file(&path)
+                }
+                .map(Loaded::new)
             }
-            ImportSource::SecureCrt(path) => {
-                SecureCrtImporter::new().import_file(&path).map(Loaded::new)
+            ImportSource::PuttyRegistry { usernames } => {
+                Self::putty_registry(usernames).map(Loaded::putty)
             }
-            ImportSource::PuttyRegistry => Self::putty_registry().map(Loaded::putty),
-            ImportSource::PuttyRegFile(path) => read_bounded(&path, MAX_REG_EXPORT_BYTES)
-                .and_then(|bytes| PuttyImporter::reg_export().read(&bytes))
-                .map(Loaded::putty),
-            ImportSource::PuttyFolder(path) => {
-                PuttyImport::from_source(&PuttyDir::new(path)).map(Loaded::putty)
+            ImportSource::PuttyRegFile { path, usernames } => {
+                read_bounded(&path, MAX_REG_EXPORT_BYTES)
+                    .and_then(|bytes| {
+                        PuttyImporter::reg_export()
+                            .with_usernames(usernames)
+                            .read(&bytes)
+                    })
+                    .map(Loaded::putty)
             }
-            ImportSource::Remmina { path, secret } => {
-                Self::remmina(&path, secret.as_deref()).map(Loaded::new)
+            ImportSource::PuttyFolder { path, usernames } => {
+                PuttyImport::from_source_with_usernames(&PuttyDir::new(path), usernames)
+                    .map(Loaded::putty)
             }
-            ImportSource::SshConfig(path) => {
-                SshConfigImporter::new().import_file(&path).map(Loaded::new)
-            }
+            ImportSource::Remmina {
+                path,
+                secret,
+                usernames,
+            } => Self::remmina(&path, secret.as_deref(), usernames).map(Loaded::new),
+            ImportSource::SshConfig { path, usernames } => SshConfigImporter::new()
+                .with_usernames(usernames)
+                .import_file(&path)
+                .map(Loaded::new),
         };
         loaded.map_err(ImportFailure::Read)
     }
 
     #[cfg(windows)]
-    fn putty_registry() -> Result<PuttyImport, ImportError> {
-        PuttyImport::from_source(&transitus_import::PuttyRegistry::new())
+    fn putty_registry(usernames: bool) -> Result<PuttyImport, ImportError> {
+        PuttyImport::from_source_with_usernames(&transitus_import::PuttyRegistry::new(), usernames)
     }
 
     #[cfg(not(windows))]
-    fn putty_registry() -> Result<PuttyImport, ImportError> {
+    fn putty_registry(_usernames: bool) -> Result<PuttyImport, ImportError> {
         Err(ImportError::Invalid(
             strings::IMPORT_REGISTRY_WINDOWS.to_owned(),
         ))
@@ -476,8 +491,12 @@ impl ImportExport {
 
     /// Remmina profiles from a folder or one file; with `secret` (a `remmina.pref`) their saved
     /// passwords too.
-    fn remmina(path: &Path, secret: Option<&Path>) -> Result<ImportBundle, ImportError> {
-        let mut importer = RemminaImporter::new();
+    fn remmina(
+        path: &Path,
+        secret: Option<&Path>,
+        usernames: bool,
+    ) -> Result<ImportBundle, ImportError> {
+        let mut importer = RemminaImporter::new().with_usernames(usernames);
         if let Some(pref) = secret {
             let mut bytes = read_bounded(pref, MAX_PREF_BYTES)?;
             let secret = RemminaSecret::from_pref(&bytes);
@@ -615,22 +634,24 @@ pub enum ImportSource {
         path: PathBuf,
         passphrase: Passphrase,
     },
-    /// A SecureCRT `Config` or `Sessions` folder, or one XML or session file.
-    SecureCrt(PathBuf),
+    /// A SecureCRT `Config` or `Sessions` folder, or one XML or session file. Every source but
+    /// the Transitus export has `usernames`: the SSH login names become the sessions' user names.
+    SecureCrt { path: PathBuf, usernames: bool },
     /// PuTTY's sessions in the Windows registry.
-    PuttyRegistry,
+    PuttyRegistry { usernames: bool },
     /// A `.reg` export of PuTTY's registry key.
-    PuttyRegFile(PathBuf),
+    PuttyRegFile { path: PathBuf, usernames: bool },
     /// A PuTTY data folder (`~/.putty`) with its `sessions` folder.
-    PuttyFolder(PathBuf),
+    PuttyFolder { path: PathBuf, usernames: bool },
     /// A folder of `.remmina` profiles or one profile; with `secret` (a `remmina.pref`) their
     /// saved passwords too.
     Remmina {
         path: PathBuf,
         secret: Option<PathBuf>,
+        usernames: bool,
     },
     /// An OpenSSH client configuration file.
-    SshConfig(PathBuf),
+    SshConfig { path: PathBuf, usernames: bool },
 }
 
 /// What a source held, before it is checked against the stores.

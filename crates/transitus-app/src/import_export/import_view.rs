@@ -21,6 +21,7 @@ use crate::widgets::section_card::SectionCard;
 
 const SHOW_ID: &str = "import-show";
 const PASSWORDS_ID: &str = "import-passwords";
+const USERNAMES_ID: &str = "import-usernames";
 /// Width of the labels in front of the source lists.
 const LABEL_WIDTH: f32 = 140.0;
 
@@ -127,6 +128,16 @@ impl ImportWizard {
                 }
             }
             SourceKind::SecureCrt | SourceKind::Putty | SourceKind::SshConfig => {}
+        }
+        if self.kind.has_usernames() {
+            card = card
+                .push(
+                    key_check(self.usernames)
+                        .label(strings::IMPORT_USERNAMES)
+                        .id(USERNAMES_ID)
+                        .on_toggle_maybe(editable.then_some(Message::Usernames)),
+                )
+                .push(note(strings::IMPORT_USERNAMES_NOTE));
         }
         let mut notes = column![].spacing(style::SPACE_XS);
         if let Some(error) = &self.error {

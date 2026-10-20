@@ -808,3 +808,49 @@ fn the_root_folder_name_can_be_changed() {
         .expect("parses");
     assert_eq!(bundle.entities.folders[0].name, "Work");
 }
+
+const USER_CONFIG: &str = "Host web\n  HostName web.example\n  User deploy\n\
+Host odd\n  User %r\nHost long\n  User ";
+
+fn with_usernames(text: &str) -> ImportBundle {
+    let bundle = importer()
+        .with_usernames(true)
+        .parse(text.as_bytes())
+        .expect("parses");
+    bundle.validate().expect("a bundle validates");
+    bundle
+}
+
+#[test]
+fn the_user_is_imported_only_when_asked_and_reported_otherwise() {
+    let text = format!("{USER_CONFIG}{}\n", "u".repeat(256));
+
+    let off = parse(&text);
+    assert_eq!(ssh(&off, "web").username, None);
+    assert!(unmapped(&off, "web").contains(&"User".to_owned()));
+
+    let on = with_usernames(&text);
+    assert_eq!(ssh(&on, "web").username.as_deref(), Some("deploy"));
+    assert!(!unmapped(&on, "web").contains(&"User".to_owned()));
+}
+
+#[test]
+fn a_user_with_a_token_or_one_a_session_refuses_stays_unmapped() {
+    let text = format!("{USER_CONFIG}{}\n", "u".repeat(256));
+    let on = with_usernames(&text);
+
+    for host in ["odd", "long"] {
+        assert_eq!(ssh(&on, host).username, None, "{host}");
+        assert!(unmapped(&on, host).contains(&"User".to_owned()), "{host}");
+    }
+}
+
+#[test]
+fn the_first_user_wins_and_a_default_block_supplies_one() {
+    let on = with_usernames(
+        "Host a\n  User first\nHost b\nHost a\n  User second\nHost *\n  User fallback\n",
+    );
+
+    assert_eq!(ssh(&on, "a").username.as_deref(), Some("first"));
+    assert_eq!(ssh(&on, "b").username.as_deref(), Some("fallback"));
+}

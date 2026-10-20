@@ -1282,3 +1282,65 @@ fn host_keys_reach_the_known_hosts_store_only_when_the_caller_confirms_them() {
     assert_eq!(text.lines().count(), 1);
     assert!(text.starts_with("ssh.example.invalid "));
 }
+
+fn ssh_username(bundle: &ImportBundle) -> Option<String> {
+    let ProtocolConfig::Ssh(ssh) = &session(bundle, "s").protocol else {
+        panic!("ssh session");
+    };
+    ssh.username.clone()
+}
+
+fn ssh_file_with_usernames(extra: &str) -> ImportBundle {
+    let file = format!("Protocol=ssh\nHostName=h.example.invalid\n{extra}");
+    PuttyImporter::session_file("s")
+        .with_usernames(true)
+        .parse(file.as_bytes())
+        .expect("imports")
+}
+
+#[test]
+fn the_user_name_is_imported_only_when_asked_and_reported_otherwise() {
+    let off = ssh_file("UserName=deploy\n");
+    assert_eq!(ssh_username(&off), None);
+    assert!(unmapped(&off, "s").contains("UserName"));
+
+    let on = ssh_file_with_usernames("UserName=deploy\n");
+    assert_eq!(ssh_username(&on).as_deref(), Some("deploy"));
+    assert!(!unmapped(&on, "s").contains("UserName"));
+}
+
+#[test]
+fn a_user_name_a_session_refuses_stays_unmapped() {
+    let too_long = "u".repeat(256);
+    let bundle = ssh_file_with_usernames(&format!("UserName={too_long}\n"));
+
+    assert_eq!(ssh_username(&bundle), None);
+    assert!(unmapped(&bundle, "s").contains("UserName"));
+
+    let blank = ssh_file_with_usernames("UserName=\n");
+    assert_eq!(ssh_username(&blank), None);
+    assert!(!unmapped(&blank, "s").contains("UserName"));
+}
+
+#[test]
+fn a_registry_export_and_a_directory_import_user_names_on_request() {
+    let from_reg = PuttyImporter::reg_export()
+        .with_usernames(true)
+        .read(&fixture("sessions.reg"))
+        .expect("imports")
+        .bundle;
+    let ProtocolConfig::Ssh(web) = &session(&from_reg, "web server").protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(web.username.as_deref(), Some("deploy"));
+    assert!(!unmapped(&from_reg, "web server").contains("UserName"));
+
+    let dir = putty_dir();
+    let from_dir = PuttyImport::from_source_with_usernames(&PuttyDir::new(dir.path()), true)
+        .expect("imports")
+        .bundle;
+    assert_eq!(
+        session(&from_dir, "web server"),
+        session(&from_reg, "web server")
+    );
+}

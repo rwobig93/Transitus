@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use transitus_core::model::{PortForwardSpec, SshSessionOptions, X11Mode, X11Settings};
 
 use crate::error::Result;
+use crate::login::LoginNames;
 
 use super::algorithms::{AlgorithmChoice, AlgorithmKind, NameList};
 use super::forward::{ForwardKind, ForwardParser};
@@ -28,7 +29,7 @@ pub(super) struct Hop {
 
 impl Hop {
     /// `[user@]host[:port]` hops separated by commas, as `ProxyJump` and `ssh -J` take them.
-    /// The user name is ignored: sessions do not store one.
+    /// A hop's own user name is ignored: the session's comes from `User`.
     fn parse_list(text: &str) -> Option<Vec<Self>> {
         let hops = text
             .split(',')
@@ -81,6 +82,8 @@ pub(super) struct HostSettings {
     pub(super) host: String,
     pub(super) port: u16,
     pub(super) key_file: Option<PathBuf>,
+    /// The first `User` value the importer accepts; always `None` unless names are imported.
+    pub(super) user: Option<String>,
     pub(super) hops: Vec<Hop>,
     pub(super) options: SshSessionOptions,
     /// Settings with no Transitus equivalent, by keyword, each once.
@@ -95,15 +98,20 @@ pub(super) struct HostSettings {
 pub(super) struct Resolver<'a> {
     config: &'a Config,
     home: Option<&'a Path>,
+    names: LoginNames,
 }
 
 impl<'a> Resolver<'a> {
-    pub(super) fn new(config: &'a Config, home: Option<&'a Path>) -> Self {
-        Self { config, home }
+    pub(super) fn new(config: &'a Config, home: Option<&'a Path>, names: LoginNames) -> Self {
+        Self {
+            config,
+            home,
+            names,
+        }
     }
 
     pub(super) fn resolve(&self, alias: &str, budget: &mut Budget) -> Result<HostSettings> {
-        let mut pending = Pending::new(alias);
+        let mut pending = Pending::new(alias, self.names);
         for block in &self.config.blocks {
             budget.charge(1)?;
             if !block.context.applies(alias, budget)? {
@@ -121,6 +129,7 @@ impl<'a> Resolver<'a> {
 /// The settings found so far for one host.
 struct Pending<'a> {
     alias: &'a str,
+    names: LoginNames,
     seen: HashSet<&'a str>,
     host_name: Option<&'a str>,
     port: u16,
@@ -132,6 +141,7 @@ struct Pending<'a> {
     x11: bool,
     x11_trusted: bool,
     compression: bool,
+    user: Option<String>,
     delegate: bool,
     algorithms: AlgorithmChoice,
     unmapped: Vec<String>,
@@ -139,9 +149,10 @@ struct Pending<'a> {
 }
 
 impl<'a> Pending<'a> {
-    fn new(alias: &'a str) -> Self {
+    fn new(alias: &'a str, names: LoginNames) -> Self {
         Self {
             alias,
+            names,
             seen: HashSet::new(),
             host_name: None,
             port: 22,
@@ -154,6 +165,7 @@ impl<'a> Pending<'a> {
             x11_trusted: false,
             compression: false,
             delegate: false,
+            user: None,
             algorithms: AlgorithmChoice::default(),
             unmapped: Vec::new(),
             skip: None,
@@ -277,6 +289,13 @@ impl<'a> Pending<'a> {
             ("gssapidelegatecredentials", _) => {
                 self.delegate = self.flag(directive).unwrap_or(false);
             }
+            // A `%` token is not guessed: it would need the connection context of a real run.
+            ("user", Some(value)) => {
+                match self.names.accept(value).filter(|name| !name.contains('%')) {
+                    Some(name) => self.user = Some(name),
+                    None => self.note(&directive.name),
+                }
+            }
             ("kexalgorithms", _) => self.list(AlgorithmKind::Kex, directive, budget)?,
             ("hostkeyalgorithms", _) => self.list(AlgorithmKind::HostKey, directive, budget)?,
             ("ciphers", _) => self.list(AlgorithmKind::Cipher, directive, budget)?,
@@ -315,6 +334,7 @@ impl<'a> Pending<'a> {
             host,
             port: self.port,
             key_file,
+            user: self.user,
             hops: self.hops,
             options: SshSessionOptions {
                 forwards: self.forwards,

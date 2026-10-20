@@ -8,6 +8,7 @@ use transitus_core::model::{
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
 use crate::error::{ImportError, Result};
+use crate::login::LoginNames;
 
 use super::IDS;
 use super::ini::ProfileFile;
@@ -106,11 +107,12 @@ impl Mapped {
 /// Maps Remmina profiles. Without a secret no password is ever decrypted.
 pub(super) struct ProfileMapper<'a> {
     secret: Option<&'a RemminaSecret>,
+    names: LoginNames,
 }
 
 impl<'a> ProfileMapper<'a> {
-    pub(super) fn new(secret: Option<&'a RemminaSecret>) -> Self {
-        Self { secret }
+    pub(super) fn new(secret: Option<&'a RemminaSecret>, names: LoginNames) -> Self {
+        Self { secret, names }
     }
 
     /// `source` is the profile's file name when it has one.
@@ -323,8 +325,9 @@ impl<'a> ProfileMapper<'a> {
         extra: &mut Vec<String>,
         credentials: &mut Vec<VaultEntry>,
     ) -> Step<SshSessionConfig> {
-        // Transitus has no SSH user name.
-        if file.take("username").is_some() {
+        let raw = file.take("username");
+        let username = raw.as_deref().and_then(|raw| self.names.accept(raw));
+        if raw.is_some() && username.is_none() {
             extra.push("username".to_owned());
         }
         // 0 password, 1 identity file, 2 agent, 3 automatic public key, 4 Kerberos (GSSAPI),
@@ -371,6 +374,7 @@ impl<'a> ProfileMapper<'a> {
             algorithm_profile: None,
             credential,
             proxy: None,
+            username,
             transfer_mode: TransferMode::default(),
             ..Default::default()
         })

@@ -12,9 +12,10 @@
 //! `IdentityFile` (a key file reference holding the path only, `~/`, `%d`, `%h` and `%%`
 //! expanded, the file never opened), `ProxyJump`, `LocalForward`, `RemoteForward`,
 //! `DynamicForward`, `ForwardAgent`, `ForwardX11` with `ForwardX11Trusted`, `Ciphers`, `MACs`,
-//! `KexAlgorithms`, `HostKeyAlgorithms`, `Compression` and `GSSAPIDelegateCredentials`.
-//! Everything else is listed in [`ImportBundle::unmapped`] by keyword, never with its value:
-//! most prominently `User`, because a session stores no user name.
+//! `KexAlgorithms`, `HostKeyAlgorithms`, `Compression` and `GSSAPIDelegateCredentials`, and with
+//! [`SshConfigImporter::with_usernames`] `User` (a value with a `%` token, or one a session does
+//! not accept, is not guessed). Everything else is listed in [`ImportBundle::unmapped`] by keyword,
+//! never with its value: most prominently `User` when names are not imported.
 //!
 //! A host that cannot be expressed without connecting around something the file asked for is
 //! left out and reported instead of being imported without it: a `ProxyCommand` (it would
@@ -69,6 +70,7 @@ use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::ids::IdNamespace;
 use crate::importer::{Importer, UnmappedField};
+use crate::login::LoginNames;
 
 use pattern::Budget;
 use reader::{Config, Context, Reader};
@@ -93,6 +95,7 @@ const IDS: IdNamespace = IdNamespace::SSH_CONFIG;
 pub struct SshConfigImporter {
     root_name: String,
     home: Option<PathBuf>,
+    usernames: bool,
 }
 
 impl Default for SshConfigImporter {
@@ -108,12 +111,20 @@ impl SshConfigImporter {
         Self {
             root_name: DEFAULT_ROOT_NAME.to_owned(),
             home: None,
+            usernames: false,
         }
     }
 
     /// Name of the folder that holds everything imported (default `SSH config`).
     pub fn with_root_name(mut self, name: impl Into<String>) -> Self {
         self.root_name = name.into();
+        self
+    }
+
+    /// Imports each host's `User` as the session's user name (default off); a value with a `%`
+    /// token or one a session does not accept stays unmapped and is reported.
+    pub fn with_usernames(mut self, usernames: bool) -> Self {
+        self.usernames = usernames;
         self
     }
 
@@ -136,7 +147,7 @@ impl SshConfigImporter {
             Self::report(&mut bundle, FILE_ITEM, note)?;
         }
         let aliases = Aliases::collect(config, &mut bundle)?;
-        let resolver = Resolver::new(config, home);
+        let resolver = Resolver::new(config, home, LoginNames::new(self.usernames));
         let mut budget = Budget::new(MAX_WORK);
         let hosts = aliases
             .list
@@ -177,7 +188,7 @@ impl SshConfigImporter {
                     algorithm_profile: None,
                     credential,
                     proxy: proxy.map(|jump| ProxyRef::Session(aliases.list[jump].session_id())),
-                    username: None,
+                    username: host.user,
                     transfer_mode: TransferMode::default(),
                     options: host.options,
                 }),

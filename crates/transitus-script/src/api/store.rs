@@ -5,6 +5,7 @@ use transitus_core::model::{
     self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
     ProtocolConfig, SessionId, SshConfigProfile, TerminalSettings,
 };
+use transitus_core::profiles::ProfileKind as CoreProfileKind;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
 
@@ -219,7 +220,18 @@ impl ApiStore {
     pub fn profiles(&self, kind: ProfileKind) -> Result<Vec<ProfileSummary>, ApiError> {
         let mut profiles = match kind {
             ProfileKind::Color => self.summaries::<ColorProfile>(|p| (p.id.0, &p.name))?,
-            ProfileKind::Highlight => self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::Highlight => {
+                let mut stored = self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?;
+                stored.extend(
+                    HighlightProfile::builtins()
+                        .into_iter()
+                        .map(|p| ProfileSummary {
+                            id: p.id.0,
+                            name: p.name,
+                        }),
+                );
+                stored
+            }
             ProfileKind::Keepalive => self.summaries::<KeepaliveProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::SshConfig => self.summaries::<SshConfigProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::ButtonBar => self.summaries::<ButtonBar>(|p| (p.id.0, &p.name))?,

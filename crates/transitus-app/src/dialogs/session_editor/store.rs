@@ -881,7 +881,11 @@ mod tests {
 
         assert_eq!(context.color_profiles.len(), 1);
         assert_eq!(context.color_profiles[0].name, "Solarized");
-        assert!(context.highlight_profiles.is_empty());
+        assert_eq!(
+            context.highlight_profiles.len(),
+            HighlightProfile::builtins().len(),
+            "only the built-ins"
+        );
         assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
         assert_eq!(context.defaults.color, Some(color.id));
         assert_eq!(context.defaults.keepalive, None);

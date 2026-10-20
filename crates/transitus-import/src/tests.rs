@@ -1587,3 +1587,28 @@ fn credential_references_to_left_out_credentials_are_cleared_and_listed() {
         "button strings stay as they are"
     );
 }
+
+#[test]
+fn built_in_highlight_profiles_are_never_exported() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let everything = Selection::everything(&source.stores).expect("everything");
+    let builtin = transitus_core::profiles::builtin::all()[0].profile.id;
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&everything)
+        .expect("bundle");
+    let ids: Vec<_> = bundle
+        .entities
+        .highlight_profiles
+        .iter()
+        .map(|profile| profile.id)
+        .collect();
+    assert_eq!(ids, vec![sample.highlight.id]);
+
+    let asked = Selection {
+        highlight_profiles: vec![builtin],
+        ..Selection::default()
+    };
+    assert!(Exporter::new(&source.stores).bundle(&asked).is_err());
+}

@@ -498,6 +498,7 @@ fn entries(
         .map(|(name, id)| ProfileEntry {
             id: *id,
             name: (*name).to_owned(),
+            builtin: false,
         })
         .collect()
 }
@@ -591,4 +592,188 @@ fn the_default_of_a_bar_round_trips_through_the_assignments() {
     bars.set_default(Some(id)).expect("set");
 
     assert_eq!(data.profiles::<ButtonBar>().default_id(), Some(id));
+}
+
+fn common() -> HighlightProfile {
+    builtin::all()[0].profile.clone()
+}
+
+/// Every file under `root` with its bytes, to tell a refused write from none.
+fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let bytes = std::fs::read(&path).expect("read");
+                found.push((path, bytes));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn the_list_holds_the_builtins_next_to_user_profiles_sorted_by_name() {
+    let data = Data::new();
+    let highlights = data.profiles::<HighlightProfile>();
+    let builtins = HighlightProfile::builtins();
+    let first = add(&highlights, "aaa");
+    let same = add(&highlights, &builtins[0].name.to_uppercase());
+
+    let list = highlights.store.list().expect("list");
+
+    assert_eq!(list.len(), builtins.len() + 2);
+    assert_eq!(list[0].id, first.id);
+    assert!(!list[0].builtin);
+    for builtin in &builtins {
+        let entry = list.iter().find(|e| e.id == builtin.id).expect("listed");
+        assert!(entry.builtin);
+        assert_eq!(entry.name, builtin.name);
+    }
+    let lowered: Vec<String> = list.iter().map(|e| e.name.to_lowercase()).collect();
+    assert!(lowered.is_sorted());
+    let at = |id| list.iter().position(|e| e.id == id).expect("listed");
+    assert!(at(same.id) < at(builtins[0].id), "the user profile first");
+}
+
+#[test]
+fn a_builtin_loads_by_id_and_an_unknown_id_is_not_found() {
+    let data = Data::new();
+    let highlights = data.profiles::<HighlightProfile>();
+
+    assert_eq!(highlights.store.load(common().id).expect("load"), common());
+    assert!(matches!(
+        highlights.store.load(HighlightProfileId::random()),
+        Err(crate::storage::LoadError::NotFound(_))
+    ));
+}
+
+#[test]
+fn saving_or_deleting_a_builtin_is_refused_and_writes_nothing() {
+    let data = Data::new();
+    let mut highlights = data.profiles::<HighlightProfile>();
+    add(&highlights, "mine");
+    let before = snapshot(data.dir.path());
+
+    let mut edited = common();
+    edited.name = "Renamed".to_owned();
+    assert_eq!(
+        highlights.store.save_validated(&edited, &AcceptAll),
+        Err(SaveError::BuiltIn)
+    );
+    assert_eq!(
+        highlights.store.delete(common().id, None),
+        Err(DeleteError::BuiltIn)
+    );
+    assert_eq!(
+        highlights.delete(common().id, None),
+        Err(DeleteError::BuiltIn)
+    );
+
+    assert_eq!(snapshot(data.dir.path()), before);
+}
+
+#[test]
+fn a_user_profile_may_reuse_a_builtin_name_but_not_another_user_name() {
+    let data = Data::new();
+    let highlights = data.profiles::<HighlightProfile>();
+    let reuse = HighlightProfile::blank(common().name.to_uppercase());
+    highlights
+        .store
+        .save_validated(&reuse, &AcceptAll)
+        .expect("builtin names do not count");
+    let second = HighlightProfile::blank(common().name);
+
+    assert_eq!(
+        highlights.store.save_validated(&second, &AcceptAll),
+        Err(SaveError::Name(NameProblem::Taken))
+    );
+}
+
+#[test]
+fn a_builtin_can_be_the_default_and_outlives_unrelated_deletes() {
+    let data = Data::new();
+    let mut highlights = data.profiles::<HighlightProfile>();
+    let other = add(&highlights, "other");
+    highlights.set_default(Some(common().id)).expect("set");
+
+    assert_eq!(
+        data.profiles::<HighlightProfile>().default_id(),
+        Some(common().id)
+    );
+    let outcome = highlights.delete(other.id, None).expect("delete");
+    assert_eq!(outcome.default, DefaultChange::Kept);
+    assert_eq!(highlights.default_id(), Some(common().id));
+    assert_eq!(
+        highlights.delete(common().id, None),
+        Err(DeleteError::BuiltIn)
+    );
+    assert_eq!(
+        data.profiles::<HighlightProfile>().default_id(),
+        Some(common().id)
+    );
+}
+
+#[test]
+fn a_builtin_is_a_valid_replacement_and_its_users_are_listed() {
+    let data = Data::new();
+    let highlights = data.profiles::<HighlightProfile>();
+    let used = add(&highlights, "used");
+    let on_user = terminal_session(
+        "a",
+        TerminalSettings {
+            highlight_profile: Some(used.id),
+            ..TerminalSettings::default()
+        },
+    );
+    let on_builtin = terminal_session(
+        "b",
+        TerminalSettings {
+            highlight_profile: Some(common().id),
+            ..TerminalSettings::default()
+        },
+    );
+    data.save(&on_user);
+    data.save(&on_builtin);
+
+    let outcome = highlights
+        .store
+        .delete(used.id, Some(Some(common().id)))
+        .expect("delete");
+
+    assert_eq!(outcome.reassigned, 1);
+    assert_eq!(
+        HighlightProfile::referenced_by(&data.session(&on_user)),
+        Some(common().id)
+    );
+    let users = highlights.store.referrers(common().id).expect("referrers");
+    assert_eq!(users.len(), 2);
+}
+
+#[test]
+fn the_other_kinds_list_no_builtin() {
+    let data = Data::new();
+    let colors = data.profiles::<ColorProfile>();
+    let keepalives = data.profiles::<KeepaliveProfile>();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let bars = data.profiles::<ButtonBar>();
+    add(&colors, "c");
+    add(&keepalives, "k");
+    add(&ssh, "s");
+    add(&bars, "b");
+
+    assert_eq!(names(&colors.store), ["c"]);
+    assert_eq!(names(&keepalives.store), ["k"]);
+    assert_eq!(names(&ssh.store), ["s"]);
+    assert_eq!(names(&bars.store), ["b"]);
+    assert!(ColorProfile::builtins().is_empty());
+    assert!(ButtonBar::builtins().is_empty());
+    assert!(!ColorProfile::is_builtin(
+        colors.store.list().unwrap()[0].id
+    ));
 }

@@ -5,6 +5,7 @@
 
 use std::fmt::Debug;
 
+use super::builtin;
 use super::defaults::{BarDefaults, DefaultFor, FileDefaults, ProfileDefaults};
 use super::usage::{BarUsage, SessionUsage, Usage};
 use crate::model::{
@@ -50,6 +51,23 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     /// kind.
     fn duplicate(&self, name: String) -> Self {
         Self::blank(name)
+    }
+
+    /// The profiles that ship with the app, read-only and listed next to the stored ones. A
+    /// kind without any keeps this answer.
+    fn builtins() -> Vec<Self> {
+        Vec::new()
+    }
+
+    /// The built-in profile `id`, if it is one.
+    fn builtin(id: Self::Id) -> Option<Self> {
+        let _ = id;
+        None
+    }
+
+    /// Whether `id` is a built-in profile.
+    fn is_builtin(id: Self::Id) -> bool {
+        Self::builtin(id).is_some()
     }
 
     /// The default of this kind in `defaults.toml`. A kind whose [`Self::Defaults`] is not
@@ -146,6 +164,18 @@ impl ProfileKind for HighlightProfile {
             rules: Vec::new(),
             schema_version: Self::SCHEMA_VERSION,
         }
+    }
+
+    fn builtins() -> Vec<Self> {
+        builtin::all().iter().map(|b| b.profile.clone()).collect()
+    }
+
+    fn builtin(id: Self::Id) -> Option<Self> {
+        builtin::get(id).map(|b| b.profile.clone())
+    }
+
+    fn is_builtin(id: Self::Id) -> bool {
+        builtin::is_builtin(id)
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {

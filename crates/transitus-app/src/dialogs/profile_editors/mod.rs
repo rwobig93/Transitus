@@ -752,7 +752,13 @@ mod tests {
 
         assert!(editors.is_open());
         let store = ProfileStore::<HighlightProfile>::open(dir.path()).expect("open");
-        assert!(store.list().expect("list").is_empty());
+        assert!(
+            store
+                .list()
+                .expect("list")
+                .iter()
+                .all(|entry| entry.builtin)
+        );
         let Some(Open::Highlight(pane)) = editors.open() else {
             panic!("highlight tab");
         };
@@ -884,8 +890,17 @@ mod tests {
                 .collect();
             let dialog = editors.dialog.as_ref().expect("open");
 
-            // No profile exists, so the list adds no entries: every cue belongs to a tab.
-            assert_eq!(flags(dialog.view(), Shape::Marker), expected, "{ty:?}");
+            // No profile is stored; the list holds only unselected built-ins, which have a
+            // marker slot but no bar.
+            let mut markers = expected.clone();
+            if *ty == ProfileType::Highlight {
+                markers.extend(
+                    transitus_core::profiles::builtin::all()
+                        .iter()
+                        .map(|_| false),
+                );
+            }
+            assert_eq!(flags(dialog.view(), Shape::Marker), markers, "{ty:?}");
             assert_eq!(flags(dialog.view(), Shape::Bar), expected, "{ty:?}");
         }
     }

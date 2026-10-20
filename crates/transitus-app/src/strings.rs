@@ -2615,8 +2615,12 @@ pub fn profile_defaults_error(error: &DefaultsError) -> String {
     format!("The default could not be saved: {}", error.0)
 }
 
+/// Shown when a save or delete names a built-in profile.
+pub const PROFILE_BUILTIN_READ_ONLY: &str = "Built-in profiles cannot be changed or deleted";
+
 pub fn profile_delete_error(error: &DeleteError) -> String {
     match error {
+        DeleteError::BuiltIn => PROFILE_BUILTIN_READ_ONLY.to_owned(),
         DeleteError::Referenced(_) => "Sessions still use that profile".to_owned(),
         DeleteError::ReplacementInvalid => {
             "The replacement profile no longer exists; choose another".to_owned()

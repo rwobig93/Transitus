@@ -165,7 +165,13 @@ pub(super) fn save_new_after<E: ProfileEditor>(edits: Vec<E::Edit>) -> (Vec<Prob
         shell.update(ShellMessage::Edit(edit), &mut env);
     }
     shell.update(ShellMessage::Save, &mut env);
-    let stored = env.store.list().expect("list").len();
+    let stored = env
+        .store
+        .list()
+        .expect("list")
+        .iter()
+        .filter(|entry| !entry.builtin)
+        .count();
     (shell.problems().to_vec(), stored)
 }
 
@@ -547,6 +553,9 @@ impl<E: ProfileEditor> Shell<E> {
             Err(SaveError::Name(problem)) => current.problems = vec![problem.into()],
             Err(SaveError::Invalid(lines)) => {
                 current.problems = lines.into_iter().map(Problem::Editor).collect();
+            }
+            Err(SaveError::BuiltIn) => {
+                self.notice = Some(Notice::Error(strings::PROFILE_BUILTIN_READ_ONLY.to_owned()));
             }
             Err(SaveError::Failed(reason)) => {
                 self.notice = Some(Notice::Error(strings::profile_store_error(&reason)));

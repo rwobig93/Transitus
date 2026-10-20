@@ -24,6 +24,8 @@ pub const MAX_NAME_CHARS: usize = 80;
 pub struct ProfileEntry<Id> {
     pub id: Id,
     pub name: String,
+    /// Ships with the app: read-only, and not counted by the name check.
+    pub builtin: bool,
 }
 
 /// Why a profile name is not acceptable.
@@ -36,7 +38,7 @@ pub enum NameProblem {
 }
 
 /// What is wrong with `name` as the name of profile `own` among `entries`, comparing the trimmed
-/// name and ignoring case.
+/// name and ignoring case. Built-in entries are not compared.
 pub fn check_name<Id: PartialEq>(
     name: &str,
     own: Id,
@@ -52,7 +54,7 @@ pub fn check_name<Id: PartialEq>(
     let lowered = name.to_lowercase();
     if entries
         .iter()
-        .any(|entry| entry.id != own && entry.name.to_lowercase() == lowered)
+        .any(|entry| !entry.builtin && entry.id != own && entry.name.to_lowercase() == lowered)
     {
         return Err(NameProblem::Taken);
     }
@@ -80,6 +82,8 @@ impl<P> ProfileValidator<P> for AcceptAll {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SaveError {
     Name(NameProblem),
+    /// The profile is a built-in, which cannot be saved over.
+    BuiltIn,
     /// The validator found these problems.
     Invalid(Vec<String>),
     Failed(String),
@@ -100,6 +104,8 @@ impl From<io::Error> for SaveError {
 /// Why a delete did not happen.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeleteError {
+    /// The profile is a built-in, which cannot be deleted.
+    BuiltIn,
     /// These sessions use the profile and no replacement was named.
     Referenced(Vec<Referrer>),
     /// The replacement is the profile being deleted, or no longer exists.
@@ -162,7 +168,8 @@ impl<P: ProfileKind> ProfileStore<P> {
         })
     }
 
-    /// Every readable profile, sorted by name. A file that cannot be read is left out.
+    /// Every readable profile and every built-in, sorted by name (a stored profile before a
+    /// built-in of the same name). A file that cannot be read is left out.
     pub fn list(&self) -> io::Result<Vec<ProfileEntry<P::Id>>> {
         let mut entries = Vec::new();
         for id in self.profiles.list()? {
@@ -170,16 +177,25 @@ impl<P: ProfileKind> ProfileStore<P> {
                 Ok(loaded) => entries.push(ProfileEntry {
                     id,
                     name: loaded.value().name().to_owned(),
+                    builtin: false,
                 }),
                 Err(err) => tracing::warn!(error = %err, "a profile file could not be read"),
             }
         }
+        entries.extend(P::builtins().iter().map(|profile| ProfileEntry {
+            id: profile.id(),
+            name: profile.name().to_owned(),
+            builtin: true,
+        }));
         entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
         Ok(entries)
     }
 
     pub fn load(&self, id: P::Id) -> Result<P, LoadError> {
-        self.profiles.load(id).map(|loaded| loaded.into_value())
+        match self.profiles.load(id) {
+            Err(err @ LoadError::NotFound(_)) => P::builtin(id).ok_or(err),
+            loaded => loaded.map(|loaded| loaded.into_value()),
+        }
     }
 
     pub fn save(&self, profile: &P) -> Result<(), StoreError> {
@@ -193,6 +209,9 @@ impl<P: ProfileKind> ProfileStore<P> {
         profile: &P,
         validator: &dyn ProfileValidator<P>,
     ) -> Result<(), SaveError> {
+        if P::is_builtin(profile.id()) {
+            return Err(SaveError::BuiltIn);
+        }
         check_name(profile.name(), profile.id(), &self.list()?).map_err(SaveError::Name)?;
         validator.validate(profile).map_err(SaveError::Invalid)?;
         self.save(profile)?;
@@ -216,6 +235,9 @@ impl<P: ProfileKind> ProfileStore<P> {
         id: P::Id,
         reassign: Option<Option<P::Id>>,
     ) -> Result<DeleteOutcome, DeleteError> {
+        if P::is_builtin(id) {
+            return Err(DeleteError::BuiltIn);
+        }
         let users = self.usage.users(id)?;
         let mut to = None;
         if !users.is_empty() {
@@ -223,7 +245,7 @@ impl<P: ProfileKind> ProfileStore<P> {
                 return Err(DeleteError::Referenced(users));
             };
             if let Some(target) = choice
-                && (target == id || self.profiles.load(target).is_err())
+                && (target == id || self.load(target).is_err())
             {
                 return Err(DeleteError::ReplacementInvalid);
             }

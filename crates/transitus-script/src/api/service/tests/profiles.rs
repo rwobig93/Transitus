@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use transitus_core::model::{
-    ButtonBar, ColorProfile, KeepaliveProfile, KeepaliveProfileId, Session, SshConfigProfile,
-    TerminalSettings,
+    ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile, KeepaliveProfileId, Session,
+    SshConfigProfile, TerminalSettings,
 };
 use transitus_core::profiles::{ProfileKind as CoreKind, ProfileValidator, Profiles};
 use transitus_core::storage::TypedStore;
@@ -158,11 +158,12 @@ async fn every_kind_round_trips_through_create_and_get() {
         assert_eq!(read, created, "{kind}");
         assert_eq!(created["kind"], kind);
         assert_eq!(created["name"], payload["name"], "{kind}");
-        assert_eq!(
-            f.names(kind).await,
-            [payload["name"].as_str().expect("name")],
-            "{kind}"
-        );
+        let own = payload["name"].as_str().expect("name").to_owned();
+        let listed = f.names(kind).await;
+        assert!(listed.contains(&own), "{kind}");
+        if kind != "highlight" {
+            assert_eq!(listed, [own], "{kind}");
+        }
     }
 }
 
@@ -700,4 +701,59 @@ async fn update_still_requires_a_full_profile() {
         .expect_err("update keeps its full shape");
 
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn built_in_highlight_profiles_are_listed_and_read_only() {
+    let f = fixture();
+    let builtin = transitus_core::profiles::builtin::all()[0].profile.clone();
+    let id = builtin.id.0.to_string();
+    f.create(
+        "highlight",
+        tagged("highlight", &HighlightProfile::blank("Mine".to_owned())),
+    )
+    .await
+    .expect("create");
+
+    let names = f.names("highlight").await;
+    assert!(names.contains(&builtin.name));
+    assert!(names.contains(&"Mine".to_owned()));
+    for kind in ["color", "keepalive", "ssh_config", "button_bar"] {
+        assert!(f.names(kind).await.is_empty(), "{kind}");
+    }
+
+    let got = f
+        .call("profiles.get", json!({ "kind": "highlight", "id": id }))
+        .await
+        .expect("get");
+    assert_eq!(got["name"], json!(builtin.name));
+
+    let update = f
+        .call(
+            "profiles.update",
+            json!({ "kind": "highlight", "id": id, "profile": tagged("highlight", &builtin) }),
+        )
+        .await
+        .expect_err("update");
+    assert_eq!(update.kind, ErrorKind::InvalidRequest);
+    assert!(update.message.contains("built-in"), "{}", update.message);
+    let delete = f
+        .call("profiles.delete", json!({ "kind": "highlight", "id": id }))
+        .await
+        .expect_err("delete");
+    assert_eq!(delete.kind, ErrorKind::InvalidRequest);
+    assert!(delete.message.contains("built-in"), "{}", delete.message);
+
+    f.call(
+        "profiles.set_default",
+        json!({ "kind": "highlight", "id": id }),
+    )
+    .await
+    .expect("set default");
+    assert_eq!(
+        Profiles::<HighlightProfile>::open(f.dir.path())
+            .expect("open")
+            .default_id(),
+        Some(builtin.id)
+    );
 }

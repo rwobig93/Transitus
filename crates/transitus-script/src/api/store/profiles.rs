@@ -262,6 +262,8 @@ impl ApiStore {
     }
 }
 
+const BUILTIN_READ_ONLY: &str = "built-in profiles are read-only; duplicate one to change it";
+
 fn save_error(err: SaveError) -> ApiError {
     match err {
         SaveError::Name(NameProblem::Empty) => ApiError::invalid("the name is empty"),
@@ -272,6 +274,7 @@ fn save_error(err: SaveError) -> ApiError {
         SaveError::Name(NameProblem::Taken) => {
             ApiError::invalid("another profile of this kind already has that name")
         }
+        SaveError::BuiltIn => ApiError::invalid(BUILTIN_READ_ONLY),
         SaveError::Invalid(problems) => ApiError::invalid(problems.join("; ")),
         SaveError::Failed(message) => ApiError::new(ErrorKind::Storage, message),
     }
@@ -279,6 +282,7 @@ fn save_error(err: SaveError) -> ApiError {
 
 fn delete_error(err: DeleteError) -> ApiError {
     match err {
+        DeleteError::BuiltIn => ApiError::invalid(BUILTIN_READ_ONLY),
         DeleteError::Referenced(users) => {
             let names: Vec<&str> = users
                 .iter()

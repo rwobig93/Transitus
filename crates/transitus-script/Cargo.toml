@@ -31,6 +31,9 @@ zeroize = "1.9.0"
 mlua = { version = "0.12.1", features = ["luau", "serde"] }
 # 8-2: script capability manifests are TOML; same version transitus-core uses.
 toml = "1.1.6"
+# A grant in the grants file pins a script by the SHA-256 of its source (the version
+# the other crates use).
+sha2 = "0.11.0"
 # 8-6: the JavaScript engine - QuickJS-NG (built from source with cc) for its memory limit and
 # interrupt handler; `classes` + `macro` give the opaque vault secret value a Rust-backed class;
 # `loader` lets `.mjs` scripts import relative modules through a confined loader.

@@ -13,7 +13,9 @@
 //!
 //! # A run
 //!
-//! 1. The manifest ([`PythonManifest`]) names the API scopes; anything else is an error.
+//! 1. The manifest ([`PythonManifest`]) names the API scopes; anything else is an error. A
+//!    script without one takes the `api` scopes of a matching grants file entry, and an entry
+//!    that lists in-process keys fails the run the same way.
 //! 2. The interpreter - the bundled python-build-standalone runtime, or a configured system
 //!    Python - must be 3.11 or newer ([`Interpreter::probe`]).
 //! 3. A private run directory receives the script arguments and, when the manifest grants any

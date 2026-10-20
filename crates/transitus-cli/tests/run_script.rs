@@ -406,6 +406,51 @@ fn with_nothing_serving_the_endpoint_the_run_is_headless() {
     );
 }
 
+const FOLDER_SCRIPT: &str = "print(transitus.folders.create{ name = 'Granted' }.name)";
+
+impl Lab {
+    /// Writes `FOLDER_SCRIPT` as `granted.lua` in the default library of the lab's data folder
+    /// and a grants file entry for it in the lab's config folder.
+    fn granted_library_script(&self) -> PathBuf {
+        let library = self.data().join("scripts");
+        let config = self.data().join("config");
+        std::fs::create_dir_all(&library).expect("library");
+        std::fs::create_dir_all(&config).expect("config");
+        let script = library.join("granted.lua");
+        std::fs::write(&script, FOLDER_SCRIPT).expect("script");
+        let sha256 = transitus_script::host::Script::new(&script, FOLDER_SCRIPT).sha256();
+        std::fs::write(
+            config.join("script-grants.toml"),
+            format!(
+                "[[grant]]\nscript = \"granted.lua\"\nsha256 = \"{sha256}\"\n\
+                 api = [\"sessions:write\"]\n"
+            ),
+        )
+        .expect("grants");
+        script
+    }
+}
+
+#[test]
+fn a_grant_in_the_config_folder_lets_a_library_script_run_and_not_a_copy_outside() {
+    let lab = Lab::new();
+    let script = lab.granted_library_script();
+    let outside = lab.script("granted.lua", FOLDER_SCRIPT);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (copy, copy_log) = lab.run(&[&outside.to_string_lossy(), "--data-dir", &data]);
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--data-dir", &data]);
+
+    assert_ne!(copy, Exit::Success, "{copy_log}");
+    assert!(copy_log.contains("sessions:write"), "{copy_log}");
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["Granted"]);
+    assert_eq!(
+        names(&call(&lab.store(), "folders.list", Value::Null)),
+        ["Granted"]
+    );
+}
+
 // ---- against a running GUI ---------------------------------------------------------------
 
 #[test]
@@ -446,6 +491,19 @@ fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
         created = matches!(events.try_recv(), Ok(Event::SessionCreated { .. }));
     }
     assert!(created, "the GUI published the new session");
+}
+
+#[test]
+fn a_forwarded_run_honours_the_grants_file_too() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.granted_library_script();
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert!(log.contains("against the running Transitus"), "{log}");
+    assert_eq!(names(&gui.call("folders.list", Value::Null)), ["Granted"]);
 }
 
 #[test]

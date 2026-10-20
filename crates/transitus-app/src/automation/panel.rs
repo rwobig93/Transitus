@@ -39,10 +39,12 @@ pub enum Message {
     Cancel(RunId),
     Select(RunId),
     DismissNotice,
-    /// The manifests of list generation `generation`, in list order, were read.
+    /// The manifests of list generation `generation`, in list order, were read, with the
+    /// grants file; `grants_problem` is why that file is invalid.
     CapsLoaded {
         generation: u64,
         caps: Vec<ScriptCaps>,
+        grants_problem: Option<String>,
     },
 }
 
@@ -148,11 +150,16 @@ impl ScriptsPanel {
             }
             Message::Select(id) => self.selected = Some(id),
             Message::DismissNotice => self.notice = None,
-            Message::CapsLoaded { generation, caps }
-                if generation == self.generation && caps.len() == self.library.len() =>
-            {
+            Message::CapsLoaded {
+                generation,
+                caps,
+                grants_problem,
+            } if generation == self.generation && caps.len() == self.library.len() => {
                 for ((_, slot), caps) in self.library.iter_mut().zip(caps) {
                     *slot = caps;
+                }
+                if let Some(problem) = grants_problem {
+                    self.notice = Some(strings::scripts_grants_notice(&problem));
                 }
             }
             Message::CapsLoaded { .. } => {}
@@ -387,6 +394,32 @@ mod tests {
         assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
         panel.update(read.load());
         assert_eq!(panel.first_lines(), ["Asks for: sessions:read"]);
+    }
+
+    #[test]
+    fn an_invalid_grants_file_sets_a_notice_when_the_manifests_arrive() {
+        use transitus_script::host::ScriptGrants;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).expect("library");
+        let grants = ScriptGrants::in_config_dir(dir.path(), &library);
+        let mut panel = ScriptsPanel::default();
+
+        let read = panel
+            .set_library(&library, vec![library_script(&library, "a.lua", "")])
+            .with_grants(Some(grants.clone()));
+        panel.update(read.load());
+        assert_eq!(panel.notice, None, "no grants file is no problem");
+
+        std::fs::write(grants.file(), "[[grants]]\n").expect("grants");
+        let read = panel
+            .set_library(&library, vec![library_script(&library, "a.lua", "")])
+            .with_grants(Some(grants));
+        panel.update(read.load());
+        let notice = panel.notice.clone().expect("notice");
+        assert!(notice.contains("script-grants.toml"), "{notice}");
+        assert!(notice.contains("`grants`"), "{notice}");
     }
 
     #[test]

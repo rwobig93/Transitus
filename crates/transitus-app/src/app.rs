@@ -402,6 +402,7 @@ impl App {
             .automation
             .open(
                 paths.data_dir(),
+                paths.config_dir(),
                 &library_root,
                 *app.settings.locked(),
                 app.session_lock.vault_slot(),
@@ -8657,6 +8658,7 @@ mod tests {
         )
         .0;
         let _ = app.automation.open(
+            dir.path(),
             dir.path(),
             &dir.path().join("scripts"),
             locked,

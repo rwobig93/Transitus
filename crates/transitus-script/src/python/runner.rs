@@ -91,9 +91,17 @@ impl PythonRunner {
     }
 
     fn execute(&self, run: &ExternalRun<'_>) -> Result<(), ScriptError> {
-        let scopes = PythonManifest::parse(run.script.source())
-            .map_err(failure)?
-            .scopes;
+        let scopes = match PythonManifest::parse_if_present(run.script.source()).map_err(failure)? {
+            Some(manifest) => manifest.scopes,
+            None => {
+                if let Some(note) = run.grant.note(run.script) {
+                    run.log.error(&note);
+                }
+                PythonManifest::from_grant(run.grant)
+                    .map_err(failure)?
+                    .scopes
+            }
+        };
         let interpreter =
             Interpreter::probe(&self.config.interpreter.executable()).map_err(failure)?;
         let client = self.config.client_package().map_err(failure)?;

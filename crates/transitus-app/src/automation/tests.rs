@@ -616,6 +616,7 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
     let mut panels = Panels::default();
     let _ = automation.open(
         h.dir.path(),
+        h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
@@ -775,6 +776,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
     let mut panels = Panels::default();
     let _ = automation.open(
         data.path(),
+        data.path(),
         &custom,
         LockedFields::default(),
         VaultSlot::default(),
@@ -801,6 +803,57 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
         hooks.run(&hook("../outside.lua")),
         Err(HookError::NotRegistered(hook("../outside.lua")))
     );
+}
+
+/// The grants file is the config folder's, not the data folder's, and is read at each run.
+#[test]
+fn the_gui_script_host_honours_the_grants_file_of_the_config_folder() {
+    let data = tempfile::tempdir().expect("data");
+    let config = tempfile::tempdir().expect("config");
+    let library = data.path().join(ScriptLibrary::DIR_NAME);
+    std::fs::create_dir_all(&library).expect("library");
+    let source = "print(#transitus.sessions.list())";
+    let script = library.join("list.lua");
+    std::fs::write(&script, source).expect("script");
+    let grant = format!(
+        "[[grant]]\nscript = \"list.lua\"\nsha256 = \"{}\"\napi = [\"sessions:read\"]\n",
+        transitus_script::host::Script::new(&script, source).sha256()
+    );
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(
+        data.path(),
+        config.path(),
+        &library,
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    let scripts = automation.scripts.clone().expect("script host");
+    let run = || {
+        let log = Arc::new(MemoryLog::default());
+        let result = scripts.run(RunRequest {
+            path: script.clone(),
+            args: BTreeMap::new(),
+            cancel: CancelToken::new(),
+            log: log.clone(),
+        });
+        (result, log)
+    };
+
+    std::fs::write(data.path().join(ScriptGrants::FILE_NAME), &grant).expect("data grants");
+    let (ignored, _) = run();
+    std::fs::write(config.path().join(ScriptGrants::FILE_NAME), &grant).expect("grants");
+    let (granted, log) = run();
+
+    assert_eq!(
+        ignored
+            .expect_err("the data folder's file is not read")
+            .kind,
+        ErrorKind::PermissionDenied
+    );
+    granted.expect("granted");
+    assert_eq!(log.lines(), [(LogStream::Output, "0".to_owned())]);
 }
 
 #[test]
@@ -843,6 +896,7 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
     let mut automation = Automation::default();
     let mut panels = Panels::default();
     let _ = automation.open(
+        dir.path(),
         dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
@@ -933,6 +987,7 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
     let mut panels = Panels::default();
     let _ = automation.open(
         dir.path(),
+        dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
@@ -991,6 +1046,7 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
     let mut panels = Panels::default();
     let _ = automation.open(
         dir.path(),
+        dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
         VaultSlot::default(),
@@ -1032,6 +1088,7 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
         .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
         .expect("register");
     let _ = automation.open(
+        h.dir.path(),
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),

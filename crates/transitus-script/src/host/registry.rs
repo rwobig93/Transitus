@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::engine_trait::{Script, ScriptEngine};
+use super::grants::GrantLookup;
 use super::limits::Limits;
 use super::log::RunLog;
 use crate::api::{ApiError, CancelToken, EngineId, ScriptError};
@@ -25,6 +26,9 @@ pub struct ExternalRun<'a> {
     pub limits: &'a Limits,
     pub cancel: &'a CancelToken,
     pub log: &'a RunLog,
+    /// What the grants file says about the script. A runner uses it only when the script has
+    /// no manifest of its own; [`GrantLookup::NoEntry`] when the host has no grants file.
+    pub grant: &'a GrantLookup,
 }
 
 /// How a script is run, chosen by its file extension.

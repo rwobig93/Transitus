@@ -59,6 +59,21 @@ impl Script {
         &self.source
     }
 
+    /// The SHA-256 of the source as read (the file's bytes) in lowercase hex: what a grant in
+    /// the grants file pins.
+    pub fn sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        Sha256::digest(self.source.as_bytes()).iter().fold(
+            String::with_capacity(64),
+            |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            },
+        )
+    }
+
     /// The file name, as error messages and logs name the script.
     pub fn name(&self) -> String {
         self.path.file_name().map_or_else(

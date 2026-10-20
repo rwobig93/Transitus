@@ -104,6 +104,39 @@ The API scopes are reach, so grant them as carefully as `network` or `filesystem
 
 Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
 
+### Grant capabilities to a script without a manifest
+
+To give capabilities to a library script you do not want to edit, list it in `script-grants.toml` in the config folder (see [Where files live](settings.md#where-files-live)). Each `[[grant]]` names the script by its path below the [script folder](settings.md), with `/` between folders, pins the SHA-256 of the script file and lists capabilities with the manifest's keys:
+
+```toml
+[[grant]]
+script = "network/backup.lua"
+sha256 = "9f2c0e5b1d7a4c3e8b6f0a2d4c6e8f0a1b3d5f7092a4c6e8f0b2d4f6a8c0e2f4"
+api = ["sessions:read"]
+filesystem = ["reports"]
+```
+
+The keys mean what they mean in a manifest, and relative `filesystem` entries start at the script's folder. The Scripts panel shows `No manifest - SHA-256 ...` under each script without a manifest, which is the value to copy. You can also compute it yourself; it must be written in lowercase:
+
+```bash
+sha256sum network/backup.lua
+```
+
+```powershell
+(Get-FileHash network\backup.lua -Algorithm SHA256).Hash.ToLower()
+```
+
+The rules are strict because the file widens what a script may do:
+
+- Any edit to the script, even one character, voids its grant: the script then runs with no capabilities, the panel shows `Grant void: the script changed since it was granted` and the run's log says so. Copy the new SHA-256 after you have checked the change
+- A manifest in the script always wins. The file is only consulted for a script that has no `transitus:capabilities` block
+- The grant applies only to that file inside the script folder. A copy elsewhere, or a symbolic link in the script folder that points outside it, gets nothing
+- One mistake anywhere in the file makes the whole file grant nothing: an unknown key, a hash that is not 64 lowercase hex digits, a path that starts with `/`, contains `\` or `:` or has a `.` or `..` folder, the same script listed twice, more than 256 grants or a file over 256 KiB. The Scripts panel shows a notice with the problem
+- For a Python script only `api` applies. A grant for a `.py` script that lists `filesystem`, `exec`, `network` or `vault` is refused like such a manifest: the run fails with an error
+- The file is read when a run starts, so a change applies to the next run without a restart. Runs from the Scripts panel, button bars and `transitus-cli run-script` (for a script inside the script folder) all use it
+
+An administrator policy that turns the [local automation API](#the-local-automation-api) off still stops Python runs, granted or not. The grants file cannot turn on anything a manifest could not
+
 ## The local automation API
 
 Transitus serves the same API to programs on your machine over a per-user named pipe on Windows, or a Unix socket in `$XDG_RUNTIME_DIR` on Linux. It is on by default and is switched under **Settings - Automation - Automation API**. Access is limited to your user by the operating system and by a token kept in your OS keyring; Python scripts get a short-lived token limited to their manifest's scopes. An administrator can turn it off: see [Local API policy](../admin/local-api-policy.md)
@@ -117,5 +150,7 @@ Script output goes to the Scripts panel only, never to the application log, and 
 | "The scripts folder could not be read: ..." | The folder is not readable | Check permissions on the `scripts` folder |
 | "Scripting is not available: the automation API could not be opened" | The stores could not be opened | Check the data folder and restart |
 | `permission_denied` error in a script | The manifest does not grant what the script uses, for example ``needs the `sessions:read` API scope`` | Add the entry or scope to `transitus:capabilities` |
+| "Grant void: the script changed since it was granted" | The script was edited after its grant was written | Check the change, then copy the new SHA-256 into `script-grants.toml` |
+| "The grants file script-grants.toml is invalid and grants nothing: ..." | A mistake in the grants file, named after the colon | Fix that entry; every grant is off until the file is valid |
 | `the script exceeded its time limit` (or memory, or instruction limit) | A run passed one of the limits | Simplify the script, or give waits a `timeout_ms` |
 | `... is locked by the administrator policy` | The write changes a locked field | Leave that field unchanged |

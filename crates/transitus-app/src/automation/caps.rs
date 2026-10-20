@@ -1,14 +1,46 @@
-//! What a library script's manifest asks for, shown beside its Run button before it runs.
-
-use std::path::Path;
+//! What a library script's manifest asks for, shown beside its Run button before it runs; for a
+//! script without a manifest, what the grants file grants it.
 
 use transitus_script::api::{ApiError, EngineId};
-use transitus_script::host::{Capabilities, LibraryScript, Manifest, Script};
+use transitus_script::host::{
+    Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Script, ScriptGrants,
+};
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
 use super::panel;
 use crate::strings;
+
+/// Where a script's capabilities come from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Origin {
+    /// Its own manifest.
+    #[default]
+    Manifest,
+    /// A grant in the grants file.
+    Granted,
+    /// No manifest and no usable grant: why a grant was not used, if one was meant to apply,
+    /// and the script's SHA-256 for writing one.
+    Ungranted {
+        problem: Option<String>,
+        sha256: String,
+    },
+}
+
+impl Origin {
+    fn of(lookup: &GrantLookup, script: &Script) -> Self {
+        let problem = match lookup {
+            GrantLookup::Granted(_) => return Self::Granted,
+            GrantLookup::NoEntry => None,
+            GrantLookup::Void => Some(strings::SCRIPTS_GRANT_VOID.to_owned()),
+            GrantLookup::FileInvalid(problem) => Some(strings::scripts_grants_invalid(problem)),
+        };
+        Self::Ungranted {
+            problem,
+            sha256: script.sha256(),
+        }
+    }
+}
 
 /// The declared capabilities of one script, or why its manifest could not be read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +50,7 @@ pub struct ScriptCaps {
     exec: usize,
     network: usize,
     vault: usize,
+    origin: Origin,
     error: Option<String>,
     /// The manifest has not been read yet.
     pending: bool,
@@ -33,31 +66,56 @@ impl ScriptCaps {
     }
 
     /// Reads the script's file (up to the size the host loads); an unreadable file is an error.
-    pub fn load(script: &LibraryScript) -> Self {
+    pub fn load(script: &LibraryScript, grants: &LoadedGrants) -> Self {
         match Script::load(&script.path) {
-            Ok(loaded) => Self::from_source(script.engine, loaded.source(), loaded.folder()),
+            Ok(loaded) => Self::of(script.engine, &loaded, grants),
             Err(err) => Self::failed(err.message),
         }
     }
 
-    /// What a run would be granted: a Lua or JavaScript manifest must also pass the grant a run
-    /// applies in the script's `folder`.
-    pub fn from_source(engine: EngineId, source: &str, folder: &Path) -> Self {
+    /// What a run of `script` would be granted, by its manifest or else by `grants`: a Lua or
+    /// JavaScript grant must also pass the check a run applies in the script's folder.
+    pub fn of(engine: EngineId, script: &Script, grants: &LoadedGrants) -> Self {
         let parsed = match engine {
-            EngineId::Lua => Self::granted(Manifest::parse(source, "--"), folder),
-            EngineId::JavaScript => Self::granted(Manifest::parse(source, "//"), folder),
-            EngineId::Python => PythonManifest::parse(source).map(|manifest| Self {
-                scopes: manifest.scopes,
-                ..Self::default()
-            }),
+            EngineId::Lua => Self::in_process(script, "--", grants),
+            EngineId::JavaScript => Self::in_process(script, "//", grants),
+            EngineId::Python => Self::python(script, grants),
         };
         parsed.unwrap_or_else(|err| Self::failed(err.message))
     }
 
-    fn granted(manifest: Result<Manifest, ApiError>, folder: &Path) -> Result<Self, ApiError> {
-        let manifest = manifest?;
-        Capabilities::grant(&manifest, folder)?;
-        Ok(Self::from_manifest(manifest))
+    fn in_process(script: &Script, comment: &str, grants: &LoadedGrants) -> Result<Self, ApiError> {
+        let (manifest, origin) = match Manifest::parse_if_present(script.source(), comment)? {
+            Some(manifest) => (manifest, Origin::Manifest),
+            None => {
+                let lookup = grants.for_script(script);
+                let origin = Origin::of(&lookup, script);
+                (lookup.into_manifest(), origin)
+            }
+        };
+        Capabilities::grant(&manifest, script.folder())?;
+        Ok(Self {
+            origin,
+            ..Self::from_manifest(manifest)
+        })
+    }
+
+    fn python(script: &Script, grants: &LoadedGrants) -> Result<Self, ApiError> {
+        let (manifest, origin) = match PythonManifest::parse_if_present(script.source())? {
+            Some(manifest) => (manifest, Origin::Manifest),
+            None => {
+                let lookup = grants.for_script(script);
+                (
+                    PythonManifest::from_grant(&lookup)?,
+                    Origin::of(&lookup, script),
+                )
+            }
+        };
+        Ok(Self {
+            scopes: manifest.scopes,
+            origin,
+            ..Self::default()
+        })
     }
 
     fn from_manifest(manifest: Manifest) -> Self {
@@ -102,6 +160,14 @@ impl ScriptCaps {
         if !extras.is_empty() {
             lines.push(strings::scripts_also(&extras));
         }
+        match &self.origin {
+            Origin::Manifest => {}
+            Origin::Granted => lines.push(strings::SCRIPTS_GRANTED.to_owned()),
+            Origin::Ungranted { problem, sha256 } => {
+                lines.extend(problem.clone());
+                lines.push(strings::scripts_no_manifest(sha256));
+            }
+        }
         lines
     }
 }
@@ -111,6 +177,7 @@ impl ScriptCaps {
 pub struct CapsRead {
     generation: u64,
     scripts: Vec<LibraryScript>,
+    grants: Option<ScriptGrants>,
 }
 
 impl CapsRead {
@@ -118,25 +185,53 @@ impl CapsRead {
         Self {
             generation,
             scripts,
+            grants: None,
         }
+    }
+
+    /// Also looks scripts without a manifest up in `grants`.
+    pub fn with_grants(mut self, grants: Option<ScriptGrants>) -> Self {
+        self.grants = grants;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
         self.scripts.is_empty()
     }
 
-    /// Reads every manifest (blocking); the message carries them in list order.
+    /// Reads every manifest and the grants file once (blocking); the message carries the
+    /// capabilities in list order.
     pub fn load(self) -> panel::Message {
+        let grants = self
+            .grants
+            .as_ref()
+            .map(ScriptGrants::load)
+            .unwrap_or_default();
         panel::Message::CapsLoaded {
             generation: self.generation,
-            caps: self.scripts.iter().map(ScriptCaps::load).collect(),
+            caps: self
+                .scripts
+                .iter()
+                .map(|script| ScriptCaps::load(script, &grants))
+                .collect(),
+            grants_problem: grants.problem().map(str::to_owned),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+
+    impl ScriptCaps {
+        /// `source` as a script in `folder`, with no grants file.
+        fn from_source(engine: EngineId, source: &str, folder: &Path) -> Self {
+            let script = Script::new(&folder.join("script"), source);
+            Self::of(engine, &script, &LoadedGrants::default())
+        }
+    }
 
     fn lua_lines(source: &str, folder: &Path) -> Vec<String> {
         ScriptCaps::from_source(EngineId::Lua, source, folder).lines()
@@ -165,7 +260,14 @@ mod tests {
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
         let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
 
-        assert_eq!(caps.lines(), ["Asks for no API access"]);
+        let sha256 = Script::new(Path::new("x.py"), "print('x')\n").sha256();
+        assert_eq!(
+            caps.lines(),
+            [
+                "Asks for no API access".to_owned(),
+                format!("No manifest - SHA-256 {sha256}")
+            ]
+        );
     }
 
     #[test]
@@ -242,8 +344,126 @@ mod tests {
             engine: EngineId::Lua,
         };
 
-        let lines = ScriptCaps::load(&script).lines();
+        let lines = ScriptCaps::load(&script, &LoadedGrants::default()).lines();
 
         assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+
+    /// A library folder with a grants file beside it.
+    struct Granting {
+        dir: tempfile::TempDir,
+    }
+
+    impl Granting {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("dir");
+            std::fs::create_dir(dir.path().join("library")).expect("library");
+            Self { dir }
+        }
+
+        fn grants(&self) -> ScriptGrants {
+            ScriptGrants::in_config_dir(self.dir.path(), &self.dir.path().join("library"))
+        }
+
+        fn script(&self, name: &str, engine: EngineId, source: &str) -> LibraryScript {
+            let path = self.dir.path().join("library").join(name);
+            std::fs::write(&path, source).expect("script");
+            LibraryScript {
+                name: name.to_owned(),
+                path,
+                engine,
+            }
+        }
+
+        fn grant(&self, script: &LibraryScript, source: &str, keys: &str) {
+            let sha256 = Script::new(&script.path, source).sha256();
+            std::fs::write(
+                self.grants().file(),
+                format!(
+                    "[[grant]]\nscript = \"{}\"\nsha256 = \"{sha256}\"\n{keys}\n",
+                    script.name
+                ),
+            )
+            .expect("grants");
+        }
+
+        fn lines(&self, script: &LibraryScript) -> Vec<String> {
+            ScriptCaps::load(script, &self.grants().load()).lines()
+        }
+    }
+
+    #[test]
+    fn a_granted_script_shows_the_grant_and_its_source() {
+        let lab = Granting::new();
+        let script = lab.script("list.lua", EngineId::Lua, "print(1)\n");
+        lab.grant(
+            &script,
+            "print(1)\n",
+            "api = [\"sessions:read\"]\nexec = [\"ping\"]",
+        );
+
+        assert_eq!(
+            lab.lines(&script),
+            [
+                "Asks for: sessions:read",
+                "Also: runs programs",
+                "Granted by the grants file"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_script_shows_its_grant_as_void_with_the_new_hash() {
+        let lab = Granting::new();
+        let script = lab.script("list.py", EngineId::Python, "print(2)\n");
+        lab.grant(&script, "print(1)\n", "api = [\"sessions:read\"]");
+
+        let sha256 = Script::new(&script.path, "print(2)\n").sha256();
+        assert_eq!(
+            lab.lines(&script),
+            [
+                "Asks for no API access".to_owned(),
+                "Grant void: the script changed since it was granted".to_owned(),
+                format!("No manifest - SHA-256 {sha256}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_invalid_grants_file_is_shown_on_scripts_without_a_manifest() {
+        let lab = Granting::new();
+        let script = lab.script("list.js", EngineId::JavaScript, "x\n");
+        lab.grant(&script, "x\n", "apy = []");
+
+        let lines = lab.lines(&script);
+
+        assert_eq!(lines[0], "Asks for no API access");
+        assert!(
+            lines[1].starts_with("Grants file invalid: ") && lines[1].contains("apy"),
+            "{lines:?}"
+        );
+        assert!(lines[2].starts_with("No manifest - SHA-256 "), "{lines:?}");
+    }
+
+    #[test]
+    fn a_script_with_a_manifest_shows_the_manifest_and_ignores_its_grant() {
+        let lab = Granting::new();
+        let source = "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n";
+        let script = lab.script("own.lua", EngineId::Lua, source);
+        lab.grant(&script, source, "api = [\"sessions:write\"]");
+
+        assert_eq!(lab.lines(&script), ["Asks for: tabs:read"]);
+    }
+
+    #[test]
+    fn a_python_grant_with_in_process_keys_is_an_error() {
+        let lab = Granting::new();
+        let script = lab.script("files.py", EngineId::Python, "x = 1\n");
+        lab.grant(&script, "x = 1\n", "filesystem = [\".\"]");
+
+        let lines = lab.lines(&script);
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("`filesystem`"), "{lines:?}");
     }
 }

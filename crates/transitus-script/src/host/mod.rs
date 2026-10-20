@@ -3,8 +3,10 @@
 //!
 //! - [`ScriptHost::run`] runs one script: [`EngineRegistry`] picks the engine by extension
 //!   (`.lua`/`.luau` here, `.js`, `.mjs` from 8-6, `.py` to an [`ExternalRunner`]); the script's
-//!   [`Manifest`] becomes its [`Capabilities`]; a [`Budget`] applies the [`Limits`] and the
-//!   run's 8-1 cancel token; print output and the outcome go to a [`LogSink`].
+//!   [`Manifest`] becomes its [`Capabilities`] (for a script without one, a hash-pinned grant
+//!   of the user's [`ScriptGrants`] file when the host has one); a [`Budget`] applies the
+//!   [`Limits`] and the run's 8-1 cancel token; print output and the outcome go to a
+//!   [`LogSink`].
 //! - [`ScriptEngine`] is the trait an in-process language implements; it reaches the API and
 //!   the gated [`System`] operations only through [`RunContext::call`].
 //! - [`ScriptLibrary`] is the folder of scripts the GUI offers.
@@ -16,7 +18,9 @@
 //! network or automation API access (only `api.version`). A manifest re-grants explicit
 //! allow-lists only - API scopes (12-2, the local API's [`crate::rpc::Scope`] vocabulary),
 //! folders (canonicalized, so `..` and symlinks cannot leave them), programs, `host:port`
-//! endpoints and vault entries - and anything else fails with `PermissionDenied`. An RDP drive
+//! endpoints and vault entries - and anything else fails with `PermissionDenied`. A grant in
+//! the grants file lists the same keys and is only used for a script without a manifest whose
+//! canonical path lies inside the library and whose source matches the pinned SHA-256. An RDP drive
 //! share a script saves must also lie inside its folders. The API scopes are reach: see
 //! [`Manifest`] for what `sessions:write` and `tabs:write` hand over. A vault secret reaches a
 //! script only through [`RunContext::resolve_secret`] for an entry its manifest lists, and
@@ -29,6 +33,7 @@
 mod backend;
 mod capabilities;
 mod engine_trait;
+mod grants;
 mod library;
 mod limits;
 mod log;
@@ -44,6 +49,7 @@ pub(crate) use capabilities::manifest_block;
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest};
 pub(crate) use engine_trait::CallSet;
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
+pub use grants::{GrantLookup, LoadedGrants, ScriptGrants};
 pub use library::{LibraryScript, ScriptLibrary};
 pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};

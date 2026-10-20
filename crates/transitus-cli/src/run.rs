@@ -3,14 +3,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use transitus_core::settings;
+use transitus_core::paths::SCRIPTS_DIR_NAME;
+use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
 use transitus_script::api::{Api, CancelToken, ScriptError};
-use transitus_script::host::{EngineRegistry, Limits, RunRequest, Script, ScriptHost};
+use transitus_script::host::{
+    EngineRegistry, Limits, RunRequest, Script, ScriptGrants, ScriptHost,
+};
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
 
 use crate::args::RunScriptArgs;
-use crate::environment::Environment;
+use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::output::Output;
@@ -139,8 +142,19 @@ impl<'a> ScriptRun<'a> {
         );
         let mut registry = EngineRegistry::builtin();
         registry.register_external(PythonRunner::EXTENSION, Arc::new(runner));
-        let host = ScriptHost::with_backend(Arc::new(RemoteApi(gui.clone())), registry)
+        let mut host = ScriptHost::with_backend(Arc::new(RemoteApi(gui.clone())), registry)
             .with_limits(self.limits());
+        // Opening the settings creates their folder, which a forwarded run otherwise never
+        // touches; without a grants file there is nothing to read them for.
+        let paths = self.env.paths_for(self.args.data_dir.as_deref());
+        if paths.config.join(ScriptGrants::FILE_NAME).is_file() {
+            match settings::load_effective(&paths.config) {
+                Ok((effective, _, _)) => host = host.with_grants(grants(&paths, &effective)),
+                Err(err) => self.output.note(&format!(
+                    "the settings cannot be read, so the grants file is not used: {err}"
+                )),
+            }
+        }
         Prepared {
             host,
             mode: format!("against the running Transitus at {}", gui.endpoint()),
@@ -172,7 +186,9 @@ impl<'a> ScriptRun<'a> {
             None
         };
         Ok(Prepared {
-            host: ScriptHost::new(api, registry).with_limits(self.limits()),
+            host: ScriptHost::new(api, registry)
+                .with_limits(self.limits())
+                .with_grants(grants(&paths, &effective)),
             mode: format!("headless on {}", paths.data.display()),
             gui: None,
             server,
@@ -221,6 +237,14 @@ impl<'a> ScriptRun<'a> {
             elapsed,
         }
     }
+}
+
+/// The grants file of the config folder, for scripts of the library folder the settings name
+/// (as the GUI resolves it), so a library script run here gets what it gets in the GUI.
+fn grants(paths: &Paths, effective: &EffectiveSettings) -> ScriptGrants {
+    let library = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
+        .root_or(paths.data.join(SCRIPTS_DIR_NAME));
+    ScriptGrants::in_config_dir(&paths.config, &library)
 }
 
 /// How a supervised run ended.

@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::api::{ApiError, CancelToken, EngineId, ErrorKind, ScriptError};
 use crate::host::test_support::{Fixture, write_script};
-use crate::host::{EngineRegistry, Limits, LogStream, MemoryLog, RunRequest, ScriptHost};
+use crate::host::{
+    EngineRegistry, Limits, LogStream, MemoryLog, RunRequest, ScriptGrants, ScriptHost,
+};
 use crate::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcHandle, RpcServer, Scope,
     TokenId,
@@ -427,6 +429,82 @@ fn a_script_without_api_scopes_gets_no_token() {
         lines.contains(&format!("endpoint {}", server.endpoint.path().display())),
         "{lines:?}"
     );
+}
+
+/// Runs `source` as `granted.py` in a library folder, with a grants file entry for it that
+/// lists `keys`.
+fn run_granted(
+    server: &Server,
+    interpreter: &Path,
+    source: &str,
+    keys: &str,
+    log: Arc<MemoryLog>,
+) -> Result<(), ScriptError> {
+    let library = server.fixture.dir.path().join("library");
+    std::fs::create_dir_all(&library).expect("library");
+    let path = write_script(&library, "granted.py", source);
+    let grants = ScriptGrants::in_config_dir(server.fixture.dir.path(), &library);
+    let sha256 = crate::host::Script::new(&path, source).sha256();
+    std::fs::write(
+        grants.file(),
+        format!("[[grant]]\nscript = \"granted.py\"\nsha256 = \"{sha256}\"\n{keys}\n"),
+    )
+    .expect("grants");
+    let host = server
+        .host(interpreter, limits(Duration::from_secs(60)))
+        .with_grants(grants);
+    host.run(server.fixture.request(&path, log))
+}
+
+#[test]
+fn a_grant_gives_a_python_script_without_a_manifest_its_api_scopes() {
+    let Some(python) =
+        test_python("a_grant_gives_a_python_script_without_a_manifest_its_api_scopes")
+    else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let source = "from transitus import TransitusClient\n\
+                  with TransitusClient.connect() as client:\n    print('scopes', client.scopes)\n";
+
+    run_granted(
+        &server,
+        &python,
+        source,
+        "api = [\"sessions:read\"]",
+        log.clone(),
+    )
+    .expect("run");
+
+    let lines = output(&log);
+    assert!(
+        lines.contains(&"scopes ['sessions:read']".to_owned()),
+        "{lines:?}"
+    );
+    let issued = server.issued();
+    assert_eq!(issued.len(), 1);
+    assert_eq!(issued[0].2, [Scope::SessionsRead]);
+}
+
+/// Refused before any interpreter is looked for, so it needs no Python.
+#[test]
+fn a_python_grant_with_in_process_keys_fails_the_run_without_a_token() {
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+
+    let error = run_granted(
+        &server,
+        Path::new("no-such-python"),
+        "print('never')\n",
+        "api = [\"sessions:read\"]\nfilesystem = [\".\"]",
+        log.clone(),
+    )
+    .expect_err("refused");
+
+    assert_eq!(error.kind, ErrorKind::InvalidRequest, "{error}");
+    assert!(error.message.contains("`filesystem`"), "{error}");
+    assert!(server.issued().is_empty());
 }
 
 /// Starts a grandchild that bumps a counter in file `beat` every 50 ms, then sleeps.

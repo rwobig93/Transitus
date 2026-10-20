@@ -68,10 +68,15 @@ impl Manifest {
     /// The manifest in `source`, a script whose line comments start with `comment`; an empty
     /// manifest when the script has none.
     pub fn parse(source: &str, comment: &str) -> Result<Self, ApiError> {
-        match manifest_block(source, comment)? {
-            Some(toml) => toml::from_str(&toml).map_err(|err| invalid(err.message())),
-            None => Ok(Self::default()),
-        }
+        Ok(Self::parse_if_present(source, comment)?.unwrap_or_default())
+    }
+
+    /// The manifest in `source`, or `None` when the script has no manifest block (an empty
+    /// block is an empty manifest, not `None`).
+    pub fn parse_if_present(source: &str, comment: &str) -> Result<Option<Self>, ApiError> {
+        manifest_block(source, comment)?
+            .map(|toml| toml::from_str(&toml).map_err(|err| invalid(err.message())))
+            .transpose()
     }
 }
 
@@ -398,6 +403,18 @@ mod tests {
         let err = caps.check_request(&list).expect_err("no scope");
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         assert!(err.message.contains("tabs:read"), "{err}");
+    }
+
+    #[test]
+    fn parse_if_present_tells_no_block_from_an_empty_block() {
+        assert_eq!(Manifest::parse_if_present("print('hi')\n", "--"), Ok(None));
+        assert_eq!(
+            Manifest::parse_if_present("-- transitus:capabilities\nprint('hi')\n", "--"),
+            Ok(Some(Manifest::default()))
+        );
+        assert!(
+            Manifest::parse_if_present("-- transitus:capabilities\n-- apy = []\n", "--").is_err()
+        );
     }
 
     #[test]

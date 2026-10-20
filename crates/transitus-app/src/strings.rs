@@ -4328,6 +4328,22 @@ pub fn scripts_manifest_error(message: &str) -> String {
     format!("Manifest error: {message}")
 }
 
+pub const SCRIPTS_GRANTED: &str = "Granted by the grants file";
+pub const SCRIPTS_GRANT_VOID: &str = "Grant void: the script changed since it was granted";
+
+pub fn scripts_grants_invalid(problem: &str) -> String {
+    format!("Grants file invalid: {problem}")
+}
+
+/// A script without a manifest, with the hash a grant for it must pin.
+pub fn scripts_no_manifest(sha256: &str) -> String {
+    format!("No manifest - SHA-256 {sha256}")
+}
+
+pub fn scripts_grants_notice(problem: &str) -> String {
+    format!("The grants file script-grants.toml is invalid and grants nothing: {problem}")
+}
+
 // Local automation API (8-3)
 pub const SECTION_AUTOMATION: &str = "Automation";
 pub const LABEL_LOCAL_API: &str = "Automation API";

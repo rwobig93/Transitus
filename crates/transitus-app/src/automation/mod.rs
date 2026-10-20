@@ -26,9 +26,10 @@
 //!
 //! # Security
 //!
-//! Scripts get only what their manifest grants (`transitus_script::host`). Script output goes
-//! to the panel only, never to the application log, and secrets reach a script as opaque
-//! values that print as `<secret>`. A run's log is capped in lines and line length.
+//! Scripts get only what their manifest grants (`transitus_script::host`), or for a script
+//! without one, a hash-pinned grant in `script-grants.toml` in the config folder. Script
+//! output goes to the panel only, never to the application log, and secrets reach a script as
+//! opaque values that print as `<secret>`. A run's log is capped in lines and line length.
 
 pub mod caps;
 pub mod host;
@@ -48,7 +49,7 @@ use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
-    EngineRegistry, LogSink, LogStream, RunRequest, ScriptHost, ScriptLibrary,
+    EngineRegistry, LogSink, LogStream, RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -129,6 +130,8 @@ pub struct Automation {
     /// What `.py` runs reach: the local API while it serves.
     served: ServedApi,
     library: Option<ScriptLibrary>,
+    /// The user's grants for library scripts without a manifest.
+    grants: Option<ScriptGrants>,
     data_dir: Option<PathBuf>,
     next_run: u64,
 }
@@ -145,6 +148,7 @@ impl Default for Automation {
             local_api: LocalApi::default(),
             served: ServedApi::default(),
             library: None,
+            grants: None,
             data_dir: None,
             next_run: 1,
         }
@@ -153,11 +157,13 @@ impl Default for Automation {
 
 impl Automation {
     /// Builds the host, the API over the stores in `data_dir` and the script host over the
-    /// library folder `library_root`, gives the button bars their script hooks and lists the
-    /// library; returns the task that delivers [`Event`]s, to start once.
+    /// library folder `library_root` with the grants file of `config_dir`, gives the button bars
+    /// their script hooks and lists the library; returns the task that delivers [`Event`]s, to
+    /// start once.
     pub fn open(
         &mut self,
         data_dir: &Path,
+        config_dir: &Path,
         library_root: &Path,
         locked: LockedFields,
         vault: VaultSlot,
@@ -165,6 +171,7 @@ impl Automation {
     ) -> Task<Message> {
         let host = Arc::new(GuiHost::new(self.events.clone(), vault));
         let library = ScriptLibrary::new(library_root.to_owned());
+        let grants = ScriptGrants::in_config_dir(config_dir, library_root);
         if let Err(err) = library.ensure() {
             tracing::warn!(error = %err, "the script library folder could not be created");
         }
@@ -176,7 +183,9 @@ impl Automation {
                 let python = GuiPython::installed(self.served.clone());
                 registry.register_external(PythonRunner::EXTENSION, Arc::new(python));
                 let scripts = Arc::new(
-                    ScriptHost::new(api.clone(), registry).with_module_root(library.root()),
+                    ScriptHost::new(api.clone(), registry)
+                        .with_module_root(library.root())
+                        .with_grants(grants.clone()),
                 );
                 self.api = Some(api);
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
@@ -194,6 +203,7 @@ impl Automation {
         }
         self.host = Some(host);
         self.library = Some(library);
+        self.grants = Some(grants);
         self.data_dir = Some(data_dir.to_owned());
         let listed = panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
@@ -419,7 +429,9 @@ impl Automation {
         };
         match library.list(scripts.registry()) {
             Ok(list) => {
-                let read = panel.set_library(library.root(), list);
+                let read = panel
+                    .set_library(library.root(), list)
+                    .with_grants(self.grants.clone());
                 if read.is_empty() {
                     return Task::none();
                 }

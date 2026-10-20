@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
 use super::engine_trait::{RunContext, Script, ScriptEngine, classify};
+use super::grants::{GrantLookup, ScriptGrants};
 use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
@@ -20,14 +21,16 @@ pub struct RunRequest {
 }
 
 /// Runs scripts against one [`Api`]: picks the engine by extension, grants what the script's
-/// manifest lists, applies the limits and cancellation, and writes the outcome to the log.
-/// The GUI builds one at startup; the CLI (8-4) builds its own, over its own store or forwarding
-/// to a running GUI ([`ScriptHost::with_backend`]).
+/// manifest lists (or, without one, what the grants file grants it), applies the limits and
+/// cancellation, and writes the outcome to the log. The GUI builds one at startup; the CLI
+/// (8-4) builds its own, over its own store or forwarding to a running GUI
+/// ([`ScriptHost::with_backend`]).
 pub struct ScriptHost {
     api: Arc<dyn ApiBackend>,
     registry: EngineRegistry,
     limits: Limits,
     module_root: Option<PathBuf>,
+    grants: Option<ScriptGrants>,
 }
 
 impl ScriptHost {
@@ -42,6 +45,7 @@ impl ScriptHost {
             registry,
             limits: Limits::default(),
             module_root: None,
+            grants: None,
         }
     }
 
@@ -56,6 +60,14 @@ impl ScriptHost {
     #[must_use]
     pub fn with_module_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.module_root = Some(root.into());
+        self
+    }
+
+    /// Grants scripts without a manifest what `grants` lists for them; the file is read at the
+    /// start of every such run.
+    #[must_use]
+    pub fn with_grants(mut self, grants: ScriptGrants) -> Self {
+        self.grants = Some(grants);
         self
     }
 
@@ -92,6 +104,7 @@ impl ScriptHost {
                 limits: &self.limits,
                 cancel: &request.cancel,
                 log,
+                grant: &self.grant(&script),
             }),
             Dispatch::InProcess(engine) => self.run_in_process(engine, &script, request, log),
         }
@@ -105,8 +118,19 @@ impl ScriptHost {
         log: &RunLog,
     ) -> Result<(), ScriptError> {
         let id = engine.id();
-        let capabilities = Manifest::parse(script.source(), engine.comment_prefix())
-            .and_then(|manifest| Capabilities::grant(&manifest, script.folder()))
+        let manifest = match Manifest::parse_if_present(script.source(), engine.comment_prefix())
+            .map_err(|err| ScriptError::from_api(id, err))?
+        {
+            Some(manifest) => manifest,
+            None => {
+                let grant = self.grant(script);
+                if let Some(note) = grant.note(script) {
+                    log.error(&note);
+                }
+                grant.into_manifest()
+            }
+        };
+        let capabilities = Capabilities::grant(&manifest, script.folder())
             .map_err(|err| ScriptError::from_api(id, err))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -131,6 +155,13 @@ impl ScriptHost {
             (Ok(()), Some(stop)) => Err(stop.to_error(id)),
             (Ok(()), None) => Ok(()),
         }
+    }
+
+    /// What the grants file says about `script`, read now.
+    fn grant(&self, script: &Script) -> GrantLookup {
+        self.grants
+            .as_ref()
+            .map_or(GrantLookup::NoEntry, |grants| grants.for_script(script))
     }
 }
 
@@ -333,5 +364,103 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         assert!(err.message.contains("tabs:write"), "{err}");
         assert_eq!(*backend.0.lock().expect("lock"), ["tabs.send_text"]);
+    }
+
+    const LIST_SESSIONS: &str = "print(#transitus.sessions.list())";
+
+    /// A library with `net/list.lua` and a grants file in the config folder.
+    struct Granted {
+        fixture: Fixture,
+        script: PathBuf,
+        grants: ScriptGrants,
+    }
+
+    impl Granted {
+        fn new(source: &str) -> Self {
+            let fixture = Fixture::new();
+            let library = fixture.dir.path().join("library");
+            let script = write_script(&library_folder(&library, "net"), "list.lua", source);
+            let grants = ScriptGrants::in_config_dir(fixture.dir.path(), &library);
+            Self {
+                fixture,
+                script,
+                grants,
+            }
+        }
+
+        fn grant(&self, source: &str, keys: &str) {
+            let sha256 = Script::new(&self.script, source).sha256();
+            std::fs::write(
+                self.grants.file(),
+                format!("[[grant]]\nscript = \"net/list.lua\"\nsha256 = \"{sha256}\"\n{keys}\n"),
+            )
+            .expect("grants");
+        }
+
+        fn edit(&self, source: &str) {
+            std::fs::write(&self.script, source).expect("edit");
+        }
+
+        fn run(&self) -> (Result<(), ScriptError>, Arc<MemoryLog>) {
+            let host = ScriptHost::new(self.fixture.api.clone(), EngineRegistry::builtin())
+                .with_grants(self.grants.clone());
+            let log = Arc::new(MemoryLog::default());
+            (
+                host.run(self.fixture.request(&self.script, log.clone())),
+                log,
+            )
+        }
+    }
+
+    #[test]
+    fn a_grant_lets_a_script_without_a_manifest_call_the_api_until_the_script_changes() {
+        let lab = Granted::new(LIST_SESSIONS);
+
+        let (ungranted, _) = lab.run();
+        lab.grant(LIST_SESSIONS, "api = [\"sessions:read\"]");
+        let (granted, log) = lab.run();
+        lab.edit(&format!("{LIST_SESSIONS} "));
+        let (voided, void_log) = lab.run();
+
+        assert_eq!(
+            ungranted.expect_err("no grant").kind,
+            ErrorKind::PermissionDenied
+        );
+        granted.expect("granted");
+        assert_eq!(log.lines(), [(LogStream::Output, "0".to_owned())]);
+        assert_eq!(voided.expect_err("void").kind, ErrorKind::PermissionDenied);
+        assert!(
+            void_log.lines()[0].1.contains("is void"),
+            "{:?}",
+            void_log.lines()
+        );
+    }
+
+    #[test]
+    fn a_manifest_in_the_script_wins_over_a_matching_grant() {
+        let source =
+            format!("-- transitus:capabilities\n-- api = [\"tabs:read\"]\n{LIST_SESSIONS}");
+        let lab = Granted::new(&source);
+        lab.grant(&source, "api = [\"sessions:read\"]");
+
+        let (result, _) = lab.run();
+
+        let err = result.expect_err("the manifest lacks the scope");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("sessions:read"), "{err}");
+    }
+
+    #[test]
+    fn an_invalid_grants_file_grants_nothing_and_says_so() {
+        let lab = Granted::new(LIST_SESSIONS);
+        lab.grant(LIST_SESSIONS, "api = [\"sessions:read\"]\nnetwrok = []");
+
+        let (result, log) = lab.run();
+
+        assert_eq!(
+            result.expect_err("invalid").kind,
+            ErrorKind::PermissionDenied
+        );
+        assert!(log.lines()[0].1.contains("netwrok"), "{:?}", log.lines());
     }
 }

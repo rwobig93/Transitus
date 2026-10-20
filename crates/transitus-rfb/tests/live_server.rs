@@ -15,6 +15,8 @@
 //! TRANSITUS_VNC_PIN                      optional SHA-256 fingerprint to pin (vencrypt);
 //!                                        without it the throwaway certificate is accepted
 //!                                        once (test configuration only)
+//! TRANSITUS_VNC_ENCODING                 raw | hextile | zrle | tight: offer only that
+//!                                        encoding (vnc_e2e_forced_encoding...; skipped when unset)
 //! cargo test -p transitus-rfb --test live_server -- --ignored vnc_e2e --nocapture
 //! ```
 
@@ -33,8 +35,8 @@ use transitus_rfb::security::{
     SecurityRegistry, ServerTrust, TrustDecision, VNC_AUTH_ID, VencryptSecurity, VncAuthSecurity,
 };
 use transitus_rfb::session::{
-    DrawOp, FramebufferSink, LinkState, ReconnectPolicy, RfbConnection, SessionEvent, SessionInfo,
-    SessionOptions,
+    DrawOp, ForcedEncoding, FramebufferSink, LinkState, ReconnectPolicy, RfbConnection,
+    SessionEvent, SessionInfo, SessionOptions,
 };
 
 fn var(name: &str) -> Option<String> {
@@ -142,6 +144,18 @@ impl Case {
 
     /// Connects with only the security type under test and waits for `Connected`.
     async fn connect(&self, recorder: &Recorder) -> (RfbConnection, SessionInfo) {
+        let options = SessionOptions {
+            jpeg_quality: Some(8),
+            ..SessionOptions::default()
+        };
+        self.connect_with(recorder, options).await
+    }
+
+    async fn connect_with(
+        &self,
+        recorder: &Recorder,
+        options: SessionOptions,
+    ) -> (RfbConnection, SessionInfo) {
         let Self {
             server,
             host,
@@ -195,10 +209,7 @@ impl Case {
                 async move { TcpStream::connect(address).await }
             },
             negotiator,
-            SessionOptions {
-                jpeg_quality: Some(8),
-                ..SessionOptions::default()
-            },
+            options,
             ReconnectPolicy {
                 max_attempts: 0,
                 ..ReconnectPolicy::default()
@@ -290,6 +301,57 @@ async fn vnc_e2e_session_against_a_live_server() {
     );
     assert_eq!(seen.resizes.first(), Some(&(width, height)));
 
+    close(connection).await;
+}
+
+/// The server is offered one real encoding (`TRANSITUS_VNC_ENCODING`) and Raw/CopyRect, and the
+/// first full update must arrive decoded in the forced encoding. Skipped when the variable is
+/// unset, so the plain `vnc_e2e` run does not need it.
+#[tokio::test]
+#[ignore = "needs a live VNC server; see ci/vnc-interop.yml"]
+async fn vnc_e2e_forced_encoding_against_a_live_server() {
+    let Some(name) = var("TRANSITUS_VNC_ENCODING") else {
+        eprintln!("skipped: TRANSITUS_VNC_ENCODING is not set");
+        return;
+    };
+    let forced = ForcedEncoding::from_name(&name)
+        .unwrap_or_else(|| panic!("TRANSITUS_VNC_ENCODING must be raw, hextile, zrle or tight"));
+    let case = Case::from_env();
+    let label = format!("{} {}:{} {name}", case.server, case.security, case.port);
+    let recorder = Recorder::default();
+    let options = SessionOptions {
+        jpeg_quality: Some(8),
+        only_encoding: Some(forced),
+        ..SessionOptions::default()
+    };
+    let (mut connection, _) = case.connect_with(&recorder, options).await;
+    let area = u64::from(case.width) * u64::from(case.height);
+    while recorder.0.lock().unwrap().area < area {
+        match next(&mut connection.events).await {
+            SessionEvent::Redraw => connection.handle.redraw_taken(),
+            SessionEvent::Link(LinkState::Closed { error }) => {
+                panic!("{label}: closed: {error:?}")
+            }
+            _ => {}
+        }
+    }
+    let seen = recorder.0.lock().unwrap().clone();
+    eprintln!("{label}: encodings {:?}", seen.encodings);
+    assert!(
+        seen.encodings.contains(&forced.wire_value()),
+        "{label}: the server never sent the forced encoding: {:?}",
+        seen.encodings
+    );
+    // Raw (0) and CopyRect (1) are the baseline offered beside the forced encoding.
+    let others: Vec<_> = seen
+        .encodings
+        .iter()
+        .filter(|&&encoding| encoding > 1 && encoding != forced.wire_value())
+        .collect();
+    assert!(
+        others.is_empty(),
+        "{label}: unexpected encodings {others:?}"
+    );
     close(connection).await;
 }
 

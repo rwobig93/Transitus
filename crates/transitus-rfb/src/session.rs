@@ -48,7 +48,7 @@ use crate::decoders::{
     HEXTILE_ENCODING, TIGHT_ENCODING, TIGHT_PNG_ENCODING, TightCompressionLevel, TightJpegQuality,
     ZRLE_ENCODING,
 };
-use crate::encodings::EncodingList;
+use crate::encodings::{EncodingId, EncodingList};
 use crate::error::RfbError;
 use crate::handshake::HandshakeState;
 use crate::multimonitor::{ExtendedDesktopSize, SetDesktopSize};
@@ -192,6 +192,9 @@ pub struct SessionOptions {
     pub compression_level: Option<u8>,
     /// Bound on each connect attempt, identity questions excluded.
     pub connect_timeout: Duration,
+    /// Offer only this real encoding (plus the Raw and CopyRect baseline) so the server has
+    /// no other choice; `None` offers every decoder. For interop tests.
+    pub only_encoding: Option<ForcedEncoding>,
 }
 
 impl Default for SessionOptions {
@@ -202,15 +205,59 @@ impl Default for SessionOptions {
             jpeg_quality: None,
             compression_level: Some(2),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            only_encoding: None,
+        }
+    }
+}
+
+/// A real encoding [`SessionOptions::only_encoding`] can pin the offer to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForcedEncoding {
+    Raw,
+    Hextile,
+    Zrle,
+    Tight,
+}
+
+impl ForcedEncoding {
+    /// Parses `raw`, `hextile`, `zrle` or `tight` (any case).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "raw" => Some(Self::Raw),
+            "hextile" => Some(Self::Hextile),
+            "zrle" => Some(Self::Zrle),
+            "tight" => Some(Self::Tight),
+            _ => None,
+        }
+    }
+
+    /// The encoding's wire value.
+    pub const fn wire_value(self) -> i32 {
+        match self {
+            Self::Raw => EncodingId::Raw.wire_value(),
+            Self::Hextile => HEXTILE_ENCODING,
+            Self::Zrle => ZRLE_ENCODING,
+            Self::Tight => TIGHT_ENCODING,
         }
     }
 }
 
 impl SessionOptions {
-    /// The `SetEncodings` list: every decoder, the pseudo-encodings the session handles,
-    /// Extended Clipboard and the optional Tight hints.
+    /// The `SetEncodings` list: every decoder (or only the forced one and the baseline), the
+    /// pseudo-encodings the session handles, Extended Clipboard and the optional Tight hints.
     pub fn encodings(&self) -> EncodingList {
-        let mut list = EncodingList::extended();
+        let mut list = match self.only_encoding {
+            None => EncodingList::extended(),
+            Some(forced) => {
+                let mut list = EncodingList::new();
+                if forced != ForcedEncoding::Raw {
+                    list.push(EncodingId::Other(forced.wire_value()));
+                }
+                list.push(EncodingId::Raw).push(EncodingId::CopyRect);
+                list.push_handled_pseudos();
+                list
+            }
+        };
         list.push_pseudo(&ExtendedClipboardEncoding);
         if let Some(level) = self.compression_level {
             list.push_pseudo(&TightCompressionLevel::new(level));
@@ -1173,6 +1220,64 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, DuplexStream};
+
+    /// The pseudo-encodings, Extended Clipboard and the default compression-level hint every
+    /// list ends with.
+    const SESSION_TAIL: [i32; 10] = [
+        -239,
+        -240,
+        -223,
+        -308,
+        -224,
+        -313,
+        -312,
+        -258,
+        crate::pseudo::extended_clipboard::EXTENDED_CLIPBOARD_ENCODING,
+        -254,
+    ];
+
+    fn offered(only_encoding: Option<ForcedEncoding>) -> Vec<i32> {
+        SessionOptions {
+            only_encoding,
+            ..SessionOptions::default()
+        }
+        .encodings()
+        .values()
+        .to_vec()
+    }
+
+    #[test]
+    fn the_default_offer_lists_every_decoder_before_the_pseudo_encodings() {
+        let mut expected = vec![7, 16, 5, 1, 0];
+        expected.extend(SESSION_TAIL);
+        assert_eq!(offered(None), expected);
+    }
+
+    #[test]
+    fn a_forced_encoding_is_offered_before_the_baseline_and_alone() {
+        for (forced, wire) in [
+            (ForcedEncoding::Zrle, 16),
+            (ForcedEncoding::Hextile, 5),
+            (ForcedEncoding::Tight, 7),
+        ] {
+            let mut expected = vec![wire, 0, 1];
+            expected.extend(SESSION_TAIL);
+            assert_eq!(offered(Some(forced)), expected);
+        }
+        let mut raw = vec![0, 1];
+        raw.extend(SESSION_TAIL);
+        assert_eq!(offered(Some(ForcedEncoding::Raw)), raw);
+    }
+
+    #[test]
+    fn forced_encodings_parse_by_name() {
+        assert_eq!(
+            ForcedEncoding::from_name("ZRLE"),
+            Some(ForcedEncoding::Zrle)
+        );
+        assert_eq!(ForcedEncoding::from_name("raw"), Some(ForcedEncoding::Raw));
+        assert_eq!(ForcedEncoding::from_name("copyrect"), None);
+    }
 
     /// A hypothetical strong future security type (VeNCrypt's real id),
     /// standing in for 7-8's not-yet-implemented registrations to prove the

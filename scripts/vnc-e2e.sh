@@ -4,7 +4,8 @@
 #
 # Builds ci/vnc-x11vnc.Dockerfile, ci/vnc-wayvnc.Dockerfile and ci/vnc-tigervnc.Dockerfile, pulls the pinned TigerVNC image
 # (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
-# each case the CI job runs (same environment contract) and prints a pass/fail line per case,
+# each case the CI job runs (same environment contract) and then each case forced to one
+# encoding per server, and prints a pass/fail line per case,
 # then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
 # The images are built with --load so they reach the local daemon under the buildx docker-container
 # driver too. A container that is not running three seconds after start is removed and started once
@@ -99,6 +100,14 @@ banner() {
     return 1
 }
 
+# The encodings each server is forced to per case (VNC_ENCODINGS of ci/vnc-interop.yml).
+forced_encodings() {
+    case "$1" in
+        wayvnc) echo "raw zrle tight" ;;
+        *) echo "raw hextile zrle tight" ;;
+    esac
+}
+
 failed=0
 for case in "${cases[@]}"; do
     read -r server security container_port port size <<<"$case"
@@ -119,6 +128,19 @@ for case in "${cases[@]}"; do
         echo "FAIL $name: see $log_dir/$name.log"
         failed=1
     fi
+    for encoding in $(forced_encodings "$server"); do
+        if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
+            TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
+            TRANSITUS_VNC_USERNAME=tester TRANSITUS_VNC_PASSWORD=hunter2 \
+            TRANSITUS_VNC_EXPECT_SIZE="$size" TRANSITUS_VNC_ENCODING="$encoding" \
+            cargo test -p transitus-rfb --locked --test live_server -- --ignored \
+            vnc_e2e_forced_encoding --test-threads=1 --nocapture >"$log_dir/$name-$encoding.log" 2>&1; then
+            echo "PASS $name forced $encoding: $(grep -oE 'encodings \{[0-9, ]*\}' "$log_dir/$name-$encoding.log" | tr '\n' ' ')"
+        else
+            echo "FAIL $name forced $encoding: see $log_dir/$name-$encoding.log"
+            failed=1
+        fi
+    done
 done
 
 # 7-6: the app's split-screen sink (ignored `vnc_e2e_split` test in transitus-app, not part of

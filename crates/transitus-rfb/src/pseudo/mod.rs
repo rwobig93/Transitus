@@ -189,16 +189,22 @@ impl EncodingList {
             .push(EncodingId::Other(ZRLE_ENCODING))
             .push(EncodingId::Other(HEXTILE_ENCODING))
             .push(EncodingId::CopyRect)
-            .push(EncodingId::Raw)
-            .push_pseudo(&CursorEncoding)
+            .push(EncodingId::Raw);
+        list.push_handled_pseudos();
+        list
+    }
+
+    /// Appends the rectangle-borne and message-framing pseudo-encodings [`Self::extended`] ends
+    /// with, for a list that carries a narrower set of real encodings.
+    pub fn push_handled_pseudos(&mut self) -> &mut Self {
+        self.push_pseudo(&CursorEncoding)
             .push_pseudo(&XCursorEncoding)
             .push_pseudo(&DesktopSizeEncoding)
             .push_pseudo(&ExtendedDesktopSizeEncoding)
             .push_pseudo(&LastRectEncoding)
             .push_pseudo(&ContinuousUpdatesEncoding)
             .push_pseudo(&FenceEncoding)
-            .push_pseudo(&QemuKeyEventEncoding);
-        list
+            .push_pseudo(&QemuKeyEventEncoding)
     }
 }
 

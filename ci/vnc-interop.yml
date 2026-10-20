@@ -23,9 +23,14 @@
 #                                    username is used by VeNCrypt Plain only, and the password
 #                                    is ignored for `none`
 #       TRANSITUS_VNC_EXPECT_SIZE    WxH the server's ServerInit must report for this case
+#       TRANSITUS_VNC_ENCODING       raw | hextile | zrle | tight, set only for the forced-encoding
+#                                    test (`vnc_e2e_forced_encoding`), which offers just that encoding
+#                                    plus Raw/CopyRect and skips itself when this is unset
 #     The TLS certificates are throwaway and self-signed, so the test client must accept an
 #     unverified certificate for `vencrypt` (test configuration only, never a product default).
 #   - the job runs once per case (`security:port:WxH`) and stops at the first failing case
+#   - a job may list encodings in VNC_ENCODINGS (space separated): after each case's normal run
+#     the forced-encoding test runs once per listed encoding; list only what the server can send
 #
 # --- Images and digest pins ---------------------------------------------------------------------
 # Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
@@ -92,6 +97,12 @@ variables:
         echo "==> $VNC_SERVER $security on port $port (expect $size)"
         TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" TRANSITUS_VNC_EXPECT_SIZE="$size" \
           cargo test -p transitus-rfb --locked -- --ignored "$VNC_TEST_FILTER" --test-threads=1
+        for encoding in ${VNC_ENCODINGS:-}; do
+          echo "==> $VNC_SERVER $security on port $port forced to $encoding"
+          TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" TRANSITUS_VNC_EXPECT_SIZE="$size" \
+            TRANSITUS_VNC_ENCODING="$encoding" \
+            cargo test -p transitus-rfb --locked -- --ignored vnc_e2e_forced_encoding --test-threads=1
+        done
       done
 
 vnc-interop:tigervnc:
@@ -104,6 +115,7 @@ vnc-interop:tigervnc:
     VNC_ALIAS: tigervnc
     # The image runs Xtigervnc with `-SecurityTypes None` at its default 1280x800.
     VNC_CASES: "none:5900:1280x800"
+    VNC_ENCODINGS: "raw hextile zrle tight"
 
 vnc-interop:tigervnc-auth:
   extends: .vnc_interop
@@ -114,6 +126,7 @@ vnc-interop:tigervnc-auth:
     VNC_SERVER: tigervnc
     VNC_ALIAS: tigervnc-auth
     VNC_CASES: "vncauth:5900:1280x800"
+    VNC_ENCODINGS: "raw hextile zrle tight"
 
 vnc-interop:x11vnc:
   extends: .vnc_interop
@@ -124,6 +137,7 @@ vnc-interop:x11vnc:
     VNC_SERVER: x11vnc
     VNC_ALIAS: x11vnc
     VNC_CASES: "vncauth:5900:1024x768 vencrypt:5901:1024x768"
+    VNC_ENCODINGS: "raw hextile zrle tight"
 
 vnc-interop:wayvnc:
   extends: .vnc_interop
@@ -135,6 +149,7 @@ vnc-interop:wayvnc:
     VNC_ALIAS: wayvnc
     # Head 1 without auth and with VeNCrypt, then head 2 (a second, smaller output).
     VNC_CASES: "none:5900:1024x768 vencrypt:5901:1024x768 none:5902:800x600"
+    VNC_ENCODINGS: "raw zrle tight"
 
 # --- test-server image builds --------------------------------------------------------------------
 

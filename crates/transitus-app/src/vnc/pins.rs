@@ -53,6 +53,17 @@ impl FilePinStore {
             _ => String::new(),
         }
     }
+
+    /// The store's directory (created when missing) locked against other processes.
+    fn lock_dir(&self) -> Result<FileLock, String> {
+        let dir = self
+            .path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        ensure_private_dir(dir).map_err(|err| err.to_string())?;
+        FileLock::acquire_timeout(dir, LOCK_TIMEOUT).map_err(|err| err.to_string())
+    }
 }
 
 fn kind_name(kind: IdentityKind) -> &'static str {
@@ -126,13 +137,7 @@ impl PinStore for FilePinStore {
             return Err(format!("cannot pin an identity for host {host:?}"));
         }
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = self
-            .path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        ensure_private_dir(dir).map_err(|err| err.to_string())?;
-        let _lock = FileLock::acquire_timeout(dir, LOCK_TIMEOUT).map_err(|err| err.to_string())?;
+        let _lock = self.lock_dir()?;
         let name = kind_name(kind);
         let mut text: String = self
             .read()
@@ -150,6 +155,25 @@ impl PinStore for FilePinStore {
         }
         text.push('\n');
         AtomicWriter::write(&self.path, text.as_bytes()).map_err(|err| err.to_string())
+    }
+
+    fn forget(&self, host: &str, port: u16, kind: IdentityKind) -> Result<bool, String> {
+        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let _lock = self.lock_dir()?;
+        let name = kind_name(kind);
+        let before = self.read();
+        let kept: String = before
+            .split_inclusive('\n')
+            .filter(|line| Entry::parse(line).is_none_or(|entry| !entry.is(host, port, name)))
+            .collect();
+        if kept.len() == before.len() {
+            return Ok(false);
+        }
+        AtomicWriter::write(&self.path, kept.as_bytes()).map_err(|err| err.to_string())?;
+        Ok(true)
     }
 }
 
@@ -256,6 +280,81 @@ mod tests {
                     None
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn forgetting_drops_one_servers_pins_and_keeps_every_other_line_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = FilePinStore::default_path(dir.path());
+        let store = FilePinStore::new(&path);
+        let (tls, ra2) = (IdentityKind::TlsCertificate, IdentityKind::Ra2PublicKey);
+        for (host, port) in [("vnc.lan", 5900), ("other.lan", 5900), ("vnc.lan", 5901)] {
+            store
+                .pin(host, port, tls, Fingerprint::of(b"cert"), None)
+                .unwrap();
+            store
+                .pin(host, port, ra2, Fingerprint::of(b"key"), Some("12-34"))
+                .unwrap();
+        }
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("not a pin\r\n# comment");
+        std::fs::write(&path, &text).unwrap();
+
+        assert_eq!(store.forget("VNC.lan", 5900, tls), Ok(true));
+        assert_eq!(store.forget("vnc.lan", 5900, ra2), Ok(true));
+        assert_eq!(store.pinned("vnc.lan", 5900, tls), None);
+        assert_eq!(store.pinned("vnc.lan", 5900, ra2), None);
+        assert_eq!(store.pinned_display("vnc.lan", 5900, ra2), None);
+        for (host, port) in [("other.lan", 5900), ("vnc.lan", 5901)] {
+            assert_eq!(
+                store.pinned(host, port, tls),
+                Some(Fingerprint::of(b"cert"))
+            );
+            assert_eq!(store.pinned_display(host, port, ra2), Some("12-34".into()));
+        }
+        let expected: String = text
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("vnc.lan 5900 "))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert!(expected.ends_with("not a pin\r\n# comment"));
+    }
+
+    #[test]
+    fn forgetting_something_not_stored_does_not_touch_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = FilePinStore::default_path(dir.path());
+        let store = FilePinStore::new(&path);
+        assert_eq!(
+            store.forget("vnc.lan", 5900, IdentityKind::TlsCertificate),
+            Ok(false)
+        );
+        assert!(!path.exists(), "no file is created");
+
+        store
+            .pin(
+                "vnc.lan",
+                5900,
+                IdentityKind::TlsCertificate,
+                Fingerprint::of(b"cert"),
+                None,
+            )
+            .unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (host, port, kind) in [
+            ("vnc.lan", 5900, IdentityKind::Ra2PublicKey),
+            ("vnc.lan", 5901, IdentityKind::TlsCertificate),
+            ("vnc", 5900, IdentityKind::TlsCertificate),
+        ] {
+            assert_eq!(store.forget(host, port, kind), Ok(false), "{host} {port}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before,
+            "the file was not rewritten"
         );
     }
 

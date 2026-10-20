@@ -198,6 +198,11 @@ pub trait PinStore: Send + Sync {
         fingerprint: Fingerprint,
         display: Option<&str>,
     ) -> Result<(), String>;
+
+    /// Removes the pin of this server and kind; whether there was one.
+    fn forget(&self, _host: &str, _port: u16, _kind: IdentityKind) -> Result<bool, String> {
+        Err("this pin store cannot forget identities".into())
+    }
 }
 
 /// In-memory [`PinStore`] (tests, and sessions that do not persist decisions).
@@ -248,6 +253,11 @@ impl PinStore for MemoryPinStore {
             },
         );
         Ok(())
+    }
+
+    fn forget(&self, host: &str, port: u16, kind: IdentityKind) -> Result<bool, String> {
+        let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(pins.remove(&(host.to_owned(), port, kind)).is_some())
     }
 }
 
@@ -788,6 +798,66 @@ mod tests {
         ) -> Result<(), String> {
             Err("disk full".into())
         }
+    }
+
+    #[test]
+    fn forgetting_removes_one_memory_pin_and_a_store_without_support_refuses() {
+        let store = MemoryPinStore::new();
+        pin_old(&store);
+        store
+            .pin(
+                "vnc.test",
+                5900,
+                IdentityKind::Ra2PublicKey,
+                Fingerprint::of(b"key"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.forget("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Ok(true)
+        );
+        assert_eq!(pinned(&store), None);
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::Ra2PublicKey),
+            Some(Fingerprint::of(b"key")),
+            "the other kind stays"
+        );
+        assert_eq!(
+            store.forget("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Ok(false)
+        );
+
+        assert!(
+            ReadOnlyStore
+                .forget("vnc.test", 5900, IdentityKind::TlsCertificate)
+                .is_err(),
+            "the default body refuses"
+        );
+    }
+
+    #[tokio::test]
+    async fn after_forgetting_a_trusted_identity_the_next_connection_asks_again() {
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(
+            prompter.calls.load(Ordering::SeqCst),
+            1,
+            "pinned: no prompt"
+        );
+
+        assert_eq!(
+            store.forget("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Ok(true)
+        );
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *prompter.asked.lock().unwrap(),
+            vec![None, None],
+            "asked as an unknown identity, not a changed one"
+        );
     }
 
     #[tokio::test]

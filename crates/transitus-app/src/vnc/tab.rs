@@ -37,7 +37,7 @@ use transitus_rfb::multimonitor::{
 };
 use transitus_rfb::pseudo::ServerFeatures;
 use transitus_rfb::security::{
-    BoxFuture, Fingerprint, IdentityPrompter, PresentedIdentity, TrustDecision,
+    BoxFuture, Fingerprint, IdentityKind, IdentityPrompter, PresentedIdentity, TrustDecision,
 };
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
 use transitus_ssh::jump::ChainConnector;
@@ -83,6 +83,8 @@ enum Action {
     Reconnect,
     Disconnect,
     ViewOnly(bool),
+    /// Drop the saved certificate and RA2 key pins of the tab's server.
+    ForgetIdentity,
     Trust(TrustDecision),
     PasswordInput(String),
     LocalClipboard(Option<String>),
@@ -216,6 +218,8 @@ pub struct VncTab {
     layout: Option<ScreenLayout>,
     split_shown: Option<(SplitSource, usize)>,
     layout_note: Option<String>,
+    /// What forgetting the saved server identity did, until the next connect.
+    identity_note: Option<String>,
     /// The last pointer shape the server sent, for monitor windows opened later.
     last_cursor: Option<CursorImage>,
     bar: TabBar,
@@ -268,6 +272,7 @@ impl VncTab {
             layout: None,
             split_shown: None,
             layout_note: None,
+            identity_note: None,
             last_cursor: None,
             bar: TabBar::collapsed(&KeyCombo::ALL),
         };
@@ -483,9 +488,30 @@ impl VncTab {
         }
     }
 
+    /// Removes the saved certificate and RA2 key of this tab's server, so the next connection
+    /// asks about its identity again; the open connection stays. Says what it did in the bar.
+    fn forget_identity(&mut self) {
+        let (host, port) = self.host_port();
+        let endpoint = crate::session::spec::endpoint(host, port);
+        let pins = &self.recipe.pins;
+        let mut removed = 0;
+        let mut failure = None;
+        for kind in [IdentityKind::TlsCertificate, IdentityKind::Ra2PublicKey] {
+            match pins.forget(host, port, kind) {
+                Ok(found) => removed += usize::from(found),
+                Err(error) => failure = Some(error),
+            }
+        }
+        self.identity_note = Some(match failure {
+            Some(error) => strings::vnc_identity_forget_failed(&endpoint, &error),
+            None => strings::vnc_identity_forgotten(&endpoint, removed),
+        });
+    }
+
     /// Starts a new connection, as the bar's Reconnect does. A password typed into the tab's
     /// field is used for it.
     pub fn reconnect(&mut self) {
+        self.identity_note = None;
         if !self.draft.is_empty() {
             self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
             self.draft = Zeroizing::new(String::new());
@@ -785,6 +811,7 @@ impl VncTab {
                     handle.set_view_only(view_only);
                 }
             }
+            Action::ForgetIdentity => self.forget_identity(),
             Action::Trust(decision) => {
                 if let Some(prompt) = self.prompt.take() {
                     // 7-16: the prompt offers no accept for a changed identity under the policy;
@@ -1073,6 +1100,10 @@ impl VncTab {
             .padding([1, 8])
             .style(style::button_secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
+        let forget = key_button(text(strings::VNC_FORGET_IDENTITY).size(12))
+            .padding([1, 8])
+            .style(style::button_secondary)
+            .on_press(self.message(Action::ForgetIdentity));
         let mut summary = row![].spacing(8).align_y(Alignment::Center);
         if let Some(captured) = keyboard {
             summary = summary.push(cue::view(captured));
@@ -1086,8 +1117,11 @@ impl VncTab {
                     .on_press(self.message(Action::Monitors(request))),
             );
         }
-        let summary = summary.push(toggle).push(action);
+        let summary = summary.push(forget).push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
+        if let Some(note) = &self.identity_note {
+            lines = lines.push(ClippedLine::new(note.as_str(), 13).view());
+        }
         for warning in self.warnings() {
             lines = lines.push(ClippedLine::new(warning, 13).style(text::warning).view());
         }
@@ -1356,7 +1390,7 @@ impl IdentityPrompter for TabPrompter {
 mod tests {
     use transitus_core::model::VncDisplaySettings;
     use transitus_rfb::security::{
-        IdentityKind, MemoryPinStore, NegotiatedSecurity, TightAuth, VencryptSubtype,
+        MemoryPinStore, NegotiatedSecurity, PinStore, TightAuth, VencryptSubtype,
     };
     use transitus_rfb::session::{ReconnectPolicy, SessionState};
     use transitus_rfb::version::ProtocolVersion;
@@ -1675,6 +1709,112 @@ mod tests {
             .unwrap();
         let _answer = ask(&mut tab, &mut hub, &presented(b"new"), None).await;
         assert_eq!(tab.prompt.as_ref().unwrap().previous_display, None);
+    }
+
+    fn pin_both_kinds(tab: &VncTab) {
+        for (kind, data) in [
+            (IdentityKind::TlsCertificate, &b"cert"[..]),
+            (IdentityKind::Ra2PublicKey, &b"key"[..]),
+        ] {
+            tab.recipe
+                .pins
+                .pin("kvm.lan", 5900, kind, Fingerprint::of(data), None)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn forgetting_clears_both_saved_identities_of_the_tabs_server_only_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut tab, _hub) = tab();
+        Arc::make_mut(&mut tab.recipe).pins = Arc::new(crate::vnc::pins::FilePinStore::new(
+            crate::vnc::pins::FilePinStore::default_path(dir.path()),
+        ));
+        pin_both_kinds(&tab);
+        let other = Fingerprint::of(b"other");
+        tab.recipe
+            .pins
+            .pin("kvm.lan", 5901, IdentityKind::TlsCertificate, other, None)
+            .unwrap();
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+
+        let _ = tab.update(tab.message(Action::ForgetIdentity));
+
+        for kind in [IdentityKind::TlsCertificate, IdentityKind::Ra2PublicKey] {
+            assert_eq!(tab.recipe.pins.pinned("kvm.lan", 5900, kind), None);
+        }
+        assert_eq!(
+            tab.recipe
+                .pins
+                .pinned("kvm.lan", 5901, IdentityKind::TlsCertificate),
+            Some(other),
+            "another port of the same host stays"
+        );
+        let note = tab.identity_note.clone().unwrap();
+        assert!(
+            note.starts_with("Forgot 2 saved identities for kvm.lan:5900"),
+            "{note}"
+        );
+        assert_eq!(tab.state, TabState::Connected, "the open connection stays");
+        let _ = tab.bar(None);
+
+        tab.reconnect();
+        assert_eq!(
+            tab.identity_note, None,
+            "a new connection clears the notice"
+        );
+    }
+
+    #[test]
+    fn forgetting_with_nothing_saved_says_so_and_a_failing_store_is_reported() {
+        let (mut tab, _hub) = tab();
+        let _ = tab.update(tab.message(Action::ForgetIdentity));
+        assert_eq!(
+            tab.identity_note.as_deref(),
+            Some("No saved identity for kvm.lan:5900")
+        );
+
+        tab.recipe
+            .pins
+            .pin(
+                "kvm.lan",
+                5900,
+                IdentityKind::Ra2PublicKey,
+                Fingerprint::of(b"key"),
+                None,
+            )
+            .unwrap();
+        let _ = tab.update(tab.message(Action::ForgetIdentity));
+        let note = tab.identity_note.clone().unwrap();
+        assert!(note.starts_with("Forgot 1 saved identity for"), "{note}");
+
+        struct Fixed;
+        impl PinStore for Fixed {
+            fn pinned(&self, _: &str, _: u16, _: IdentityKind) -> Option<Fingerprint> {
+                Some(Fingerprint::of(b"x"))
+            }
+            fn pinned_display(&self, _: &str, _: u16, _: IdentityKind) -> Option<String> {
+                None
+            }
+            fn pin(
+                &self,
+                _: &str,
+                _: u16,
+                _: IdentityKind,
+                _: Fingerprint,
+                _: Option<&str>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        Arc::make_mut(&mut tab.recipe).pins = Arc::new(Fixed);
+        let _ = tab.update(tab.message(Action::ForgetIdentity));
+        let note = tab.identity_note.clone().unwrap();
+        assert!(
+            note.starts_with("Could not forget the saved identity for kvm.lan:5900"),
+            "{note}"
+        );
+        assert!(note.contains("cannot forget"), "{note}");
     }
 
     #[tokio::test]
@@ -2075,15 +2215,18 @@ mod tests {
         let (mut tab, _hub) = tab();
         assert_eq!(
             press_every_bar_button(&tab, None),
-            ["ViewOnly(true)", "Reconnect"],
+            ["ForgetIdentity", "ViewOnly(true)", "Reconnect"],
             "a closed tab offers Reconnect"
         );
 
         connected(&mut tab, NegotiatedSecurity::VncAuth);
         let pressed = press_every_bar_button(&tab, Some(false));
-        assert_eq!(pressed.len(), 3, "{pressed:?}");
+        assert_eq!(pressed.len(), 4, "{pressed:?}");
         assert!(pressed[0].starts_with("Monitors("), "{pressed:?}");
-        assert_eq!(pressed[1..], ["ViewOnly(true)", "Disconnect"]);
+        assert_eq!(
+            pressed[1..],
+            ["ForgetIdentity", "ViewOnly(true)", "Disconnect"]
+        );
     }
 
     /// The keyboard cue pill sits in the summary row, so the bar is one line shorter than two.

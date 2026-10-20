@@ -3719,6 +3719,22 @@ pub const VNC_TRUST_ONCE: &str = "Trust once";
 pub const VNC_TRUST_REJECT: &str = "Reject";
 pub const VNC_IDENTITY_CHECK: &str =
     "Compare the fingerprint with the one the server shows before trusting it.";
+pub const VNC_FORGET_IDENTITY: &str = "Forget saved server identity";
+
+/// Notice after "Forget saved server identity": `removed` is how many saved identities of
+/// `endpoint` (TLS certificate, RA2 key) were dropped.
+pub fn vnc_identity_forgotten(endpoint: &str, removed: usize) -> String {
+    match removed {
+        0 => format!("No saved identity for {endpoint}"),
+        1 => format!("Forgot 1 saved identity for {endpoint}; the next connection asks again"),
+        n => format!("Forgot {n} saved identities for {endpoint}; the next connection asks again"),
+    }
+}
+
+pub fn vnc_identity_forget_failed(endpoint: &str, error: &str) -> String {
+    format!("Could not forget the saved identity for {endpoint}: {error}")
+}
+
 pub const VNC_NEEDS_PASSWORD: &str = "This server needs a password";
 pub const VNC_PASSWORD_LABEL: &str = "Password";
 pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";

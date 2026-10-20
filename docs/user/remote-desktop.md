@@ -133,7 +133,7 @@ The tab's bar shows the connection state, the negotiated security and a **View o
 
 ### Server identities
 
-Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. The prompt starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md))
+Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. The prompt starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md)). **Forget saved server identity** in the tab's bar removes the saved certificate and RA2 key of that server and port, so the next connection asks about its identity again; the open connection stays
 
 ### Several screens
 

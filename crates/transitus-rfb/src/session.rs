@@ -39,7 +39,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
+use transitus_proto::timeout::pausable_timeout;
 
 use crate::client::{RfbClient, ServerMessage};
 use crate::decoder::{COPY_RECT_ENCODING, CopyRectSource, DecodedRectangle, DecoderRegistry};
@@ -979,37 +980,6 @@ impl ReconnectPolicy {
 /// an attack.
 pub fn is_transient(error: &RfbError) -> bool {
     matches!(error, RfbError::Io(_) | RfbError::TimedOut(_))
-}
-
-/// Runs `future` with a `budget` that only elapses while `paused` is `false`; `None` when the
-/// budget runs out. The connect timeout bounds network and protocol time this way, not an
-/// identity question waiting on the user.
-pub(crate) async fn pausable_timeout<F: Future>(
-    budget: Duration,
-    mut paused: watch::Receiver<bool>,
-    future: F,
-) -> Option<F::Output> {
-    tokio::pin!(future);
-    let mut remaining = budget;
-    let mut pause_open = true;
-    loop {
-        if pause_open && *paused.borrow_and_update() {
-            tokio::select! {
-                output = &mut future => return Some(output),
-                changed = paused.changed() => pause_open = changed.is_ok(),
-            }
-            continue;
-        }
-        let started = tokio::time::Instant::now();
-        tokio::select! {
-            output = &mut future => return Some(output),
-            () = tokio::time::sleep(remaining) => return None,
-            changed = paused.changed(), if pause_open => {
-                pause_open = changed.is_ok();
-                remaining = remaining.saturating_sub(started.elapsed());
-            }
-        }
-    }
 }
 
 /// Aborts the connection task when dropped.

@@ -6969,6 +6969,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "transitus-proto",
  "zeroize",
  "zune-core",
  "zune-jpeg",

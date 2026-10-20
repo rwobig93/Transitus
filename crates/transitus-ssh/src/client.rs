@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use transitus_core::model::{KeepaliveProfile, SshSessionConfig};
+use transitus_proto::timeout::pausable_timeout;
 
 pub use crate::handler::{ClientHandler, InboundChannelKind, InboundChannels, SessionEnd};
 
@@ -379,37 +380,6 @@ fn timeout_error(config: &SshConnectConfig) -> SshError {
     SshError::Timeout {
         target: format!("{}:{}", config.host, config.port),
         timeout: config.connect_timeout,
-    }
-}
-
-/// Runs `future` with a `budget` that only elapses while `paused` is `false`. Returns `None`
-/// when the budget runs out. Used so the connect timeout bounds network/protocol time but not
-/// a host key verifier waiting on the user.
-async fn pausable_timeout<F: Future>(
-    budget: Duration,
-    mut paused: tokio::sync::watch::Receiver<bool>,
-    future: F,
-) -> Option<F::Output> {
-    tokio::pin!(future);
-    let mut remaining = budget;
-    let mut pause_open = true;
-    loop {
-        if pause_open && *paused.borrow_and_update() {
-            tokio::select! {
-                output = &mut future => return Some(output),
-                changed = paused.changed() => pause_open = changed.is_ok(),
-            }
-            continue;
-        }
-        let started = tokio::time::Instant::now();
-        tokio::select! {
-            output = &mut future => return Some(output),
-            _ = tokio::time::sleep(remaining) => return None,
-            changed = paused.changed(), if pause_open => {
-                pause_open = changed.is_ok();
-                remaining = remaining.saturating_sub(started.elapsed());
-            }
-        }
     }
 }
 

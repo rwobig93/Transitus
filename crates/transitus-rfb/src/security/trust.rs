@@ -444,6 +444,7 @@ impl Drop for Prompting<'_> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use transitus_proto::timeout::pausable_timeout;
 
     struct Scripted {
         answer: TrustDecision,
@@ -520,7 +521,7 @@ mod tests {
             tokio::time::sleep(budget / 3).await;
             verdict
         };
-        let verdict = crate::session::pausable_timeout(budget, trust.prompting(), connect).await;
+        let verdict = pausable_timeout(budget, trust.prompting(), connect).await;
         assert!(
             matches!(verdict, Some(Err(RfbError::UntrustedServer(_)))),
             "the prompt's own timeout ends it, not the connect timeout"
@@ -537,7 +538,7 @@ mod tests {
             tokio::time::sleep(budget / 2 + Duration::from_secs(1)).await;
         };
         assert!(
-            crate::session::pausable_timeout(budget, trust.prompting(), slow)
+            pausable_timeout(budget, trust.prompting(), slow)
                 .await
                 .is_none()
         );

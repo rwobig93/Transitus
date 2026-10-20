@@ -31,6 +31,7 @@ tracing = "0.1.44"
 # `macros`: the session loop uses `tokio::select!` (the fuzz workspace builds this crate alone).
 tokio = { version = "1.53.1", features = ["io-util", "macros", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 zeroize = "1.9.0"
 zune-core = "0.5.3"
 zune-jpeg = "0.5.15"

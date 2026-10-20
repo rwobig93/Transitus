@@ -10,4 +10,5 @@
 pub mod keepalive;
 pub mod lifecycle;
 pub mod mock;
+pub mod timeout;
 pub mod transport;

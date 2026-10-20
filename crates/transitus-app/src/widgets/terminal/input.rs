@@ -1882,11 +1882,13 @@ impl<'a> From<InputLayer<'a>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use iced::keyboard::Modifiers;
+    use transitus_core::settings::ConnectBarChord;
     use transitus_term::parser::TermParser;
     use transitus_term::reply::NullReply;
     use transitus_term::security_gate::EscapePolicy;
 
     use super::*;
+    use crate::chrome_keys::ConnectBarChordSetting;
 
     const CTRL: Mods = Mods {
         ctrl: true,
@@ -2292,40 +2294,87 @@ mod tests {
                 || panels::shortcut(event, iced::event::Status::Ignored)
                     .is_some_and(|message| !matches!(message, panels::Message::DismissOverlay))
         };
-        let mut reserved = 0;
-        for key in candidate_keys() {
-            for modifiers in all_modifiers() {
-                let event = key_event(key.clone(), modifiers, false);
-                if app_acts_on(&event) {
-                    reserved += 1;
-                    assert_eq!(
-                        event_action(&event, NORMAL, KeyContext::default()),
-                        Some(KeyAction::Ignore),
-                        "{key:?} with {modifiers:?} is a shortcut and must not reach the host"
-                    );
-                    // A held key is not sent either.
-                    assert_eq!(
-                        event_action(
-                            &key_event(key.clone(), modifiers, true),
-                            NORMAL,
-                            KeyContext::default()
-                        ),
-                        Some(KeyAction::Ignore),
-                        "{key:?} with {modifiers:?} repeating"
-                    );
+        for connect in [
+            ConnectBarChord::AltR,
+            ConnectBarChord::CtrlShift,
+            ConnectBarChord::Off,
+        ] {
+            let _setting = ConnectBarChordSetting::scoped(connect);
+            let mut reserved = 0;
+            for key in candidate_keys() {
+                for modifiers in all_modifiers() {
+                    let event = key_event(key.clone(), modifiers, false);
+                    if app_acts_on(&event) {
+                        reserved += 1;
+                        assert_eq!(
+                            event_action(&event, NORMAL, KeyContext::default()),
+                            Some(KeyAction::Ignore),
+                            "{key:?} with {modifiers:?} is a shortcut under {connect:?} and must not reach the host"
+                        );
+                        // A held key is not sent either.
+                        assert_eq!(
+                            event_action(
+                                &key_event(key.clone(), modifiers, true),
+                                NORMAL,
+                                KeyContext::default()
+                            ),
+                            Some(KeyAction::Ignore),
+                            "{key:?} with {modifiers:?} repeating"
+                        );
+                    }
                 }
             }
+            // Seven workspace and six chrome letters in two cases, the connect bar chord in two
+            // cases unless it is off, two Tab chords, four focus arrows, four resize arrows, three
+            // slot arrows and two F6 chords.
+            let connect_bar = if connect == ConnectBarChord::Off {
+                0
+            } else {
+                2
+            };
+            assert!(
+                reserved >= 13 * 2 + connect_bar + 2 + 4 + 4 + 3 + 2,
+                "{reserved} chords under {connect:?}"
+            );
         }
-        // Seven workspace and six chrome letters in two cases, Alt+R in two cases, two Tab chords,
-        // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
-        assert!(
-            reserved >= 13 * 2 + 2 + 2 + 4 + 4 + 3 + 2,
-            "{reserved} chords"
-        );
+    }
+
+    #[test]
+    fn alt_r_reaches_the_host_unless_it_is_the_connect_bar_chord() {
+        let ctrl_shift_g = || event_result(character("g"), ICED_CTRL_SHIFT);
+        for (connect, alt_r) in [
+            (ConnectBarChord::AltR, KeyAction::Ignore),
+            (ConnectBarChord::CtrlShift, KeyAction::Send(b"r".to_vec())),
+            (ConnectBarChord::Off, KeyAction::Send(b"r".to_vec())),
+        ] {
+            let _setting = ConnectBarChordSetting::scoped(connect);
+            for letter in ["r", "R"] {
+                let expected = match (&alt_r, letter) {
+                    (KeyAction::Send(_), "R") => KeyAction::Send(b"R".to_vec()),
+                    _ => alt_r.clone(),
+                };
+                assert_eq!(
+                    event_result(character(letter), Modifiers::ALT),
+                    Some(expected),
+                    "Alt+{letter} under {connect:?}"
+                );
+            }
+            // Ctrl+Shift+G is dropped only while it is the connect bar chord.
+            assert_eq!(
+                ctrl_shift_g(),
+                if connect == ConnectBarChord::CtrlShift {
+                    Some(KeyAction::Ignore)
+                } else {
+                    Some(KeyAction::Send(b"".to_vec()))
+                },
+                "Ctrl+Shift+G under {connect:?}"
+            );
+        }
     }
 
     #[test]
     fn every_named_chord_is_ignored_by_a_focused_terminal() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
         let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardfk"
             .chars()
@@ -2376,6 +2425,7 @@ mod tests {
 
     #[test]
     fn unreserved_keys_still_encode_as_before() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let sends = |key: keyboard::Key, modifiers: Modifiers, bytes: &[u8]| {
             assert_eq!(
                 event_result(key.clone(), modifiers),

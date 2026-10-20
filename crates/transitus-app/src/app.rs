@@ -485,6 +485,7 @@ impl App {
         sessions.set_tracker(windows.live_tracker().clone());
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
         ActionBarSetting::set_global(settings.effective().remote_action_bar);
+        chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
         let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
         sessions.set_input_config(input_config.clone());
         let tab_title = SharedTabTitle::new(settings.effective().tab_title.clone());
@@ -793,6 +794,9 @@ impl App {
                     .set(self.settings.effective().tab_title.clone());
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
                 ActionBarSetting::set_global(self.settings.effective().remote_action_bar);
+                chrome_keys::ConnectBarChordSetting::set_global(
+                    self.settings.effective().connect_bar_chord,
+                );
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());

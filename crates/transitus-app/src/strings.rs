@@ -162,6 +162,7 @@ pub const DESC_WINDOW_MODE: &str =
     "Central keeps tabs and tiles in one window. Session list opens one window per session";
 pub const DESC_TITLE_BAR: &str =
     "Themed draws the title bar in the theme's colors. System uses the desktop's own title bar";
+pub const DESC_CONNECT_BAR_CHORD: &str = "The keys that focus the connect bar from anywhere. Off gives Alt+R to terminals and remote tabs (nano Replace, readline revert-line); Ctrl+Shift+G is never sent to a host. The toolbar's Connect button works with any choice";
 pub const DESC_TOOLTIP_DELAY: &str =
     "How long the pointer rests on an item before its tip shows. Instant shows it at once";
 pub const DESC_OSC52_WRITE: &str =
@@ -4642,16 +4643,32 @@ pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 // Connect bar (18-18)
 pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
 pub const CONNECT_BAR_GO: &str = "Connect";
-/// The accessible name of the connect bar; names the chord that focuses it.
+/// The accessible name of the connect bar; names the chord that focuses it, when it has one.
 pub fn connect_bar_name() -> String {
-    format!("Connect bar ({})", Chord::ConnectBar.label())
+    connect_bar_name_for(Chord::ConnectBar.label())
+}
+/// [`connect_bar_name`] for a chord `label` (`None`: the chord is off).
+pub fn connect_bar_name_for(label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("Connect bar ({label})"),
+        None => "Connect bar".to_owned(),
+    }
 }
 /// The hover tip of the connect field.
 pub fn connect_bar_field_tip() -> String {
-    format!(
-        "Focus this field from anywhere: {}",
-        Chord::ConnectBar.label()
-    )
+    connect_bar_field_tip_for(Chord::ConnectBar.label())
+}
+/// [`connect_bar_field_tip`] for a chord `label` (`None`: the chord is off).
+pub fn connect_bar_field_tip_for(label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("Focus this field from anywhere: {label}"),
+        None => "Search saved sessions or enter a host".to_owned(),
+    }
+}
+pub const LABEL_CONNECT_BAR_CHORD: &str = "Connect bar shortcut";
+/// A choice of the connect bar shortcut: the keys, or "Off".
+pub fn connect_bar_chord_label(choice: transitus_core::settings::ConnectBarChord) -> &'static str {
+    Chord::ConnectBar.label_with(choice).unwrap_or("Off")
 }
 pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
 pub const CONNECT_BAR_TILE_HEADING: &str =
@@ -5288,11 +5305,41 @@ mod tests {
 
     #[test]
     fn the_connect_bar_texts_name_the_chord() {
+        use transitus_core::settings::ConnectBarChord;
+
+        use crate::chrome_keys::ConnectBarChordSetting;
+
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         assert_eq!(connect_bar_name(), "Connect bar (Alt+R)");
         assert_eq!(
             connect_bar_field_tip(),
             "Focus this field from anywhere: Alt+R"
         );
+        for (choice, name, tip) in [
+            (
+                ConnectBarChord::CtrlShift,
+                "Connect bar (Ctrl+Shift+G)",
+                "Focus this field from anywhere: Ctrl+Shift+G",
+            ),
+            (
+                ConnectBarChord::Off,
+                "Connect bar",
+                "Search saved sessions or enter a host",
+            ),
+        ] {
+            let label = Chord::ConnectBar.label_with(choice);
+            assert_eq!(connect_bar_name_for(label), name);
+            assert_eq!(connect_bar_field_tip_for(label), tip);
+            ConnectBarChordSetting::set_global(choice);
+            assert_eq!(connect_bar_name(), name, "the live setting is read");
+            assert_eq!(connect_bar_field_tip(), tip);
+        }
+        assert_eq!(connect_bar_chord_label(ConnectBarChord::AltR), "Alt+R");
+        assert_eq!(
+            connect_bar_chord_label(ConnectBarChord::CtrlShift),
+            "Ctrl+Shift+G"
+        );
+        assert_eq!(connect_bar_chord_label(ConnectBarChord::Off), "Off");
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub use policy::{
 };
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
+    ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
     TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, TitleBarStyle, UpdateMode,
     UserSettings, Weekday, Weekdays, WindowMode,
 };

@@ -1,12 +1,13 @@
 //! A transparent wrapper that keeps Alt chords out of the widgets under it.
 //!
-//! An Alt chord (`chrome_keys::Chord::uses_alt`, Alt+R) is acted on by a subscription, but a
-//! key press with Alt still carries its character as `text`, and iced inputs insert any
-//! printable `text` whatever the modifiers. [`ChordGuard`] wraps a window's root element and
-//! captures such a press before the widgets under it see it, so no input types the letter and
-//! no terminal or editor sends it. The subscription still sees the event, because subscriptions
-//! get every event with its status. Every other event passes through untouched; the guard draws
-//! nothing and takes no focus.
+//! An Alt chord (`chrome_keys::Chord::uses_alt`: the connect bar's Alt+R while that is its chord)
+//! is acted on by a subscription, but a key press with Alt still carries its character as
+//! `text`, and iced inputs insert any printable `text` whatever the modifiers. [`ChordGuard`]
+//! wraps a window's root element and captures such a press before the widgets under it see it,
+//! so no input types the letter and no terminal or editor sends it. With the connect bar chord
+//! set to Ctrl+Shift or off there is no Alt chord, and Alt+R passes through like any Alt key.
+//! The subscription still sees the event, because subscriptions get every event with its status.
+//! Every other event passes through untouched; the guard draws nothing and takes no focus.
 
 use std::slice;
 
@@ -18,7 +19,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mou
 
 use crate::chrome_keys::Chord;
 
-/// Wraps `content` so Alt chords never reach it.
+/// Wraps `content` so the app's Alt chord never reaches it.
 pub fn chord_guard<'a, Message, Renderer>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Element<'a, Message, Theme, Renderer>
@@ -171,7 +172,10 @@ mod tests {
     use iced::keyboard::{Key, Location, Modifiers, key};
     use iced::widget::text_input;
 
+    use transitus_core::settings::ConnectBarChord;
+
     use super::*;
+    use crate::chrome_keys::ConnectBarChordSetting;
     use crate::widgets::key_button::test_support::{Recorder, Ui, build, run, send};
 
     #[derive(Clone, Debug, PartialEq)]
@@ -220,9 +224,23 @@ mod tests {
 
     #[test]
     fn the_guard_keeps_alt_r_from_a_focused_input() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let mut ui = view(true);
         assert!(send(&mut ui, &[press("r", Modifiers::ALT)], None).is_empty());
         assert!(send(&mut ui, &[press("R", Modifiers::ALT)], None).is_empty());
+    }
+
+    #[test]
+    fn the_guard_lets_alt_r_through_when_the_connect_bar_has_another_chord_or_none() {
+        for connect in [ConnectBarChord::CtrlShift, ConnectBarChord::Off] {
+            let _setting = ConnectBarChordSetting::scoped(connect);
+            let mut ui = view(true);
+            assert_eq!(
+                send(&mut ui, &[press("r", Modifiers::ALT)], None),
+                [Msg::Typed("r".into())],
+                "{connect:?}"
+            );
+        }
     }
 
     #[test]

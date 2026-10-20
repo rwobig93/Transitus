@@ -22,8 +22,9 @@
 //! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted |
 //! | Escape | [`Outcome::Closed`]: the host blurs the toolbar bar or closes the tile prompt |
 //!
-//! Alt+R (`chrome_keys::Chord::ConnectBar`) moves focus to the input from anywhere; hovering the
-//! input says so, except while the matches are drawn where the tip would go.
+//! The connect bar chord (`chrome_keys::Chord::ConnectBar`: Alt+R unless the user chose
+//! Ctrl+Shift+G or none) moves focus to the input from anywhere; hovering the input says so,
+//! except while the matches are drawn where the tip would go.
 //!
 //! Tab and Shift+Tab move between the picker, the input, Connect and the match rows wherever
 //! the host gives Tab to focus traversal. A highlighted row is marked by the selection marker and

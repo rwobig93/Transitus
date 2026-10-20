@@ -20,7 +20,7 @@ For a one-off connection without saving anything, use the [connect bar](#connect
 
 ## Connect bar
 
-The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP, VNC, SFTP or FTP), one input and **Connect**. Press Alt+R to jump to it from anywhere, also from a terminal. Alt+R is not sent to the host, so a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it
+The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP, VNC, SFTP or FTP), one input and **Connect**. Press the connect bar chord (Alt+R unless changed in **Settings**, **Connect bar shortcut**) to jump to it from anywhere, also from a terminal. The chord is not sent to the host, so with Alt+R a terminal program's Alt+R binding (nano Replace, readline revert-line) and a remote Windows Alt+R accelerator cannot be used from a Transitus tab, and a window manager that claims Alt (stock i3) may swallow it. Choose Ctrl+Shift+G to keep Alt+R for the host, or Off to reserve no chord at all; the bar in the toolbar stays usable with the pointer
 
 - Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
 - Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel

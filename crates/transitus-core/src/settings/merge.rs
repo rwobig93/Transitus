@@ -9,8 +9,8 @@ use crate::tab_title::TabTitle;
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings, ThemeChoice,
-    TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings,
+    ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -62,6 +62,8 @@ pub struct EffectiveSettings {
     pub window_mode: WindowMode,
     /// Who draws the window title bars; only the user sets it.
     pub title_bar: TitleBarStyle,
+    /// The keys that focus the connect bar; only the user sets it.
+    pub connect_bar_chord: ConnectBarChord,
     /// Milliseconds before a tooltip shows (`0` at once), clamped to 0-[`MAX_TOOLTIP_DELAY_MS`];
     /// only the user sets it.
     pub tooltip_delay_ms: u32,
@@ -300,6 +302,7 @@ pub fn resolve_settings(
             custom_theme,
             window_mode,
             title_bar: user.unwrap_or(default).title_bar,
+            connect_bar_chord: user.unwrap_or(default).connect_bar_chord,
             tooltip_delay_ms: user
                 .unwrap_or(default)
                 .tooltip_delay_ms
@@ -374,6 +377,7 @@ mod tests {
             custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Notify,
             update_checks: false,
@@ -623,6 +627,28 @@ mod tests {
         assert_eq!(
             resolve_settings(&policy, None, &default).0.tooltip_delay_ms,
             1300
+        );
+    }
+
+    #[test]
+    fn the_connect_bar_chord_is_the_users_and_alt_r_without_a_settings_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let user = UserSettings {
+            connect_bar_chord: ConnectBarChord::CtrlShift,
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .connect_bar_chord,
+            ConnectBarChord::CtrlShift
+        );
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .connect_bar_chord,
+            ConnectBarChord::AltR
         );
     }
 

@@ -13,7 +13,7 @@
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
 //! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
-//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and Alt+R |
+//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and the connect bar chord: Alt+R, Ctrl+Shift+G or none (the user's choice) |
 //! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
 //! A chord added to one of those predicates is reserved with no further edit. A new family
@@ -36,7 +36,9 @@
 //!
 //! Chords that remote programs bind (tmux, vim: Ctrl+Tab, Ctrl+Shift+T) stay reserved on
 //! purpose; a user who needs them on the host has no way to type them there. Alt+R is the one
-//! chord a terminal could have used (nano M-R, readline M-r) and stays reserved on purpose too.
+//! chord a terminal could have used (nano M-R, readline M-r). It stays reserved by default, and
+//! the connect bar chord setting (`ConnectBarChord`) can move it to Ctrl+Shift+G or turn it off,
+//! which gives Alt+R to terminals and remote displays and reserves no connect bar chord at all.
 
 use iced::keyboard::{Key, Modifiers};
 
@@ -63,8 +65,10 @@ impl Reserved {
 #[cfg(test)]
 mod tests {
     use iced::keyboard::key::Named;
+    use transitus_core::settings::ConnectBarChord;
 
     use super::*;
+    use crate::chrome_keys::ConnectBarChordSetting;
 
     #[test]
     fn the_terminals_own_keys_are_not_reserved() {
@@ -93,6 +97,7 @@ mod tests {
 
     #[test]
     fn the_known_chords_are_reserved() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
         let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfk"
@@ -128,12 +133,14 @@ mod tests {
     }
 
     #[test]
-    fn the_connect_bar_chord_is_alt_r_alone() {
+    fn the_connect_bar_chord_is_alt_r_alone_by_default() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let chars = |s: &str| Key::Character(s.into());
         for (key, modifiers) in [
             (chars("r"), Modifiers::CTRL | Modifiers::ALT),
             (chars("r"), Modifiers::ALT | Modifiers::SHIFT),
             (chars("q"), Modifiers::CTRL | Modifiers::SHIFT),
+            (chars("g"), Modifiers::CTRL | Modifiers::SHIFT),
             (chars("q"), Modifiers::ALT),
         ] {
             assert_eq!(
@@ -142,5 +149,60 @@ mod tests {
                 "{key:?} with {modifiers:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_reserved_table_follows_the_connect_bar_chord() {
+        let chars = |s: &str| Key::Character(s.into());
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let connect_bar = Some(Reserved::Chrome(chrome_keys::Chord::ConnectBar));
+        for (choice, alt_r, ctrl_shift_g) in [
+            (ConnectBarChord::AltR, connect_bar, None),
+            (ConnectBarChord::CtrlShift, None, connect_bar),
+            (ConnectBarChord::Off, None, None),
+        ] {
+            let _setting = ConnectBarChordSetting::scoped(choice);
+            for letter in ["r", "R"] {
+                assert_eq!(
+                    Reserved::of(&chars(letter), Modifiers::ALT),
+                    alt_r,
+                    "Alt+{letter} under {choice:?}"
+                );
+            }
+            for letter in ["g", "G"] {
+                assert_eq!(
+                    Reserved::of(&chars(letter), ctrl_shift),
+                    ctrl_shift_g,
+                    "Ctrl+Shift+{letter} under {choice:?}"
+                );
+            }
+            assert_eq!(
+                Reserved::of(&chars("r"), ctrl_shift),
+                Some(Reserved::Chrome(chrome_keys::Chord::Reconnect)),
+                "Ctrl+Shift+R stays Reconnect under {choice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ctrl_shift_connect_bar_letter_is_in_no_other_family() {
+        let letter = chrome_keys::CONNECT_BAR_CTRL_SHIFT_LETTER.to_string();
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        for key in [letter.clone(), letter.to_uppercase()] {
+            let key = Key::Character(key.as_str().into());
+            assert_eq!(workspace::chord_action(&key, ctrl_shift), None, "workspace");
+            assert_eq!(panels::Chord::of(&key, ctrl_shift), None, "panels");
+        }
+        for chord in chrome_keys::Chord::ALL
+            .into_iter()
+            .filter(|chord| *chord != chrome_keys::Chord::ConnectBar)
+        {
+            assert_ne!(
+                chord.letter_with(ConnectBarChord::CtrlShift).to_string(),
+                letter,
+                "{chord:?}"
+            );
+        }
+        assert!(!matches!(letter.as_str(), "c" | "v"), "copy and paste");
     }
 }

@@ -71,6 +71,19 @@ pub enum TitleBarStyle {
     Native,
 }
 
+/// The keys that focus the connect bar: Alt+R, one Ctrl+Shift chord, or none. Alt+R is also a
+/// terminal and remote desktop key (nano M-R, readline M-r), so `Off` gives it back to them and
+/// `CtrlShift` moves the app's chord into the Ctrl+Shift family the terminal never sends. No admin
+/// policy governs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectBarChord {
+    #[default]
+    AltR,
+    CtrlShift,
+    Off,
+}
+
 /// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
 /// serialized names (`mon` to `sun`) are part of the settings file and admin policy formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -418,6 +431,10 @@ pub struct UserSettings {
     /// A file written before this setting existed loads with the app's own title bar.
     #[serde(default)]
     pub title_bar: TitleBarStyle,
+    /// The keys that focus the connect bar. A file written before this setting existed loads
+    /// Alt+R.
+    #[serde(default)]
+    pub connect_bar_chord: ConnectBarChord,
     /// Milliseconds the pointer rests on a control before its tooltip shows; `0` shows it at
     /// once. No admin policy governs it. A file written before this setting existed loads with
     /// [`UserSettings::DEFAULT_TOOLTIP_DELAY_MS`]; resolution clamps it to
@@ -528,6 +545,7 @@ impl Default for UserSettings {
             custom_theme: None,
             window_mode: WindowMode::default(),
             title_bar: TitleBarStyle::default(),
+            connect_bar_chord: ConnectBarChord::default(),
             tooltip_delay_ms: default_tooltip_delay_ms(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
@@ -1140,6 +1158,57 @@ mod tests {
     }
 
     #[test]
+    fn the_connect_bar_chord_persists_each_value_and_loads_alt_r_from_an_old_file() {
+        assert_eq!(
+            UserSettings::default().connect_bar_chord,
+            ConnectBarChord::AltR
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+        for (chord, name) in [
+            (ConnectBarChord::AltR, "alt_r"),
+            (ConnectBarChord::CtrlShift, "ctrl_shift"),
+            (ConnectBarChord::Off, "off"),
+        ] {
+            store
+                .save(&UserSettings {
+                    connect_bar_chord: chord,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(
+                text.contains(&format!("connect_bar_chord = \"{name}\"")),
+                "{text}"
+            );
+            assert_eq!(
+                store.load().expect("load").into_value().connect_bar_chord,
+                chord
+            );
+        }
+
+        store
+            .save(&UserSettings {
+                connect_bar_chord: ConnectBarChord::Off,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("connect_bar_chord"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.connect_bar_chord, ConnectBarChord::AltR);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_remote_action_bar_is_on_by_default_persists_and_loads_on_from_an_old_file() {
         assert!(UserSettings::default().remote_action_bar);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1174,6 +1243,7 @@ mod tests {
             custom_theme: Some("sunset".to_owned()),
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            connect_bar_chord: ConnectBarChord::CtrlShift,
             tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
@@ -1240,6 +1310,7 @@ mod tests {
             custom_theme: None,
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
+            connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: 1300,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {

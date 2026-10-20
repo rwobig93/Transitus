@@ -29,10 +29,10 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, SocksVersion, TabTitleMode};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, EffectiveSettings, LockedFields, MAX_SESSION_LOG_RETENTION_DAYS,
-    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, ProxyKind, ProxyMode, SettingsError,
-    ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
-    WindowMode,
+    self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields,
+    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, ProxyKind,
+    ProxyMode, SettingsError, ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
+    Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, Placeholder, TabTitleTemplate, TemplateError};
@@ -85,6 +85,8 @@ pub enum RowId {
     TitleBar,
     /// How long the pointer rests on a control before its tooltip shows.
     TooltipDelay,
+    /// The keys that focus the connect bar.
+    ConnectBarChord,
     Osc52Write,
     Osc52Read,
     TitleReport,
@@ -212,6 +214,7 @@ impl RowId {
             Self::WindowMode => strings::DESC_WINDOW_MODE,
             Self::TitleBar => strings::DESC_TITLE_BAR,
             Self::TooltipDelay => strings::DESC_TOOLTIP_DELAY,
+            Self::ConnectBarChord => strings::DESC_CONNECT_BAR_CHORD,
             Self::Osc52Write => strings::DESC_OSC52_WRITE,
             Self::Osc52Read => strings::DESC_OSC52_READ,
             Self::TitleReport => strings::DESC_TITLE_REPORT,
@@ -661,6 +664,7 @@ enum Edit {
     WindowMode(WindowMode),
     TitleBar(TitleBarStyle),
     TooltipDelay(u32),
+    ConnectBarChord(ConnectBarChord),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
@@ -689,6 +693,7 @@ impl Edit {
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::TitleBar(_) => RowId::TitleBar,
             Edit::TooltipDelay(_) => RowId::TooltipDelay,
+            Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
@@ -724,6 +729,7 @@ impl Edit {
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::TitleBar(style) => user.title_bar = *style,
             Edit::TooltipDelay(millis) => user.tooltip_delay_ms = *millis,
+            Edit::ConnectBarChord(chord) => user.connect_bar_chord = *chord,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
@@ -844,6 +850,8 @@ pub enum Message {
     TitleBarSelected(TitleBarStyle),
     /// Saved at once; the app applies it to every tooltip (`TipDelay::set_global`).
     TooltipDelaySelected(TooltipDelayChoice),
+    /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
+    ConnectBarChordSelected(ConnectBarChord),
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
@@ -1357,6 +1365,7 @@ impl SettingsModel {
             // No administrator policy governs these.
             RowId::TitleBar
             | RowId::TooltipDelay
+            | RowId::ConnectBarChord
             | RowId::CopyOnSelect
             | RowId::ConfirmMultilinePaste
             | RowId::AlternateScroll
@@ -1472,6 +1481,12 @@ impl SettingsModel {
                 RowId::TooltipDelay,
                 strings::LABEL_TOOLTIP_DELAY,
                 strings::tooltip_delay_label(self.effective.tooltip_delay_ms),
+                None,
+            ),
+            row(
+                RowId::ConnectBarChord,
+                strings::LABEL_CONNECT_BAR_CHORD,
+                strings::connect_bar_chord_label(self.effective.connect_bar_chord).to_owned(),
                 None,
             ),
             row(
@@ -2009,6 +2024,7 @@ impl SettingsModel {
             }
             Message::TitleBarSelected(style) => Edit::TitleBar(style),
             Message::TooltipDelaySelected(TooltipDelayChoice(millis)) => Edit::TooltipDelay(millis),
+            Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2496,6 +2512,7 @@ impl SettingsModel {
                 RowId::WindowMode,
                 RowId::TitleBar,
                 RowId::TooltipDelay,
+                RowId::ConnectBarChord,
             ]),
             SettingsSection::Security => rows_card(&[
                 RowId::Osc52Write,
@@ -2632,6 +2649,25 @@ impl SettingsModel {
                 };
                 key_select(options, Some(selected), |c| {
                     Message::TitleBarSelected(c.value)
+                })
+                .into()
+            }
+            (RowId::ConnectBarChord, true) => {
+                let options = [
+                    ConnectBarChord::AltR,
+                    ConnectBarChord::CtrlShift,
+                    ConnectBarChord::Off,
+                ]
+                .map(|value| Choice {
+                    value,
+                    label: strings::connect_bar_chord_label(value),
+                });
+                let selected = Choice {
+                    value: self.effective.connect_bar_chord,
+                    label: strings::connect_bar_chord_label(self.effective.connect_bar_chord),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::ConnectBarChordSelected(c.value)
                 })
                 .into()
             }
@@ -4010,6 +4046,47 @@ mod tests {
     }
 
     #[test]
+    fn the_connect_bar_chord_row_saves_each_value_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::ConnectBarChord);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Alt+R", "the default");
+        assert!(
+            RowId::ConnectBarChord
+                .description()
+                .is_some_and(|text| text.contains("Off gives Alt+R to terminals and remote tabs")),
+            "the row explains what Off does"
+        );
+
+        for (choice, shown) in [
+            (ConnectBarChord::CtrlShift, "Ctrl+Shift+G"),
+            (ConnectBarChord::Off, "Off"),
+            (ConnectBarChord::AltR, "Alt+R"),
+        ] {
+            model.update(Message::ConnectBarChordSelected(choice));
+
+            assert_eq!(model.effective().connect_bar_chord, choice);
+            assert_eq!(find(&model, RowId::ConnectBarChord).value, shown);
+            assert_eq!(
+                SettingsModel::load(dir.path())
+                    .effective()
+                    .connect_bar_chord,
+                choice,
+                "reached the disk"
+            );
+        }
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::ConnectBarChord).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
     fn the_tooltip_delay_row_saves_the_choice_and_no_policy_locks_it() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::TooltipDelay);
@@ -4409,6 +4486,7 @@ mod tests {
                 strings::DESC_WINDOW_MODE,
                 strings::DESC_TITLE_BAR,
                 strings::DESC_TOOLTIP_DELAY,
+                strings::DESC_CONNECT_BAR_CHORD,
             ]
         );
     }
@@ -6343,8 +6421,8 @@ mod tests {
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
         const CONTROLS: [(SettingsSection, usize); 16] = [
-            // Theme, window mode, title bar and tooltip delay lists.
-            (SettingsSection::Appearance, 4),
+            // Theme, window mode, title bar, tooltip delay and connect bar shortcut lists.
+            (SettingsSection::Appearance, 5),
             // The OSC 52 list.
             (SettingsSection::Security, 1),
             // The PKCS#11 field and its Apply button.
@@ -6623,6 +6701,15 @@ mod tests {
                 ),
                 "{:?}",
                 appearance[3]
+            );
+
+            assert!(
+                matches!(
+                    appearance[4][..],
+                    [Message::ConnectBarChordSelected(ConnectBarChord::CtrlShift)]
+                ),
+                "{:?}",
+                appearance[4]
             );
 
             let security = down(&mut model, SettingsSection::Security);

@@ -14,13 +14,17 @@
 //! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
 //! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
 //! | Ctrl+Shift+F | Open or close the SFTP panel of the active SSH tab (when its bar offers it) |
-//! | Alt+R | The connect bar: focus the toolbar's in the main window, open the focused tile's connect prompt in a window without a toolbar |
+//! | Alt+R, Ctrl+Shift+G or none | The connect bar: focus the toolbar's in the main window, open the focused tile's connect prompt in a window without a toolbar |
 //!
 //! The family is the workspace's (Ctrl+Shift+letter, `workspace::shortcut`) and no letter is
-//! shared with it or with the terminal's copy and paste. Alt+R is the one Alt chord and needs
-//! Alt without Ctrl, so AltGr (Ctrl+Alt on Windows) cannot trigger it. `App` drops the chords while a modal dialog is open (12-43),
-//! and a chord that names an action the status bar does not offer in the session's state does
-//! nothing (`session::status_bar::offered_actions`).
+//! shared with it or with the terminal's copy and paste. The connect bar chord is the user's
+//! choice ([`ConnectBarChord`], [`ConnectBarChordSetting`]): Alt+R (the default, the one Alt
+//! chord, which needs Alt without Ctrl so AltGr, Ctrl+Alt on Windows, cannot trigger it),
+//! Ctrl+Shift+[`CONNECT_BAR_CTRL_SHIFT_LETTER`] (G, for go; a test proves no other family uses
+//! it), or none, which reserves nothing and gives Alt+R to terminals and remote displays (the
+//! toolbar's Connect button and F6 stay). `App` drops the chords while a modal dialog is open
+//! (12-43), and a chord that names an action the status bar does not offer in the session's
+//! state does nothing (`session::status_bar::offered_actions`).
 //!
 //! # The terminal must not also send them
 //!
@@ -28,11 +32,75 @@
 //! [`Chord::from_letter`]) is the predicate for that: `reserved_keys` lists it with the
 //! workspace and panel chords, and the terminal sends none of them (plan item 12-51).
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use iced::keyboard::{self, Key};
 use iced::{Subscription, event, window};
+use transitus_core::settings::ConnectBarChord;
 
 use crate::session::status_bar::BarAction;
 use crate::windows::FromWindow;
+
+/// The letter of the connect bar chord under [`ConnectBarChord::CtrlShift`]. Free in the
+/// workspace, chrome, panel and terminal families (see the tests here and in `reserved_keys`) and
+/// not a common desktop chord, unlike U, Q, N and S.
+pub const CONNECT_BAR_CTRL_SHIFT_LETTER: char = 'g';
+
+/// The letter of the connect bar chord under [`ConnectBarChord::AltR`].
+const CONNECT_BAR_ALT_LETTER: char = 'r';
+
+static CONNECT_BAR_CHORD: AtomicU8 = AtomicU8::new(ConnectBarChordSetting::ALT_R);
+
+/// The "connect bar chord" setting, read by every matcher of [`Chord`]; set from the settings
+/// like the tooltip delay.
+pub struct ConnectBarChordSetting;
+
+impl ConnectBarChordSetting {
+    const ALT_R: u8 = 0;
+    const CTRL_SHIFT: u8 = 1;
+    const OFF: u8 = 2;
+
+    /// Applies the choice to every window (on settings load and change).
+    pub fn set_global(choice: ConnectBarChord) {
+        let stored = match choice {
+            ConnectBarChord::AltR => Self::ALT_R,
+            ConnectBarChord::CtrlShift => Self::CTRL_SHIFT,
+            ConnectBarChord::Off => Self::OFF,
+        };
+        CONNECT_BAR_CHORD.store(stored, Ordering::Relaxed);
+    }
+
+    pub fn current() -> ConnectBarChord {
+        match CONNECT_BAR_CHORD.load(Ordering::Relaxed) {
+            Self::CTRL_SHIFT => ConnectBarChord::CtrlShift,
+            Self::OFF => ConnectBarChord::Off,
+            _ => ConnectBarChord::AltR,
+        }
+    }
+
+    /// Sets the choice for one test and puts the default back when the guard drops. The guard
+    /// holds one lock, so tests that change the choice never overlap.
+    #[cfg(test)]
+    pub(crate) fn scoped(choice: ConnectBarChord) -> ScopedChoice {
+        use std::sync::{Mutex, PoisonError};
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::set_global(choice);
+        ScopedChoice(guard)
+    }
+}
+
+/// Restores the default connect bar chord on drop; see [`ConnectBarChordSetting::scoped`].
+#[cfg(test)]
+pub(crate) struct ScopedChoice(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for ScopedChoice {
+    fn drop(&mut self) {
+        ConnectBarChordSetting::set_global(ConnectBarChord::default());
+    }
+}
 
 /// A chrome shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +125,9 @@ impl Chord {
         Chord::ConnectBar,
     ];
 
-    /// The letter that, with this chord's modifiers, makes it.
-    pub const fn letter(self) -> char {
+    /// The letter that, with this chord's modifiers, makes it, under `connect`. A connect bar
+    /// that is off keeps its Alt+R letter, but [`Chord::is_enabled_with`] is false for it.
+    pub const fn letter_with(self, connect: ConnectBarChord) -> char {
         match self {
             Chord::Settings => 'p',
             Chord::Workspace => 'b',
@@ -66,32 +135,74 @@ impl Chord {
             Chord::Reconnect => 'r',
             Chord::Disconnect => 'd',
             Chord::Sftp => 'f',
-            Chord::ConnectBar => 'r',
+            Chord::ConnectBar => match connect {
+                ConnectBarChord::CtrlShift => CONNECT_BAR_CTRL_SHIFT_LETTER,
+                ConnectBarChord::AltR | ConnectBarChord::Off => CONNECT_BAR_ALT_LETTER,
+            },
         }
     }
 
-    /// Whether the chord is Alt plus its letter instead of Ctrl+Shift plus its letter.
-    pub const fn uses_alt(self) -> bool {
-        matches!(self, Chord::ConnectBar)
+    /// Whether the chord is Alt plus its letter instead of Ctrl+Shift plus its letter, under the
+    /// current setting.
+    pub fn uses_alt(self) -> bool {
+        self.uses_alt_with(ConnectBarChordSetting::current())
     }
 
-    /// The chord as shown to the user.
-    pub const fn label(self) -> &'static str {
-        match self {
+    /// [`Chord::uses_alt`] under `connect`.
+    pub const fn uses_alt_with(self, connect: ConnectBarChord) -> bool {
+        matches!(self, Chord::ConnectBar) && matches!(connect, ConnectBarChord::AltR)
+    }
+
+    /// Whether any keys make the chord under `connect`: only the connect bar can be off.
+    pub const fn is_enabled_with(self, connect: ConnectBarChord) -> bool {
+        !matches!(self, Chord::ConnectBar) || !matches!(connect, ConnectBarChord::Off)
+    }
+
+    /// The chord as shown to the user, under the current setting; `None` for a chord that is off.
+    pub fn label(self) -> Option<&'static str> {
+        self.label_with(ConnectBarChordSetting::current())
+    }
+
+    /// [`Chord::label`] under `connect`.
+    pub const fn label_with(self, connect: ConnectBarChord) -> Option<&'static str> {
+        Some(match self {
             Chord::Settings => "Ctrl+Shift+P",
             Chord::Workspace => "Ctrl+Shift+B",
             Chord::ProfileEditors => "Ctrl+Shift+A",
             Chord::Reconnect => "Ctrl+Shift+R",
             Chord::Disconnect => "Ctrl+Shift+D",
             Chord::Sftp => "Ctrl+Shift+F",
-            Chord::ConnectBar => "Alt+R",
-        }
+            Chord::ConnectBar => match connect {
+                ConnectBarChord::AltR => "Alt+R",
+                ConnectBarChord::CtrlShift => "Ctrl+Shift+G",
+                ConnectBarChord::Off => return None,
+            },
+        })
     }
 
-    /// The chord a key press stands for: exactly the chord's own modifiers (Alt alone for an
-    /// Alt chord, otherwise Ctrl and Shift without Alt; never Logo) with its letter, in either
-    /// case.
+    /// The chord a key press stands for under the current setting: exactly the chord's own
+    /// modifiers (Alt alone for an Alt chord, otherwise Ctrl and Shift without Alt; never Logo)
+    /// with its letter, in either case.
     pub fn from_letter(
+        letter: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        logo: bool,
+    ) -> Option<Self> {
+        Self::from_letter_with(
+            ConnectBarChordSetting::current(),
+            letter,
+            ctrl,
+            shift,
+            alt,
+            logo,
+        )
+    }
+
+    /// [`Chord::from_letter`] under `connect`; a connect bar that is off matches nothing.
+    pub fn from_letter_with(
+        connect: ConnectBarChord,
         letter: &str,
         ctrl: bool,
         shift: bool,
@@ -107,12 +218,12 @@ impl Chord {
             return None;
         }
         Self::ALL.into_iter().find(|chord| {
-            let modifiers = if chord.uses_alt() {
+            let modifiers = if chord.uses_alt_with(connect) {
                 alt && !ctrl && !shift
             } else {
                 ctrl && shift && !alt
             };
-            modifiers && chord.letter() == letter
+            chord.is_enabled_with(connect) && modifiers && chord.letter_with(connect) == letter
         })
     }
 
@@ -213,6 +324,7 @@ mod tests {
 
     #[test]
     fn each_chord_is_its_own_modifiers_and_its_letter_in_either_case() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let expected = [
             ("p", Chord::Settings),
             ("b", Chord::Workspace),
@@ -233,26 +345,31 @@ mod tests {
                 Some(chord),
                 "Shift or Caps Lock makes the letter upper case"
             );
-            assert_eq!(chord.letter().to_string(), letter);
+            assert_eq!(chord.letter_with(ConnectBarChord::AltR).to_string(), letter);
         }
         assert_eq!(
             expected.len(),
             Chord::ALL.len(),
             "every chord is covered here"
         );
-        assert_eq!(Chord::ConnectBar.label(), "Alt+R");
         for chord in Chord::ALL {
-            let label = chord.label();
-            assert!(label.to_lowercase().ends_with(chord.letter()), "{label}");
+            let label = chord.label().expect("every chord is on by default");
+            assert!(
+                label
+                    .to_lowercase()
+                    .ends_with(chord.letter_with(ConnectBarChord::AltR)),
+                "{label}"
+            );
             assert_eq!(label.starts_with("Alt+"), chord.uses_alt(), "{label}");
         }
     }
 
     #[test]
     fn other_modifiers_repeat_and_other_keys_are_not_chords() {
+        let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
         for chord in Chord::ALL {
-            let letter = chord.letter().to_string();
+            let letter = chord.letter_with(ConnectBarChord::AltR).to_string();
             for modifiers in [
                 Modifiers::empty(),
                 Modifiers::CTRL,
@@ -313,28 +430,150 @@ mod tests {
     fn no_chord_letter_is_taken_by_the_workspace_or_the_terminal() {
         use crate::{panels, workspace};
 
+        for connect in CHOICES {
+            let mut keys = Vec::new();
+            for chord in Chord::ALL
+                .into_iter()
+                .filter(|chord| chord.is_enabled_with(connect))
+            {
+                let letter = chord.letter_with(connect);
+                let key = (letter, chord.uses_alt_with(connect));
+                assert!(
+                    !keys.contains(&key),
+                    "{letter} is used twice under {connect:?}"
+                );
+                keys.push(key);
+                let modifiers = if chord.uses_alt_with(connect) {
+                    Modifiers::ALT
+                } else {
+                    CTRL_SHIFT
+                };
+                let probe = press(&letter.to_string(), modifiers, false);
+                assert_eq!(
+                    workspace::shortcut(&probe),
+                    None,
+                    "{chord:?} clashes with a workspace chord under {connect:?}"
+                );
+                let keyboard::Event::KeyPressed { key, modifiers, .. } = &probe else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    panels::Chord::of(key, *modifiers),
+                    None,
+                    "{chord:?} clashes with a panel chord under {connect:?}"
+                );
+                // Copy and paste.
+                assert!(!matches!(letter, 'c' | 'v'));
+            }
+        }
+    }
+
+    const CHOICES: [ConnectBarChord; 3] = [
+        ConnectBarChord::AltR,
+        ConnectBarChord::CtrlShift,
+        ConnectBarChord::Off,
+    ];
+
+    /// What the connect bar's own keys make under `connect`, in either letter case.
+    fn connect_bar_keys(connect: ConnectBarChord) -> Vec<(&'static str, Modifiers)> {
         let mut keys = Vec::new();
-        for chord in Chord::ALL {
-            let letter = chord.letter();
-            let key = (letter, chord.uses_alt());
-            assert!(!keys.contains(&key), "{letter} is used twice");
-            keys.push(key);
-            let probe = press(&letter.to_string(), own_modifiers(chord), false);
+        for (letter, modifiers) in [
+            ("r", Modifiers::ALT),
+            ("R", Modifiers::ALT),
+            ("g", CTRL_SHIFT),
+            ("G", CTRL_SHIFT),
+        ] {
+            if Chord::from_letter_with(
+                connect,
+                letter,
+                modifiers.control(),
+                modifiers.shift(),
+                modifiers.alt(),
+                false,
+            ) == Some(Chord::ConnectBar)
+            {
+                keys.push((letter, modifiers));
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn the_connect_bar_chord_follows_the_setting() {
+        assert_eq!(
+            connect_bar_keys(ConnectBarChord::AltR),
+            [("r", Modifiers::ALT), ("R", Modifiers::ALT)],
+            "Alt+R only"
+        );
+        assert_eq!(
+            connect_bar_keys(ConnectBarChord::CtrlShift),
+            [("g", CTRL_SHIFT), ("G", CTRL_SHIFT)],
+            "Ctrl+Shift+G only"
+        );
+        assert!(connect_bar_keys(ConnectBarChord::Off).is_empty(), "nothing");
+        assert_eq!(CONNECT_BAR_CTRL_SHIFT_LETTER, 'g');
+
+        let connect_bar = Chord::ConnectBar;
+        assert_eq!(connect_bar.label_with(ConnectBarChord::AltR), Some("Alt+R"));
+        assert_eq!(
+            connect_bar.label_with(ConnectBarChord::CtrlShift),
+            Some("Ctrl+Shift+G")
+        );
+        assert_eq!(connect_bar.label_with(ConnectBarChord::Off), None);
+        assert!(connect_bar.uses_alt_with(ConnectBarChord::AltR));
+        assert!(!connect_bar.uses_alt_with(ConnectBarChord::CtrlShift));
+        for connect in CHOICES {
+            for chord in Chord::ALL.into_iter().filter(|c| *c != connect_bar) {
+                assert!(chord.is_enabled_with(connect), "{chord:?}");
+                assert_eq!(chord.label_with(connect), chord.label_with(CHOICES[0]));
+            }
+        }
+        // Reconnect keeps Ctrl+Shift+R and Alt+R is nobody's under Off.
+        assert_eq!(
+            Chord::from_letter_with(ConnectBarChord::Off, "r", true, true, false, false),
+            Some(Chord::Reconnect)
+        );
+        assert_eq!(
+            Chord::from_letter_with(ConnectBarChord::Off, "r", false, false, true, false),
+            None
+        );
+        assert_eq!(
+            Chord::from_letter_with(ConnectBarChord::CtrlShift, "r", false, false, true, false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_setting_reaches_the_matchers_that_read_key_events() {
+        for connect in CHOICES {
+            let _setting = ConnectBarChordSetting::scoped(connect);
+            assert_eq!(ConnectBarChordSetting::current(), connect);
+            for (letter, modifiers) in [
+                ("r", Modifiers::ALT),
+                ("R", Modifiers::ALT),
+                ("g", CTRL_SHIFT),
+                ("G", CTRL_SHIFT),
+            ] {
+                let expected = connect_bar_keys(connect).contains(&(letter, modifiers));
+                assert_eq!(
+                    Chord::from_event(&press(letter, modifiers, false)) == Some(Chord::ConnectBar),
+                    expected,
+                    "{letter} with {modifiers:?} under {connect:?}"
+                );
+                assert_eq!(
+                    Chord::from_event(&press(letter, modifiers, true)),
+                    None,
+                    "a held key never repeats"
+                );
+            }
             assert_eq!(
-                workspace::shortcut(&probe),
-                None,
-                "{chord:?} clashes with a workspace chord"
+                Chord::ConnectBar.label(),
+                Chord::ConnectBar.label_with(connect)
             );
-            let keyboard::Event::KeyPressed { key, modifiers, .. } = &probe else {
-                unreachable!()
-            };
             assert_eq!(
-                panels::Chord::of(key, *modifiers),
-                None,
-                "{chord:?} clashes with a panel chord"
+                Chord::ConnectBar.uses_alt(),
+                connect == ConnectBarChord::AltR
             );
-            // Copy and paste.
-            assert!(!matches!(letter, 'c' | 'v'));
         }
     }
 

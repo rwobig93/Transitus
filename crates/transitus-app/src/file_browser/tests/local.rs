@@ -61,6 +61,22 @@ impl LocalRig {
         self.send(Message::EditApply).await;
     }
 
+    /// Lists the local folder again and selects `names` in it: the first by a plain press, the
+    /// others with Ctrl.
+    async fn select_many(&mut self, names: &[&str]) {
+        self.send(Message::Refresh(Side::Local)).await;
+        for (index, name) in names.iter().enumerate() {
+            if index == 1 {
+                self.send(Message::ModifiersChanged(Modifiers::CTRL)).await;
+            }
+            self.send(Message::Pressed(Side::Local, (*name).to_owned()))
+                .await;
+            self.send(Message::DragCancelled).await;
+        }
+        self.send(Message::ModifiersChanged(Modifiers::empty()))
+            .await;
+    }
+
     fn names(&self) -> Vec<String> {
         let entries = self.browser.pane(Side::Local).entries();
         entries.iter().map(|entry| entry.name.clone()).collect()
@@ -338,4 +354,70 @@ async fn a_rename_that_only_changes_case_goes_ahead_on_the_real_file_system() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     assert_eq!(names, ["A.txt"]);
+}
+
+#[tokio::test]
+async fn several_local_entries_are_deleted_after_one_question() {
+    let mut rig = LocalRig::new().await;
+    rig.local.add_file(work("t/a.txt"));
+    rig.local.add_file(work("t/sub/b.txt"));
+    rig.local.add_file(work("one.txt"));
+    rig.local.add_file(work("keep.txt"));
+    rig.select_many(&["t", "one.txt"]).await;
+
+    rig.send(Message::DeleteStart(Side::Local)).await;
+
+    let words = rig.browser.delete.as_ref().expect("a question").words();
+    assert_eq!(words, "Delete 2 items (3 files, 2 folders)?");
+    assert!(rig.local.exists(work("t/a.txt")));
+
+    rig.send(Message::DeleteConfirm).await;
+
+    assert!(!rig.local.exists(work("t")));
+    assert!(!rig.local.exists(work("one.txt")));
+    assert!(rig.local.exists(work("keep.txt")));
+    assert_eq!(
+        rig.browser.notice(),
+        Some("Deleted 2 selected items, 5 in all")
+    );
+}
+
+#[tokio::test]
+async fn a_protected_entry_among_several_local_ones_aborts_the_whole_question() {
+    let mut rig = LocalRig::new().await;
+    rig.local.add_file(work("one.txt"));
+    rig.local.add_file(work("me/notes.txt"));
+    rig.local.set_home(work("me"));
+    rig.select_many(&["one.txt", "me"]).await;
+
+    rig.send(Message::DeleteStart(Side::Local)).await;
+
+    assert!(rig.browser.delete.is_none(), "no question is asked");
+    let notice = rig.browser.notice().expect("a reason");
+    assert!(notice.starts_with("Cannot delete:"), "{notice}");
+    assert!(notice.contains("never deleted"), "{notice}");
+    assert!(rig.local.exists(work("one.txt")));
+    assert!(rig.local.exists(work("me/notes.txt")));
+}
+
+#[tokio::test]
+async fn a_failure_while_removing_several_local_entries_says_the_rest_is_on_this_computer() {
+    let mut rig = LocalRig::new().await;
+    rig.local.add_file(work("one.txt"));
+    rig.local.add_file(work("two.txt"));
+    rig.local.refuse_removing(work("two.txt"));
+    rig.select_many(&["one.txt", "two.txt"]).await;
+
+    rig.send(Message::DeleteStart(Side::Local)).await;
+    rig.send(Message::DeleteConfirm).await;
+
+    let notice = rig.browser.notice().expect("a report");
+    assert!(
+        notice.starts_with("Deleted 1 of 2 items of the 2 selected items, then stopped:"),
+        "{notice}"
+    );
+    assert!(
+        notice.ends_with("The rest is still on this computer"),
+        "{notice}"
+    );
 }

@@ -114,7 +114,7 @@ pub enum Message {
     NewFolderDone(Side, Result<String, String>),
     /// An entry of this pane was renamed: the old and the new name, or the failure.
     RenameDone(Side, Result<(String, String), String>),
-    /// Ask to delete the selected entry of this pane.
+    /// Ask to delete the selected entries of this pane.
     DeleteStart(Side),
     /// The walk with this ticket finished: what it would remove, or why it cannot.
     DeletePlanned(u64, Result<PlannedDelete, String>),
@@ -256,11 +256,11 @@ pub enum Effect {
         old: String,
         name: String,
     },
-    /// Walks the entry `name` of `folder` on `side` to find everything a delete would remove.
+    /// Walks the entries `names` of `folder` on `side` to find everything a delete would remove.
     PlanDelete {
         side: Side,
         folder: String,
-        name: String,
+        names: Vec<String>,
         ticket: u64,
         cancel: CancelToken,
     },

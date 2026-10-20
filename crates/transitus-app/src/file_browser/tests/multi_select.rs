@@ -121,8 +121,6 @@ async fn single_item_actions_say_to_select_one_and_do_nothing_with_several_rows_
         (Message::OpenSelected(Side::Remote), "Enter"),
         (Message::File(Side::Remote, FileAction::View), "F3"),
         (Message::RenameStart(Side::Remote), "F2"),
-        (Message::DeleteStart(Side::Remote), "Delete"),
-        (Message::Transfer(Side::Remote), "F5"),
         (Message::ChmodApply, "Apply"),
     ] {
         rig.send(message).await;
@@ -311,9 +309,9 @@ async fn the_menu_of_several_rows_gates_the_single_item_entries_and_not_the_rest
             off("Open", one),
             off("Open with...", one),
             off("View", one),
-            on("Download"),
+            on("Download 2 items"),
             off("Rename", one),
-            on("Delete"),
+            on("Delete 2 items"),
             on("New folder"),
             off("Permissions", one),
         ]
@@ -385,7 +383,9 @@ async fn the_local_pane_selects_several_rows_too_and_the_typed_browser_keeps_wor
         ["one", "two"]
     );
     rig.send(Message::Transfer(Side::Local)).await;
-    assert_eq!(rig.browser.notice(), Some(strings::SFTP_SELECT_ONE));
+    assert_eq!(rig.browser.notice(), Some("Added 2 files to the transfers"));
+    assert_eq!(jobs(&rig).len(), 2);
+    rig.finish_transfers().await;
 
     let mut typed = TypedRig::new().await;
     typed.type_path("/up").await;

@@ -176,6 +176,20 @@ impl FileBrowser {
         (self.pane(side).selection_len() > 1).then_some(strings::SFTP_MENU_SELECT_ONE)
     }
 
+    /// `label` with the number of selected rows of `side` when it is above one.
+    fn count_label(&self, label: &str, side: Side) -> String {
+        strings::sftp_menu_count_label(label, self.pane(side).selection_len())
+    }
+
+    /// Upload with the number of selected rows; a browser without SFTP uploads one row at a time.
+    fn upload_label(&self) -> String {
+        if self.is_typed() {
+            strings::SFTP_MENU_UPLOAD.to_owned()
+        } else {
+            self.count_label(strings::SFTP_MENU_UPLOAD, Side::Local)
+        }
+    }
+
     /// Why the selection of the local list cannot go up, if it cannot.
     fn upload_blocker(&self) -> Option<&'static str> {
         if self.is_typed() {
@@ -264,15 +278,16 @@ impl FileBrowser {
     fn transfer_item(&self, side: Side) -> MenuEntry<Message> {
         match side {
             Side::Local => gated(
-                MenuItem::new(strings::SFTP_MENU_UPLOAD, Message::Transfer(Side::Local))
+                MenuItem::new(self.upload_label(), Message::Transfer(Side::Local))
                     .shortcut(strings::SFTP_MENU_TRANSFER_KEYS),
                 self.upload_blocker(),
             ),
-            Side::Remote => {
-                MenuItem::new(strings::SFTP_MENU_DOWNLOAD, Message::Transfer(Side::Remote))
-                    .shortcut(strings::SFTP_MENU_TRANSFER_KEYS)
-                    .into()
-            }
+            Side::Remote => MenuItem::new(
+                self.count_label(strings::SFTP_MENU_DOWNLOAD, side),
+                Message::Transfer(Side::Remote),
+            )
+            .shortcut(strings::SFTP_MENU_TRANSFER_KEYS)
+            .into(),
         }
     }
 
@@ -288,9 +303,12 @@ impl FileBrowser {
                     .shortcut(strings::SFTP_MENU_RENAME_KEYS),
                 self.needs_one(side),
             ),
-            MenuItem::new(strings::SFTP_DELETE, Message::DeleteStart(side))
-                .shortcut(strings::SFTP_MENU_DELETE_KEYS)
-                .into(),
+            MenuItem::new(
+                self.count_label(strings::SFTP_DELETE, side),
+                Message::DeleteStart(side),
+            )
+            .shortcut(strings::SFTP_MENU_DELETE_KEYS)
+            .into(),
             gated(
                 MenuItem::new(strings::SFTP_NEW_FOLDER, Message::NewFolderStart(side))
                     .shortcut(strings::SFTP_MENU_NEW_FOLDER_KEYS),

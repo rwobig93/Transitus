@@ -397,6 +397,14 @@ impl DeletePlan {
         self.files.len() + self.dirs_deepest_first.len()
     }
 
+    /// Adds what `other` removes after what this plan removes. Each folder tree stays whole, so
+    /// the files of both go first and every folder still follows everything inside it.
+    pub fn merge(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.dirs_deepest_first.extend(other.dirs_deepest_first);
+        self.symlinks += other.symlinks;
+    }
+
     /// Removes the files, then the folders deepest first, and stops at the first failure or when
     /// `cancel` fires. What was removed stays removed. Nothing is removed unless every folder
     /// holding a planned item is still a plain folder, not a link put there since the walk.
@@ -1236,5 +1244,34 @@ mod tests {
         assert_eq!((report.removed, report.total), (0, 1));
         assert!(report.stopped.is_some_and(|s| s.contains("`/srv`")));
         assert_eq!(fs.inner.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn merging_plans_keeps_each_tree_inside_out_and_sums_the_counts() {
+        let fs = MemoryFs::new();
+        fs.add_file("/srv/t1/a", b"a");
+        fs.add_file("/srv/t1/sub/b", b"b");
+        fs.add_file("/srv/t2/c", b"c");
+        fs.add_symlink("/srv/link", "/srv/t1");
+        fs.add_file("/srv/keep", b"k");
+        let mut merged = delete_plan(&fs, "/srv/t1").await.unwrap();
+        for path in ["/srv/t2", "/srv/link"] {
+            merged.merge(delete_plan(&fs, path).await.unwrap());
+        }
+
+        assert_eq!(
+            merged.files,
+            ["/srv/t1/a", "/srv/t1/sub/b", "/srv/t2/c", "/srv/link"]
+        );
+        assert_eq!(
+            merged.dirs_deepest_first,
+            ["/srv/t1/sub", "/srv/t1", "/srv/t2"]
+        );
+        assert_eq!(merged.symlinks, 1);
+        assert_eq!(merged.total(), 7);
+
+        let report = run(&fs, &merged).await;
+        assert_eq!((report.removed, report.total, report.stopped), (7, 7, None));
+        assert_eq!(fs.paths(), ["/srv", "/srv/keep"]);
     }
 }

@@ -200,6 +200,30 @@ impl LocalDeletePlan {
         self.files.len() + self.dirs_deepest_first.len()
     }
 
+    /// Adds what `other` removes after what this plan removes. Each folder tree stays whole, so
+    /// the files of both go first and every folder still follows everything inside it.
+    pub fn merge(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.dirs_deepest_first.extend(other.dirs_deepest_first);
+        self.symlinks += other.symlinks;
+    }
+
+    /// Plans deleting every entry of `names` in `folder`, each walked on its own with `limits`
+    /// and merged into one plan. The first entry that cannot be planned ends it with its error.
+    pub async fn plan_many(
+        fs: &dyn LocalFs,
+        folder: &Path,
+        names: &[String],
+        limits: DeleteLimits,
+        cancel: &CancelToken,
+    ) -> Result<Self, String> {
+        let mut merged = Self::default();
+        for name in names {
+            merged.merge(Self::plan(fs, folder, name, limits, cancel).await?);
+        }
+        Ok(merged)
+    }
+
     /// Plans deleting the entry `name` of `folder`. `name` must be one plain component; the
     /// home folder and any folder holding it are refused; the entry is looked up in the
     /// folder's listing, so a link to a folder is deleted as the link. The walk stops with an
@@ -810,5 +834,63 @@ mod tests {
         let report = plan.execute(&fs, &cancel).await;
         assert_eq!((report.removed, report.stopped), (2, None));
         assert!(!base.join("named").exists());
+    }
+
+    #[tokio::test]
+    async fn merging_plans_keeps_each_tree_inside_out_and_sums_the_counts() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("t1/a.txt"));
+        fs.add_file(root().join("t1/sub/b.txt"));
+        fs.add_file(root().join("t2/c.txt"));
+        fs.add_link(root().join("link"));
+        fs.add_file(root().join("keep.txt"));
+        let cancel = CancelToken::new();
+        let names: Vec<String> = ["t1", "t2", "link"].map(str::to_owned).into();
+
+        let merged =
+            LocalDeletePlan::plan_many(&fs, &root(), &names, DeleteLimits::default(), &cancel)
+                .await
+                .unwrap();
+
+        assert_eq!(
+            merged.files,
+            [
+                root().join("t1/a.txt"),
+                root().join("t1/sub/b.txt"),
+                root().join("t2/c.txt"),
+                root().join("link"),
+            ]
+        );
+        assert_eq!(
+            merged.dirs_deepest_first,
+            [root().join("t1/sub"), root().join("t1"), root().join("t2")]
+        );
+        assert_eq!(merged.symlinks, 1);
+        assert_eq!(merged.total(), 7);
+        let report = merged.execute(&fs, &cancel).await;
+        assert_eq!((report.removed, report.total, report.stopped), (7, 7, None));
+        assert!(fs.exists(root().join("keep.txt")));
+        assert!(!fs.exists(root().join("t1")));
+    }
+
+    #[tokio::test]
+    async fn one_entry_that_cannot_be_planned_ends_the_whole_plan() {
+        let fs = MemoryLocalFs::new();
+        fs.add_file(root().join("a.txt"));
+        fs.add_file(root().join("me/notes.txt"));
+        fs.set_home(root().join("me"));
+        let names: Vec<String> = ["a.txt", "me"].map(str::to_owned).into();
+
+        let outcome = LocalDeletePlan::plan_many(
+            &fs,
+            &root(),
+            &names,
+            DeleteLimits::default(),
+            &CancelToken::new(),
+        )
+        .await;
+
+        assert!(outcome.unwrap_err().contains("never deleted"));
+        assert!(fs.exists(root().join("a.txt")));
     }
 }

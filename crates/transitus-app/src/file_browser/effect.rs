@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use transitus_ssh::sftp::mode;
 use transitus_ssh::sftp::{
-    DeleteLimits, PlanSkip, RemoteFs, plan_delete, plan_download, plan_download_to, plan_upload,
-    plan_upload_to,
+    DeleteLimits, DeletePlan, PlanSkip, RemoteFs, plan_delete, plan_download, plan_download_to,
+    plan_upload, plan_upload_to,
 };
+use transitus_ssh::transfer::CancelToken;
 use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
 
 use super::browser::{Listing, Side};
@@ -91,15 +92,15 @@ impl Filesystems {
             Effect::PlanDelete {
                 side: Side::Local,
                 folder,
-                name,
+                names,
                 ticket,
                 cancel,
             } => Message::DeletePlanned(
                 ticket,
-                LocalDeletePlan::plan(
+                LocalDeletePlan::plan_many(
                     &*self.local,
                     Path::new(&folder),
-                    &name,
+                    &names,
                     DeleteLimits::default(),
                     &cancel,
                 )
@@ -268,15 +269,14 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         Effect::PlanDelete {
             side: Side::Remote,
             folder,
-            name,
+            names,
             ticket,
             cancel,
         } => Message::DeletePlanned(
             ticket,
-            plan_delete(&*remote, &folder, &name, DeleteLimits::default(), &cancel)
+            plan_delete_many(&*remote, &folder, &names, &cancel)
                 .await
-                .map(PlannedDelete::Remote)
-                .map_err(|err| display_safe(&err.to_string())),
+                .map(PlannedDelete::Remote),
         ),
         Effect::Delete {
             plan: PlannedDelete::Remote(plan),
@@ -315,6 +315,25 @@ async fn ensure_free(remote: &dyn RemoteFs, path: &str, name: &str) -> Result<()
         Ok(entries) if entries.iter().any(|entry| entry.name == name) => taken(),
         _ => Ok(()),
     }
+}
+
+/// Plans deleting every entry of `names` in `folder`, each walked on its own with the default
+/// limits and merged into one plan. The first entry that cannot be planned ends it with its
+/// error.
+async fn plan_delete_many(
+    remote: &dyn RemoteFs,
+    folder: &str,
+    names: &[String],
+    cancel: &CancelToken,
+) -> Result<DeletePlan, String> {
+    let mut merged = DeletePlan::default();
+    for name in names {
+        let plan = plan_delete(remote, folder, name, DeleteLimits::default(), cancel)
+            .await
+            .map_err(|err| display_safe(&err.to_string()))?;
+        merged.merge(plan);
+    }
+    Ok(merged)
 }
 
 fn check_name(side: Side, name: &str) -> Result<(), String> {

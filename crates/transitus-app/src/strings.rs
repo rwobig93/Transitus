@@ -1168,6 +1168,51 @@ pub fn sftp_delete_failed(reason: &str) -> String {
     format!("Cannot delete: {reason}")
 }
 
+/// What a delete of several selected rows is called in its progress and stop notices.
+pub fn sftp_delete_selected_label(count: usize) -> String {
+    format!("the {count} selected items")
+}
+
+/// The question for several selected rows: `files` counts links, `folders` the folders walked.
+pub fn sftp_delete_many_question(
+    count: usize,
+    files: usize,
+    folders: usize,
+    has_links: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if files > 0 {
+        parts.push(match files {
+            1 => "1 file".to_owned(),
+            n => format!("{n} files"),
+        });
+    }
+    if folders > 0 {
+        parts.push(match folders {
+            1 => "1 folder".to_owned(),
+            n => format!("{n} folders"),
+        });
+    }
+    let mut question = format!("Delete {} ({})?", sftp_item_count(count), parts.join(", "));
+    if has_links {
+        question.push_str(" Links in them are removed, not what they point to");
+    }
+    question
+}
+
+pub fn sftp_deleted_many(count: usize, total: usize) -> String {
+    format!("Deleted {count} selected items, {total} in all")
+}
+
+/// The Upload, Download or Delete menu label: the bare `label` for one row, with the count above
+/// one.
+pub fn sftp_menu_count_label(label: &str, selected: usize) -> String {
+    match selected {
+        0 | 1 => label.to_owned(),
+        n => format!("{label} {n} items"),
+    }
+}
+
 // --- SFTP panel: the name already exists (20-35) ---
 pub const SFTP_CONFLICT_TITLE: &str = "Name already exists";
 pub const SFTP_CONFLICT_REPLACE: &str = "Replace";
@@ -5100,6 +5145,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_menu_count_label_shows_the_count_only_above_one() {
+        assert_eq!(sftp_menu_count_label(SFTP_DELETE, 0), "Delete");
+        assert_eq!(sftp_menu_count_label(SFTP_DELETE, 1), "Delete");
+        assert_eq!(
+            sftp_menu_count_label(SFTP_MENU_DOWNLOAD, 3),
+            "Download 3 items"
+        );
+        assert_eq!(
+            sftp_delete_many_question(2, 1, 0, false),
+            "Delete 2 items (1 file)?"
+        );
+        assert_eq!(
+            sftp_delete_many_question(2, 0, 2, true),
+            "Delete 2 items (2 folders)? Links in them are removed, not what they point to"
+        );
+    }
     #[test]
     fn sftp_column_headers_do_not_name_utc() {
         assert_eq!(SFTP_COLUMN_MODIFIED, "Modified");

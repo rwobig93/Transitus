@@ -66,9 +66,8 @@
 //! and a plain arrow collapses to the row it moves to. The browser reads the modifiers from
 //! [`HostEvent::ModifiersChanged`], since a row press carries none. While several rows are
 //! selected, Open, Open with, View, Rename and Permissions are disabled with a reason (and their
-//! keys say to select one item); New folder stays, and transfer and delete act on one row only
-//! until they take the whole selection. Rows the filter hides or the row cap leaves out are never
-//! selected.
+//! keys say to select one item); New folder stays, and transfer, drag and delete act on the whole
+//! selection. Rows the filter hides or the row cap leaves out are never selected.
 //!
 //! # Context menu
 //!
@@ -99,9 +98,10 @@
 //!
 //! # Delete
 //!
-//! **Delete** (or the Delete key on a list) first walks the selected entry (`plan_delete` on the
+//! **Delete** (or the Delete key on a list) first walks the selected entries (`plan_delete` on the
 //! server, [`LocalDeletePlan::plan`] here; bounded, links never followed, the root and the home
-//! folder refused), so the question can say how many items go. The question starts on Cancel;
+//! folder refused; each selected entry is walked on its own and the plans are merged), so the
+//! question can say how many items go. The question starts on Cancel;
 //! Delete removes the files and then the folders deepest first, stops at the first failure and
 //! reports how many items went. Escape or Cancel closes the question, or stops a removal that is
 //! under way.
@@ -368,6 +368,30 @@ impl PlannedDelete {
             Self::Local(plan) => plan.symlinks,
         }
     }
+
+    /// Files and links the delete removes.
+    fn files(&self) -> usize {
+        match self {
+            Self::Remote(plan) => plan.files.len(),
+            Self::Local(plan) => plan.files.len(),
+        }
+    }
+
+    /// Folders the delete removes.
+    fn folders(&self) -> usize {
+        match self {
+            Self::Remote(plan) => plan.dirs_deepest_first.len(),
+            Self::Local(plan) => plan.dirs_deepest_first.len(),
+        }
+    }
+}
+
+/// One row a delete was asked for.
+#[derive(Clone, Debug)]
+struct DeleteItem {
+    /// The untrusted name; shown through `display_safe`.
+    name: String,
+    kind: EntryKind,
 }
 
 /// The pending delete under a list: what is to be deleted and how far it has got. The question
@@ -377,9 +401,8 @@ struct DeleteAsk {
     side: Side,
     /// Tells the walk this row started from one an earlier, cancelled row started.
     ticket: u64,
-    /// The untrusted name; shown through `display_safe`.
-    name: String,
-    kind: EntryKind,
+    /// The selected rows, in listing order; never empty.
+    items: Vec<DeleteItem>,
     cancel: CancelToken,
     phase: DeletePhase,
     /// What would be removed, once the walk has finished.
@@ -393,24 +416,57 @@ impl DeleteAsk {
         self.phase != DeletePhase::Asking
     }
 
+    /// The row when a single one is to go.
+    fn only(&self) -> Option<&DeleteItem> {
+        match self.items.as_slice() {
+            [item] => Some(item),
+            _ => None,
+        }
+    }
+
+    /// What the progress and stop notices call the delete.
+    fn label(&self) -> String {
+        match self.only() {
+            Some(item) => display_safe(&item.name),
+            None => strings::sftp_delete_selected_label(self.items.len()),
+        }
+    }
+
     /// What the popup or row says: the question naming what goes and how much of it, or the
     /// progress.
     fn words(&self) -> String {
-        let name = display_safe(&self.name);
+        let name = self.label();
         let (total, symlinks) = self
             .plan
             .as_ref()
             .map_or((0, 0), |plan| (plan.total(), plan.symlinks()));
-        match (self.phase, self.kind) {
+        match (self.phase, self.only().map(|item| item.kind)) {
             (DeletePhase::Planning, _) => strings::sftp_delete_checking(&name),
             (DeletePhase::Deleting, _) => strings::sftp_deleting(&name),
-            (DeletePhase::Asking, EntryKind::Dir) => {
+            (DeletePhase::Asking, None) => {
+                let (files, folders) = self
+                    .plan
+                    .as_ref()
+                    .map_or((0, 0), |plan| (plan.files(), plan.folders()));
+                strings::sftp_delete_many_question(self.items.len(), files, folders, symlinks > 0)
+            }
+            (DeletePhase::Asking, Some(EntryKind::Dir)) => {
                 strings::sftp_delete_folder_question(&name, total.saturating_sub(1), symlinks > 0)
             }
-            (DeletePhase::Asking, EntryKind::Symlink) => strings::sftp_delete_link_question(&name),
-            (DeletePhase::Asking, EntryKind::File | EntryKind::Other) => {
+            (DeletePhase::Asking, Some(EntryKind::Symlink)) => {
+                strings::sftp_delete_link_question(&name)
+            }
+            (DeletePhase::Asking, Some(EntryKind::File | EntryKind::Other)) => {
                 strings::sftp_delete_file_question(&name)
             }
+        }
+    }
+
+    /// The notice for a delete that removed all of its `total` items.
+    fn done_words(&self, total: usize) -> String {
+        match self.only() {
+            Some(_) => strings::sftp_deleted(&self.label(), total),
+            None => strings::sftp_deleted_many(self.items.len(), total),
         }
     }
 }

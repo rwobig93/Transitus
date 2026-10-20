@@ -22,9 +22,9 @@ use super::message::{Effect, Message, Planned};
 use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
 use super::{
-    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeletePhase, Drag, EXISTS_ENDING,
-    EditKind, FileBrowser, MAX_ROWS, NameEdit, PendingAction, PlannedDelete, ROW_HEIGHT,
-    join_notice, valid_name, within_remote,
+    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeleteItem, DeletePhase, Drag,
+    EXISTS_ENDING, EditKind, FileBrowser, MAX_ROWS, NameEdit, PendingAction, PlannedDelete,
+    ROW_HEIGHT, join_notice, valid_name, within_remote,
 };
 use crate::dialogs::popup;
 use crate::strings;
@@ -44,16 +44,23 @@ impl FileBrowser {
         self.load(side, path)
     }
 
-    /// The effect that sends the selected entry of `from` to the other pane. The Upload and
-    /// Download buttons, a drag release and the keyboard all come through here.
+    /// The effect that sends the selected entries of `from` to the other pane as one action. The
+    /// Upload and Download buttons, a drag release and the keyboard all come through here.
     pub(super) fn transfer_selected(&mut self, from: Side) -> Vec<Effect> {
         if self.is_typed() {
             return self.transfer_typed(from);
         }
-        let Some(entry) = self.pane(from).selected_entry().cloned() else {
+        let pane = self.pane(from);
+        let entries: Vec<_> = pane
+            .selected_names()
+            .into_iter()
+            .filter_map(|name| pane.entry(name))
+            .cloned()
+            .collect();
+        if entries.is_empty() {
             self.notice = Some(self.needs_one_notice(from));
             return Vec::new();
-        };
+        }
         // Until the server folder is known there is nothing to upload into (the Upload button
         // is disabled for the same reason).
         if from == Side::Local && self.server.path().is_empty() {
@@ -61,19 +68,25 @@ impl FileBrowser {
         }
         match from {
             Side::Local => {
-                let item = ActionItem::upload(PathBuf::from(self.local.child(&entry.name)));
-                self.start_upload(vec![item])
+                let items = entries
+                    .iter()
+                    .map(|entry| ActionItem::upload(PathBuf::from(self.local.child(&entry.name))))
+                    .collect();
+                self.start_upload(items)
             }
             Side::Remote => {
-                // A link may lead to a file or a folder: what it is is learned when it is planned.
-                let incoming =
-                    matches!(entry.kind, EntryKind::File | EntryKind::Dir).then_some(entry.kind);
-                let item = ActionItem::download(
-                    entry.name.clone(),
-                    self.server.child(&entry.name),
-                    incoming,
-                );
-                self.start_download(vec![item])
+                let items = entries
+                    .into_iter()
+                    .map(|entry| {
+                        // A link may lead to a file or a folder: what it is is learned when it
+                        // is planned.
+                        let incoming = matches!(entry.kind, EntryKind::File | EntryKind::Dir)
+                            .then_some(entry.kind);
+                        let source = self.server.child(&entry.name);
+                        ActionItem::download(entry.name, source, incoming)
+                    })
+                    .collect();
+                self.start_download(items)
             }
         }
     }
@@ -605,10 +618,13 @@ impl FileBrowser {
             Message::Deleted(report) => {
                 let ask = self.delete.take();
                 let side = ask.as_ref().map_or(Side::Remote, |ask| ask.side);
-                let name = ask.map(|ask| display_safe(&ask.name)).unwrap_or_default();
+                let name = ask.as_ref().map(DeleteAsk::label).unwrap_or_default();
                 let (removed, total) = (report.removed, report.total);
                 self.notice = Some(match (&report.stopped, side) {
-                    (None, _) => strings::sftp_deleted(&name, total),
+                    (None, _) => match &ask {
+                        Some(ask) => ask.done_words(total),
+                        None => strings::sftp_deleted(&name, total),
+                    },
                     (Some(reason), Side::Remote) => {
                         strings::sftp_delete_stopped(&name, removed, total, reason)
                     }
@@ -784,25 +800,33 @@ impl FileBrowser {
         });
     }
 
-    /// Opens the delete for the selected entry of the pane and starts counting what the delete
+    /// Opens the delete for the selected entries of the pane and starts counting what the delete
     /// would remove. Nothing is removed before [`Message::DeleteConfirm`].
     pub(super) fn start_delete(&mut self, side: Side) -> Vec<Effect> {
         if self.delete.is_some() || self.edit.is_some() {
             return Vec::new();
         }
         let pane = self.pane(side);
-        let Some(entry) = pane.selected_entry() else {
+        let items: Vec<_> = pane
+            .selected_names()
+            .into_iter()
+            .filter_map(|name| pane.entry(name))
+            .map(|entry| DeleteItem {
+                name: entry.name.clone(),
+                kind: entry.kind,
+            })
+            .collect();
+        if items.is_empty() {
             self.notice = Some(self.needs_one_notice(side));
             return Vec::new();
-        };
-        let (name, kind) = (entry.name.clone(), entry.kind);
+        }
         let folder = pane.path().to_owned();
+        let names = items.iter().map(|item| item.name.clone()).collect();
         self.delete_ticket += 1;
         let ask = DeleteAsk {
             side,
             ticket: self.delete_ticket,
-            name: name.clone(),
-            kind,
+            items,
             cancel: CancelToken::new(),
             phase: DeletePhase::Planning,
             plan: None,
@@ -810,7 +834,7 @@ impl FileBrowser {
         let effect = Effect::PlanDelete {
             side,
             folder,
-            name,
+            names,
             ticket: ask.ticket,
             cancel: ask.cancel.clone(),
         };

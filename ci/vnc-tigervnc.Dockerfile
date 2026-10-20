@@ -13,6 +13,14 @@
 # the apt pin below keeps the build on that series. Clipboard is accepted and sent in both
 # directions.
 #
+# The healthcheck opens an unauthenticated connection every 2 s, so the connection blacklist is
+# switched off (`-BlacklistThreshold`); otherwise Xvnc would refuse 127.0.0.1 after a few tries.
+#
+# Server-to-client clipboard: Xvnc only forwards selection changes to its clients while
+# `vncconfig` runs, so the entrypoint starts `vncconfig -nowin` and a background loop that sets
+# the CLIPBOARD selection to the fixed text `transitus-server-clipboard` (xclip) every 3 s. A
+# live test (TRANSITUS_VNC_CLIPBOARD in ci/vnc-interop.yml) expects exactly that text.
+#
 # Base: Debian 12 (bookworm) slim from Microsoft's mirror of the Docker library images on MCR,
 # not Docker Hub (same non-Docker-Hub policy as ci/linux/Dockerfile), pinned by index digest
 # (tag `bookworm-slim`, checked 2026-10-07). Re-pin with
@@ -27,10 +35,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VNC_PASSWORD=hunter2
 
 # tigervnc-standalone-server: Xvnc; tigervnc-tools: vncpasswd (obscures the password into the
-# rfbauth file; it is not in tigervnc-common).
+# rfbauth file; it is not in tigervnc-common); xclip: sets the X selection. vncconfig comes with
+# tigervnc-common, a dependency of the server.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        'tigervnc-standalone-server=1.12.*' 'tigervnc-tools=1.12.*' \
+        'tigervnc-standalone-server=1.12.*' 'tigervnc-tools=1.12.*' xclip \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/vnc /tmp/.X11-unix \
     && chmod 1777 /tmp/.X11-unix \
@@ -40,9 +49,23 @@ RUN apt-get update \
 COPY <<'ENTRYPOINT' /usr/local/bin/start-tigervnc.sh
 #!/bin/sh
 set -eu
-exec Xvnc :0 -geometry "$VNC_GEOMETRY" -depth 24 -rfbport 5900 \
+Xvnc :0 -geometry "$VNC_GEOMETRY" -depth 24 -rfbport 5900 \
     -SecurityTypes VncAuth -rfbauth /etc/vnc/passwd \
-    -AcceptCutText -SendCutText -AlwaysShared -ac
+    -AcceptCutText -SendCutText -AlwaysShared -ac \
+    -BlacklistThreshold=1000000 &
+xvnc=$!
+trap 'kill "$xvnc"' TERM INT
+for _ in $(seq 1 100); do
+    [ -S /tmp/.X11-unix/X0 ] && break
+    sleep 0.1
+done
+export DISPLAY=:0
+vncconfig -nowin &
+while kill -0 "$xvnc" 2>/dev/null; do
+    printf 'transitus-server-clipboard' | xclip -selection clipboard -i || true
+    sleep 3
+done &
+wait "$xvnc"
 ENTRYPOINT
 RUN chmod 0755 /usr/local/bin/start-tigervnc.sh
 

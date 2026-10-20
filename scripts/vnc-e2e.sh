@@ -112,6 +112,9 @@ failed=0
 for case in "${cases[@]}"; do
     read -r server security container_port port size <<<"$case"
     name="$server-$security-$container_port"
+    # Only the local tigervnc-auth image keeps changing its clipboard (TRANSITUS_VNC_CLIPBOARD).
+    clipboard=""
+    if [ "$server $security" = "tigervnc vncauth" ]; then clipboard=1; fi
     if ! banner "$port"; then
         echo "FAIL $name: no RFB banner on 127.0.0.1:$port"
         failed=1
@@ -120,7 +123,7 @@ for case in "${cases[@]}"; do
     if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
         TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
         TRANSITUS_VNC_USERNAME=tester TRANSITUS_VNC_PASSWORD=hunter2 \
-        TRANSITUS_VNC_EXPECT_SIZE="$size" \
+        TRANSITUS_VNC_EXPECT_SIZE="$size" TRANSITUS_VNC_CLIPBOARD="$clipboard" \
         cargo test -p transitus-rfb --locked --test live_server -- --ignored vnc_e2e \
         --test-threads=1 --nocapture >"$log_dir/$name.log" 2>&1; then
         echo "PASS $name: $(grep -oE '[a-z0-9]+ [a-z]+:[0-9]+: .*' "$log_dir/$name.log" | tr '\n' ' ')"

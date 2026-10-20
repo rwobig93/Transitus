@@ -26,6 +26,10 @@
 #       TRANSITUS_VNC_ENCODING       raw | hextile | zrle | tight, set only for the forced-encoding
 #                                    test (`vnc_e2e_forced_encoding`), which offers just that encoding
 #                                    plus Raw/CopyRect and skips itself when this is unset
+#       TRANSITUS_VNC_CLIPBOARD      1 only for the tigervnc-auth job, whose image keeps changing its
+#                                    clipboard to `transitus-server-clipboard`: the test
+#                                    `vnc_e2e_server_clipboard...` asserts the offer and the fetched text
+#                                    and skips itself when this is unset
 #     The TLS certificates are throwaway and self-signed, so the test client must accept an
 #     unverified certificate for `vencrypt` (test configuration only, never a product default).
 #   - the job runs once per case (`security:port:WxH`) and stops at the first failing case
@@ -126,6 +130,7 @@ vnc-interop:tigervnc-auth:
     VNC_SERVER: tigervnc
     VNC_ALIAS: tigervnc-auth
     VNC_CASES: "vncauth:5900:1280x800"
+    TRANSITUS_VNC_CLIPBOARD: "1"
     VNC_ENCODINGS: "raw hextile zrle tight"
 
 vnc-interop:x11vnc:

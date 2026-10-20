@@ -19,6 +19,9 @@
 //!                                        encoding (vnc_e2e_forced_encoding...; skipped when unset)
 //! vnc_e2e_changed_identity_update...     vencrypt only (skipped otherwise): a changed identity
 //!                                        answered with "accept and store" replaces the pin
+//! TRANSITUS_VNC_CLIPBOARD                1: the server (the tigervnc-auth image) keeps changing its
+//!                                        clipboard to `transitus-server-clipboard`; vnc_e2e_server_clipboard...
+//!                                        asserts the offer and the fetched text (skipped otherwise)
 //! cargo test -p transitus-rfb --test live_server -- --ignored vnc_e2e --nocapture
 //! ```
 
@@ -378,6 +381,52 @@ async fn vnc_e2e_forced_encoding_against_a_live_server() {
     assert!(
         others.is_empty(),
         "{label}: unexpected encodings {others:?}"
+    );
+    close(connection).await;
+}
+
+/// The text the tigervnc-auth image (`ci/vnc-tigervnc.Dockerfile`) keeps in its clipboard.
+const SERVER_CLIPBOARD: &str = "transitus-server-clipboard";
+
+/// The server changes its clipboard (`TRANSITUS_VNC_CLIPBOARD=1`, the tigervnc-auth image): an
+/// Extended Clipboard offer must arrive and its text must be fetchable. Skipped when unset.
+#[tokio::test]
+#[ignore = "needs a live VNC server; see ci/vnc-interop.yml"]
+async fn vnc_e2e_server_clipboard_against_a_live_server() {
+    if var("TRANSITUS_VNC_CLIPBOARD").as_deref() != Some("1") {
+        eprintln!("skipped: TRANSITUS_VNC_CLIPBOARD is not 1");
+        return;
+    }
+    let case = Case::from_env();
+    let label = format!("{} {}:{}", case.server, case.security, case.port);
+    let recorder = Recorder::default();
+    let (mut connection, _) = case.connect(&recorder).await;
+    let mut features = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let offered = loop {
+        match tokio::time::timeout_at(deadline, next(&mut connection.events)).await {
+            Ok(SessionEvent::ClipboardOffered) => break true,
+            Ok(SessionEvent::Redraw) => connection.handle.redraw_taken(),
+            Ok(SessionEvent::Features(found)) => features = Some(found),
+            Ok(SessionEvent::Link(LinkState::Closed { error })) => {
+                panic!("{label}: closed: {error:?}")
+            }
+            Ok(_) => {}
+            Err(_) => break false,
+        }
+    };
+    assert!(offered, "{label}: the server never offered its clipboard");
+    let text = tokio::time::timeout(
+        Duration::from_secs(10),
+        connection.handle.request_clipboard(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{label}: the server never provided the clipboard"))
+    .unwrap_or_else(|error| panic!("{label}: clipboard request failed: {error}"));
+    assert_eq!(text, SERVER_CLIPBOARD, "{label}: the fetched text");
+    assert!(
+        features.is_some_and(|found| found.extended_clipboard()),
+        "{label}: the server did not announce Extended Clipboard: {features:?}"
     );
     close(connection).await;
 }

@@ -67,6 +67,7 @@ pub mod gate;
 mod link_tests;
 pub mod osc;
 pub mod parser;
+pub mod plain_text;
 pub mod reply;
 pub mod security_gate;
 pub mod session_log;

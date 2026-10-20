@@ -1,2 +1,105 @@
 slug = "web-servers"
 name = "Web servers"
+summary = "nginx and Apache error levels and failures, request method and path, status classes in access logs, probe and injection signatures, Apache ids"
+sample = '''
+203.0.113.9 - - [17/Oct/2026:12:34:56 +0000] "GET /index.php?id=1+union+select+1 HTTP/1.1" 200 612 "-" "curl/8.0"
+10.0.0.5 - - [17/Oct/2026:12:34:57 +0000] "POST /api/v1/items HTTP/1.1" 502 157 "-" "Mozilla/5.0"
+2026/10/17 12:34:56 [error] 123#123: *1 connect() failed (111: Connection refused) while connecting to upstream, client: 1.2.3.4, server: example.com
+HTTP/1.1 404 Not Found
+"GET /old HTTP/1.1" 301 169
+'''
+
+[[rule]]
+role = "sec"
+regex = '(?i-u)(?:\.\./|%2e%2e%2f|/etc/passwd|union(?:\+|%20| )select|<script|/\.env\b|/wp-login\.php|/xmlrpc\.php|/phpmyadmin|cmd\.exe|/bin/(?:ba)?sh)'
+note = "probe and injection signatures in request lines"
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\[(?:[a-z_0-9]+:)?(?:emerg|alert|crit)\]'
+note = "nginx/Apache emerg, alert, crit"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\[(?:[a-z_0-9]+:)?error\]'
+note = "nginx/Apache error level"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)\[(?:[a-z_0-9]+:)?warn\]'
+note = "nginx/Apache warn level"
+
+[[rule]]
+role = "info"
+regex = '(?i-u)\[(?:[a-z_0-9]+:)?(?:notice|info)\]'
+note = "nginx/Apache notice and info"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:upstream (?:timed out|prematurely closed connection|sent too big header)|connect\(\) failed|no live upstreams|worker process [0-9]+ exited on signal [0-9]+|ssl_do_handshake\(\) failed|client intended to send too large body|limiting requests|permission denied|primary script unknown|file does not exist|script not found or unable to stat|client denied by server configuration|invalid method in request|segmentation fault|child pid [0-9]+ exit signal)\b'
+note = "web server failure messages"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)(?:" |\bHTTP/[0-9.]+ |\bstatus(?:_?code)?"?[=: ]+"?)5[0-9]{2}\b'
+note = "5xx status"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)(?:" |\bHTTP/[0-9.]+ |\bstatus(?:_?code)?"?[=: ]+"?)4[0-9]{2}\b'
+note = "4xx status"
+
+[[rule]]
+role = "info"
+regex = '(?i-u)(?:" |\bHTTP/[0-9.]+ |\bstatus(?:_?code)?"?[=: ]+"?)3[0-9]{2}\b'
+note = "3xx status"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)(?:" |\bHTTP/[0-9.]+ |\bstatus(?:_?code)?"?[=: ]+"?)2[0-9]{2}\b'
+note = "2xx status"
+
+[[rule]]
+role = "info"
+regex = '(?-u:\b)(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE) (?:/[^ "]*)?'
+note = "request method and path"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\bAH[0-9]{5}\b'
+note = "Apache message ids"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\[[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}\]'
+note = "common log format timestamp"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

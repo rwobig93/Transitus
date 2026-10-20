@@ -1,2 +1,96 @@
 slug = "containers"
 name = "Docker / Kubernetes"
+summary = "pod and node states, image pull and mount failures, event messages, docker ps exit and health, kind/name references, compose prefixes"
+sample = '''
+web-5d8f7b9c6-abcde   0/1   CrashLoopBackOff   5 (30s ago)   10m
+Warning  BackOff  3m  kubelet  Back-off restarting failed container
+a1b2c3d4e5f6   nginx:1.27   "nginx -g daemon of..."   Up 3 hours (healthy)   0.0.0.0:80->80/tcp   web
+web-1  | 10.0.0.9 - - "GET / HTTP/1.1" 502 157
+Exited (137) 5 minutes ago
+'''
+
+[[rule]]
+role = "crit"
+regex = '(?-u)\b(?:Init:CrashLoopBackOff|CrashLoopBackOff|OOMKilled|Evicted|NodeNotReady|DiskPressure|MemoryPressure|PIDPressure|NetworkUnavailable|ContainerStatusUnknown|FailedScheduling)\b'
+note = "pod and node states needing action"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:Init:Error|Init:ErrImagePull|Init:ImagePullBackOff|ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError|Error|Failed|FailedMount|FailedAttachVolume|FailedCreate|FailedKillPod|BackOff|Unhealthy|DeadlineExceeded|NotReady|ProvisioningFailed)\b'
+note = "failing pod and event reasons"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:back-off restarting failed container|(?:liveness|readiness|startup) probe failed|exit(?:ed)? (?:with )?code [1-9][0-9]*|connection refused|no such host|forbidden|unauthorized|x509|insufficient (?:cpu|memory|pods)|untolerated taint|0/[0-9]+ nodes are available)\b'
+note = "event messages"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\bExited \([1-9][0-9]*\)|\(unhealthy\)'
+note = "docker ps: non-zero exit or unhealthy"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b(?:Pending|ContainerCreating|PodInitializing|Terminating|Unknown|Init:[0-9]+/[0-9]+|Restarting|Paused|Warning|SchedulingDisabled|Cordoned|Waiting|Unschedulable|CPUThrottlingHigh)\b|\(health: starting\)|\b0/[1-9][0-9]*\b'
+note = "pods and containers in transition, not ready (0/N)"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\b(?:Running|Ready|Completed|Succeeded|Bound|Available|Healthy|Pulled|Started|Scheduled|Successful|SuccessfulCreate|Synced)\b|\bUp (?:[0-9]+|About an?|Less than a) (?:second|minute|hour|day|week|month)s?\b|\(healthy\)'
+note = "healthy pods and containers"
+
+[[rule]]
+role = "info"
+regex = '(?-u)\bNormal\b'
+note = "kubectl event type Normal"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b(?:pod|deployment|replicaset|statefulset|daemonset|job|cronjob|service|ingress|configmap|secret|node|namespace|persistentvolumeclaim|persistentvolume|pvc|svc|deploy|rs|sts|ds|cm|ns|po)s?(?:\.[a-z0-9.]+)?/[a-z0-9][-a-z0-9.]*'
+note = "kind/name resource references"
+
+[[rule]]
+role = "id"
+regex = '(?-u)^[A-Za-z0-9][A-Za-z0-9._-]* +\|'
+note = "docker compose service prefix"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\bsha256:[0-9a-f]{12,64}\b'
+note = "image digests"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "s-info"
+
+[[rule]]
+use = "s-debug"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

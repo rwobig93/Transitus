@@ -1,0 +1,8 @@
+# Golden lines for the Docker / Kubernetes profile; {{role:text}} must be coloured with that role.
+web-5d8f7b9c6-abcde   {{warn:0/1}}   {{crit:CrashLoopBackOff}}   5 (30s ago)   10m
+{{warn:Warning}}  {{err:BackOff}}  3m  kubelet  {{err:Back-off restarting failed container}}
+a1b2c3d4e5f6   nginx:1.27   "nginx -g daemon of..."   {{ok:Up 3 hours}} {{ok:(healthy)}}   {{addr:0.0.0.0:80}}->80/tcp   web
+{{id:web-1  |}} {{addr:10.0.0.9}} - - "GET / HTTP/1.1" 502 157
+{{err:Exited (137)}} 5 minutes ago
+the running total is still fine
+pod names follow the team convention

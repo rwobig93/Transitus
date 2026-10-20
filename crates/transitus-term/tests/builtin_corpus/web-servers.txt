@@ -1,0 +1,8 @@
+# Golden lines for the Web servers profile; {{role:text}} must be coloured with that role.
+{{addr:203.0.113.9}} - - {{muted:[17/Oct/2026:12:34:56 +0000]}} "{{info:GET /index.php?id=1+}}{{sec:union+select}}{{info:+1}} HTTP/1.1{{ok:" 200}} 612 "-" "curl/8.0"
+{{addr:10.0.0.5}} - - {{muted:[17/Oct/2026:12:34:57 +0000]}} "{{info:POST /api/v1/items}} HTTP/1.1{{err:" 502}} 157 "-" "Mozilla/5.0"
+{{muted:2026/10/17 12:34:56}} {{err:[error]}} 123#123: *1 {{err:connect() failed}} (111: Connection {{err:refused}}) while connecting to upstream, client: {{addr:1.2.3.4}}, server: example.com
+{{warn:HTTP/1.1 404}} Not Found
+"{{info:GET /old}} HTTP/1.1{{info:" 301}} 169
+the proxy forwarded the request to the backend
+the running config was reloaded at startup

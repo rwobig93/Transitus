@@ -350,6 +350,43 @@ impl KnownHostsFile {
             .collect()
     }
 
+    /// The plain entries naming `name` exactly, except those holding `keep`, as edits that
+    /// drop them (or just the name); entries that match through a wildcard are only listed.
+    fn plan_removal(&self, name: &HostName, keep: Option<&KeyData>) -> RemovalPlan {
+        let mut plan = RemovalPlan::default();
+        for entry in &self.entries {
+            if entry.marker.is_some() || !entry.hosts.matches(name) {
+                continue;
+            }
+            if keep.is_some_and(|key| entry.key.key_data() == key) {
+                plan.kept_present |= entry.hosts.names_exactly(name);
+                continue;
+            }
+            if !entry.hosts.names_exactly(name) {
+                plan.retained_wildcard_lines.push(entry.line);
+                continue;
+            }
+            plan.removed_lines.push(entry.line);
+            let index = entry.line - 1;
+            plan.edits
+                .push((index, without_name(&self.raw[index], &entry.hosts, name)));
+        }
+        plan
+    }
+
+    /// Applies `edits` of a [`RemovalPlan`] (replacement line, or `None` to drop the line).
+    fn apply(&mut self, edits: Vec<(usize, Option<Vec<u8>>)>) {
+        // From the bottom, so earlier indices stay valid.
+        for (index, replacement) in edits.into_iter().rev() {
+            match replacement {
+                Some(line) => self.raw[index] = line,
+                None => {
+                    self.raw.remove(index);
+                }
+            }
+        }
+    }
+
     fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.raw.iter().map(|l| l.len() + 1).sum());
         for line in &self.raw {
@@ -659,6 +696,17 @@ impl CachedFile {
     }
 }
 
+/// The entries of a [`KnownHostsFile`] that a removal touches.
+#[derive(Default)]
+struct RemovalPlan {
+    removed_lines: Vec<usize>,
+    retained_wildcard_lines: Vec<usize>,
+    /// `(raw line index, replacement or None to drop)`, in file order.
+    edits: Vec<(usize, Option<Vec<u8>>)>,
+    /// An entry naming the host exactly holds the key that was to be kept.
+    kept_present: bool,
+}
+
 /// A foreign known_hosts file (for example `~/.ssh/known_hosts`) consulted for lookups and
 /// imports. There is deliberately no write method.
 pub struct ReadOnlyKnownHosts {
@@ -697,6 +745,16 @@ pub struct ReplaceOutcome {
     pub retained_wildcard_lines: Vec<usize>,
     /// Whether the new key had to be appended (it was not already present).
     pub appended: bool,
+}
+
+/// What [`KnownHostsStore::remove_host`] changed (or, for the preview, would change).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoveOutcome {
+    /// 1-based lines of the entries (or the names within a line) naming the host.
+    pub removed_lines: Vec<usize>,
+    /// Lines that still match the host through a wildcard pattern shared with other hosts;
+    /// left untouched.
+    pub retained_wildcard_lines: Vec<usize>,
 }
 
 /// Result of [`KnownHostsStore::import`].
@@ -769,39 +827,48 @@ impl KnownHostsStore {
     ) -> Result<ReplaceOutcome, KnownHostsError> {
         let new_line = format_entry(None, name, key)?;
         self.modify(|file| {
-            let mut outcome = ReplaceOutcome::default();
-            let mut present = false;
-            let mut edits: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
-            for entry in &file.entries {
-                if entry.marker.is_some() || !entry.hosts.matches(name) {
-                    continue;
-                }
-                if entry.key.key_data() == key {
-                    present |= entry.hosts.names_exactly(name);
-                    continue;
-                }
-                if !entry.hosts.names_exactly(name) {
-                    outcome.retained_wildcard_lines.push(entry.line);
-                    continue;
-                }
-                outcome.removed += 1;
-                let index = entry.line - 1;
-                edits.push((index, without_name(&file.raw[index], &entry.hosts, name)));
-            }
-            // Apply from the bottom so earlier indices stay valid.
-            for (index, replacement) in edits.into_iter().rev() {
-                match replacement {
-                    Some(line) => file.raw[index] = line,
-                    None => {
-                        file.raw.remove(index);
-                    }
-                }
-            }
-            if !present {
+            let plan = file.plan_removal(name, Some(key));
+            let mut outcome = ReplaceOutcome {
+                removed: plan.removed_lines.len(),
+                retained_wildcard_lines: plan.retained_wildcard_lines,
+                appended: false,
+            };
+            file.apply(plan.edits);
+            if !plan.kept_present {
                 file.raw.push(new_line.into_bytes());
                 outcome.appended = true;
             }
             outcome
+        })
+    }
+
+    /// Forgets `name` in this store: every plain entry naming it exactly (a literal pattern
+    /// or a hashed name) is dropped - a single-name line is removed, a multi-name line loses
+    /// just that name - so the next connection asks about the host key again. Wildcard lines
+    /// are left alone and reported. Nothing is written (and no file or directory is created)
+    /// when there is nothing to remove.
+    pub fn remove_host(&self, name: &HostName) -> Result<RemoveOutcome, KnownHostsError> {
+        if !self.file.path.exists() {
+            return Ok(RemoveOutcome::default());
+        }
+        self.modify_if(|file| {
+            let plan = file.plan_removal(name, None);
+            let changed = !plan.edits.is_empty();
+            let outcome = RemoveOutcome {
+                removed_lines: plan.removed_lines,
+                retained_wildcard_lines: plan.retained_wildcard_lines,
+            };
+            file.apply(plan.edits);
+            (outcome, changed)
+        })
+    }
+
+    /// What [`Self::remove_host`] would do, without locking or writing.
+    pub fn preview_remove_host(&self, name: &HostName) -> Result<RemoveOutcome, KnownHostsError> {
+        let plan = self.load()?.plan_removal(name, None);
+        Ok(RemoveOutcome {
+            removed_lines: plan.removed_lines,
+            retained_wildcard_lines: plan.retained_wildcard_lines,
         })
     }
 
@@ -855,6 +922,15 @@ impl KnownHostsStore {
     /// Re-reads the file under the lock, applies `edit` to its raw lines, and atomically
     /// writes the result.
     fn modify<R>(&self, edit: impl FnOnce(&mut KnownHostsFile) -> R) -> Result<R, KnownHostsError> {
+        self.modify_if(|file| (edit(file), true))
+    }
+
+    /// [`Self::modify`] where `edit` also says whether it changed anything; the file is only
+    /// written when it did.
+    fn modify_if<R>(
+        &self,
+        edit: impl FnOnce(&mut KnownHostsFile) -> (R, bool),
+    ) -> Result<R, KnownHostsError> {
         let path = &self.file.path;
         let dir = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -871,7 +947,10 @@ impl KnownHostsStore {
         if file.truncated {
             return Err(KnownHostsError::TooLarge(path.clone()));
         }
-        let result = edit(&mut file);
+        let (result, changed) = edit(&mut file);
+        if !changed {
+            return Ok(result);
+        }
         let bytes = file.to_bytes();
         AtomicWriter::write(path, &bytes)?;
         // Drop the cache; the next load re-reads (and re-parses) the written file.
@@ -1264,5 +1343,105 @@ mod tests {
         let text = std::fs::read_to_string(store.path()).unwrap();
         assert!(text.ends_with(&format!("{hashed_line}\n")), "{text}");
         assert_eq!(store.load().unwrap().matching(&name("b", 22)).count(), 1);
+    }
+
+    #[test]
+    fn remove_host_drops_only_the_names_of_that_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = KnownHostsStore::default_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (a, b, c) = (key(), key(), key());
+        let salt = [7; 20];
+        let original = format!(
+            "# keep me\n{}\r\n{}\n{}\n{}\n{}\n{}\n{}\nnot a known hosts line\n@revoked host {}\n",
+            line("host", &a),
+            line("host,alias", &b),
+            line("[host]:2222", &c),
+            line(&hashed(&salt, "host"), &c),
+            line(&hashed(&salt, "elsewhere"), &c),
+            line("*.wild,host.wild", &a),
+            line("*", &a),
+            format_key(c.key_data()).unwrap(),
+        );
+        std::fs::write(&path, &original).unwrap();
+        let store = KnownHostsStore::new(&path);
+        let host = name("HOST", 22);
+
+        let preview = store.preview_remove_host(&host).unwrap();
+        assert_eq!(preview.removed_lines, [2, 3, 5]);
+        assert_eq!(preview.retained_wildcard_lines, [8]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let outcome = store.remove_host(&host).unwrap();
+        assert_eq!(outcome, preview);
+        let expected = format!(
+            "# keep me\n{}\n{}\n{}\n{}\n{}\nnot a known hosts line\n@revoked host {}\n",
+            line("alias", &b),
+            line("[host]:2222", &c),
+            line(&hashed(&salt, "elsewhere"), &c),
+            line("*.wild,host.wild", &a),
+            line("*", &a),
+            format_key(c.key_data()).unwrap(),
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+
+        let other_port = store.remove_host(&name("host", 2222)).unwrap();
+        assert_eq!(other_port.removed_lines, [3]);
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[host]:2222")
+        );
+    }
+
+    #[test]
+    fn remove_host_writes_nothing_without_a_match_and_creates_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = KnownHostsStore::default_path(dir.path());
+        let store = KnownHostsStore::new(&path);
+        let host = name("host", 22);
+
+        assert_eq!(store.remove_host(&host).unwrap(), RemoveOutcome::default());
+        assert!(!path.parent().unwrap().exists(), "no directory either");
+        assert_eq!(
+            store.preview_remove_host(&host).unwrap(),
+            RemoveOutcome::default()
+        );
+
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = format!("{}\r\n# c\n", line("other", &key()));
+        std::fs::write(&path, &original).unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(store.remove_host(&host).unwrap(), RemoveOutcome::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn remove_host_reports_a_busy_store_and_refuses_an_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = KnownHostsStore::default_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = format!("{}\n", line("host", &key()));
+        std::fs::write(&path, &original).unwrap();
+        let store = KnownHostsStore::new(&path).with_lock_timeout(Duration::ZERO);
+
+        let held = FileLock::try_acquire(path.parent().unwrap()).unwrap();
+        let err = store.remove_host(&name("host", 22)).unwrap_err();
+        assert!(
+            matches!(err, KnownHostsError::Lock(LockError::TimedOut(..))),
+            "{err}"
+        );
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let big = "#\n".repeat(MAX_LINES + 1);
+        std::fs::write(&path, &big).unwrap();
+        let err = store.remove_host(&name("host", 22)).unwrap_err();
+        assert!(matches!(err, KnownHostsError::TooLarge(_)), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), big);
     }
 }

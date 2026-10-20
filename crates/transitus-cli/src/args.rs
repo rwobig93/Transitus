@@ -2,8 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use transitus_core::build_info::RELEASE_VERSION_TEXT;
+use transitus_ssh::known_hosts::KnownHostsStore;
 
 /// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
 #[derive(Debug, Parser)]
@@ -21,6 +22,12 @@ pub enum Command {
     /// at once; otherwise it runs headless against the saved sessions. See
     /// docs/cli-scheduling.md for the exit codes.
     RunScript(RunScriptArgs),
+
+    /// Forget the stored identity of one server so the next connection asks about it again
+    ///
+    /// Clears an SSH known_hosts entry, or an RDP, FTPS or VNC certificate pin. Lists what
+    /// matches unless --yes is given. See docs/cli-scheduling.md.
+    ForgetHost(ForgetHostArgs),
 }
 
 #[derive(Clone, Debug, Args)]
@@ -165,6 +172,87 @@ impl ScriptArg {
     }
 }
 
+/// The protocols whose stored server identity `forget-host` can clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Protocol {
+    /// An entry in Transitus' own known_hosts file
+    Ssh,
+    /// A pinned RDP server certificate
+    Rdp,
+    /// A pinned VNC server certificate or RA2 key
+    Vnc,
+    /// A pinned FTPS server certificate
+    Ftps,
+}
+
+impl Protocol {
+    /// The port a session of this protocol uses unless it names another.
+    pub fn default_port(self) -> u16 {
+        match self {
+            Protocol::Ssh => 22,
+            Protocol::Rdp => 3389,
+            Protocol::Vnc => 5900,
+            Protocol::Ftps => 21,
+        }
+    }
+
+    /// The file under the data directory that holds the identities, where the protocol's own
+    /// store (transitus-ssh known_hosts.rs, transitus-rdp pins.rs, transitus-ftp tls.rs,
+    /// transitus-app vnc/pins.rs) keeps it.
+    pub fn store_path(self, data: &Path) -> PathBuf {
+        match self {
+            Protocol::Ssh => KnownHostsStore::default_path(data),
+            Protocol::Rdp => data.join("rdp").join("certificates"),
+            Protocol::Vnc => data.join("vnc").join("known_servers"),
+            Protocol::Ftps => data.join("ftp").join("certificates"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ForgetHostArgs {
+    /// The kind of identity to forget
+    #[arg(long, value_enum)]
+    pub protocol: Protocol,
+
+    /// The server's host name or address as the session spells it (an IPv6 address without
+    /// brackets)
+    pub host: String,
+
+    /// The server's port (default: 22 for ssh, 3389 for rdp, 5900 for vnc, 21 for ftps). Give
+    /// the port the session really connects to when it is not the protocol's own
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub port: Option<u16>,
+
+    /// Use DIR as the data directory instead of the Transitus one, laid out like a portable
+    /// install
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Remove the entries; without it they are only listed
+    #[arg(long)]
+    pub yes: bool,
+
+    /// Only list what matches (the default; refuses --yes)
+    #[arg(long, conflicts_with = "yes")]
+    pub dry_run: bool,
+
+    /// Wait up to this many seconds for another process to finish writing the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+}
+
+impl ForgetHostArgs {
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or_else(|| self.protocol.default_port())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +261,45 @@ mod tests {
         let line = ["transitus-cli", "run-script"].iter().chain(args);
         CommandLine::try_parse_from(line).map(|cli| match cli.command {
             Command::RunScript(args) => args,
+            Command::ForgetHost(_) => unreachable!("run-script was given"),
         })
+    }
+
+    fn parse_forget(args: &[&str]) -> Result<ForgetHostArgs, clap::Error> {
+        let line = ["transitus-cli", "forget-host"].iter().chain(args);
+        CommandLine::try_parse_from(line).map(|cli| match cli.command {
+            Command::ForgetHost(args) => args,
+            Command::RunScript(_) => unreachable!("forget-host was given"),
+        })
+    }
+
+    #[test]
+    fn forget_host_defaults_to_the_protocols_port_and_a_listing() {
+        for (protocol, port) in [("ssh", 22), ("rdp", 3389), ("vnc", 5900), ("ftps", 21)] {
+            let args = parse_forget(&["--protocol", protocol, "srv"]).expect(protocol);
+            assert_eq!(args.port(), port, "{protocol}");
+            assert!(!args.yes);
+            assert_eq!(args.lock_wait, 5);
+        }
+        let args = parse_forget(&["--protocol", "ssh", "srv", "--port", "2222", "--yes"])
+            .expect("explicit");
+        assert_eq!((args.port(), args.yes), (2222, true));
+    }
+
+    #[test]
+    fn forget_host_arguments_that_make_no_sense_are_usage_errors() {
+        for args in [
+            &["--protocol", "telnet", "srv"][..],
+            &["--protocol", "ssh"],
+            &["srv"],
+            &["--protocol", "ssh", "srv", "--port", "0"],
+            &["--protocol", "ssh", "srv", "--port", "70000"],
+            &["--protocol", "ssh", "srv", "--yes", "--dry-run"],
+            &["--protocol", "ssh", "srv", "--lock-wait", "3601"],
+        ] {
+            let err = parse_forget(args).expect_err(&format!("{args:?}"));
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+        }
     }
 
     #[test]

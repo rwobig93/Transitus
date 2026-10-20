@@ -17,7 +17,8 @@
 //! - VNC identities (`transitus-app` `vnc/pins.rs`): `host port kind fingerprint
 //!   [display=<text>]`, `kind` `tls` or `ra2`, the fingerprint in colon-separated hex, no
 //!   header; the first matching line counts. That grammar stays with its store and uses
-//!   [`PinFile`] for the I/O.
+//!   [`PinFile`] for the I/O; [`ServerPinLine`] reads just the part that names the server,
+//!   for tools that clear a server's pins without the VNC crates.
 
 use std::fmt;
 use std::io;
@@ -163,26 +164,45 @@ impl PinFile {
         Ok(())
     }
 
+    /// The lines `is_match` matches, without their line endings, in file order. Reads only:
+    /// no lock, nothing written.
+    pub fn matching(&self, is_match: impl Fn(&str) -> bool) -> Result<Vec<String>, PinFileError> {
+        Ok(self
+            .read()?
+            .lines()
+            .filter(|line| is_match(line))
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Drops every line `is_removed` matches (it sees the line without its line ending) and
     /// keeps all other bytes as they are. `false`, with the file not rewritten (nor created),
     /// when nothing matched.
     pub fn remove(&self, is_removed: impl Fn(&str) -> bool) -> Result<bool, PinFileError> {
+        Ok(!self.take(is_removed)?.is_empty())
+    }
+
+    /// [`Self::remove`], returning the dropped lines (without their line endings).
+    pub fn take(&self, is_removed: impl Fn(&str) -> bool) -> Result<Vec<String>, PinFileError> {
         if !self.path.exists() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let _lock = self.lock()?;
         let old = self.read()?;
-        let mut removed = false;
+        let mut removed = Vec::new();
         let kept: String = old
             .split_inclusive('\n')
             .filter(|raw| {
                 let line = raw.strip_suffix('\n').unwrap_or(raw);
-                let matched = is_removed(line.strip_suffix('\r').unwrap_or(line));
-                removed |= matched;
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let matched = is_removed(line);
+                if matched {
+                    removed.push(line.to_owned());
+                }
                 !matched
             })
             .collect();
-        if removed {
+        if !removed.is_empty() {
             AtomicWriter::write(&self.path, kept.as_bytes())?;
         }
         Ok(removed)
@@ -225,6 +245,16 @@ impl EndpointPinFile {
         endpoint.to_ascii_lowercase()
     }
 
+    /// The endpoint of a server as the RDP and FTPS stores write it: `host:port`, with an
+    /// IPv6 `host` in brackets.
+    pub fn endpoint(host: &str, port: u16) -> String {
+        if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+
     pub fn path(&self) -> &Path {
         self.file.path()
     }
@@ -253,9 +283,21 @@ impl EndpointPinFile {
 
     /// Removes the pin of `endpoint`; `false` when it had none.
     pub fn forget(&self, endpoint: &str) -> Result<bool, PinFileError> {
+        Ok(!self.take(endpoint)?.is_empty())
+    }
+
+    /// Removes the pin lines of `endpoint` and returns them.
+    pub fn take(&self, endpoint: &str) -> Result<Vec<String>, PinFileError> {
         let wanted = Self::key(endpoint);
         self.file
-            .remove(|line| Self::parse_line(line).is_some_and(|(e, _)| Self::key(e) == wanted))
+            .take(|line| Self::parse_line(line).is_some_and(|(e, _)| Self::key(e) == wanted))
+    }
+
+    /// The pin lines of `endpoint`, without removing them.
+    pub fn lines_of(&self, endpoint: &str) -> Result<Vec<String>, PinFileError> {
+        let wanted = Self::key(endpoint);
+        self.file
+            .matching(|line| Self::parse_line(line).is_some_and(|(e, _)| Self::key(e) == wanted))
     }
 
     /// The endpoint and fingerprint of a pin line, `None` for comments and unreadable lines.
@@ -266,6 +308,34 @@ impl EndpointPinFile {
         }
         let (endpoint, fingerprint) = line.split_once(char::is_whitespace)?;
         Some((endpoint, Fingerprint::parse(fingerprint.trim())?))
+    }
+}
+
+/// The server a VNC identity line (`host port kind fingerprint [display=<text>]`) names.
+/// Deliberately looser than the VNC store's own reader: the fingerprint and display fields
+/// only need to be present, so a line with a damaged fingerprint can still be cleared.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerPinLine<'a> {
+    host: &'a str,
+    port: u16,
+}
+
+impl<'a> ServerPinLine<'a> {
+    /// `None` for comments, blank lines and anything that is not a pin line.
+    pub fn parse(line: &'a str) -> Option<Self> {
+        let mut fields = line.split_whitespace();
+        let host = fields.next()?;
+        let port = fields.next()?.parse().ok()?;
+        matches!(fields.next()?, "tls" | "ra2").then_some(())?;
+        fields.next()?;
+        Some(Self { host, port })
+    }
+
+    /// Whether `line` is a pin of `host` (compared without regard to case) on `port`, of
+    /// either kind.
+    pub fn names(line: &str, host: &str, port: u16) -> bool {
+        ServerPinLine::parse(line)
+            .is_some_and(|pin| pin.port == port && pin.host.eq_ignore_ascii_case(host))
     }
 }
 
@@ -454,5 +524,65 @@ mod tests {
         assert_eq!(pins.pinned("host:1").expect("read"), Some(fp(0xcd)));
         assert_eq!(pins.pinned("Other:2").expect("read"), Some(fp(0xcd)));
         assert_eq!(pins.pinned("other:1").expect("read"), None);
+    }
+
+    #[test]
+    fn take_returns_the_dropped_lines_and_matching_reads_without_writing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pins");
+        std::fs::write(&path, "a 1\r\nb 2\na 3\n").expect("write");
+        let file = PinFile::new(&path);
+        let locked = FileLock::try_acquire(dir.path()).expect("lock");
+
+        let seen = file.matching(|line| line.starts_with('a')).expect("read");
+        assert_eq!(seen, ["a 1", "a 3"], "reading needs no lock");
+        drop(locked);
+
+        let taken = file.take(|line| line.starts_with('a')).expect("take");
+        assert_eq!(taken, ["a 1", "a 3"]);
+        assert_eq!(file_text(&path), "b 2\n");
+        assert!(file.take(|_| true).expect("take").len() == 1);
+        assert!(
+            PinFile::new(dir.path().join("none"))
+                .matching(|_| true)
+                .expect("read")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn endpoint_lines_are_listed_and_taken_by_endpoint_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pins = endpoint_pins(dir.path());
+        pins.pin("a:1", fp(1)).expect("pin");
+        pins.pin("b:1", fp(2)).expect("pin");
+        let before = file_text(pins.path());
+
+        assert_eq!(pins.lines_of("A:1").expect("read").len(), 1);
+        assert_eq!(file_text(pins.path()), before);
+        let taken = pins.take("A:1").expect("take");
+        assert_eq!(taken, [format!("a:1 {:?}", fp(1))]);
+        assert_eq!(pins.pinned("b:1").expect("read"), Some(fp(2)));
+        assert_eq!(EndpointPinFile::endpoint("h", 3389), "h:3389");
+        assert_eq!(EndpointPinFile::endpoint("::1", 21), "[::1]:21");
+    }
+
+    #[test]
+    fn server_pin_lines_name_the_server_for_either_kind() {
+        let tls = "Vnc.Lan 5900 tls AB:CD:EF";
+        let ra2 = "vnc.lan 5900 ra2 AB:CD:EF display=x";
+        assert!(ServerPinLine::names(tls, "vnc.lan", 5900));
+        assert!(ServerPinLine::names(ra2, "VNC.LAN", 5900));
+        assert!(!ServerPinLine::names(tls, "vnc.lan", 5901));
+        assert!(!ServerPinLine::names(tls, "other", 5900));
+        for other in [
+            "# vnc.lan 5900 tls AB",
+            "vnc.lan 5900 tls",
+            "vnc.lan 5900 sha1 AB",
+            "vnc.lan port tls AB",
+            "",
+        ] {
+            assert!(!ServerPinLine::names(other, "vnc.lan", 5900), "{other}");
+        }
     }
 }

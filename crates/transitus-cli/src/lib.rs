@@ -1,5 +1,6 @@
 //! `transitus-cli run-script`: runs Lua, JavaScript and Python scripts from a terminal, cron or
-//! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`.
+//! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`. `transitus-cli
+//! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity.
 //!
 //! # Where a script runs
 //!
@@ -29,6 +30,7 @@ mod args;
 mod detach;
 mod environment;
 mod exit;
+mod forget;
 mod headless;
 mod output;
 mod remote;
@@ -43,10 +45,11 @@ use transitus_core::build_info::VersionFlag;
 use transitus_core::storage::ensure_private_dir;
 use transitus_script::api::CancelToken;
 
-pub use args::{Command, CommandLine, RunScriptArgs, ScriptArg};
+pub use args::{Command, CommandLine, ForgetHostArgs, Protocol, RunScriptArgs, ScriptArg};
 pub use detach::Invocation;
 pub use environment::{Environment, Paths};
 pub use exit::{Exit, Failure};
+pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock};
 pub use output::Output;
 pub use run::ScriptRun;
@@ -88,10 +91,13 @@ impl Cli {
                 };
             }
         };
-        let Command::RunScript(args) = command.command;
         let failed = |failure: Failure| {
             Output::console().note(&failure.message);
             failure.exit
+        };
+        let args = match command.command {
+            Command::RunScript(args) => args,
+            Command::ForgetHost(args) => return forget_host(&args).unwrap_or_else(failed),
         };
         let env = match Environment::system() {
             Ok(env) => env,
@@ -122,6 +128,19 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .thread_name("transitus-cli")
         .enable_all()
         .build()
+}
+
+/// `forget-host`: prints what matches (and what was removed) and succeeds when there was
+/// nothing to remove.
+fn forget_host(args: &ForgetHostArgs) -> Result<Exit, Failure> {
+    let data = match &args.data_dir {
+        Some(dir) => dir.clone(),
+        None => Environment::system()?.paths.data,
+    };
+    for line in ForgetHost::new(args, data).run()?.lines() {
+        println!("{line}");
+    }
+    Ok(Exit::Success)
 }
 
 fn detach(

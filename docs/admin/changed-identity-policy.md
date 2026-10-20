@@ -21,4 +21,14 @@ Any other value (a DWORD other than 0 or 1, a non-boolean TOML value) is ignored
 
 ## Recovering a legitimately changed server
 
-Rotating a server certificate or host key then needs an administrator to update the stored identity: remove the old entry from the Transitus pin file or known_hosts store in the user's data directory, or briefly set the policy to `0`, and let the user connect once to pin the new identity
+Rotating a server certificate or host key then needs an administrator to clear the stored identity so that the user is asked about the new one. Run `transitus-cli forget-host` as the user whose data folder holds it, and let the user connect once to pin the new identity
+
+```bash
+transitus-cli forget-host --protocol ssh core-sw1.example.com            # lists the entries
+transitus-cli forget-host --protocol ssh core-sw1.example.com --yes      # removes them
+transitus-cli forget-host --protocol rdp 10.0.0.5 --port 3390 --yes
+```
+
+`--protocol` is `ssh`, `rdp`, `vnc` or `ftps`. Identities are stored per host and port: the command uses the protocol's standard port (22, 3389, 5900, 21) unless `--port` is given, and it does not read the user's sessions, so for a session on another port - also one it gets from a protocol profile - pass that port. It works while Transitus is running, and the next connection asks again. An entry in the user's own OpenSSH `~/.ssh/known_hosts` is only reported, with the `ssh-keygen -R` command that removes it. The options and exit codes are in [Run scripts from the command line and on a schedule](../cli-scheduling.md#forget-a-servers-stored-identity)
+
+Briefly setting the policy to `0` and letting the user accept the new identity in the prompt also works, but needs the policy rollout twice

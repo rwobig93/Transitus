@@ -58,6 +58,10 @@ Headless runs apply the same administrator policy as the window, and take a lock
 | `7` | Internal error |
 | `130` | Interrupted |
 
+## Forget a server's identity
+
+`transitus-cli forget-host --protocol ssh|rdp|vnc|ftps HOST [--port PORT]` lists the stored SSH host key, RDP or FTPS certificate pin or VNC identity of one server, and `--yes` removes it, so the next connection asks about the identity again. It works while Transitus runs. The port defaults to the protocol's own (22, 3389, 5900, 21); give `--port` when the session uses another one. Your OpenSSH `~/.ssh/known_hosts` is only reported, never edited. Exit codes: `0` success or nothing to remove, `2` usage error, `4` store busy, `7` unreadable store. See [Forget a server's stored identity](../cli-scheduling.md#forget-a-servers-stored-identity)
+
 ## Schedule it
 
 The guide has copy-paste setups: [cron on Linux](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition

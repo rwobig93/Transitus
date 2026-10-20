@@ -4,6 +4,8 @@ Audience: users who run Transitus scripts from a terminal, cron or Windows Task 
 
 `transitus-cli run-script` runs a Lua (`.lua`, `.luau`), JavaScript (`.js`, `.mjs`) or Python (`.py`) script without opening the Transitus window. When Transitus is running, the script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. Exit codes and a log file make it fit for cron and Task Scheduler, which start the runs: Transitus has no scheduler of its own
 
+`transitus-cli forget-host` is the other command: it clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity)
+
 The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](scripting-examples.md)
 
 ## Quickstart: run a script once
@@ -156,6 +158,42 @@ A task that runs while you are not signed in (`S4U`) only has access to local re
 `--detach` starts the same run as a background process and returns at once with code `0`, printing the process id and the log file. The background run writes to `--log FILE`, or to `transitus-cli.log` in the Transitus log folder (`%LOCALAPPDATA%\Transitus\logs` on Windows, `~/.local/share/Transitus/logs` on Linux, `data/logs` for portable installs). Its exit code is not reported anywhere but the log, so schedulers that track the result should run without `--detach`
 
 On Windows the background process has no console and is not stopped by closing the window it was started from. On Linux it runs in its own process group, out of reach of the terminal's Ctrl-C
+
+## Forget a server's stored identity
+
+`transitus-cli forget-host` clears what Transitus remembers about one server's identity - an SSH host key, or an RDP, FTPS or VNC certificate or key - so the next connection to it asks about the identity again, as on a first connection. Use it after a server was reinstalled or its certificate or host key was rotated on purpose, or when [changed identities cannot be accepted](admin/changed-identity-policy.md#recovering-a-legitimately-changed-server). It works while Transitus is running: the files are written under the same lock, and the window reads them again on its next connect
+
+Without `--yes` it only lists what it would remove
+
+```bash
+transitus-cli forget-host --protocol ssh core-sw1.example.com
+```
+
+```text
+would remove /home/me/.local/share/Transitus/ssh/known_hosts line 12
+1 entry would be removed; run again with --yes to remove it
+```
+
+```bash
+transitus-cli forget-host --protocol ssh core-sw1.example.com --yes
+transitus-cli forget-host --protocol rdp 10.0.0.5 --port 3390 --yes
+transitus-cli forget-host --protocol vnc lab-pc --yes
+```
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--protocol ssh\|rdp\|vnc\|ftps` | required | Which stored identity: `ssh` the entries in Transitus' own `ssh/known_hosts`, `rdp` the pinned certificates in `rdp/certificates`, `ftps` those in `ftp/certificates`, `vnc` the certificates and RA2 keys in `vnc/known_servers` |
+| `HOST` | required | The host name or address as the session spells it (an IPv6 address without brackets); case does not matter |
+| `--port PORT` | `22` for ssh, `3389` for rdp, `5900` for vnc, `21` for ftps | The server's port. Identities are stored per host and port, and the CLI does not look at your sessions, so for a session that uses another port - also one it inherits from a protocol profile - give that port |
+| `--yes` | off | Remove the entries; without it they are only listed (`--dry-run` says the same and refuses `--yes`) |
+| `--data-dir DIR` | your Transitus folders | Use `DIR` as the data folder instead, laid out like a portable install |
+| `--lock-wait SECONDS` | `5` | Waits up to this long for another process that is writing the same store |
+
+Only the lines of that host and port are removed (both kinds for VNC); other servers, other ports, comments and lines Transitus cannot read stay as they are. SSH entries that name the host, hashed or not, are removed; a line that lists several names loses just this host. A line that matches through a wildcard pattern (`*.example.com`) also covers other hosts, so it is reported and kept: edit it by hand if it should go
+
+Your OpenSSH file `~/.ssh/known_hosts` is never changed. When it has an entry for the host, the command prints its line and the `ssh-keygen -R` command that removes it; Transitus reads that file too, so the host stays known while the entry is there
+
+The command prints one line per entry and a count, and `nothing to remove` (exit code `0`) when the file or the host is not there. Its exit codes are `0` success, `2` usage error (an unknown protocol, no host, a host name that cannot be an identity), `4` another process held the store longer than `--lock-wait`, and `7` a store that cannot be read (for instance larger than 1 MiB), which is then left unchanged
 
 ## Credentials
 

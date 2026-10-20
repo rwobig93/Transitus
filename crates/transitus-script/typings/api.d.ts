@@ -46,6 +46,8 @@ export type BroadcastTarget =
 export interface Button {
 	/** One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name. */
 	action: Record<string, string>;
+	/** Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal. */
+	hook_args?: string[];
 	label: string;
 }
 

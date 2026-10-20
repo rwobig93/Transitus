@@ -3594,6 +3594,11 @@ pub const BAR_BUTTON_REMOVE: &str = "Remove";
 pub const BAR_PLACEHOLDER_LABEL: &str = "Label";
 pub const BAR_PLACEHOLDER_TEXT: &str = "Text to send, e.g. show version\\r";
 pub const BAR_CHOOSE_SCRIPT: &str = "Choose a script";
+pub const BAR_PLACEHOLDER_ARG_NAME: &str = "Argument name";
+pub const BAR_PLACEHOLDER_ARG_VALUE: &str = "Value, read as transitus.args";
+pub const BAR_ARG_EQUALS: &str = "=";
+pub const BAR_ARG_ADD: &str = "Add argument";
+pub const BAR_ARG_REMOVE: &str = "Remove argument";
 pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
 pub const BAR_SCRIPTS_UNAVAILABLE: &str =
     "The script library cannot be read, so scripts cannot be listed";
@@ -3644,6 +3649,8 @@ pub fn bar_button_problem(problem: &ButtonProblem) -> String {
         ButtonProblem::TextTooLong => format!("Use at most {MAX_TEXT_BYTES} bytes of text"),
         ButtonProblem::Escape(error) => format!("The text is not valid: {error}"),
         ButtonProblem::NoScript => "Choose the script to run".to_owned(),
+        ButtonProblem::ScriptArg { position, error } => format!("Argument {position}: {error}"),
+        ButtonProblem::ScriptArgs(error) => format!("The arguments are not valid: {error}"),
         ButtonProblem::ScriptMissing(name) => {
             format!("The script `{name}` is not in the script library")
         }

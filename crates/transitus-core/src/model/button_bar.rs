@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::button_bar::ButtonAction;
+use crate::button_bar::{ButtonAction, HookArgs};
 use crate::model::id_type;
 
 id_type!(ButtonBarId, "Unique id of a [`ButtonBar`].");
@@ -15,6 +15,11 @@ pub struct Button {
     /// `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.
     #[cfg_attr(feature = "jsonschema", schemars(schema_with = "action_schema"))]
     pub action: ButtonAction,
+    /// Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as
+    /// `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal.
+    #[serde(default, skip_serializing_if = "HookArgs::is_empty")]
+    #[cfg_attr(feature = "jsonschema", schemars(with = "Vec<String>"))]
+    pub hook_args: HookArgs,
 }
 
 /// `ButtonAction` as the JSON schema subset the API typings support: a one-entry object.
@@ -61,10 +66,12 @@ mod tests {
                 Button {
                     label: "Ping".into(),
                     action: send("ping {host}\\r"),
+                    hook_args: Default::default(),
                 },
                 Button {
                     label: "Show version".into(),
                     action: send("show version\\r"),
+                    hook_args: Default::default(),
                 },
             ],
             schema_version: ButtonBar::SCHEMA_VERSION,

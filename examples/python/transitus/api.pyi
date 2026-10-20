@@ -66,6 +66,8 @@ class Button(TypedDict):
 
 	action: dict[str, str]
 	"""One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name."""
+	hook_args: NotRequired[list[str]]
+	"""Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal."""
 	label: str
 
 class ButtonBar(TypedDict):

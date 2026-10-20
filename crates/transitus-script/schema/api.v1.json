@@ -182,6 +182,13 @@
           "description": "One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`,\n`{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.",
           "type": "object"
         },
+        "hook_args": {
+          "description": "Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as\n`[\"mode=quick\"]`; at most 8, names unique, no credential-like names, values literal.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "label": {
           "type": "string"
         }

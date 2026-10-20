@@ -85,6 +85,7 @@ Select a bar in the **Button bar** tab and use the **Buttons** list below its na
 - a **Label** of 1 to 40 characters without control characters. Two buttons may share a label
 - a kind, **Send text** or **Run script**
 - for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a script chosen from your script library
+- for **Run script**, up to 8 **arguments**, each a name and a value (see [Script arguments](#script-arguments))
 - **Up**, **Down** and **Remove**, which move the button one place or delete it
 
 A **Send text** row also has a credential line below it, so you never type a credential id
@@ -106,6 +107,17 @@ A script must be in the scripts folder when you open the dialog, the same rule a
 
 The keyboard reaches every control with Tab, in reading order. After **Up** or **Down** the focus stays on the button you moved, and after **Remove** it stays at the same place in the list. Enter saves the bar, as in the other tabs
 
+## Script arguments
+
+A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none, as does a script started from the Scripts panel
+
+- A button has at most 8 arguments and each name is used once
+- A name has 1 to 64 letters, digits, `_` or `-`
+- A value is at most 256 bytes and holds no control characters. It is passed as typed: `{host}`, `{vault:...}` and other tokens are not expanded and nothing is asked per click
+- A name that looks like a credential (for example `password`, `token`, `secret`, `passphrase`, `api_key` or `pin`) is refused. Keep secrets in the [vault](vault.md) and have the script read them from there
+
+The rules are checked while you type and again when a bar is loaded or imported. A bar that breaks one is refused as a whole, like a bad string. Switching a row to **Send text** drops its arguments. An older Transitus version that reads a bar with arguments ignores them
+
 ## What a button string can contain
 
 | Syntax | Meaning |
@@ -122,7 +134,7 @@ The keyboard reaches every control with Tab, in reading order. After **Up** or *
 
 Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported or saved, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
 
-A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A bar whose script hook names no library script is refused as a whole on import
+A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A script button can also carry fixed arguments, stored as `hook_args = ['mode=quick']` next to the action; a button without arguments has no such line. A bar whose script hook names no library script is refused as a whole on import
 
 ## Passwords and secrets
 

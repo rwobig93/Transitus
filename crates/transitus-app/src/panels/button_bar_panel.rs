@@ -983,7 +983,7 @@ impl ButtonBarPanel {
         self.notice = None;
         match button.action {
             ButtonAction::RunScriptHook(hook) => {
-                if let Err(err) = self.hooks.run(&hook) {
+                if let Err(err) = self.hooks.run(&hook, &button.hook_args) {
                     self.notice = Some(strings::button_bars_hook_error(&err));
                 }
                 Task::none()
@@ -1073,7 +1073,7 @@ impl ButtonBarPanel {
         match button.action {
             ButtonAction::RunScriptHook(hook) => self
                 .hooks
-                .run(&hook)
+                .run(&hook, &button.hook_args)
                 .map(|()| Task::none())
                 .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err))),
             ButtonAction::SendString(text) => {
@@ -1567,10 +1567,11 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use transitus_core::button_bar::{Piece, ScriptHookId};
+    use transitus_core::button_bar::{HookArg, HookArgs, Piece, ScriptHookId};
     use transitus_core::model::Button;
     use transitus_core::storage::AtomicWriter;
     use transitus_vault::Vault;
@@ -1795,6 +1796,7 @@ mod tests {
                 .map(|(label, action)| Button {
                     label: (*label).into(),
                     action: action.clone(),
+                    hook_args: Default::default(),
                 })
                 .collect(),
             schema_version: ButtonBar::SCHEMA_VERSION,
@@ -3215,40 +3217,104 @@ mod tests {
         assert_eq!(sink.written(), b"a");
     }
 
-    #[test]
-    fn invoke_runs_a_script_hook_and_reports_a_failing_one() {
-        struct Recording(std::rc::Rc<RefCell<Vec<String>>>);
-        impl ScriptHooks for Recording {
-            fn is_registered(&self, _hook: &ScriptHookId) -> bool {
-                true
-            }
-            fn run(
-                &self,
-                hook: &ScriptHookId,
-            ) -> Result<(), transitus_core::button_bar::HookError> {
-                self.0.borrow_mut().push(hook.0.clone());
-                Ok(())
-            }
+    type Ran = std::rc::Rc<RefCell<Vec<(String, BTreeMap<String, String>)>>>;
+
+    /// A script engine that records the hooks it is asked to run with their arguments.
+    #[derive(Clone, Default)]
+    struct RecordingHooks(Ran);
+
+    impl ScriptHooks for RecordingHooks {
+        fn is_registered(&self, _hook: &ScriptHookId) -> bool {
+            true
         }
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        fn run(
+            &self,
+            hook: &ScriptHookId,
+            args: &HookArgs,
+        ) -> Result<(), transitus_core::button_bar::HookError> {
+            self.0.borrow_mut().push((hook.0.clone(), args.to_map()));
+            Ok(())
+        }
+    }
+
+    fn quick_args() -> HookArgs {
+        HookArgs::new(vec![
+            HookArg::parse("mode=quick").expect("arg"),
+            HookArg::parse("target=a=b").expect("arg"),
+        ])
+        .expect("args")
+    }
+
+    fn expected_args() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("mode".to_owned(), "quick".to_owned()),
+            ("target".to_owned(), "a=b".to_owned()),
+        ])
+    }
+
+    /// A bar with one script button that carries `args`.
+    fn bar_with_hook_args(name: &str, args: HookArgs) -> ButtonBar {
         let hook = ButtonAction::RunScriptHook(ScriptHookId("backup.lua".into()));
-        let ops = bar("Ops", &[("Backup", hook)]);
+        let mut ops = bar(name, &[("Backup", hook)]);
+        ops.buttons[0].hook_args = args;
+        ops
+    }
+
+    #[test]
+    fn invoke_runs_a_script_hook_with_its_arguments_and_reports_a_failing_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar_with_hook_args("Ops", quick_args());
         let ops_id = ops.id;
         let mut panel = panel_with(&dir, vec![ops]);
         let sink = Recorder::with_sessions(vec![active(None)]);
-        let ran = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let hooks = RecordingHooks::default();
 
         assert!(matches!(
             panel.invoke(TabId::test(1), ops_id, 0, &sink),
             Err(InvokeError::Failed(reason)) if reason == "The script engine is not available"
         ));
-        panel.set_hooks(Box::new(Recording(ran.clone())));
+        panel.set_hooks(Box::new(hooks.clone()));
         let _ = panel
             .invoke(TabId::test(1), ops_id, 0, &sink)
             .expect("hook runs");
 
-        assert_eq!(*ran.borrow(), ["backup.lua"]);
+        assert_eq!(
+            *hooks.0.borrow(),
+            [("backup.lua".to_owned(), expected_args())]
+        );
+    }
+
+    #[test]
+    fn pressing_a_script_button_hands_its_arguments_to_the_hook() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar_with_hook_args("Ops", quick_args())]);
+        let sink = Recorder::default();
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            *hooks.0.borrow(),
+            [("backup.lua".to_owned(), expected_args())]
+        );
+    }
+
+    #[test]
+    fn a_script_button_without_arguments_runs_with_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar_with_hook_args("Ops", HookArgs::default())]);
+        let sink = Recorder::default();
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            *hooks.0.borrow(),
+            [("backup.lua".to_owned(), BTreeMap::new())]
+        );
     }
 
     /// The widget that holds keyboard focus after the panel's `focus_changed(true)` task ran

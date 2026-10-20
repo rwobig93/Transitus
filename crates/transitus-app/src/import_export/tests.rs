@@ -124,6 +124,7 @@ impl Data {
                     EscapedString::parse(&format!("login {{vault:{}}}\\r", bar_credential.0))
                         .expect("button string"),
                 ),
+                hook_args: Default::default(),
             }],
             schema_version: ButtonBar::SCHEMA_VERSION,
         };

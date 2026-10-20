@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced::Task;
 use tokio::sync::mpsc;
-use transitus_core::button_bar::{HookError, ScriptHookId, ScriptHooks};
+use transitus_core::button_bar::{HookArgs, HookError, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
@@ -75,8 +75,8 @@ const MAX_LINE_CHARS: usize = 2_000;
 #[derive(Clone, Debug)]
 pub enum Event {
     Host(HostCall),
-    /// A button bar asked to run library script `name`.
-    Hook(String),
+    /// A button bar asked to run library script `name` with the button's arguments.
+    Hook(String, HookArgs),
     Run(RunId, RunEvent),
 }
 
@@ -332,9 +332,9 @@ impl Automation {
                     };
                 }
             }
-            Message::Event(Event::Hook(name)) => {
+            Message::Event(Event::Hook(name, args)) => {
                 if let Some(panel) = panel {
-                    self.start(&name, panel);
+                    self.start(&name, args.to_map(), panel);
                 }
             }
             Message::Event(Event::Run(id, event)) => {
@@ -344,7 +344,7 @@ impl Automation {
             }
             Message::Panel(panel::Message::Run(name)) => {
                 if let Some(panel) = panel {
-                    self.start(&name, panel);
+                    self.start(&name, BTreeMap::new(), panel);
                 }
             }
             Message::Panel(panel::Message::Refresh) => {
@@ -449,8 +449,8 @@ impl Automation {
         }
     }
 
-    /// Starts library script `name` on a thread of its own.
-    fn start(&mut self, name: &str, panel: &mut ScriptsPanel) {
+    /// Starts library script `name` with `args` on a thread of its own.
+    fn start(&mut self, name: &str, args: BTreeMap<String, String>, panel: &mut ScriptsPanel) {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
             return;
@@ -467,7 +467,7 @@ impl Automation {
         let cancel = CancelToken::new();
         let request = RunRequest {
             path,
-            args: BTreeMap::new(),
+            args,
             cancel: cancel.clone(),
             log: Arc::new(PanelLog {
                 run: id,
@@ -533,12 +533,12 @@ impl ScriptHooks for LibraryHooks {
             .is_ok_and(|path| self.scripts.registry().resolve(&path).is_ok())
     }
 
-    fn run(&self, hook: &ScriptHookId) -> Result<(), HookError> {
+    fn run(&self, hook: &ScriptHookId, args: &HookArgs) -> Result<(), HookError> {
         if !self.is_registered(hook) {
             return Err(HookError::NotRegistered(hook.clone()));
         }
         self.events
-            .send(Event::Hook(hook.0.clone()))
+            .send(Event::Hook(hook.0.clone(), args.clone()))
             .map_err(|_| HookError::EngineUnavailable)
     }
 }

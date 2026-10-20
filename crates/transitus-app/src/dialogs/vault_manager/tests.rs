@@ -668,6 +668,7 @@ impl Place {
                             EscapedString::parse(&format!("{{{token}:{}}}\\r", id.0))
                                 .expect("text"),
                         ),
+                        hook_args: Default::default(),
                     }],
                     schema_version: ButtonBar::SCHEMA_VERSION,
                 };

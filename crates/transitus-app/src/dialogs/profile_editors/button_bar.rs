@@ -19,7 +19,9 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
-use transitus_core::button_bar::{ButtonAction, EscapedString, Positioned, ScriptHookId, Segment};
+use transitus_core::button_bar::{
+    ButtonAction, EscapedString, HookArg, HookArgError, HookArgs, Positioned, ScriptHookId, Segment,
+};
 use transitus_core::model::{Button, ButtonBar, CredentialRef};
 use transitus_core::profiles::{AcceptAll, ProfileValidator};
 use transitus_core::variables::Variable;
@@ -102,6 +104,13 @@ pub enum ButtonProblem {
     TextTooLong,
     Escape(Positioned),
     NoScript,
+    /// Argument `position` (from 1) is not valid.
+    ScriptArg {
+        position: usize,
+        error: HookArgError,
+    },
+    /// The arguments together are not valid (a name given twice).
+    ScriptArgs(HookArgError),
     /// The hook names no script of the library.
     ScriptMissing(String),
     /// The library cannot be read, so the hook is not checked; a warning, the save goes on.
@@ -126,6 +135,12 @@ pub enum Edit {
     Kind(usize, Kind),
     Text(usize, String),
     Hook(usize, String),
+    /// Adds an empty argument to the script button.
+    AddArg(usize),
+    /// Removes argument `.1` of the button.
+    RemoveArg(usize, usize),
+    ArgName(usize, usize, String),
+    ArgValue(usize, usize, String),
     /// The credential the row's insert buttons act on (not part of the bar).
     PickCredential(usize, CredentialRef),
     /// Appends the picked credential's password token to the text.
@@ -149,6 +164,7 @@ enum Part {
     InsertPassword,
     InsertUsername,
     PasswordEnter,
+    AddArg,
 }
 
 impl Part {
@@ -164,8 +180,16 @@ impl Part {
             Self::InsertPassword => "insert-password",
             Self::InsertUsername => "insert-username",
             Self::PasswordEnter => "password-enter",
+            Self::AddArg => "add-arg",
         }
     }
+}
+
+/// One argument of a script button as typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ArgDraft {
+    name: String,
+    value: String,
 }
 
 /// A button as typed. Both kinds keep what was typed for them, so switching the kind back and
@@ -180,6 +204,8 @@ struct ButtonDraft {
     /// `text` parsed, kept so typing parses once and the view and the save only read it.
     parsed: Result<EscapedString, Positioned>,
     hook: Option<String>,
+    /// The arguments of a script button; empty for a send button.
+    args: Vec<ArgDraft>,
     /// The credential picked for the insert buttons: a helper of the editor, never saved.
     pick: Option<CredentialRef>,
 }
@@ -193,6 +219,7 @@ impl ButtonDraft {
             text: String::new(),
             parsed: EscapedString::parse_positioned(""),
             hook: None,
+            args: Vec::new(),
             pick: None,
         }
     }
@@ -225,9 +252,36 @@ impl ButtonDraft {
             ButtonAction::RunScriptHook(hook) => {
                 draft.kind = Kind::Script;
                 draft.hook = Some(hook.0.clone());
+                draft.args = button
+                    .hook_args
+                    .iter()
+                    .map(|arg| ArgDraft {
+                        name: arg.name().to_owned(),
+                        value: arg.value().to_owned(),
+                    })
+                    .collect();
             }
         }
         draft
+    }
+
+    /// The typed arguments, each checked, then together.
+    fn parsed_args(&self) -> Result<HookArgs, Vec<ButtonProblem>> {
+        let mut problems = Vec::new();
+        let mut parsed = Vec::new();
+        for (index, arg) in self.args.iter().enumerate() {
+            match HookArg::new(&arg.name, &arg.value) {
+                Ok(arg) => parsed.push(arg),
+                Err(error) => problems.push(ButtonProblem::ScriptArg {
+                    position: index + 1,
+                    error,
+                }),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        HookArgs::new(parsed).map_err(|error| vec![ButtonProblem::ScriptArgs(error)])
     }
 
     fn set_text(&mut self, text: String) {
@@ -241,12 +295,17 @@ impl ButtonDraft {
             && self.kind == other.kind
             && match self.kind {
                 Kind::Send => self.text == other.text,
-                Kind::Script => self.hook == other.hook,
+                Kind::Script => self.hook == other.hook && self.args == other.args,
             }
     }
 
     fn id(&self, part: Part) -> Id {
         Id::from(format!("bar-button-{}-{}", self.uid, part.name()))
+    }
+
+    /// The id of the `field` (`name` or `value`) of argument `arg`.
+    fn arg_id(&self, arg: usize, field: &str) -> Id {
+        Id::from(format!("bar-button-{}-arg-{arg}-{field}", self.uid))
     }
 
     /// What is wrong with the button, warnings included (see [`ButtonProblem::blocks`]); `scripts`
@@ -270,27 +329,41 @@ impl ButtonDraft {
                     problems.push(ButtonProblem::Escape(error.clone()));
                 }
             }
-            Kind::Script => match (&self.hook, scripts) {
-                (None, _) => problems.push(ButtonProblem::NoScript),
-                (Some(hook), None) => problems.push(ButtonProblem::ScriptUnverified(hook.clone())),
-                (Some(hook), Some(scripts)) if !scripts.contains(hook) => {
-                    problems.push(ButtonProblem::ScriptMissing(hook.clone()));
+            Kind::Script => {
+                match (&self.hook, scripts) {
+                    (None, _) => problems.push(ButtonProblem::NoScript),
+                    (Some(hook), None) => {
+                        problems.push(ButtonProblem::ScriptUnverified(hook.clone()));
+                    }
+                    (Some(hook), Some(scripts)) if !scripts.contains(hook) => {
+                        problems.push(ButtonProblem::ScriptMissing(hook.clone()));
+                    }
+                    (Some(_), Some(_)) => {}
                 }
-                (Some(_), Some(_)) => {}
-            },
+                if let Err(found) = self.parsed_args() {
+                    problems.extend(found);
+                }
+            }
         }
         problems
     }
 
     /// The button, when the draft describes one (see [`Self::problems`] for what is missing).
     fn button(&self) -> Option<Button> {
-        let action = match self.kind {
-            Kind::Send => ButtonAction::SendString(self.parsed.clone().ok()?),
-            Kind::Script => ButtonAction::RunScriptHook(ScriptHookId(self.hook.clone()?)),
+        let (action, hook_args) = match self.kind {
+            Kind::Send => (
+                ButtonAction::SendString(self.parsed.clone().ok()?),
+                HookArgs::default(),
+            ),
+            Kind::Script => (
+                ButtonAction::RunScriptHook(ScriptHookId(self.hook.clone()?)),
+                self.parsed_args().ok()?,
+            ),
         };
         Some(Button {
             label: self.label.clone(),
             action,
+            hook_args,
         })
     }
 
@@ -395,6 +468,10 @@ impl ButtonBarEditor {
             .unwrap_or_default()
     }
 
+    fn arg_mut(&mut self, index: usize, arg: usize) -> Option<&mut ArgDraft> {
+        self.buttons.get_mut(index)?.args.get_mut(arg)
+    }
+
     fn focus_part(&mut self, index: usize, part: Part) {
         self.focus = self.buttons.get(index).map(|draft| draft.id(part));
     }
@@ -479,6 +556,9 @@ impl ProfileEditor for ButtonBarEditor {
             Edit::Kind(index, kind) => {
                 if let Some(draft) = self.buttons.get_mut(index) {
                     draft.kind = kind;
+                    if kind == Kind::Send {
+                        draft.args.clear();
+                    }
                 }
             }
             Edit::Text(index, text) => {
@@ -489,6 +569,33 @@ impl ProfileEditor for ButtonBarEditor {
             Edit::Hook(index, hook) => {
                 if let Some(draft) = self.buttons.get_mut(index) {
                     draft.hook = Some(hook);
+                }
+            }
+            Edit::AddArg(index) => {
+                if let Some(draft) = self.buttons.get_mut(index)
+                    && draft.args.len() < HookArgs::MAX
+                {
+                    draft.args.push(ArgDraft::default());
+                    let added = draft.args.len() - 1;
+                    self.focus = Some(draft.arg_id(added, "name"));
+                }
+            }
+            Edit::RemoveArg(index, arg) => {
+                if let Some(draft) = self.buttons.get_mut(index)
+                    && arg < draft.args.len()
+                {
+                    draft.args.remove(arg);
+                    self.focus_part(index, Part::AddArg);
+                }
+            }
+            Edit::ArgName(index, arg, name) => {
+                if let Some(slot) = self.arg_mut(index, arg) {
+                    slot.name = name;
+                }
+            }
+            Edit::ArgValue(index, arg, value) => {
+                if let Some(slot) = self.arg_mut(index, arg) {
+                    slot.value = value;
                 }
             }
             Edit::PickCredential(index, id) => {
@@ -638,6 +745,41 @@ impl ButtonBarEditor {
         .into()
     }
 
+    /// The arguments of a script row: a name and a value per argument, then the Add control.
+    fn args_view(index: usize, draft: &ButtonDraft) -> Element<'_, Edit> {
+        let mut args = column![].spacing(4);
+        for (arg, typed) in draft.args.iter().enumerate() {
+            args = args.push(
+                row![
+                    style::text_field(strings::BAR_PLACEHOLDER_ARG_NAME, &typed.name)
+                        .id(draft.arg_id(arg, "name"))
+                        .on_input(move |name| Edit::ArgName(index, arg, name))
+                        .font(MONO_FONT)
+                        .width(LABEL_WIDTH),
+                    text(strings::BAR_ARG_EQUALS),
+                    style::text_field(strings::BAR_PLACEHOLDER_ARG_VALUE, &typed.value)
+                        .id(draft.arg_id(arg, "value"))
+                        .on_input(move |value| Edit::ArgValue(index, arg, value))
+                        .font(MONO_FONT)
+                        .width(Length::Fill),
+                    key_button(text(strings::BAR_ARG_REMOVE))
+                        .id(draft.arg_id(arg, "remove"))
+                        .on_press(Edit::RemoveArg(index, arg))
+                        .style(style::button_danger),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        args.push(
+            key_button(text(strings::BAR_ARG_ADD))
+                .id(draft.id(Part::AddArg))
+                .on_press_maybe((draft.args.len() < HookArgs::MAX).then_some(Edit::AddArg(index)))
+                .style(style::button_secondary),
+        )
+        .into()
+    }
+
     fn row_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         let count = self.buttons.len();
         let action: Element<'a, Edit> = match draft.kind {
@@ -697,6 +839,7 @@ impl ButtonBarEditor {
             if let Some(hint) = hint {
                 cell = cell.push(text(hint).size(12).style(secondary_text));
             }
+            cell = cell.push(Self::args_view(index, draft));
         }
         for problem in draft.problems(self.script_names()) {
             let line = text(strings::bar_button_problem(&problem)).size(12);
@@ -783,10 +926,12 @@ mod tests {
                 action: ButtonAction::SendString(
                     EscapedString::parse("show version\\r").expect("parse"),
                 ),
+                hook_args: Default::default(),
             },
             Button {
                 label: "Backup".to_owned(),
                 action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
+                hook_args: Default::default(),
             },
         ];
         bar
@@ -923,6 +1068,137 @@ mod tests {
         assert_eq!(
             bar.buttons[0].action,
             ButtonAction::RunScriptHook(ScriptHookId("network/audit.py".to_owned()))
+        );
+    }
+
+    fn type_arg(editor: &mut ButtonBarEditor, button: usize, name: &str, value: &str) {
+        editor.edit(Edit::AddArg(button));
+        let arg = editor.buttons[button].args.len() - 1;
+        editor.edit(Edit::ArgName(button, arg, name.to_owned()));
+        editor.edit(Edit::ArgValue(button, arg, value.to_owned()));
+    }
+
+    fn saved_args(editor: &ButtonBarEditor, button: usize) -> Vec<String> {
+        let bar = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("builds");
+        Vec::<String>::from(bar.buttons[button].hook_args.clone())
+    }
+
+    #[test]
+    fn arguments_typed_for_a_script_button_end_up_in_the_saved_button() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Backup", "backup.lua");
+        type_arg(&mut editor, 0, "mode", "quick");
+        type_arg(&mut editor, 0, "target", "a=b");
+
+        assert_eq!(saved_args(&editor, 0), ["mode=quick", "target=a=b"]);
+        assert!(editor.is_dirty());
+        editor.edit(Edit::RemoveArg(0, 0));
+        assert_eq!(saved_args(&editor, 0), ["target=a=b"]);
+        drop(editor.view());
+
+        let bar = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("builds");
+        let reopened = editor_over(&bar, &LIBRARY);
+        assert!(!reopened.is_dirty());
+        assert_eq!(saved_args(&reopened, 0), ["target=a=b"]);
+    }
+
+    #[test]
+    fn an_invalid_argument_is_worded_under_the_button_and_blocks_the_save() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Backup", "backup.lua");
+        type_arg(&mut editor, 0, "mode", "quick");
+        type_arg(&mut editor, 0, "db_password", "x");
+        type_arg(&mut editor, 0, "mode", "slow");
+        editor.edit(Edit::AddArg(0));
+
+        let found = editor.problems(0);
+        assert_eq!(
+            found,
+            [
+                ButtonProblem::ScriptArg {
+                    position: 2,
+                    error: HookArgError::Credential("db_password".to_owned())
+                },
+                ButtonProblem::ScriptArg {
+                    position: 4,
+                    error: HookArgError::NameEmpty
+                },
+            ]
+        );
+        assert!(found.iter().all(ButtonProblem::blocks));
+        let blocked = problems_of(&editor);
+        assert!(
+            blocked[0].starts_with("Button 1 (Backup): Argument 2: "),
+            "{blocked:?}"
+        );
+        assert!(
+            blocked[0].contains("looks like a credential"),
+            "{blocked:?}"
+        );
+
+        editor.edit(Edit::RemoveArg(0, 3));
+        editor.edit(Edit::RemoveArg(0, 1));
+        assert_eq!(
+            editor.problems(0),
+            [ButtonProblem::ScriptArgs(HookArgError::Duplicate(
+                "mode".to_owned()
+            ))]
+        );
+        assert!(problems_of(&editor)[0].contains("given twice"));
+        editor.edit(Edit::ArgName(0, 1, "other".to_owned()));
+        assert_eq!(saved_args(&editor, 0), ["mode=quick", "other=slow"]);
+        editor.edit(Edit::ArgValue(
+            0,
+            1,
+            "x".repeat(HookArg::MAX_VALUE_BYTES + 1),
+        ));
+        assert!(matches!(
+            editor.problems(0)[..],
+            [ButtonProblem::ScriptArg {
+                position: 2,
+                error: HookArgError::ValueTooLong(_)
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_button_takes_at_most_eight_arguments_and_switching_to_send_drops_them() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Backup", "backup.lua");
+        for n in 0..HookArgs::MAX + 2 {
+            type_arg(&mut editor, 0, &format!("a{n}"), "x");
+        }
+        assert_eq!(editor.buttons[0].args.len(), HookArgs::MAX);
+        assert_eq!(saved_args(&editor, 0).len(), HookArgs::MAX);
+
+        editor.edit(Edit::Kind(0, Kind::Send));
+        editor.edit(Edit::Text(0, "echo\r".to_owned()));
+        assert!(editor.buttons[0].args.is_empty());
+        editor.edit(Edit::Kind(0, Kind::Script));
+        assert!(saved_args(&editor, 0).is_empty());
+        editor.edit(Edit::Kind(0, Kind::Send));
+        assert!(saved_args(&editor, 0).is_empty());
+    }
+
+    #[test]
+    fn removing_an_argument_returns_focus_to_the_add_argument_control() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Backup", "backup.lua");
+        editor.edit(Edit::AddArg(0));
+        assert_eq!(
+            editor.take_focus(),
+            Some(editor.buttons[0].arg_id(0, "name"))
+        );
+
+        editor.edit(Edit::RemoveArg(0, 0));
+
+        assert_eq!(
+            editor.take_focus(),
+            Some(editor.buttons[0].id(Part::AddArg))
         );
     }
 
@@ -1313,10 +1589,29 @@ mod tests {
                 id(2, "text"),
                 id(2, "up"),
                 id(2, "remove"),
+                id(2, "add-arg"),
                 format!("{:?}", Id::new(ADD_ID)),
             ]
             .into();
             assert_eq!(order, expected);
+        }
+
+        #[test]
+        fn the_arguments_of_a_script_row_are_reached_after_its_controls() {
+            let mut editor = empty_editor();
+            add_script(&mut editor, "Backup", "backup.lua");
+            type_arg(&mut editor, 0, "mode", "quick");
+
+            let order = tab_order(&editor);
+
+            let id = |part: &str| format!("{:?}", Id::from(format!("bar-button-1-{part}")));
+            let tail = [
+                id("arg-0-name"),
+                id("arg-0-value"),
+                id("arg-0-remove"),
+                id("add-arg"),
+            ];
+            assert_eq!(order[order.len() - 5..order.len() - 1], tail);
         }
 
         #[test]
@@ -1584,7 +1879,7 @@ mod tests {
                 self.0.contains(&hook.0.as_str())
             }
 
-            fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+            fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
                 Ok(())
             }
         }
@@ -1607,10 +1902,12 @@ mod tests {
                         action: ButtonAction::SendString(
                             EscapedString::parse("show version\\r").expect("parse"),
                         ),
+                        hook_args: Default::default(),
                     },
                     Button {
                         label: "Backup".to_owned(),
                         action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
+                        hook_args: Default::default(),
                     },
                 ]
             );

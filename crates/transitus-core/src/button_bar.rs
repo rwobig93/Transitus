@@ -21,6 +21,7 @@
 //! typo cannot silently send literal text to a device.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -408,6 +409,171 @@ impl fmt::Display for ScriptHookId {
     }
 }
 
+/// Why a script hook argument is refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HookArgError {
+    #[error("expected name=value")]
+    MissingEquals,
+    #[error("the argument name is empty")]
+    NameEmpty,
+    #[error("the argument name `{0}` is longer than {max} characters", max = HookArg::MAX_NAME_CHARS)]
+    NameTooLong(String),
+    #[error("the argument name `{0}` may only hold letters, digits, `_` and `-`")]
+    NameCharacters(String),
+    #[error("`{0}` looks like a credential; secrets belong in the vault, not in an argument")]
+    Credential(String),
+    #[error("the value of `{0}` is longer than {max} bytes", max = HookArg::MAX_VALUE_BYTES)]
+    ValueTooLong(String),
+    #[error("the value of `{0}` holds a control character")]
+    ValueControl(String),
+    #[error("the argument `{0}` is given twice")]
+    Duplicate(String),
+    #[error("a button takes at most {max} arguments", max = HookArgs::MAX)]
+    TooMany,
+}
+
+/// One fixed `name=value` argument a button hands to its script as `transitus.args`. The value
+/// is literal: nothing in it is expanded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookArg {
+    name: String,
+    value: String,
+}
+
+impl HookArg {
+    pub const MAX_NAME_CHARS: usize = 64;
+    pub const MAX_VALUE_BYTES: usize = 256;
+
+    /// Parts of argument names that mark a credential; such arguments are refused.
+    const CREDENTIAL_WORDS: [&'static str; 9] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "credential",
+    ];
+
+    pub fn new(name: &str, value: &str) -> Result<Self, HookArgError> {
+        if name.is_empty() {
+            return Err(HookArgError::NameEmpty);
+        }
+        if name.chars().count() > Self::MAX_NAME_CHARS {
+            return Err(HookArgError::NameTooLong(name.to_owned()));
+        }
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(HookArgError::NameCharacters(name.to_owned()));
+        }
+        if Self::looks_like_credential(name) {
+            return Err(HookArgError::Credential(name.to_owned()));
+        }
+        if value.len() > Self::MAX_VALUE_BYTES {
+            return Err(HookArgError::ValueTooLong(name.to_owned()));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(HookArgError::ValueControl(name.to_owned()));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+
+    /// Parses `name=value`; the value is everything after the first `=`.
+    pub fn parse(text: &str) -> Result<Self, HookArgError> {
+        let (name, value) = text.split_once('=').ok_or(HookArgError::MissingEquals)?;
+        Self::new(name, value)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    fn looks_like_credential(name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        Self::CREDENTIAL_WORDS
+            .iter()
+            .any(|word| name.contains(word))
+            || ["pin", "pwd", "pass"].contains(&name.as_str())
+            || ["_pin", "-pin", "_pwd", "-pwd"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+    }
+}
+
+impl fmt::Display for HookArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}={}", self.name, self.value)
+    }
+}
+
+/// The arguments of one button: at most [`HookArgs::MAX`], names unique. Stored as a list of
+/// `name=value` strings and checked whenever one is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>", into = "Vec<String>")]
+pub struct HookArgs(Vec<HookArg>);
+
+impl HookArgs {
+    pub const MAX: usize = 8;
+
+    pub fn new(args: Vec<HookArg>) -> Result<Self, HookArgError> {
+        if args.len() > Self::MAX {
+            return Err(HookArgError::TooMany);
+        }
+        for (index, arg) in args.iter().enumerate() {
+            if args[..index].iter().any(|seen| seen.name == arg.name) {
+                return Err(HookArgError::Duplicate(arg.name.clone()));
+            }
+        }
+        Ok(Self(args))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &HookArg> {
+        self.0.iter()
+    }
+
+    /// The arguments as a script run takes them.
+    pub fn to_map(&self) -> BTreeMap<String, String> {
+        self.0
+            .iter()
+            .map(|arg| (arg.name.clone(), arg.value.clone()))
+            .collect()
+    }
+}
+
+impl TryFrom<Vec<String>> for HookArgs {
+    type Error = HookArgError;
+
+    fn try_from(lines: Vec<String>) -> Result<Self, HookArgError> {
+        Self::new(
+            lines
+                .iter()
+                .map(|line| HookArg::parse(line))
+                .collect::<Result<_, _>>()?,
+        )
+    }
+}
+
+impl From<HookArgs> for Vec<String> {
+    fn from(args: HookArgs) -> Self {
+        args.0.iter().map(HookArg::to_string).collect()
+    }
+}
+
 /// What a button does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ButtonAction {
@@ -429,7 +595,7 @@ pub enum HookError {
 /// The seam to the script engine (8-2): which hooks exist and running one.
 pub trait ScriptHooks {
     fn is_registered(&self, hook: &ScriptHookId) -> bool;
-    fn run(&self, hook: &ScriptHookId) -> Result<(), HookError>;
+    fn run(&self, hook: &ScriptHookId, args: &HookArgs) -> Result<(), HookError>;
 }
 
 /// The hooks until 8-2 lands: none exist, and running one fails visibly.
@@ -441,7 +607,7 @@ impl ScriptHooks for NoScriptEngine {
         false
     }
 
-    fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+    fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
         Err(HookError::EngineUnavailable)
     }
 }
@@ -791,10 +957,12 @@ mod tests {
                         EscapedString::parse(&format!("{{vault:{}}}\\r", credential.0))
                             .expect("parses"),
                     ),
+                    hook_args: Default::default(),
                 },
                 Button {
                     label: "Backup".into(),
                     action: ButtonAction::RunScriptHook(ScriptHookId("backup".into())),
+                    hook_args: Default::default(),
                 },
             ],
             schema_version: ButtonBar::SCHEMA_VERSION,
@@ -808,7 +976,7 @@ mod tests {
             self.0.contains(&hook.0.as_str())
         }
 
-        fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+        fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
             Ok(())
         }
     }
@@ -866,7 +1034,7 @@ mod tests {
     #[test]
     fn running_a_hook_without_an_engine_reports_it_unavailable() {
         assert_eq!(
-            NoScriptEngine.run(&ScriptHookId("backup".into())),
+            NoScriptEngine.run(&ScriptHookId("backup".into()), &HookArgs::default()),
             Err(HookError::EngineUnavailable)
         );
     }
@@ -912,5 +1080,150 @@ mod tests {
         store.save(&bar).expect("save");
 
         assert_eq!(store.load(bar.id).expect("load").into_value(), bar);
+    }
+
+    fn arg_error(text: &str) -> HookArgError {
+        HookArg::parse(text).expect_err(text)
+    }
+
+    #[test]
+    fn an_argument_parses_and_keeps_equals_signs_inside_the_value() {
+        let arg = HookArg::parse("mode=quick").expect("parses");
+        assert_eq!((arg.name(), arg.value()), ("mode", "quick"));
+        let arg = HookArg::parse("query=a=b=c").expect("parses");
+        assert_eq!((arg.name(), arg.value()), ("query", "a=b=c"));
+        let arg = HookArg::parse("empty=").expect("an empty value is allowed");
+        assert_eq!(arg.value(), "");
+        let longest = format!("{}=x", "n".repeat(HookArg::MAX_NAME_CHARS));
+        HookArg::parse(&longest).expect("the longest name");
+        let widest = format!("a={}", "v".repeat(HookArg::MAX_VALUE_BYTES));
+        HookArg::parse(&widest).expect("the longest value");
+    }
+
+    #[test]
+    fn an_argument_breaking_a_rule_is_refused_with_that_rule() {
+        let long_name = format!("{}=x", "n".repeat(HookArg::MAX_NAME_CHARS + 1));
+        let long_value = format!("a={}", "v".repeat(HookArg::MAX_VALUE_BYTES + 1));
+        assert_eq!(arg_error("novalue"), HookArgError::MissingEquals);
+        assert_eq!(arg_error("=x"), HookArgError::NameEmpty);
+        assert!(matches!(
+            arg_error(&long_name),
+            HookArgError::NameTooLong(_)
+        ));
+        for name in ["a b", "a.b", "na\u{ef}ve", "a\tb", " a"] {
+            assert!(
+                matches!(
+                    arg_error(&format!("{name}=x")),
+                    HookArgError::NameCharacters(_)
+                ),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "password",
+            "DB_PASSWORD",
+            "passwd",
+            "passphrase",
+            "client-secret",
+            "api_token",
+            "apikey",
+            "api-key",
+            "credential",
+            "pin",
+            "pwd",
+            "pass",
+            "card_pin",
+            "db-pwd",
+        ] {
+            assert_eq!(
+                arg_error(&format!("{name}=x")),
+                HookArgError::Credential(name.to_owned()),
+                "{name}"
+            );
+        }
+        for name in ["mode", "pinned", "passenger", "spin"] {
+            HookArg::parse(&format!("{name}=x")).unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        assert!(matches!(
+            arg_error(&long_value),
+            HookArgError::ValueTooLong(_)
+        ));
+        for value in ["a\nb", "a\rb", "a\0b", "a\u{7f}b", "a\u{85}b"] {
+            assert!(
+                matches!(
+                    arg_error(&format!("a={value}")),
+                    HookArgError::ValueControl(_)
+                ),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ninth_argument_and_a_repeated_name_are_refused() {
+        let args = |count: usize| -> Result<HookArgs, HookArgError> {
+            HookArgs::new(
+                (0..count)
+                    .map(|n| HookArg::new(&format!("a{n}"), "x").expect("arg"))
+                    .collect(),
+            )
+        };
+        assert!(args(HookArgs::MAX).is_ok());
+        assert_eq!(args(HookArgs::MAX + 1), Err(HookArgError::TooMany));
+        assert_eq!(
+            HookArgs::try_from(vec!["a=1".to_owned(), "b=2".to_owned(), "a=3".to_owned()]),
+            Err(HookArgError::Duplicate("a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_bar_without_arguments_is_written_as_before_and_one_with_arguments_round_trips() {
+        let plain = sample_bar(CredentialRef::random());
+        let json = serde_json::to_string(&plain).expect("serialize");
+        assert!(!json.contains("hook_args"), "{json}");
+        let toml = toml::to_string(&plain).expect("toml");
+        assert!(!toml.contains("hook_args"), "{toml}");
+
+        let mut bar = plain.clone();
+        bar.buttons[1].hook_args =
+            HookArgs::try_from(vec!["mode=quick".to_owned(), "target=a=b".to_owned()])
+                .expect("args");
+        let toml = toml::to_string(&bar).expect("toml");
+        assert!(
+            toml.contains("hook_args = [\"mode=quick\", \"target=a=b\"]"),
+            "{toml}"
+        );
+        assert_eq!(toml::from_str::<ButtonBar>(&toml).expect("reads"), bar);
+        let json = serde_json::to_string(&bar).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<ButtonBar>(&json).expect("reads"),
+            bar
+        );
+        assert_eq!(bar.buttons[1].hook_args.to_map().len(), 2);
+    }
+
+    #[test]
+    fn a_bar_file_or_export_with_a_bad_argument_is_refused() {
+        let mut bar = sample_bar(CredentialRef::random());
+        bar.buttons[1].hook_args = HookArgs::try_from(vec!["mode=quick".to_owned()]).expect("args");
+        let good = toml::to_string(&bar).expect("toml");
+        for bad in ["password=x", "a b=x", "mode", "mode=a\nb"] {
+            let edited = good.replace("mode=quick", bad);
+            assert!(toml::from_str::<ButtonBar>(&edited).is_err(), "{bad}");
+        }
+        let twice = good.replace("\"mode=quick\"", "\"mode=quick\", \"mode=slow\"");
+        assert!(toml::from_str::<ButtonBar>(&twice).is_err());
+
+        let export = BarExport::from_bars([&bar]).to_toml().expect("export");
+        let hooks = Hooks(vec!["backup"]);
+        assert_eq!(
+            BarExport::import(&export, &hooks).expect("imports")[0].buttons[1].hook_args,
+            bar.buttons[1].hook_args
+        );
+        let refused = export.replace("mode=quick", "token=x");
+        assert!(matches!(
+            BarExport::import(&refused, &hooks),
+            Err(ImportError::Format(_))
+        ));
     }
 }

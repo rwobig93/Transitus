@@ -185,6 +185,7 @@ fn bar(name: &str, text: &str) -> ButtonBar {
         buttons: vec![Button {
             label: "Send".into(),
             action: ButtonAction::SendString(EscapedString::parse(text).expect("button string")),
+            hook_args: Default::default(),
         }],
         schema_version: ButtonBar::SCHEMA_VERSION,
     }

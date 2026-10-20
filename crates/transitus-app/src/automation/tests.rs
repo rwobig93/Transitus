@@ -17,6 +17,7 @@ use crate::session::test_support::{Harness, RecordingTransport, bounded};
 use crate::session::transports::{Connector, Launch};
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{Content, TabId};
+use transitus_core::button_bar::HookArg;
 
 /// Hands the one connection its recording transport.
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);
@@ -288,6 +289,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
     let entry = |label: &str, text: &str| Button {
         label: label.into(),
         action: ButtonAction::SendString(EscapedString::parse(text).expect("parses")),
+        hook_args: Default::default(),
     };
     let bar = ButtonBar {
         id: ButtonBarId::random(),
@@ -544,6 +546,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
         buttons: vec![Button {
             label: "Ls".into(),
             action: ButtonAction::SendString(EscapedString::parse("ls\\r").expect("parses")),
+            hook_args: Default::default(),
         }],
         schema_version: ButtonBar::SCHEMA_VERSION,
     };
@@ -612,7 +615,8 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
 
     let (mut h, tab, _transport) = connected().await;
     let mut automation = Automation::default();
-    let mut rx = automation.events_rx.take().expect("events");
+    let (events, mut rx) = mpsc::unbounded_channel();
+    automation.events = events;
     let mut panels = Panels::default();
     let _ = automation.open(
         h.dir.path(),
@@ -691,11 +695,18 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
     assert!(hooks.is_registered(&hook("backup.lua")));
     assert!(!hooks.is_registered(&hook("../outside.lua")));
     assert_eq!(
-        hooks.run(&hook("missing.lua")),
+        hooks.run(&hook("missing.lua"), &HookArgs::default()),
         Err(HookError::NotRegistered(hook("missing.lua")))
     );
-    hooks.run(&hook("backup.lua")).expect("started");
-    assert!(matches!(rx.try_recv(), Ok(Event::Hook(name)) if name == "backup.lua"));
+    hooks
+        .run(&hook("backup.lua"), &HookArgs::default())
+        .expect("started");
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::Hook(name, args)) if name == "backup.lua" && args.is_empty())
+    );
+    let args = HookArgs::new(vec![HookArg::parse("mode=quick").expect("arg")]).expect("args");
+    hooks.run(&hook("backup.lua"), &args).expect("started");
+    assert!(matches!(rx.try_recv(), Ok(Event::Hook(_, sent)) if sent == args));
 }
 
 #[test]
@@ -800,7 +811,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
     assert!(!hooks.is_registered(&hook("default.lua")));
     assert!(!hooks.is_registered(&hook("../outside.lua")));
     assert_eq!(
-        hooks.run(&hook("../outside.lua")),
+        hooks.run(&hook("../outside.lua"), &HookArgs::default()),
         Err(HookError::NotRegistered(hook("../outside.lua")))
     );
 }
@@ -1182,4 +1193,73 @@ async fn the_gui_host_reads_a_vault_created_after_it_was_built() {
     );
     let password = host.resolve_password(entry.id).await.expect("password");
     assert_eq!(password.expose_secret(), "s3cret");
+}
+
+/// A button hook's arguments reach the script as `transitus.args`; a run from the Scripts panel
+/// has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_event_runs_the_script_with_the_arguments_of_the_button() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
+        .expect("register");
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    let library = automation.library.clone().expect("library");
+    std::fs::write(
+        library.root().join("args.lua"),
+        "print(tostring(transitus.args.mode) .. '|' .. tostring(transitus.args.target))",
+    )
+    .expect("script");
+    let (events, mut rx) = mpsc::unbounded_channel();
+    automation.events = events;
+    let mut rdp = RdpSessions::default();
+    let args = HookArgs::new(vec![
+        HookArg::parse("mode=quick").expect("arg"),
+        HookArg::parse("target=a=b").expect("arg"),
+    ])
+    .expect("args");
+
+    let mut lines_of = async |message: Message, automation: &mut Automation| {
+        let _ = automation.update(
+            message,
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        let mut lines = Vec::new();
+        loop {
+            match rx.recv().await.expect("the run reports") {
+                Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
+                Event::Run(_, RunEvent::Finished { succeeded }) => {
+                    assert!(succeeded, "{lines:?}");
+                    return lines;
+                }
+                _ => {}
+            }
+        }
+    };
+
+    let hooked = lines_of(
+        Message::Event(Event::Hook("args.lua".to_owned(), args)),
+        &mut automation,
+    )
+    .await;
+    let listed = lines_of(
+        Message::Panel(panel::Message::Run("args.lua".to_owned())),
+        &mut automation,
+    )
+    .await;
+
+    assert_eq!(hooked, ["quick|a=b"]);
+    assert_eq!(listed, ["nil|nil"]);
 }

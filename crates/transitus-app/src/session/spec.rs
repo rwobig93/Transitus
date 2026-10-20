@@ -26,7 +26,7 @@
 //! the locked vault asks once to unlock it before it falls back to 3 and 4.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -36,7 +36,7 @@ use transitus_core::model::{
     SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
-use transitus_core::storage::TypedStore;
+use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
@@ -794,6 +794,108 @@ pub fn saved_session_id(key: &str) -> Option<SessionId> {
     }
 }
 
+const SESSION_BACKUPS: usize = 5;
+
+/// Why a saved session cannot be reconnected as the store holds it now. A manual reconnect
+/// keeps the old settings of a [`Gone`](Self::Gone) session; an automatic one stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedStop {
+    /// The session was deleted.
+    Gone,
+    /// The session is now of another kind (its label) than the one the tab runs.
+    ProtocolChanged(&'static str),
+    /// The store or the session's file could not be read.
+    Unreadable(String),
+    /// The saved settings cannot be connected (the text says why).
+    Invalid(&'static str),
+}
+
+impl From<SavedStop> for SpecError {
+    fn from(stop: SavedStop) -> Self {
+        match stop {
+            SavedStop::Gone => Self::NotFound,
+            SavedStop::ProtocolChanged(kind) => Self::Unsupported(kind),
+            SavedStop::Unreadable(reason) => Self::Chain(reason),
+            SavedStop::Invalid(reason) => Self::Chain(reason.to_owned()),
+        }
+    }
+}
+
+/// A saved session as the store holds it now, with the store it was read from (jump hosts
+/// resolve through it). Every reconnect, manual or automatic, starts from this read.
+pub struct SavedSession {
+    pub store: TypedStore<Session>,
+    pub session: Session,
+}
+
+impl SavedSession {
+    /// Reads session `id` from the store in data directory `dir`.
+    pub fn read(dir: &Path, id: SessionId) -> Result<Self, SavedStop> {
+        let store = TypedStore::<Session>::open(dir, SESSION_BACKUPS)
+            .map_err(|err| SavedStop::Unreadable(err.to_string()))?;
+        match store.load(id) {
+            Ok(loaded) => Ok(Self {
+                session: loaded.into_value(),
+                store,
+            }),
+            Err(LoadError::NotFound(_)) => Err(SavedStop::Gone),
+            Err(err) => Err(SavedStop::Unreadable(err.to_string())),
+        }
+    }
+
+    /// [`read`](Self::read), `None` when the session is gone or unreadable (logged), for the
+    /// readers that fall back to what the tab has.
+    pub fn found(dir: &Path, id: SessionId) -> Option<Self> {
+        match Self::read(dir, id) {
+            Ok(saved) => Some(saved),
+            Err(SavedStop::Unreadable(error)) => {
+                tracing::warn!(%error, "a saved session could not be read");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The serial settings to connect with: the session must still be a serial session with
+    /// a port.
+    pub fn serial(&self) -> Result<&SerialSessionConfig, SavedStop> {
+        let ProtocolConfig::Serial(serial) = &self.session.protocol else {
+            return Err(SavedStop::ProtocolChanged(
+                self.session.protocol.kind_label(),
+            ));
+        };
+        if serial.port.trim().is_empty() {
+            return Err(SavedStop::Invalid(
+                crate::strings::SAVED_STOP_NO_SERIAL_PORT,
+            ));
+        }
+        Ok(serial)
+    }
+}
+
+/// Finds the saved session behind a tab's key in the store as it is at each
+/// [`read`](Self::read). It holds no store, so it can move to a connection's task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedResolver {
+    dir: PathBuf,
+    id: SessionId,
+}
+
+impl SavedResolver {
+    /// The resolver for tab key `key` (any protocol's, [`saved_session_id`]); `None` for a quick
+    /// key, or without a data directory.
+    pub fn for_key(dir: Option<&Path>, key: &str) -> Option<Self> {
+        Some(Self {
+            dir: dir?.to_owned(),
+            id: saved_session_id(key)?,
+        })
+    }
+
+    pub fn read(&self) -> Result<SavedSession, SavedStop> {
+        SavedSession::read(&self.dir, self.id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1169,6 +1271,137 @@ mod tests {
             .expect_err("cycle");
 
         assert!(matches!(error, SpecError::Chain(text) if text.contains("cycle")));
+    }
+
+    fn serial_config(port: &str) -> ProtocolConfig {
+        ProtocolConfig::Serial(SerialSessionConfig {
+            port: port.into(),
+            baud_rate: 9600,
+            data_bits: DataBits::Eight,
+            parity: Parity::None,
+            stop_bits: StopBits::One,
+            flow_control: FlowControl::None,
+            credential: None,
+        })
+    }
+
+    /// `session` saved in a new data directory, and its resolver.
+    fn saved_in_store(session: &Session) -> (tempfile::TempDir, SavedResolver) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        TypedStore::<Session>::open(dir.path(), SESSION_BACKUPS)
+            .expect("store")
+            .save(session)
+            .expect("save");
+        let resolver = SavedResolver::for_key(Some(dir.path()), &session.id.0.to_string())
+            .expect("a saved key");
+        (dir, resolver)
+    }
+
+    #[test]
+    fn the_resolver_reads_only_saved_keys_with_a_data_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let quick = SessionKey::Quick(QuickConnect {
+            protocol: QuickProtocol::Telnet,
+            username: None,
+            host: "switch".into(),
+            port: 23,
+        });
+        let saved = SessionKey::Saved(SessionId::random()).to_string();
+
+        assert_eq!(
+            SavedResolver::for_key(Some(dir.path()), &quick.to_string()),
+            None
+        );
+        assert_eq!(SavedResolver::for_key(None, &saved), None);
+        assert!(SavedResolver::for_key(Some(dir.path()), &saved).is_some());
+    }
+
+    #[test]
+    fn the_resolver_reads_the_session_as_it_is_stored_now() {
+        let mut session = ssh_session("console", None);
+        session.protocol = serial_config("COM3");
+        let (dir, resolver) = saved_in_store(&session);
+
+        session.protocol = serial_config("COM7");
+        TypedStore::<Session>::open(dir.path(), SESSION_BACKUPS)
+            .expect("store")
+            .save(&session)
+            .expect("edit");
+
+        let saved = resolver.read().expect("readable");
+        assert_eq!(saved.session, session);
+        assert_eq!(
+            saved.serial().map(|serial| serial.port.as_str()),
+            Ok("COM7")
+        );
+    }
+
+    #[test]
+    fn the_resolver_says_why_a_session_cannot_be_reconnected() {
+        let mut session = ssh_session("console", None);
+        session.protocol = serial_config("COM3");
+        let (dir, resolver) = saved_in_store(&session);
+        let store = TypedStore::<Session>::open(dir.path(), SESSION_BACKUPS).expect("store");
+
+        session.protocol = serial_config("  ");
+        store.save(&session).expect("no port");
+        assert_eq!(
+            resolver.read().expect("readable").serial().err(),
+            Some(SavedStop::Invalid(
+                crate::strings::SAVED_STOP_NO_SERIAL_PORT
+            ))
+        );
+
+        session.protocol = ssh_session("console", None).protocol;
+        store.save(&session).expect("retyped");
+        assert_eq!(
+            resolver.read().expect("readable").serial().err(),
+            Some(SavedStop::ProtocolChanged("SSH"))
+        );
+
+        store.delete(session.id).expect("delete");
+        assert_eq!(resolver.read().err(), Some(SavedStop::Gone));
+    }
+
+    #[test]
+    fn an_unreadable_session_file_is_a_reason_of_its_own() {
+        let mut session = ssh_session("console", None);
+        session.protocol = serial_config("COM3");
+        let (dir, resolver) = saved_in_store(&session);
+        let name = format!("{}.toml", session.id.0);
+        let file = walkdir(dir.path())
+            .into_iter()
+            .find(|path| path.file_name().is_some_and(|file| file == name.as_str()))
+            .expect("the session's file");
+        for backup in walkdir(dir.path()) {
+            if backup != file {
+                std::fs::remove_file(backup).expect("no backups");
+            }
+        }
+        std::fs::write(&file, "not = [toml").expect("corrupt");
+
+        assert!(matches!(
+            resolver.read().err(),
+            Some(SavedStop::Unreadable(_))
+        ));
+        assert!(
+            SavedSession::found(dir.path(), session.id).is_none(),
+            "the readers that fall back see nothing"
+        );
+    }
+
+    /// Every file under `dir`.
+    fn walkdir(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files.extend(walkdir(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
     }
 
     #[test]

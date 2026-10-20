@@ -7602,6 +7602,60 @@ mod tests {
         connected(&mut app, tab).await;
     }
 
+    /// Connects the saved Telnet session of `dir`, then saves it with host `host` and ends the
+    /// tab, ready to be reconnected.
+    async fn saved_tab_edited_to(app: &mut App, dir: &tempfile::TempDir, host: &str) -> TabId {
+        use transitus_core::model::{ProtocolConfig, Session};
+
+        let id = telnet_session(dir);
+        let _ = app.session_tree_action(session_tree::Action::Connect(id));
+        let tab = app.sessions.tabs().last().expect("the saved session's tab");
+        connected(app, tab).await;
+        let store =
+            transitus_core::storage::TypedStore::<Session>::open(dir.path(), 5).expect("store");
+        let mut session = store.load(id).expect("saved").into_value();
+        if let ProtocolConfig::Telnet(telnet) = &mut session.protocol {
+            telnet.host = host.into();
+        }
+        store.save(&session).expect("edit");
+        app.sessions.disconnect(tab);
+        app.refresh_tab_status();
+        tab
+    }
+
+    fn connects_to(app: &App, tab: TabId) -> Option<&str> {
+        app.sessions
+            .spec(tab)
+            .and_then(crate::session::spec::ConnectSpec::host_port)
+            .map(|(host, _)| host)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enter_reconnects_a_saved_tab_with_the_session_as_it_is_now() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = saved_tab_edited_to(&mut app, &dir, "edited.lan").await;
+        assert_eq!(connects_to(&app, tab), Some("switch.lan"));
+
+        press_enter(&mut app);
+
+        assert_eq!(connects_to(&app, tab), Some("edited.lan"));
+        connected(&mut app, tab).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_reconnect_chord_reads_the_saved_session_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = saved_tab_edited_to(&mut app, &dir, "edited.lan").await;
+        let main = app.windows.main_window();
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Reconnect));
+
+        assert_eq!(connects_to(&app, tab), Some("edited.lan"));
+        connected(&mut app, tab).await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_reconnect_request_does_nothing_when_the_session_does_not_offer_reconnect() {
         let dir = tempfile::tempdir().expect("tempdir");

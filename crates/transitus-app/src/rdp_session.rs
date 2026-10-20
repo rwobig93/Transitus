@@ -64,7 +64,6 @@ use transitus_core::model::{
     RdpChannelSettings, RdpMonitorChoice, RdpSecurity, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
-use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
@@ -89,8 +88,8 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, pars
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
-    CredentialUsername, SharedTabTitle, folder_for_title, local_username, quick_chain,
-    session_chain,
+    CredentialUsername, SavedSession, SharedTabTitle, folder_for_title, local_username,
+    quick_chain, session_chain,
 };
 use crate::session::status_bar::{
     BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
@@ -102,8 +101,6 @@ use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
 
-/// Backups kept by the session store opened for connecting (reads only).
-const STORE_BACKUPS: usize = 5;
 /// How long a new session waits for its display to report a size before it connects anyway.
 pub const START_FALLBACK: Duration = Duration::from_millis(750);
 
@@ -648,32 +645,17 @@ impl RdpSessions {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Option<Result<RdpTarget, String>> {
-        let store = self.store()?;
-        let session = Self::read(&store, id)?;
+        let dir = self.data_dir.as_deref()?;
+        let SavedSession { store, session } = SavedSession::found(dir, id)?;
         let mut target = RdpTarget::from_session(&session, &store, proxy, locked_proxy)?;
-        if let (Ok(target), Some(dir)) = (&mut target, self.data_dir.as_deref()) {
+        if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, &session, &self.tab_title_default.get());
         }
         Some(target)
     }
 
-    fn store(&self) -> Option<TypedStore<Session>> {
-        TypedStore::<Session>::open(self.data_dir.as_deref()?, STORE_BACKUPS).ok()
-    }
-
     fn load(&self, id: SessionId) -> Option<Session> {
-        Self::read(&self.store()?, id)
-    }
-
-    fn read(store: &TypedStore<Session>, id: SessionId) -> Option<Session> {
-        match store.load(id) {
-            Ok(loaded) => Some(loaded.into_value()),
-            Err(LoadError::NotFound(_)) => None,
-            Err(err) => {
-                tracing::warn!(error = %err, "a saved session could not be read");
-                None
-            }
-        }
+        SavedSession::found(self.data_dir.as_deref()?, id).map(|saved| saved.session)
     }
 
     /// The channel settings the session of `key` stores now (7-4); a quick connect has the

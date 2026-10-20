@@ -64,9 +64,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::{Task, window};
 use tokio::sync::{mpsc, oneshot};
-use transitus_core::model::{Session, SessionId};
+use transitus_core::model::SessionId;
 use transitus_core::settings::ProxyMode;
-use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
@@ -81,14 +80,11 @@ use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::START_FALLBACK;
-use crate::session::spec::folder_for_title;
+use crate::session::spec::{SavedSession, folder_for_title};
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, TabId};
-
-/// Backups kept by the session store opened for connecting (reads only).
-const STORE_BACKUPS: usize = 5;
 
 /// The key a VNC tab carries as its session key (kept apart from terminal and RDP keys, so those
 /// integrations skip these tabs on a layout restore). It names what to connect, never a
@@ -298,15 +294,7 @@ impl VncSessions {
     /// The target of saved session `id`; `None` when it is missing, unreadable or not VNC.
     fn saved_target(id: SessionId, env: &ConnectEnv<'_>) -> Option<Result<VncTarget, String>> {
         let dir = env.data_dir?;
-        let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).ok()?;
-        let session = match store.load(id) {
-            Ok(loaded) => loaded.into_value(),
-            Err(LoadError::NotFound(_)) => return None,
-            Err(err) => {
-                tracing::warn!(error = %err, "a saved session could not be read");
-                return None;
-            }
-        };
+        let SavedSession { store, session } = SavedSession::found(dir, id)?;
         let mut target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
         if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, &session, env.tab_title);

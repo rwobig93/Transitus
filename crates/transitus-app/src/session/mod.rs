@@ -67,9 +67,8 @@ use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{Session, SessionId, TerminalSettings};
+use transitus_core::model::{SessionId, TerminalSettings};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
-use transitus_core::storage::{LoadError, TypedStore};
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -94,7 +93,9 @@ use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
-use self::spec::{ConnectSpec, CredentialUsername, SessionKey, SharedTabTitle, SpecError, Target};
+use self::spec::{
+    ConnectSpec, CredentialUsername, SavedSession, SessionKey, SharedTabTitle, SpecError, Target,
+};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
@@ -110,9 +111,6 @@ use crate::window_modes::{self, WindowModes};
 use crate::workspace::{
     self, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, TabId, TitleRule,
 };
-
-/// Backups kept by the session store opened for connecting (reads only).
-const STORE_BACKUPS: usize = 5;
 
 /// Every event of the session integration. Routed by `App::update` to [`Sessions::update`].
 #[derive(Clone, Debug)]
@@ -760,13 +758,7 @@ impl Sessions {
         locked: &LockedFields,
     ) -> Result<ConnectSpec, SpecError> {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
-        let store = TypedStore::<Session>::open(dir, STORE_BACKUPS)
-            .map_err(|err| SpecError::Chain(err.to_string()))?;
-        let session = match store.load(id) {
-            Ok(loaded) => loaded.into_value(),
-            Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
-            Err(err) => return Err(SpecError::Chain(err.to_string())),
-        };
+        let SavedSession { store, session } = SavedSession::read(dir, id)?;
         let mut spec = ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)?;
         spec.folder = spec::folder_for_title(dir, &session, &self.tab_title_default.get());
         Ok(spec)

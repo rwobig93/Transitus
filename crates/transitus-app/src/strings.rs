@@ -50,7 +50,7 @@ use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
 };
 use crate::session::connect::{ConnectionState, DisconnectReason};
-use crate::session::spec::SpecError;
+use crate::session::spec::{SavedStop, SpecError};
 use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
 use crate::theme_store::ThemeStoreError;
@@ -3193,6 +3193,28 @@ pub fn spec_error(error: &SpecError) -> String {
         }
         SpecError::NotFound => "The session no longer exists".to_owned(),
         SpecError::Chain(reason) => format!("The session cannot be connected: {reason}"),
+    }
+}
+
+/// Why a saved serial session cannot connect: it has no port.
+pub const SAVED_STOP_NO_SERIAL_PORT: &str = "it has no serial port";
+
+/// Why an automatic reconnect stopped after reading the saved session again (the tab's
+/// disconnect reason).
+pub fn saved_stop(stop: &SavedStop) -> String {
+    match stop {
+        SavedStop::Gone => {
+            "The saved session was deleted, so the tab stopped reconnecting".to_owned()
+        }
+        SavedStop::ProtocolChanged(kind) => {
+            format!("The saved session is now a {kind} session, so the tab stopped reconnecting")
+        }
+        SavedStop::Unreadable(reason) => format!(
+            "The saved session could not be read, so the tab stopped reconnecting: {reason}"
+        ),
+        SavedStop::Invalid(reason) => format!(
+            "The saved session cannot be connected because {reason}, so the tab stopped reconnecting"
+        ),
     }
 }
 

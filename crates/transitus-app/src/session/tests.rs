@@ -54,6 +54,7 @@ mod forward_policy;
 mod keepalive;
 mod prompt_origin;
 mod reconnect_properties;
+mod saved_reread;
 mod ssh_options;
 mod tab_title;
 

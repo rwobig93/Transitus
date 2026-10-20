@@ -51,6 +51,7 @@ impl Default for MockTransportConfig {
 pub struct MockTransport {
     config: MockTransportConfig,
     connect_calls: Arc<AtomicUsize>,
+    targets: Arc<Mutex<Vec<ConnectTarget>>>,
     writes: Arc<Mutex<Vec<Vec<u8>>>>,
     keepalive_calls: Arc<AtomicUsize>,
     state: TransportState,
@@ -65,6 +66,7 @@ impl MockTransport {
         Self {
             config,
             connect_calls: Arc::new(AtomicUsize::new(0)),
+            targets: Arc::default(),
             writes: Arc::new(Mutex::new(Vec::new())),
             keepalive_calls: Arc::new(AtomicUsize::new(0)),
             state: TransportState::Closed,
@@ -84,6 +86,12 @@ impl MockTransport {
     /// example into [`ConnectionLifecycle::spawn`](crate::lifecycle::ConnectionLifecycle::spawn)).
     pub fn connect_counter(&self) -> Arc<AtomicUsize> {
         self.connect_calls.clone()
+    }
+
+    /// A live handle to the targets `connect` was called with, in order, readable after this
+    /// `MockTransport` has been moved into a lifecycle.
+    pub fn target_log(&self) -> Arc<Mutex<Vec<ConnectTarget>>> {
+        self.targets.clone()
     }
 
     /// Every chunk written through [`Transport::split`]'s writer half or a
@@ -145,8 +153,9 @@ fn sequence_to_bytes(payload: &KeepaliveSequence) -> Vec<u8> {
 }
 
 impl Transport for MockTransport {
-    async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+    async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
         self.connect_calls.fetch_add(1, Ordering::SeqCst);
+        self.targets.lock().unwrap().push(target);
         if !self.config.connect_delay.is_zero() {
             tokio::time::sleep(self.config.connect_delay).await;
         }

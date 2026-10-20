@@ -107,6 +107,14 @@ enum Command {
     Close,
 }
 
+/// Runs on the lifecycle's task before every connect attempt after the
+/// first (each retry and each reconnect): it may change the transport and
+/// the target the attempt uses, or stop the lifecycle with an error, which
+/// ends it in [`TransportState::Failed`] without another attempt. It runs on
+/// the background task, so it must not reach into UI state.
+pub type Refresh<T> =
+    Box<dyn FnMut(&mut T, &mut ConnectTarget) -> Result<(), TransportError> + Send>;
+
 /// Handle to a running connection: drives `T: Transport` through
 /// connect/reconnect transitions on a background task, emitting
 /// [`TransportEvent`]s at each step. Dropping it cancels that task and, if
@@ -132,6 +140,28 @@ impl ConnectionLifecycle {
         policy: ReconnectPolicy,
         keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
     ) -> Self {
+        Self::spawn_with(transport, target, policy, keepalive, None)
+    }
+
+    /// [`spawn`](Self::spawn), with `refresh` run before every connect
+    /// attempt after the first (see [`Refresh`]).
+    pub fn spawn_refreshing<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        policy: ReconnectPolicy,
+        keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+        refresh: Refresh<T>,
+    ) -> Self {
+        Self::spawn_with(transport, target, policy, keepalive, Some(refresh))
+    }
+
+    fn spawn_with<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        policy: ReconnectPolicy,
+        keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+        refresh: Option<Refresh<T>>,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (data_tx, data_rx) = mpsc::channel(DATA_CAPACITY);
@@ -150,6 +180,7 @@ impl ConnectionLifecycle {
             cancel: cancel.clone(),
             task_probe: task_probe.clone(),
             keepalive,
+            refresh,
         };
         let guard = task_probe.guard();
         tokio::spawn(async move {
@@ -233,6 +264,7 @@ struct Supervisor<T: Transport> {
     cancel: CancellationToken,
     task_probe: TaskProbe,
     keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+    refresh: Option<Refresh<T>>,
 }
 
 fn set_state(
@@ -273,7 +305,15 @@ impl<T: Transport> Supervisor<T> {
 
     async fn run(mut self) {
         let mut attempt: u32 = 0;
+        let mut first = true;
         loop {
+            if !std::mem::take(&mut first)
+                && let Some(refresh) = &mut self.refresh
+                && let Err(err) = refresh(&mut self.transport, &mut self.target)
+            {
+                self.set_state(TransportState::Failed(err.kind()));
+                return;
+            }
             self.set_state(TransportState::Connecting);
             let connected = tokio::select! {
                 _ = self.cancel.cancelled() => return,
@@ -453,6 +493,95 @@ mod tests {
             connect_calls.load(AtomicOrdering::SeqCst) >= 2,
             "enabled policy must attempt at least one reconnect"
         );
+    }
+
+    fn quick_retry() -> ReconnectPolicy {
+        ReconnectPolicy {
+            enabled: true,
+            max_attempts: 2,
+            initial_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(20),
+        }
+    }
+
+    /// Advances paused time in small steps until `done` holds (or gives up).
+    async fn advance_until(done: impl Fn() -> bool) {
+        for _ in 0..200 {
+            tokio::time::advance(Duration::from_millis(5)).await;
+            settle().await;
+            if done() {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_changes_the_target_of_the_next_attempt_only() {
+        let mock = MockTransport::new(MockTransportConfig {
+            force_disconnect_after: Some(Duration::from_millis(10)),
+            ..Default::default()
+        });
+        let targets = mock.target_log();
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let counted = refreshes.clone();
+        let refresh: Refresh<MockTransport> = Box::new(move |_, target| {
+            counted.fetch_add(1, AtomicOrdering::SeqCst);
+            *target = ConnectTarget::new("edited");
+            Ok(())
+        });
+        let _lifecycle = ConnectionLifecycle::spawn_refreshing(
+            mock,
+            ConnectTarget::new("saved"),
+            quick_retry(),
+            None,
+            refresh,
+        );
+        settle().await;
+        assert_eq!(
+            refreshes.load(AtomicOrdering::SeqCst),
+            0,
+            "not before the first"
+        );
+
+        advance_until(|| targets.lock().unwrap().len() >= 2).await;
+
+        let seen = targets.lock().unwrap().clone();
+        assert_eq!(
+            seen[..2],
+            [ConnectTarget::new("saved"), ConnectTarget::new("edited")]
+        );
+        assert_eq!(refreshes.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_stops_fails_the_lifecycle_without_another_attempt() {
+        let mock = MockTransport::new(MockTransportConfig {
+            force_disconnect_after: Some(Duration::from_millis(10)),
+            ..Default::default()
+        });
+        let connect_calls = mock.connect_counter();
+        let refresh: Refresh<MockTransport> =
+            Box::new(|_, _| Err(TransportError::Connect("the session is gone".into())));
+        let lifecycle = ConnectionLifecycle::spawn_refreshing(
+            mock,
+            ConnectTarget::new("saved"),
+            quick_retry(),
+            None,
+            refresh,
+        );
+        settle().await;
+
+        advance_until(|| matches!(lifecycle.state(), TransportState::Failed(_))).await;
+        for _ in 0..20 {
+            tokio::time::advance(Duration::from_millis(5)).await;
+            settle().await;
+        }
+
+        assert_eq!(
+            lifecycle.state(),
+            TransportState::Failed(ErrorKind::Connect)
+        );
+        assert_eq!(connect_calls.load(AtomicOrdering::SeqCst), 1);
     }
 
     #[tokio::test]

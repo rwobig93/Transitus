@@ -373,6 +373,12 @@ impl<B: PortBackend> SerialTransport<B> {
         &self.config
     }
 
+    /// Opens the next connection with `config`; an open port keeps the
+    /// parameters it was opened with.
+    pub fn reconfigure(&mut self, config: SerialConfig) {
+        self.config = config;
+    }
+
     /// A handle for the user-triggered break/DTR/RTS actions. Take it before
     /// moving the transport into a `ConnectionLifecycle`.
     pub fn control(&self) -> SerialControl {
@@ -516,6 +522,21 @@ mod tests {
 
         assert_eq!(backend.opens(), vec![("/dev/ttyUSB0".to_owned(), config)]);
         assert_eq!(transport.state(), TransportState::Connected);
+
+        let slower = SerialConfig {
+            baud_rate: 9_600,
+            ..config
+        };
+        transport.reconfigure(slower);
+        transport
+            .connect(ConnectTarget::new("/dev/ttyUSB0"))
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.opens().last(),
+            Some(&("/dev/ttyUSB0".to_owned(), slower)),
+            "the next open uses the new parameters"
+        );
     }
 
     #[tokio::test]

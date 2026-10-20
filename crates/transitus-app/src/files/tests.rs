@@ -13,6 +13,7 @@ use transitus_core::model::{
     FolderId, ProtocolConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_core::storage::TypedStore;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::transfer::{
@@ -32,7 +33,7 @@ use crate::rdp_session::RdpSessions;
 use crate::session::prompt::PromptHub;
 use crate::session::spec::{FileProtocol, SessionKey};
 use crate::session::test_support::{
-    Harness, SSH_PASSWORD, SftpFiles, SshServer, bounded, wait_until,
+    ClosedPort, Harness, SSH_PASSWORD, SftpFiles, SshServer, bounded, wait_until,
 };
 use crate::session::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, SystemConnector,
@@ -531,6 +532,59 @@ async fn a_restored_files_tab_is_a_placeholder_its_session_connects_into() {
     assert_eq!(tab, placement.tab, "connected in place");
     assert_eq!(rig.h.windows.files_tabs().count(), 1, "no second tab");
     rig.until(tab, |status| *status == Status::Connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let closed = ClosedPort::reserve();
+    let sftp = |port| {
+        ProtocolConfig::Sftp(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            auth_method: SshAuthMethod::Password,
+            ..Default::default()
+        })
+    };
+    let mut session = Session {
+        id: SessionId::random(),
+        name: "files".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: sftp(server.addr.port()),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    let store = TypedStore::<Session>::open(rig.h.dir.path(), 5).expect("store");
+    store.save(&session).expect("save");
+    rig.h.sessions.set_data_dir(rig.h.dir.path());
+    let spec = ConnectSpec::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("sftp spec")
+        .with_username("alice");
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    session.protocol = sftp(closed.port());
+    store.save(&session).expect("edit the port");
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    let _ = rig.files.reconnect(
+        tab,
+        &mut rig.h.sessions,
+        &rig.h.effective,
+        &rig.h.locked,
+        &mut rig.h.windows,
+    );
+
+    assert_eq!(
+        rig.files.tabs[&tab].origin.spec().host_port(),
+        Some(("127.0.0.1", closed.port()))
+    );
+    rig.until(tab, |status| matches!(status, Status::Down(Some(_))))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

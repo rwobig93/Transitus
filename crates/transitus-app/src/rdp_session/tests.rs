@@ -5,6 +5,7 @@ use transitus_core::model::{
     SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
+use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
@@ -16,6 +17,8 @@ use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
 
 mod tunnel;
+
+const STORE_BACKUPS: usize = 5;
 
 fn windows() -> WindowModes {
     let (mut windows, _) = WindowModes::new(WindowMode::Central, policy());

@@ -8,7 +8,9 @@
 //! # Defaults for what the model does not say (reported as gaps)
 //!
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
-//!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting").
+//!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting"); a saved serial
+//!   session is read again before each attempt and stops reconnecting once it is gone or no
+//!   longer a serial session with a port.
 //! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
 //! - Algorithms: the session's custom algorithm set, else its SSH profile, else the default,
 //!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
@@ -35,7 +37,7 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::Profiles;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
-use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
+use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
@@ -70,7 +72,7 @@ use transitus_vault::{EntryKind, Vault};
 use super::forwards::{SessionForwards, SocksLogins};
 use super::prompt::{TabPrompter, TabVerifier};
 use super::pump::PumpSources;
-use super::spec::{ConnectSpec, SshTarget, Target};
+use super::spec::{ConnectSpec, SavedResolver, SessionKey, SshTarget, Target};
 use super::status_bar::Warning;
 use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::workspace::TabId;
@@ -105,6 +107,19 @@ pub struct ErrorCapture<T> {
 impl<T: Transport> ErrorCapture<T> {
     pub fn new(inner: T, slot: ErrorSlot) -> Self {
         Self { inner, slot }
+    }
+
+    /// `refresh` of the inner transport as a refresh of this wrapper: the text it stops with is
+    /// recorded as the error, so it becomes the disconnect reason.
+    fn refreshing(
+        mut refresh: impl FnMut(&mut T, &mut ConnectTarget) -> Result<(), String> + Send + 'static,
+    ) -> Refresh<Self> {
+        Box::new(move |capture: &mut Self, target: &mut ConnectTarget| {
+            refresh(&mut capture.inner, target).map_err(|reason| {
+                capture.slot.set(Some(reason.clone()));
+                TransportError::Connect(reason)
+            })
+        })
     }
 }
 
@@ -241,12 +256,36 @@ impl Launch {
         keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
     ) -> Self {
         let errors = ErrorSlot::default();
-        let lifecycle = ConnectionLifecycle::spawn(
-            ErrorCapture::new(transport, errors.clone()),
-            target,
-            policy,
-            keepalive,
-        );
+        let transport = ErrorCapture::new(transport, errors.clone());
+        Self::with_lifecycle(
+            ConnectionLifecycle::spawn(transport, target, policy, keepalive),
+            errors,
+        )
+    }
+
+    /// [`spawn`](Self::spawn), with `refresh` run before every automatic reconnect: it may
+    /// change the transport and the target, or stop reconnecting with the reason the tab shows.
+    pub fn spawn_refreshing<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        policy: ReconnectPolicy,
+        refresh: impl FnMut(&mut T, &mut ConnectTarget) -> Result<(), String> + Send + 'static,
+    ) -> Self {
+        let errors = ErrorSlot::default();
+        let transport = ErrorCapture::new(transport, errors.clone());
+        Self::with_lifecycle(
+            ConnectionLifecycle::spawn_refreshing(
+                transport,
+                target,
+                policy,
+                None,
+                ErrorCapture::refreshing(refresh),
+            ),
+            errors,
+        )
+    }
+
+    fn with_lifecycle(lifecycle: ConnectionLifecycle, errors: ErrorSlot) -> Self {
         Self {
             sources: PumpSources {
                 lifecycle,
@@ -1458,15 +1497,21 @@ impl SystemConnector {
         Ok(launch)
     }
 
-    fn launch_serial(&self, serial: &SerialSessionConfig) -> Launch {
+    /// A saved session's port is read again before every reconnect after an unplug, so a
+    /// replug opens it with the settings saved now; a quick one keeps `serial`.
+    fn launch_serial(&self, key: &SessionKey, serial: &SerialSessionConfig) -> Launch {
+        let saved = SavedResolver::for_key(self.env.data_dir.as_deref(), &key.to_string());
         match &self.env.serial_ports {
-            SerialPorts::System => {
-                serial_launch(SerialTransport::new(SerialConfig::from(serial)), serial)
-            }
+            SerialPorts::System => serial_launch(
+                SerialTransport::new(SerialConfig::from(serial)),
+                serial,
+                saved,
+            ),
             #[cfg(test)]
             SerialPorts::Fake(backend) => serial_launch(
                 SerialTransport::with_backend(backend.clone(), SerialConfig::from(serial)),
                 serial,
+                saved,
             ),
         }
     }
@@ -1475,16 +1520,37 @@ impl SystemConnector {
 fn serial_launch<B: PortBackend>(
     transport: SerialTransport<B>,
     serial: &SerialSessionConfig,
+    saved: Option<SavedResolver>,
 ) -> Launch {
     let control = transport.control();
-    let mut launch = Launch::spawn(
-        transport,
-        ConnectTarget::new(serial.port.clone()),
-        transitus_serial::reconnect_policy(transitus_serial::DEFAULT_RECONNECT_INTERVAL),
-        None,
-    );
+    let target = ConnectTarget::new(serial.port.clone());
+    let policy = transitus_serial::reconnect_policy(transitus_serial::DEFAULT_RECONNECT_INTERVAL);
+    let mut launch = match saved {
+        Some(saved) => Launch::spawn_refreshing(transport, target, policy, move |port, target| {
+            serial_again(&saved, port, target)
+        }),
+        None => Launch::spawn(transport, target, policy, None),
+    };
     launch.serial = Some(control);
     launch
+}
+
+/// Points `transport` and `target` at the serial session `saved` as it is stored now; the
+/// text says why it can no longer be connected.
+fn serial_again<B: PortBackend>(
+    saved: &SavedResolver,
+    transport: &mut SerialTransport<B>,
+    target: &mut ConnectTarget,
+) -> Result<(), String> {
+    let saved = saved
+        .read()
+        .map_err(|stop| crate::strings::saved_stop(&stop))?;
+    let serial = saved
+        .serial()
+        .map_err(|stop| crate::strings::saved_stop(&stop))?;
+    transport.reconfigure(SerialConfig::from(serial));
+    *target = ConnectTarget::new(serial.port.clone());
+    Ok(())
 }
 
 impl Connector for SystemConnector {
@@ -1529,7 +1595,7 @@ impl Connector for SystemConnector {
                 cols,
                 rows,
             ),
-            Target::Serial(serial) => Ok(self.launch_serial(serial)),
+            Target::Serial(serial) => Ok(self.launch_serial(&spec.key, serial)),
             // A file session opens a file-manager tab (`files`), never a terminal.
             Target::Ftp(_) => Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned()),
         }

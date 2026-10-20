@@ -1,21 +1,23 @@
 use std::rc::Rc;
 
 use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Promise, Runtime};
+use rquickjs::{Context, Module, Promise, Runtime};
 
 use super::api::Bindings;
 use super::driver::EventLoop;
 use super::error;
 use super::interrupt::RuntimeLimits;
+use super::modules::ModuleFiles;
 use super::queue::Queue;
 use super::rejections::Rejections;
 use crate::api::{EngineId, ErrorKind, ScriptError};
 use crate::host::{RunContext, ScriptEngine};
 
-/// JavaScript scripts (`.js`) in a fresh QuickJS runtime per run, as a strict-mode
-/// script with top-level `await`. QuickJS has no filesystem, process, network or module
-/// access of its own (the `loader` feature is off, so `import` fails), no timers and no
-/// `std`/`os` modules; the `transitus` global carries the API (every call returns a Promise,
+/// JavaScript scripts in a fresh QuickJS runtime per run: `.js` as a strict-mode script with
+/// top-level `await`, `.mjs` as an ES module that may also `import` other `.mjs` files by
+/// relative path from the run's module root (`modules.rs`). QuickJS has no filesystem,
+/// process, network or module access of its own (a `.js` script has no loader, so `import`
+/// fails), no timers and no `std`/`os` modules; the `transitus` global carries the API (every call returns a Promise,
 /// as in the generated `api.d.ts`), the gated `fs`/`process`/`net` operations, `vault.resolve`
 /// and the run's `args`, and `console` writes to the run's log.
 ///
@@ -30,7 +32,7 @@ impl ScriptEngine for JsEngine {
     }
 
     fn extensions(&self) -> &'static [&'static str] {
-        &["js"]
+        &["js", "mjs"]
     }
 
     fn comment_prefix(&self) -> &'static str {
@@ -47,6 +49,19 @@ impl ScriptEngine for JsEngine {
         };
         let runtime = Runtime::new().map_err(unavailable)?;
         RuntimeLimits(context.budget).apply(&runtime);
+        let files = (context.script.extension().as_deref() == Some("mjs"))
+            .then(|| ModuleFiles::new(context.module_root))
+            .transpose()
+            .map_err(|err| {
+                ScriptError::new(
+                    EngineId::JavaScript,
+                    ErrorKind::Unavailable,
+                    format!("the module folder could not be read: {err}"),
+                )
+            })?;
+        if let Some(files) = &files {
+            files.install(&runtime);
+        }
         let rejections = Rc::new(Rejections::default());
         rejections.track(&runtime);
         let js = Context::full(&runtime).map_err(unavailable)?;
@@ -55,12 +70,20 @@ impl ScriptEngine for JsEngine {
         let started = js.with(|ctx| {
             Bindings::new(Rc::clone(&queue))
                 .install(&ctx, context.args)
-                .and_then(|()| {
-                    let mut options = EvalOptions::default();
-                    options.promise = true;
-                    options.filename = Some(context.script.name());
-                    ctx.eval_with_options::<Promise, _>(context.script.source(), options)
-                        .map(|_| ())
+                .and_then(|()| match &files {
+                    Some(files) => {
+                        let name = files
+                            .entry_name(context.script.path())
+                            .unwrap_or_else(|| context.script.name());
+                        Module::evaluate(ctx.clone(), name, context.script.source()).map(|_| ())
+                    }
+                    None => {
+                        let mut options = EvalOptions::default();
+                        options.promise = true;
+                        options.filename = Some(context.script.name());
+                        ctx.eval_with_options::<Promise, _>(context.script.source(), options)
+                            .map(|_| ())
+                    }
                 })
                 .map_err(|err| error::failure(&ctx, err, context.budget))
         });

@@ -56,7 +56,7 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// The in-process engines: Lua (`.lua`, `.luau`) and JavaScript (`.js`). Python (`.py`)
+    /// The in-process engines: Lua (`.lua`, `.luau`) and JavaScript (`.js`, `.mjs`). Python (`.py`)
     /// is not built in: its runner needs the local API's token issuer and endpoint, so whoever
     /// serves the API (the GUI, the CLI) adds it with [`EngineRegistry::register_external`].
     pub fn builtin() -> Self {

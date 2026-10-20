@@ -174,7 +174,9 @@ impl Automation {
                 let mut registry = EngineRegistry::builtin();
                 let python = GuiPython::installed(self.served.clone());
                 registry.register_external(PythonRunner::EXTENSION, Arc::new(python));
-                let scripts = Arc::new(ScriptHost::new(api.clone(), registry));
+                let scripts = Arc::new(
+                    ScriptHost::new(api.clone(), registry).with_module_root(library.root()),
+                );
                 self.api = Some(api);
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
                     bars.set_hooks(Box::new(LibraryHooks {

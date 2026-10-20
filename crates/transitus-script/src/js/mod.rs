@@ -7,6 +7,9 @@ mod driver;
 mod engine;
 mod error;
 mod interrupt;
+#[cfg(test)]
+mod module_tests;
+mod modules;
 mod queue;
 mod rejections;
 #[cfg(test)]

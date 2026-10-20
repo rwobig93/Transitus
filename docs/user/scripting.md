@@ -21,7 +21,7 @@ Scripts create and organise sessions, open connections, type into terminals and 
 4. Choose **Run**. The row reads `hello.lua - running`, then `hello.lua - finished`, and the output `sessions: 12` appears in its log below
 5. **Cancel** stops a running script. **Dismiss** removes a finished run's row
 
-An empty library shows `No scripts yet: put .lua, .js or .py files in the scripts folder and press Refresh`. Sub-folders are listed too, up to eight levels, and a script is named by its path below the folder, for example `network/backup.lua`. Symbolic links are not followed
+An empty library shows `No scripts yet: put .lua, .js, .mjs or .py files in the scripts folder and press Refresh`. Sub-folders are listed too, up to eight levels, and a script is named by its path below the folder, for example `network/backup.lua`. Symbolic links are not followed. A `.mjs` script can import other `.mjs` files from the folder by relative path, for example `import { host } from "./lib/hosts.mjs"`; nothing outside the folder can be imported
 
 ## Languages
 
@@ -29,6 +29,7 @@ An empty library shows `No scripts yet: put .lua, .js or .py files in the script
 | --- | --- | --- |
 | `.lua`, `.luau` | Luau, in its sandbox mode | No `io`, `package`, `debug`, `require` or `loadstring`. `os` has only clock and date functions. `print` writes to the run's log |
 | `.js` | QuickJS | Every API call returns a Promise, so use `async` functions and `await`. `console.log` writes to the run's log |
+| `.mjs` | QuickJS, as an ES module | Like `.js`, with top-level `await` and `import` of other `.mjs` files by relative path (`./` or `../`). Imports stay inside the scripts folder, or the script's own folder when it runs from outside the library; URLs, package names, absolute paths and other file types are refused. A script's capability manifest, in its first comment lines, covers the modules it imports |
 | `.py` | Python, in a separate process | Needs Python 3.11 or newer: the interpreter bundled in the package, or one on your system. It reaches Transitus only through the local automation API. Not sandboxed |
 
 Lua and JavaScript run inside Transitus under limits the same for both: 64 MiB of memory, one billion interpreter steps, and one hour of wall-clock time including waits. A script that passes a limit is stopped with an error. Python runs in its own process with an operating system limit on it instead

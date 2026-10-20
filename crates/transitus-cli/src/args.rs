@@ -15,7 +15,7 @@ pub struct CommandLine {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run a Lua (.lua, .luau), JavaScript (.js) or Python (.py) script
+    /// Run a Lua (.lua, .luau), JavaScript (.js, .mjs) or Python (.py) script
     ///
     /// The script runs against the running Transitus when there is one, so its changes show up
     /// at once; otherwise it runs headless against the saved sessions. See

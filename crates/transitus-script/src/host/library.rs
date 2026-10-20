@@ -133,6 +133,7 @@ mod tests {
         fs::create_dir(library.root().join("net")).expect("subfolder");
         fs::write(library.root().join("net/backup.lua"), "").expect("script");
         fs::write(library.root().join("a.lua"), "").expect("script");
+        fs::write(library.root().join("net/tools.MJS"), "").expect("module");
         fs::write(library.root().join("readme.txt"), "").expect("text");
         fs::write(dir.path().join("outside.lua"), "").expect("outside");
 
@@ -143,8 +144,9 @@ mod tests {
             .map(|script| script.name)
             .collect();
 
-        assert_eq!(names, ["a.lua", "net/backup.lua"]);
+        assert_eq!(names, ["a.lua", "net/backup.lua", "net/tools.MJS"]);
         assert!(library.resolve("net/backup.lua").is_ok());
+        assert!(library.resolve("net/tools.MJS").is_ok());
         for name in ["../outside.lua", "net", "missing.lua"] {
             assert!(library.resolve(name).is_err(), "{name}");
         }

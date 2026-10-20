@@ -2,7 +2,7 @@
 //! automation API, and hands Python scripts to 8-7's out-of-process runner.
 //!
 //! - [`ScriptHost::run`] runs one script: [`EngineRegistry`] picks the engine by extension
-//!   (`.lua`/`.luau` here, `.js` from 8-6, `.py` to an [`ExternalRunner`]); the script's
+//!   (`.lua`/`.luau` here, `.js`, `.mjs` from 8-6, `.py` to an [`ExternalRunner`]); the script's
 //!   [`Manifest`] becomes its [`Capabilities`]; a [`Budget`] applies the [`Limits`] and the
 //!   run's 8-1 cancel token; print output and the outcome go to a [`LogSink`].
 //! - [`ScriptEngine`] is the trait an in-process language implements; it reaches the API and

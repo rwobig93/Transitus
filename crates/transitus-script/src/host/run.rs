@@ -27,6 +27,7 @@ pub struct ScriptHost {
     api: Arc<dyn ApiBackend>,
     registry: EngineRegistry,
     limits: Limits,
+    module_root: Option<PathBuf>,
 }
 
 impl ScriptHost {
@@ -40,12 +41,21 @@ impl ScriptHost {
             api: backend,
             registry,
             limits: Limits::default(),
+            module_root: None,
         }
     }
 
     #[must_use]
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// The folder tree a script lying inside it may import modules from (the script library);
+    /// any other script may import only from its own folder.
+    #[must_use]
+    pub fn with_module_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.module_root = Some(root.into());
         self
     }
 
@@ -103,6 +113,7 @@ impl ScriptHost {
             .build()
             .map_err(|err| ScriptError::new(id, ErrorKind::Unavailable, err.to_string()))?;
         let budget = Budget::start(self.limits, request.cancel.clone());
+        let module_root = script.module_root(self.module_root.as_deref());
         let context = RunContext::new(
             script,
             &request.args,
@@ -111,7 +122,8 @@ impl ScriptHost {
             log,
             self.api.as_ref(),
             &runtime,
-        );
+        )
+        .with_module_root(&module_root);
         let result = engine.run(&context);
         match (result, budget.stopped()) {
             (Err(err), _) => Err(classify(err, &budget)),
@@ -124,6 +136,7 @@ impl ScriptHost {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Mutex;
 
     use super::*;
@@ -193,7 +206,34 @@ mod tests {
         assert_eq!(*runner.0.lock().expect("lock"), ["job.PY"]);
         assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(log.lines(), [(LogStream::Output, "from lua".to_owned())]);
-        assert_eq!(host.registry().extensions(), ["js", "lua", "luau", "py"]);
+        assert_eq!(
+            host.registry().extensions(),
+            ["js", "lua", "luau", "mjs", "py"]
+        );
+    }
+
+    #[test]
+    fn a_script_imports_from_the_library_when_it_lies_inside_it_and_from_its_folder_otherwise() {
+        let fixture = Fixture::new();
+        let library = fixture.dir.path().join("library");
+        let inside = write_script(&library_folder(&library, "tools"), "a.mjs", "");
+        let outside = write_script(fixture.dir.path(), "b.mjs", "");
+        let canonical = |path: &Path| std::fs::canonicalize(path).expect("canonical");
+
+        let root = |script: &Path| Script::new(script, "").module_root(Some(library.as_path()));
+
+        assert_eq!(root(&inside), canonical(&library));
+        assert_eq!(root(&outside), canonical(fixture.dir.path()));
+        assert_eq!(
+            Script::new(&inside, "").module_root(None),
+            canonical(&library.join("tools"))
+        );
+    }
+
+    fn library_folder(library: &Path, name: &str) -> PathBuf {
+        let folder = library.join(name);
+        std::fs::create_dir_all(&folder).expect("library folder");
+        folder
     }
 
     #[test]

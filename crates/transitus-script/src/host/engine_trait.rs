@@ -77,6 +77,24 @@ impl Script {
             .extension()
             .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
     }
+
+    /// The folder tree the script may import files from: `library` when the script lies
+    /// inside it, otherwise the script's own folder.
+    pub fn module_root(&self, library: Option<&Path>) -> PathBuf {
+        let canonical = |path: &Path| {
+            let path = if path.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                path
+            };
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+        };
+        let script = canonical(&self.path);
+        library
+            .map(canonical)
+            .filter(|root| script.starts_with(root))
+            .unwrap_or_else(|| canonical(self.folder()))
+    }
 }
 
 /// Everything an in-process engine needs for one run. Its calls are where the shared limits
@@ -89,6 +107,9 @@ pub struct RunContext<'a> {
     pub capabilities: &'a Capabilities,
     pub budget: &'a Budget,
     pub log: &'a RunLog,
+    /// The folder tree an engine may load further source files from; see
+    /// [`Script::module_root`].
+    pub module_root: &'a Path,
     api: &'a dyn ApiBackend,
     runtime: &'a tokio::runtime::Runtime,
 }
@@ -114,9 +135,17 @@ impl<'a> RunContext<'a> {
             capabilities,
             budget,
             log,
+            module_root: script.folder(),
             api,
             runtime,
         }
+    }
+
+    /// Replaces the module root, which starts as the script's own folder.
+    #[must_use]
+    pub(crate) fn with_module_root(mut self, root: &'a Path) -> Self {
+        self.module_root = root;
+        self
     }
 
     /// Every method an engine registers, `<namespace>.<function>`: the API's

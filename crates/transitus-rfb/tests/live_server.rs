@@ -17,6 +17,8 @@
 //!                                        once (test configuration only)
 //! TRANSITUS_VNC_ENCODING                 raw | hextile | zrle | tight: offer only that
 //!                                        encoding (vnc_e2e_forced_encoding...; skipped when unset)
+//! vnc_e2e_changed_identity_update...     vencrypt only (skipped otherwise): a changed identity
+//!                                        answered with "accept and store" replaces the pin
 //! cargo test -p transitus-rfb --test live_server -- --ignored vnc_e2e --nocapture
 //! ```
 
@@ -31,8 +33,9 @@ use transitus_rfb::multimonitor::{
 };
 use transitus_rfb::security::{
     BoxFuture, Confidentiality, Credentials, Fingerprint, IdentityKind, IdentityPrompter,
-    MemoryPinStore, NONE_ID, NoneSecurity, PinStore, PresentedIdentity, SecurityNegotiator,
-    SecurityRegistry, ServerTrust, TrustDecision, VNC_AUTH_ID, VencryptSecurity, VncAuthSecurity,
+    MemoryPinStore, NONE_ID, NoIdentityPrompter, NoneSecurity, PinStore, PresentedIdentity,
+    SecurityNegotiator, SecurityRegistry, ServerTrust, TrustDecision, VNC_AUTH_ID,
+    VencryptSecurity, VncAuthSecurity,
 };
 use transitus_rfb::session::{
     DrawOp, ForcedEncoding, FramebufferSink, LinkState, ReconnectPolicy, RfbConnection,
@@ -156,6 +159,41 @@ impl Case {
         recorder: &Recorder,
         options: SessionOptions,
     ) -> (RfbConnection, SessionInfo) {
+        let (store, prompter) = self.default_trust();
+        self.connect_trusting(recorder, options, store, prompter)
+            .await
+    }
+
+    /// The configured pin (`TRANSITUS_VNC_PIN`, never prompting) or, without one, a store that
+    /// accepts the throwaway certificate once.
+    fn default_trust(&self) -> (Arc<MemoryPinStore>, Arc<dyn IdentityPrompter>) {
+        let store = Arc::new(MemoryPinStore::new());
+        let prompter: Arc<dyn IdentityPrompter> = match var("TRANSITUS_VNC_PIN") {
+            Some(pin) => {
+                let pin = Fingerprint::from_hex(&pin).expect("SHA-256 fingerprint in hex");
+                store
+                    .pin(
+                        &self.host,
+                        self.port,
+                        IdentityKind::TlsCertificate,
+                        pin,
+                        None,
+                    )
+                    .unwrap();
+                Arc::new(NoIdentityPrompter)
+            }
+            None => Arc::new(AcceptOnce),
+        };
+        (store, prompter)
+    }
+
+    async fn connect_trusting(
+        &self,
+        recorder: &Recorder,
+        options: SessionOptions,
+        store: Arc<MemoryPinStore>,
+        prompter: Arc<dyn IdentityPrompter>,
+    ) -> (RfbConnection, SessionInfo) {
         let Self {
             server,
             host,
@@ -186,17 +224,6 @@ impl Case {
                 panic!("TRANSITUS_VNC_SECURITY must be none, vncauth or vencrypt, not {other}")
             }
         }
-        let store = Arc::new(MemoryPinStore::new());
-        let prompter: Arc<dyn IdentityPrompter> = match var("TRANSITUS_VNC_PIN") {
-            Some(pin) => {
-                let pin = Fingerprint::from_hex(&pin).expect("SHA-256 fingerprint in hex");
-                store
-                    .pin(host, port, IdentityKind::TlsCertificate, pin, None)
-                    .unwrap();
-                Arc::new(transitus_rfb::security::NoIdentityPrompter)
-            }
-            None => Arc::new(AcceptOnce),
-        };
         let negotiator = SecurityNegotiator::new(host.clone(), port)
             .with_registry(registry)
             .with_credentials(credentials)
@@ -352,6 +379,94 @@ async fn vnc_e2e_forced_encoding_against_a_live_server() {
         others.is_empty(),
         "{label}: unexpected encodings {others:?}"
     );
+    close(connection).await;
+}
+
+/// Remembers what a changed-identity prompt showed and answers `AcceptAndStore`.
+#[derive(Default)]
+struct UpdatingPrompter {
+    asked: Mutex<Vec<(Option<Fingerprint>, Fingerprint)>>,
+}
+
+impl IdentityPrompter for UpdatingPrompter {
+    fn confirm_identity<'a>(
+        &'a self,
+        identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
+    ) -> BoxFuture<'a, TrustDecision> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((previous, identity.fingerprint));
+        Box::pin(async { TrustDecision::AcceptAndStore })
+    }
+}
+
+/// A TLS server whose certificate differs from the stored pin is accepted with "accept and
+/// store": the pin becomes the real fingerprint, and the next connect needs no prompt. Skipped
+/// unless the case is `vencrypt`.
+#[tokio::test]
+#[ignore = "needs a live VNC server; see ci/vnc-interop.yml"]
+async fn vnc_e2e_changed_identity_update_against_a_live_server() {
+    let case = Case::from_env();
+    if case.security != "vencrypt" {
+        eprintln!("skipped: {} has no TLS identity", case.security);
+        return;
+    }
+    let label = format!("{} {}:{}", case.server, case.security, case.port);
+    let kind = IdentityKind::TlsCertificate;
+    let wrong = Fingerprint::from_bytes([0x11; 32]);
+    let store = Arc::new(MemoryPinStore::new());
+    store.pin(&case.host, case.port, kind, wrong, None).unwrap();
+    let prompter = Arc::new(UpdatingPrompter::default());
+    let options = || SessionOptions {
+        jpeg_quality: Some(8),
+        ..SessionOptions::default()
+    };
+
+    let (connection, _) = case
+        .connect_trusting(
+            &Recorder::default(),
+            options(),
+            store.clone(),
+            prompter.clone(),
+        )
+        .await;
+    close(connection).await;
+    let asked = prompter.asked.lock().unwrap().clone();
+    let [(previous, presented)] = asked[..] else {
+        panic!("{label}: expected exactly one prompt, got {asked:?}");
+    };
+    assert_eq!(
+        previous,
+        Some(wrong),
+        "{label}: the prompt shows the old pin"
+    );
+    assert_ne!(
+        presented, wrong,
+        "{label}: the server presented another identity"
+    );
+    assert_eq!(
+        store.pinned(&case.host, case.port, kind),
+        Some(presented),
+        "{label}: the pin is replaced by the presented fingerprint"
+    );
+    if let Some(pin) = var("TRANSITUS_VNC_PIN") {
+        assert_eq!(
+            Some(presented),
+            Fingerprint::from_hex(&pin),
+            "{label}: the presented fingerprint is the configured one"
+        );
+    }
+
+    let (connection, _) = case
+        .connect_trusting(
+            &Recorder::default(),
+            options(),
+            store,
+            Arc::new(NoIdentityPrompter),
+        )
+        .await;
     close(connection).await;
 }
 

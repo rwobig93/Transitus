@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    FolderId, RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshSessionConfig, TerminalSettings,
+    FolderId, RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshSessionConfig,
+    TerminalSettings, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
 use transitus_vault::{
@@ -85,7 +86,7 @@ fn attempt(lock: &SessionLock, password: &str, min_time: Duration) -> Result<(),
 
 /// Types `password`, presses Unlock and runs the attempt the dialog asked for, the way the
 /// blocking task does, then reports its end to the dialog.
-fn unlock_with(lock: &mut SessionLock, password: &str) -> (Result<(), Failure>, Vec<SessionId>) {
+fn unlock_with(lock: &mut SessionLock, password: &str) -> (Result<(), Failure>, Vec<Deferred>) {
     let _ = lock.dialog_update(vault_unlock::Message::Input(password.to_owned()));
     // The task runs nothing until iced polls it; dropping it drops the password it holds.
     let _ = lock.dialog_update(vault_unlock::Message::Unlock);
@@ -530,7 +531,11 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
     assert!(lock.defer_connect(Some(dir.path()), rdp.id).is_some());
 
     let (_, resumed) = unlock_with(&mut lock, PASSWORD);
-    assert_eq!(resumed, vec![rdp.id], "once, after the unlock");
+    assert_eq!(
+        resumed,
+        vec![Deferred::Connect(rdp.id)],
+        "once, after the unlock"
+    );
     assert!(
         lock.defer_connect(Some(dir.path()), rdp.id).is_none(),
         "unlocked: connects at once"
@@ -541,9 +546,156 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
     let (_, resumed) = lock.dialog_update(vault_unlock::Message::Skip);
     assert_eq!(
         resumed,
-        vec![rdp.id],
+        vec![Deferred::Connect(rdp.id)],
         "Skip goes on too, to the password dialog"
     );
+}
+
+fn rdp_session(credential: Option<CredentialRef>) -> Session {
+    saved(ProtocolConfig::Rdp(RdpSessionConfig {
+        host: "win.example".into(),
+        port: 3389,
+        display: RdpDisplaySettings::default(),
+        credential,
+        proxy: None,
+        security: RdpSecurity::Nla,
+        reconnect_attempts: 3,
+        channels: Default::default(),
+    }))
+}
+
+fn vnc_session(credential: Option<CredentialRef>) -> Session {
+    saved(ProtocolConfig::Vnc(VncSessionConfig {
+        host: "desk.example".into(),
+        port: 5900,
+        display: VncDisplaySettings::default(),
+        credential,
+        proxy: None,
+    }))
+}
+
+#[test]
+fn tab_reconnects_and_a_restore_wait_for_one_dialog_and_go_on_once_each_in_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let credential = password_vault(&vault_dir);
+    let rdp = rdp_session(Some(credential));
+    let vnc = vnc_session(Some(credential));
+    let (tab, other) = (TabId::test(1), TabId::test(2));
+    let window = window::Id::unique();
+    for session in [&rdp, &vnc] {
+        save(dir.path(), session);
+    }
+    let mut lock = locked_at_start(&vault_dir);
+    let data = Some(dir.path());
+
+    assert!(
+        lock.defer(data, [rdp.id], Deferred::RdpReconnect(tab))
+            .is_some()
+    );
+    assert!(lock.is_dialog_open());
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::OnDemand));
+    assert!(
+        lock.defer(data, [rdp.id], Deferred::RdpReconnect(tab))
+            .is_some()
+    );
+    assert!(
+        lock.defer(data, [rdp.id], Deferred::RdpRetry(other))
+            .is_some()
+    );
+    assert!(
+        lock.defer(data, [vnc.id], Deferred::VncReconnect(other))
+            .is_some()
+    );
+    assert!(
+        lock.defer(data, [vnc.id, rdp.id], Deferred::Restore(window))
+            .is_some()
+    );
+
+    let (_, resumed) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(
+        resumed,
+        vec![
+            Deferred::RdpReconnect(tab),
+            Deferred::RdpRetry(other),
+            Deferred::VncReconnect(other),
+            Deferred::Restore(window),
+        ],
+        "each once, in the order they asked"
+    );
+    assert!(
+        lock.defer(data, [rdp.id], Deferred::RdpReconnect(tab))
+            .is_none(),
+        "unlocked: reconnects at once"
+    );
+
+    lock.lock();
+    assert!(
+        lock.defer(data, [vnc.id], Deferred::Restore(window))
+            .is_some()
+    );
+    let (_, resumed) = lock.dialog_update(vault_unlock::Message::Skip);
+    assert_eq!(
+        resumed,
+        vec![Deferred::Restore(window)],
+        "Skip goes on too, to the password prompt"
+    );
+}
+
+#[test]
+fn nothing_waits_that_needs_no_stored_credential_from_the_locked_vault() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let credential = password_vault(&vault_dir);
+    let ssh = saved(ProtocolConfig::Ssh(SshSessionConfig {
+        credential: Some(credential),
+        ..SshSessionConfig::default()
+    }));
+    let bare_rdp = rdp_session(None);
+    let bare_vnc = vnc_session(None);
+    for session in [&ssh, &bare_rdp, &bare_vnc] {
+        save(dir.path(), session);
+    }
+    let mut lock = locked_at_start(&vault_dir);
+    let data = Some(dir.path());
+    let tab = TabId::test(1);
+
+    assert!(
+        lock.defer(data, [ssh.id], Deferred::RdpReconnect(tab))
+            .is_none(),
+        "SSH asks when it reads the credential"
+    );
+    assert!(
+        lock.defer(data, [bare_rdp.id], Deferred::RdpRetry(tab))
+            .is_none()
+    );
+    assert!(
+        lock.defer(data, [bare_vnc.id], Deferred::VncReconnect(tab))
+            .is_none()
+    );
+    assert!(
+        lock.defer(data, [], Deferred::RdpReconnect(tab)).is_none(),
+        "a quick tab has no saved session"
+    );
+    assert!(
+        lock.defer(data, [SessionId::random()], Deferred::RdpReconnect(tab))
+            .is_none(),
+        "a deleted session"
+    );
+    let restore = Deferred::Restore(window::Id::unique());
+    assert!(
+        lock.defer(data, [ssh.id, bare_rdp.id, bare_vnc.id], restore)
+            .is_none(),
+        "a restore of tabs that need nothing from the vault"
+    );
+    assert!(
+        lock.defer(None, [ssh.id], Deferred::RdpReconnect(tab))
+            .is_none()
+    );
+    assert!(!lock.is_dialog_open());
+    let _ = lock.update(Message::OpenUnlock);
+    let (_, resumed) = lock.dialog_update(vault_unlock::Message::Skip);
+    assert!(resumed.is_empty(), "nothing was held back");
 }
 
 /// A locked password vault with one stored password, a session lock over it and the receiver

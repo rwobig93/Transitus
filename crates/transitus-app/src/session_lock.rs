@@ -13,9 +13,10 @@
 //!
 //! A connection that needs a stored credential while the vault is locked asks to unlock it
 //! first: SSH asks through [`UnlockHub`] when it reads the credential (at connect, reconnect or
-//! on a jump host), and an RDP or VNC session's connect from the session tree waits for the
-//! dialog ([`SessionLock::defer_connect`]). One dialog answers every waiting connection; Skip
-//! lets them go on without the vault, so they ask for the password, and for a minute after a
+//! on a jump host), and an RDP or VNC session's connect from the session tree, a reconnect of
+//! its tab and the restore of a saved layout wait for the dialog ([`SessionLock::defer`]). One
+//! dialog answers every waiting connection; Skip lets them go on without the vault, so they ask
+//! for the password, and for a minute after a
 //! Skip no connection asks again. A connection started by a script or the local API never asks
 //! (`ConnectSpec::unattended`): it goes on as if the user had skipped. Only the dialog's
 //! Unlock press unlocks the vault. The dialog does not start on Unlock when a connection opened
@@ -79,6 +80,7 @@ use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
 use crate::widgets::icon::Icon;
+use crate::workspace::TabId;
 use crate::{layout, strings, style};
 
 /// How often the app checks for a resume and for the idle time.
@@ -498,6 +500,21 @@ fn try_guard(vault: &Mutex<Vault>) -> Option<MutexGuard<'_, Vault>> {
     }
 }
 
+/// A connect that waits for the unlock dialog and goes on when it closes, unlocked or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deferred {
+    /// Connect a saved session.
+    Connect(SessionId),
+    /// Reconnect an RDP tab from its bar or the tab menu.
+    RdpReconnect(TabId),
+    /// Retry an RDP tab from its failure body.
+    RdpRetry(TabId),
+    /// Reconnect a VNC tab from the tab menu.
+    VncReconnect(TabId),
+    /// Connect the RDP and VNC tabs of a layout restored into a window.
+    Restore(window::Id),
+}
+
 /// Owns the vault handle and its unlock dialog. The handle is shared with the session
 /// integration (5-11) and the other credential readers, which read through it.
 pub struct SessionLock {
@@ -510,8 +527,8 @@ pub struct SessionLock {
     dialog: VaultUnlock,
     hub: UnlockHub,
     hub_rx: Option<mpsc::UnboundedReceiver<()>>,
-    /// Saved sessions whose connect waits for the dialog.
-    deferred: Vec<SessionId>,
+    /// What waits for the dialog to close.
+    deferred: Vec<Deferred>,
     /// Unknown until [`SessionLock::set_dirs`]; nothing can be created without them.
     dirs: Option<Dirs>,
     setup: VaultSetup,
@@ -780,12 +797,12 @@ impl SessionLock {
         Task::none()
     }
 
-    /// Hands a message to the unlock dialog. Returns its task and, once it closed, the saved
-    /// sessions whose connect waited for it (to connect now, unlocked or not).
+    /// Hands a message to the unlock dialog. Returns its task and, once it closed, the connects
+    /// that waited for it, in the order they asked (to go on now, unlocked or not).
     pub fn dialog_update(
         &mut self,
         message: vault_unlock::Message,
-    ) -> (Task<vault_unlock::Message>, Vec<SessionId>) {
+    ) -> (Task<vault_unlock::Message>, Vec<Deferred>) {
         let (task, request) = self.dialog.update(message);
         match request {
             None => (task, Vec::new()),
@@ -829,32 +846,41 @@ impl SessionLock {
         )
     }
 
-    /// Holds back the connect of saved session `id` when it is an RDP or VNC session with a
-    /// stored credential while the vault is locked, and opens the unlock dialog; the connect
-    /// goes on when the dialog closes ([`SessionLock::dialog_update`]). `None` connects now.
-    /// SSH sessions ask through [`UnlockHub`] when they read the credential.
+    /// Holds back the connect of saved session `id` ([`SessionLock::defer`]).
     pub fn defer_connect(
         &mut self,
         data_dir: Option<&Path>,
         id: SessionId,
     ) -> Option<Task<vault_unlock::Message>> {
+        self.defer(data_dir, [id], Deferred::Connect(id))
+    }
+
+    /// Holds back `deferred` when one of the saved sessions `ids` is an RDP or VNC session with
+    /// a stored credential while the vault is locked, and opens the unlock dialog; it goes on
+    /// when the dialog closes ([`SessionLock::dialog_update`]). `None` goes on now. SSH sessions
+    /// ask through [`UnlockHub`] when they read the credential.
+    pub fn defer(
+        &mut self,
+        data_dir: Option<&Path>,
+        ids: impl IntoIterator<Item = SessionId>,
+        deferred: Deferred,
+    ) -> Option<Task<vault_unlock::Message>> {
         if self.state != VaultState::Locked || self.method == UnlockMethod::Unavailable {
             return None;
         }
-        let session = TypedStore::<Session>::open(data_dir?, STORE_BACKUPS)
-            .ok()?
-            .load(id)
-            .ok()?
-            .into_value();
-        let remote_display = matches!(
-            session.protocol,
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
-        );
-        if !remote_display || session.protocol.credential().is_none() {
+        let store = TypedStore::<Session>::open(data_dir?, STORE_BACKUPS).ok()?;
+        let waits = ids.into_iter().any(|id| {
+            store.load(id).is_ok_and(|loaded| {
+                let protocol = &loaded.into_value().protocol;
+                matches!(protocol, ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_))
+                    && protocol.credential().is_some()
+            })
+        });
+        if !waits {
             return None;
         }
-        if !self.deferred.contains(&id) {
-            self.deferred.push(id);
+        if !self.deferred.contains(&deferred) {
+            self.deferred.push(deferred);
         }
         Some(self.dialog.open(self.method, Opened::OnDemand))
     }

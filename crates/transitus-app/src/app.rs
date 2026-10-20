@@ -105,6 +105,7 @@ use crate::panels::send_sink::SendTabs;
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
+use crate::rdp_session::tab::TabAction as RdpTabAction;
 use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
@@ -112,7 +113,9 @@ use crate::session::sftp::SessionSftp;
 use crate::session::spec::{SessionKey, SharedTabTitle, saved_session_id};
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
-use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
+use crate::session_lock::{
+    self, CredentialName, Deferred, ManagerOpening, SessionLock, VaultAtStart,
+};
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
@@ -838,8 +841,8 @@ impl App {
                 let (task, resumed) = self.session_lock.dialog_update(message);
                 // Connects that waited for the dialog go on, with the vault or without it.
                 let mut tasks = vec![task.map(Message::VaultUnlock)];
-                for id in resumed {
-                    tasks.push(self.session_tree_action(session_tree::Action::Connect(id)));
+                for deferred in resumed {
+                    tasks.push(self.resume(deferred));
                 }
                 if self.session_lock.manager_after_unlock() {
                     tasks.push(self.open_vault_manager());
@@ -1117,11 +1120,16 @@ impl App {
                     .map(Message::Windows);
             }
             Message::Rdp(message) => {
-                // Only the dialogs open tabs; session events (up to a frame rate of them) leave
-                // the windows alone.
-                let opens_tabs = matches!(message, rdp_session::Message::Prompt(_));
-                let effects = self.rdp.update(message, &mut self.windows);
-                return self.rdp_effects(effects, opens_tabs);
+                let waiting = match &message {
+                    rdp_session::Message::Bar(tab, BarAction::Reconnect) => {
+                        self.defer_tab(*tab, Deferred::RdpReconnect(*tab))
+                    }
+                    rdp_session::Message::Tab(tab, RdpTabAction::Retry) => {
+                        self.defer_tab(*tab, Deferred::RdpRetry(*tab))
+                    }
+                    _ => None,
+                };
+                return waiting.unwrap_or_else(|| self.rdp_update(message));
             }
             Message::Focus(focus) => return focus.task(),
             Message::Chrome(window, chord) => {
@@ -1400,6 +1408,12 @@ impl App {
             }
             return Task::none();
         }
+        self.defer_tab(tab, Deferred::VncReconnect(tab))
+            .unwrap_or_else(|| self.vnc_reconnect(tab))
+    }
+
+    /// Restarts the connection of VNC tab `tab`.
+    fn vnc_reconnect(&mut self, tab: TabId) -> Task<Message> {
         let sessions = &self.sessions;
         let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
@@ -1407,6 +1421,69 @@ impl App {
             self.sessions.notify(notice);
         }
         Task::none()
+    }
+
+    /// Hands a message to the RDP sessions and runs what they ask for.
+    fn rdp_update(&mut self, message: rdp_session::Message) -> Task<Message> {
+        // Only the dialogs open tabs; session events (up to a frame rate of them) leave the
+        // windows alone.
+        let opens_tabs = matches!(message, rdp_session::Message::Prompt(_));
+        let effects = self.rdp.update(message, &mut self.windows);
+        self.rdp_effects(effects, opens_tabs)
+    }
+
+    /// Asks to unlock the vault before `deferred`, a connect of tab `tab`, when the tab's saved
+    /// session needs a stored credential from it; `None` connects now.
+    fn defer_tab(&mut self, tab: TabId, deferred: Deferred) -> Option<Task<Message>> {
+        let id = self.find_tab(tab)?.session().and_then(saved_session_id)?;
+        self.session_lock
+            .defer(self.sessions.data_dir(), [id], deferred)
+            .map(|task| task.map(Message::VaultUnlock))
+    }
+
+    /// Asks to unlock the vault before the RDP and VNC tabs just restored into `window`
+    /// connect, when one of them needs a stored credential from it; `None` restores now.
+    fn defer_restore(&mut self, window: window::Id) -> Option<Task<Message>> {
+        let ids: Vec<_> = self
+            .windows
+            .workspace(window)?
+            .tabs()
+            .filter_map(|tab| saved_session_id(tab.session()?))
+            .collect();
+        self.session_lock
+            .defer(self.sessions.data_dir(), ids, Deferred::Restore(window))
+            .map(|task| task.map(Message::VaultUnlock))
+    }
+
+    /// Goes on with what waited for the unlock dialog, with the vault or without it.
+    fn resume(&mut self, deferred: Deferred) -> Task<Message> {
+        match deferred {
+            Deferred::Connect(id) => self.session_tree_action(session_tree::Action::Connect(id)),
+            Deferred::RdpReconnect(tab) => {
+                self.rdp_update(rdp_session::Message::Bar(tab, BarAction::Reconnect))
+            }
+            Deferred::RdpRetry(tab) => {
+                self.rdp_update(rdp_session::Message::Tab(tab, RdpTabAction::Retry))
+            }
+            Deferred::VncReconnect(tab) => self.vnc_reconnect(tab),
+            Deferred::Restore(window) => {
+                let vnc = self.vnc_restore(window);
+                let rdp = self.restore_rdp(window);
+                Task::batch([vnc, rdp, self.after_windows_changed()])
+            }
+        }
+    }
+
+    /// Reconnects the RDP tabs of a layout just restored into `window`.
+    fn restore_rdp(&mut self, window: window::Id) -> Task<Message> {
+        let effects = self.rdp.on_workspace_event(
+            window,
+            workspace::Event::LayoutRestored,
+            self.settings.effective(),
+            self.settings.locked(),
+            &mut self.windows,
+        );
+        self.rdp_effects(effects, false)
     }
 
     /// Starts or stops the local API server for the settings and the policy (8-3); a server
@@ -1724,21 +1801,31 @@ impl App {
                     .on_workspace_event(&event, &mut self.windows)
                     .map(Message::Vnc),
             );
+            // A restored RDP or VNC tab that needs the locked vault waits for the unlock dialog
+            // (`resume`); the terminals below restore now.
+            let mut restore_waits = false;
             if matches!(event, workspace::Event::LayoutRestored) {
-                tasks.push(self.vnc_restore(window));
+                if let Some(unlock) = self.defer_restore(window) {
+                    restore_waits = true;
+                    tasks.push(unlock);
+                } else {
+                    tasks.push(self.vnc_restore(window));
+                }
             }
             // 7-2: remote display requests, closed and restored RDP tabs.
-            let rdp = self.rdp.on_workspace_event(
-                window,
-                event.clone(),
-                self.settings.effective(),
-                self.settings.locked(),
-                &mut self.windows,
-            );
-            tasks.push(Task::batch([
-                rdp.task.map(Message::Rdp),
-                rdp.windows.map(Message::Windows),
-            ]));
+            if !restore_waits {
+                let rdp = self.rdp.on_workspace_event(
+                    window,
+                    event.clone(),
+                    self.settings.effective(),
+                    self.settings.locked(),
+                    &mut self.windows,
+                );
+                tasks.push(Task::batch([
+                    rdp.task.map(Message::Rdp),
+                    rdp.windows.map(Message::Windows),
+                ]));
+            }
             let effects = self.sessions.on_workspace_event(
                 window,
                 event,
@@ -4681,6 +4768,288 @@ mod tests {
             "locked: the unlock dialog first"
         );
         assert!(app.session_lock.is_dialog_open());
+    }
+
+    // ---- Unlock before an RDP or VNC connect ----
+
+    mod unlock_before_connect {
+        use transitus_core::logging::Secret;
+        use transitus_core::model::{
+            CredentialRef, ProtocolConfig, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
+            Session, TerminalSettings, VncDisplaySettings, VncSessionConfig,
+        };
+        use transitus_core::storage::TypedStore;
+        use transitus_vault::{EntryKind, MasterPasswordKek, VaultEntry};
+
+        use super::*;
+        use crate::rdp_session::{RdpKey, prompt};
+        use crate::session::test_support::ClosedPort;
+        use crate::vnc::VncKey;
+        use crate::widgets::remote_display::RemoteDisplay;
+        use crate::workspace::Content;
+
+        const MASTER: &str = "master password";
+
+        fn kek() -> MasterPasswordKek {
+            MasterPasswordKek::for_tests(Secret::new(MASTER.to_owned())).expect("kek")
+        }
+
+        /// An app over a locked vault holding the password of "alice", with the sessions saved
+        /// in `dir`.
+        fn app_with_locked_vault(dir: &tempfile::TempDir) -> (App, CredentialRef) {
+            let mut app = app_in(dir, LockedFields::default());
+            let vault_dir = dir.path().join("vault");
+            let mut vault = Vault::create(&vault_dir, &kek()).expect("create vault");
+            let entry = VaultEntry::new(EntryKind::Password(Secret::new("hunter2".to_owned())));
+            vault.put_entry(&entry).expect("put");
+            vault
+                .set_username(entry.id, Some("alice"))
+                .expect("username");
+            vault.lock();
+            app.session_lock = SessionLock::new(Some(vault));
+            app.session_lock.set_dirs(dir.path(), dir.path(), vault_dir);
+            app.sessions.set_data_dir(dir.path());
+            app.rdp
+                .open_system(dir.path(), app.session_lock.vault(), false);
+            (app, entry.id)
+        }
+
+        fn save_session(dir: &Path, protocol: ProtocolConfig) -> SessionId {
+            let session = Session {
+                id: SessionId::random(),
+                name: "remote".into(),
+                folder: None,
+                tags: Vec::new(),
+                protocol,
+                schema_version: Session::SCHEMA_VERSION,
+                description: String::new(),
+                notes: String::new(),
+                terminal: TerminalSettings::default(),
+                order: None,
+            };
+            TypedStore::<Session>::open(dir, 5)
+                .expect("store")
+                .save(&session)
+                .expect("save");
+            session.id
+        }
+
+        fn rdp_session(dir: &Path, credential: CredentialRef) -> SessionId {
+            save_session(
+                dir,
+                ProtocolConfig::Rdp(RdpSessionConfig {
+                    host: "win.example".into(),
+                    port: 3389,
+                    display: RdpDisplaySettings::default(),
+                    credential: Some(credential),
+                    proxy: None,
+                    security: RdpSecurity::Nla,
+                    reconnect_attempts: 3,
+                    channels: Default::default(),
+                }),
+            )
+        }
+
+        fn vnc_session(dir: &Path, credential: CredentialRef, port: u16) -> SessionId {
+            save_session(
+                dir,
+                ProtocolConfig::Vnc(VncSessionConfig {
+                    host: "127.0.0.1".into(),
+                    port,
+                    display: VncDisplaySettings::default(),
+                    credential: Some(credential),
+                    proxy: None,
+                }),
+            )
+        }
+
+        fn blank_display() -> Content {
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank()))
+        }
+
+        fn vnc_placeholder() -> Content {
+            Content::Placeholder {
+                kind: crate::vnc::tab::KIND.into(),
+            }
+        }
+
+        /// The layout an earlier run left, holding tabs with these keys.
+        fn save_layout(dir: &tempfile::TempDir, tabs: Vec<(String, Content)>) {
+            let mut earlier = app_in(dir, LockedFields::default());
+            earlier.windows.load_persisted(dir.path());
+            for (key, content) in tabs {
+                let _ = earlier.windows.open_session("remote", Some(key), content);
+            }
+        }
+
+        /// Accepts the saved layout in `dir`, as the restore button does.
+        fn restore_layout(app: &mut App, dir: &Path) {
+            app.windows.load_persisted(dir);
+            let main = app.windows.main_window();
+            let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+                main,
+                workspace::Message::RestoreAccepted,
+            )));
+        }
+
+        fn tab_of(app: &App, key: &str) -> TabId {
+            app.windows
+                .workspace(app.windows.main_window())
+                .expect("main workspace")
+                .tabs()
+                .find(|tab| tab.session() == Some(key))
+                .map(workspace::Tab::id)
+                .expect("the restored tab")
+        }
+
+        fn is_placeholder(app: &App, tab: TabId) -> bool {
+            matches!(
+                app.find_tab(tab).expect("tab").content(),
+                Content::Placeholder { .. }
+            )
+        }
+
+        fn skip(app: &mut App) {
+            let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Skip));
+        }
+
+        fn cancel_account(app: &mut App) {
+            let _ = app.update(Message::Rdp(rdp_session::Message::Prompt(
+                prompt::Message::Cancel,
+            )));
+        }
+
+        /// Unlocks the vault and reports the finished attempt to the open dialog.
+        fn unlock(app: &mut App) {
+            app.session_lock
+                .vault()
+                .expect("vault")
+                .lock()
+                .expect("lock")
+                .unlock(&kek())
+                .expect("unlock");
+            let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Finished(
+                Ok(()),
+            )));
+        }
+
+        #[test]
+        fn a_restored_rdp_tab_asks_to_unlock_before_its_account_dialog() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = RdpKey::Saved(rdp_session(dir.path(), credential)).to_string();
+            save_layout(&dir, vec![(key.clone(), blank_display())]);
+
+            restore_layout(&mut app, dir.path());
+            assert!(app.session_lock.is_dialog_open(), "the unlock dialog first");
+            assert!(!app.rdp.has_prompt(), "no account dialog behind it");
+
+            skip(&mut app);
+            assert!(!app.session_lock.is_dialog_open());
+            assert!(app.rdp.has_prompt(), "Skip asks for the password as before");
+        }
+
+        #[test]
+        fn unlocking_for_a_restored_rdp_tab_connects_it_with_the_stored_credential() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = RdpKey::Saved(rdp_session(dir.path(), credential)).to_string();
+            save_layout(&dir, vec![(key, blank_display())]);
+
+            restore_layout(&mut app, dir.path());
+            assert!(app.session_lock.is_dialog_open());
+            unlock(&mut app);
+
+            assert!(!app.session_lock.is_dialog_open());
+            assert!(
+                !app.rdp.has_prompt(),
+                "the credential answers what the dialog would ask"
+            );
+        }
+
+        #[test]
+        fn a_reconnect_or_retry_of_an_rdp_tab_asks_to_unlock_before_the_account_dialog() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = RdpKey::Saved(rdp_session(dir.path(), credential)).to_string();
+            save_layout(&dir, vec![(key.clone(), blank_display())]);
+            restore_layout(&mut app, dir.path());
+            skip(&mut app);
+            cancel_account(&mut app);
+            let tab = tab_of(&app, &key);
+            assert!(!app.rdp.has_prompt() && !app.session_lock.is_dialog_open());
+
+            let _ = app.tab_action(tab, TabAction::Reconnect);
+            assert!(app.session_lock.is_dialog_open(), "Reconnect unlocks first");
+            assert!(!app.rdp.has_prompt());
+            skip(&mut app);
+            assert!(app.rdp.has_prompt(), "Skip goes on to the password prompt");
+            cancel_account(&mut app);
+
+            let _ = app.update(Message::Rdp(rdp_session::Message::Tab(
+                tab,
+                RdpTabAction::Retry,
+            )));
+            assert!(app.session_lock.is_dialog_open(), "Retry unlocks first");
+            assert!(!app.rdp.has_prompt());
+            skip(&mut app);
+            assert!(app.rdp.has_prompt());
+            cancel_account(&mut app);
+
+            let _ = app.tab_action(tab, TabAction::Reconnect);
+            unlock(&mut app);
+            assert!(!app.rdp.has_prompt(), "unlocked: the credential connects");
+            let _ = app.tab_action(tab, TabAction::Reconnect);
+            assert!(
+                !app.session_lock.is_dialog_open(),
+                "an unlocked vault does not ask"
+            );
+        }
+
+        #[test]
+        fn a_quick_rdp_tab_reconnects_without_the_unlock_dialog() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (mut app, _) = app_with_locked_vault(&dir);
+            let key = RdpKey::Quick {
+                host: "win.example".into(),
+                port: 3389,
+                username: None,
+            }
+            .to_string();
+            save_layout(&dir, vec![(key.clone(), blank_display())]);
+
+            restore_layout(&mut app, dir.path());
+            assert!(!app.session_lock.is_dialog_open(), "nothing stored to read");
+            assert!(app.rdp.has_prompt());
+            cancel_account(&mut app);
+
+            let tab = tab_of(&app, &key);
+            let _ = app.tab_action(tab, TabAction::Reconnect);
+            assert!(!app.session_lock.is_dialog_open());
+            assert!(app.rdp.has_prompt());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_restored_vnc_tab_and_its_reconnect_ask_to_unlock_first() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = VncKey::Saved(vnc_session(dir.path(), credential, closed.port())).to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            assert!(app.session_lock.is_dialog_open(), "the unlock dialog first");
+            assert!(is_placeholder(&app, tab), "not connected yet");
+
+            skip(&mut app);
+            assert!(!is_placeholder(&app, tab), "Skip connects the tab");
+
+            let _ = app.vnc_connection_action(tab, TabAction::Reconnect);
+            assert!(app.session_lock.is_dialog_open(), "Reconnect unlocks first");
+            skip(&mut app);
+            assert!(!app.session_lock.is_dialog_open());
+        }
     }
 
     // ---- Profile editors window (20-16b) ----

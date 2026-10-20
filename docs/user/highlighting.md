@@ -1,14 +1,68 @@
 # Highlighting
 
-Audience: end users who want matching text in terminal output coloured, for example `down`, `error` or an IP address on network gear
+Audience: end users who want matching text in terminal output colored, for example `down`, `error` or an IP address on network gear
 
 A highlight profile is an ordered list of rules. Each rule is a regular expression plus the colors and style to give the text it matches. Highlighting is an overlay: it changes how text is drawn and never the text itself, so copying and selecting give you the original output
 
 ## Status
 
-You can create, edit and test highlight profiles, and set one as the default. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** field, or the default highlight profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, nothing is highlighted. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing
+You can create, edit and test highlight profiles, and set one as the default. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** field, or the default highlight profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, nothing is highlighted. Transitus also ships [built-in profiles](#built-in-profiles). They are read-only, and nothing is highlighted until you choose one in a session or set one as the default. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing
 
 A rule that does not compile (for example a hand-edited file) is skipped and logged by its number, and the rest of the profile still applies. Highlight colors are exactly what you set: Transitus does not adjust their contrast against the terminal background, including under a high-contrast theme. A selection is drawn over highlighted text
+
+## Built-in profiles
+
+Transitus ships 12 highlight profiles for common output. They are listed with "(built-in)" after the name. None is applied until you choose one: the default stays empty until you set one, so a session that says **Use default** highlights nothing at first
+
+| Profile | What it colors | Example line |
+| --- | --- | --- |
+| Common | Errors, warnings, success, level words, IP and MAC addresses, URLs, paths, timestamps | `2026-10-17T12:34:56Z ERROR service failed to reach https://api.example.com/v1/health (10.0.0.9:443)` |
+| Linux servers | Kernel faults, authentication, systemd, sockets, disk usage | `Oct 17 12:34:56 web1 sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2` |
+| Windows / PowerShell | Logon failures, event ids, PowerShell errors, HRESULT, services, paths | `Get-Service : Cannot find any service with service name 'x'.` |
+| Cisco IOS / NX-OS | Syslog severity tags, interface and routing states, error counters, config mode | `Vlan100 is administratively down, line protocol is down` |
+| Juniper Junos | Commit results, config mode, `show \| compare`, message tags, alarms | `Neighbor: 192.0.2.1 AS 65001 State: Established` |
+| Network gear (generic) | Cisco-style tags, MikroTik topics, half duplex | `Ethernet1 is up, line protocol is up (connected)` |
+| Firewall / security | Attack words, denied and allowed verdicts, ASA ids, IDS fields, TLS problems | `%ASA-4-106023: Deny tcp src outside:203.0.113.9/55555 dst inside:10.0.0.1/22 by access-group "OUTSIDE_IN"` |
+| Databases | PostgreSQL, MySQL, Oracle, MongoDB and Redis errors and replication state | `ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)` |
+| Docker / Kubernetes | Pod and node states, events, `docker ps` health | `web-5d8f7b9c6-abcde   0/1   CrashLoopBackOff   5 (30s ago)   10m` |
+| Web servers | nginx and Apache levels, status classes, probes | `10.0.0.5 - - [17/Oct/2026:12:34:57 +0000] "POST /api/v1/items HTTP/1.1" 502 157 "-" "Mozilla/5.0"` |
+| Serial console / embedded | Boot status, kernel faults, modem results | `Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)` |
+| Application logs / stack traces | Panics, traces, exception names, exit codes | `Exception in thread "main" java.lang.NullPointerException: x` |
+
+### Choose, set as default or duplicate
+
+- To use one for a session, pick it in the session's **Highlight profile** field
+- To use one for every session that says **Use default**, choose **Profiles**, open the **Highlight** tab, select it and choose **Set as default**
+- A built-in profile cannot be edited or deleted. **Duplicate** makes an editable copy named "<name> copy", which you can change and save like any profile
+- Each rule of a built-in profile shows a short note saying what it matches
+
+### Colors
+
+Each rule uses one of 11 fixed colors. Severity never relies on color alone: each color has a cue (a filled chip, bold, underline or plain) so it can be told apart without it
+
+| Role | Color | Cue | Meaning |
+| --- | --- | --- | --- |
+| crit | White on `#b3261e` | Chip and bold | Fatal, panic, critical |
+| err | `#dc3d43` | Bold | Errors, link down, denied |
+| warn | `#a96f00` | Underline | Warnings, transitional states, config mode |
+| ok | `#14895a` | Plain | Up, success, allowed |
+| info | `#3a78e0` | Plain | Notice, levels, methods |
+| sec | `#d33f9c` | Bold | Authentication failures, attacks |
+| addr | `#0a8794` | Plain | IP addresses |
+| mac | `#a24fc2` | Plain | MAC addresses |
+| id | `#7d68d4` | Plain | Interface names, units, ids |
+| muted | `#7a8088` | Plain | Timestamps, debug |
+| link | `#3a78e0` | Underline | URLs, paths |
+
+### Limits of the built-in profiles
+
+- The colors are fixed. They are not adjusted to your theme or color profile. They are tested to reach at least 4.0:1 contrast (3.5:1 for muted) on the four terminal backgrounds Transitus ships (dark, light and the two high-contrast ones). A color profile with a mid-tone background, such as Solarized dark, can fall below that: duplicate the built-in profile and recolor it
+- Word boundaries are ASCII-only, so a keyword that touches a non-ASCII letter still matches
+- Keywords are English
+- Rules look at one terminal line at a time and highlight whole matches only
+- Highlighting stays on in full-screen programs
+- Colors are cosmetic and forgeable. A remote host can print `Accepted publickey` or `[  OK  ]` itself, so do not treat a color as a security signal
+- Open tabs keep the profile they started with
 
 ## Quickstart: build a rule set
 
@@ -52,3 +106,5 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | "The rules cannot be combined" | The rules together are too large to compile | Remove or simplify rules |
 | Nothing is highlighted in a session | The session and the default have no highlight profile, or the tab was opened before you saved the profile | Choose a profile in the session's **Highlight profile** field, or set a default, then open a new tab |
 | A rule never matches in a session | The rule did not compile when the tab opened and was skipped | Open the profile in the editor, where the rule shows its error |
+| Save and Delete are missing on a profile | It is a built-in profile, which is read-only | Choose **Duplicate** and edit the copy |
+| Colors are hard to read | The terminal color profile or theme has a mid-tone background | Duplicate the built-in profile and recolor it |

@@ -11,7 +11,7 @@ A profile is a named, reusable set of options. Transitus has five kinds: color, 
 | SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
 | Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
 | Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
-| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. See [Highlighting](highlighting.md) |
+| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. Built-in profiles are included and are read-only. See [Highlighting](highlighting.md) |
 | Button bar | Yes | Yes. A saved session shows the bar you chose for it in the **Button bars** panel, or the default bar. See [Button bars](button-bars.md#which-bar-shows) |
 
 ## Quickstart: make a keepalive profile the default
@@ -34,6 +34,15 @@ New SSH and Telnet connections now send keepalive probes. Sessions already open 
 | Unsaved changes | Closing or switching asks **Discard your changes?** |
 
 Each profile is one TOML file in the data folder under `profiles/color`, `profiles/highlight`, `profiles/keepalive` or `profiles/ssh-config`, with the same atomic writes and backups as [sessions](folders.md#where-sessions-are-stored)
+
+### Built-in profiles
+
+The **Highlight** tab also lists the built-in highlight profiles, marked "(built-in)". See [Built-in profiles](highlighting.md#built-in-profiles) for what each one colors
+
+- A built-in profile cannot be edited or deleted. **Duplicate** copies it into a profile you can change, and is offered for highlight profiles as well as button bars
+- A built-in profile can be the default: select it and choose **Set as default**. The default stays empty until you do
+- Built-in profiles are part of Transitus, not of the data folder, so they are not in exports. A session keeps only the profile id
+- A session that names a built-in profile this version does not know shows **Profile not found (kept)** and falls back to the default
 
 ## SSH algorithm profiles
 

@@ -1,19 +1,22 @@
 //! The update proxy's credentials from the vault: the custom proxy setting names a vault entry,
 //! read each time the update service prepares a request, so it works once the vault is unlocked.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::PoisonError;
 
 use transitus_core::model::CredentialRef;
 use transitus_update::{ProxyAuth, ProxyAuthSource};
-use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
+use transitus_vault::{EntryKind, VaultEntry, VaultError};
 
-/// Reads the update proxy's credential from the shared vault.
+use crate::session_lock::VaultSlot;
+
+/// Reads the update proxy's credential from the shared vault slot, so a vault created while the
+/// app runs is used by the next read.
 pub struct VaultProxyAuth {
-    vault: Arc<Mutex<Vault>>,
+    vault: VaultSlot,
 }
 
 impl VaultProxyAuth {
-    pub fn new(vault: Arc<Mutex<Vault>>) -> Self {
+    pub fn new(vault: VaultSlot) -> Self {
         Self { vault }
     }
 }
@@ -22,8 +25,8 @@ impl ProxyAuthSource for VaultProxyAuth {
     /// A Password entry with a username. The vault lock is released before this returns, so no
     /// network call ever waits on it.
     fn resolve(&self, credential: CredentialRef) -> Option<ProxyAuth> {
-        let read = self
-            .vault
+        let vault = self.vault.get()?;
+        let read = vault
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_entry(credential);
@@ -49,8 +52,10 @@ impl ProxyAuthSource for VaultProxyAuth {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use transitus_core::logging::Secret;
-    use transitus_vault::MasterPasswordKek;
+    use transitus_vault::{MasterPasswordKek, Vault};
 
     use super::*;
 
@@ -91,7 +96,7 @@ mod tests {
         }
 
         fn source(&self) -> VaultProxyAuth {
-            VaultProxyAuth::new(Arc::clone(&self.vault))
+            VaultProxyAuth::new(VaultSlot::filled(Arc::clone(&self.vault)))
         }
     }
 
@@ -157,5 +162,19 @@ mod tests {
         let id = rig.password(None);
 
         assert!(rig.source().resolve(id).is_none());
+    }
+
+    #[test]
+    fn a_vault_created_after_the_source_supplies_the_credentials() {
+        let slot = VaultSlot::default();
+        let source = VaultProxyAuth::new(slot.clone());
+        let rig = Rig::new();
+        let id = rig.password(Some("proxy-user"));
+        assert!(source.resolve(id).is_none(), "no vault yet");
+
+        assert!(slot.fill(Arc::clone(&rig.vault)));
+
+        let auth = source.resolve(id).expect("credentials");
+        assert_eq!(auth.username().expose_secret(), "proxy-user");
     }
 }

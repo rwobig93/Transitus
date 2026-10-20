@@ -446,7 +446,7 @@ impl App {
                 paths,
                 self.settings.effective(),
                 self.settings.locked(),
-                self.session_lock.vault(),
+                self.session_lock.vault_slot(),
             )
             .map(Message::Updates)
     }

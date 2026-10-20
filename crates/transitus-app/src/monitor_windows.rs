@@ -135,6 +135,9 @@ pub struct MonitorWindows {
     windows: BTreeMap<window::Id, MonitorWindow>,
     next_group: u64,
     closed: Vec<MonitorGroup>,
+    /// Owners of the windows that took the keyboard since the last
+    /// [`take_keyboard_gained`](Self::take_keyboard_gained).
+    keyboard_gained: Vec<TabId>,
     /// A modal dialog is open in the main window ([`MonitorWindows::set_modal`]).
     modal: bool,
 }
@@ -281,13 +284,20 @@ impl MonitorWindows {
         };
         let (owner, group) = (window.owner, window.group);
         let exit = match message.kind {
-            Kind::Display(display) => match window.display.update(display) {
-                Some(event @ remote_display::Event::Input(_)) => {
-                    return (Some((owner, event)), Task::none());
+            Kind::Display(display) => {
+                let had_keyboard = window.display.has_keyboard();
+                let event = window.display.update(display);
+                if !had_keyboard && window.display.has_keyboard() {
+                    self.keyboard_gained.push(owner);
                 }
-                Some(remote_display::Event::ToggleFullscreen) => true,
-                Some(remote_display::Event::Resize(_)) | None => false,
-            },
+                match event {
+                    Some(event @ remote_display::Event::Input(_)) => {
+                        return (Some((owner, event)), Task::none());
+                    }
+                    Some(remote_display::Event::ToggleFullscreen) => true,
+                    Some(remote_display::Event::Resize(_)) | None => false,
+                }
+            }
             Kind::Bar(bar) => match window.bar.update(bar, Instant::now()) {
                 (Some(action_bar::Action::Lead(ExitFullscreen)), _) => true,
                 (Some(action_bar::Action::Send(combo)), _) => {
@@ -319,6 +329,12 @@ impl MonitorWindows {
                 Some((*id, window.owner, event))
             })
             .collect()
+    }
+
+    /// Owners of the windows that took the keyboard (a click, or the window coming back to the
+    /// front) since the last call.
+    pub fn take_keyboard_gained(&mut self) -> Vec<TabId> {
+        std::mem::take(&mut self.keyboard_gained)
     }
 
     /// Groups whose windows are all gone since the last call.

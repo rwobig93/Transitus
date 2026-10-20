@@ -839,6 +839,12 @@ impl WindowModes {
                     self.events
                         .push((window, workspace::Event::RemoteDisplay { tab, event }));
                 }
+                self.events.extend(
+                    self.monitors
+                        .take_keyboard_gained()
+                        .into_iter()
+                        .map(|tab| (window, workspace::Event::KeyboardGained { tab })),
+                );
                 task.map(Message::Monitor)
             }
             Message::TitleBar(id, message) => match self.grip.update(id, message) {
@@ -2260,6 +2266,76 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(h.modes.monitor_displays_mut(group).len(), 1);
+    }
+
+    #[test]
+    fn a_monitor_window_taking_the_keyboard_reports_it_once_for_its_owner() {
+        let mut h = Harness::new(WindowMode::Central);
+        let tab = TabId::test(7);
+        let layout = transitus_display::MonitorLayout::new([transitus_display::Monitor {
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            scale: 1.0,
+            primary: true,
+        }])
+        .expect("layout");
+        let surfaces = transitus_display::DesktopSurfaces::per_monitor(&layout).expect("surfaces");
+        let (group, _task) =
+            h.modes
+                .open_monitor_windows(tab, &layout, surfaces.framebuffers().cloned(), 1.0);
+        let window = h
+            .modes
+            .registry
+            .ids_with_role(WindowRole::RemoteMonitor)
+            .next()
+            .expect("window");
+        h.opened(window);
+        h.modes.take_events();
+        let click = |h: &mut Harness| {
+            let message = h
+                .modes
+                .monitor_displays_mut(group)
+                .remove(0)
+                .click_message();
+            h.send(Message::Monitor(monitor_windows::Message::for_test(
+                window, message,
+            )));
+            h.modes.take_events()
+        };
+        let gained = |events: &[(window::Id, workspace::Event)]| {
+            events
+                .iter()
+                .filter(|(id, event)| {
+                    *id == window
+                        && matches!(event, workspace::Event::KeyboardGained { tab: t } if *t == tab)
+                })
+                .count()
+        };
+
+        assert_eq!(gained(&click(&mut h)), 1);
+        assert_eq!(gained(&click(&mut h)), 0, "already holding the keyboard");
+
+        let _ = h
+            .modes
+            .monitor_displays_mut(group)
+            .remove(0)
+            .release_keyboard();
+        assert_eq!(gained(&click(&mut h)), 1, "regained after losing it");
+
+        h.modes
+            .monitor_displays_mut(group)
+            .remove(0)
+            .release_keyboard();
+        h.modes.set_modal(true);
+        h.modes.take_events();
+        assert_eq!(
+            gained(&click(&mut h)),
+            0,
+            "held back while a dialog is open"
+        );
     }
 
     /// One monitor window of tab `tab`, opened and reported open.

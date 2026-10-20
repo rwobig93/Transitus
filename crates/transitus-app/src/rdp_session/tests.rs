@@ -1518,6 +1518,44 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
     }
 }
 
+/// A click into a monitor window raises its input and the keyboard gain together.
+#[test]
+fn a_click_that_also_refocuses_a_monitor_window_offers_the_clipboard_once() {
+    use transitus_core::model::ClipboardSharing;
+    use transitus_display::{PointerButton, RemoteInputEvent};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(dir.path()).expect("default settings");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let window = windows.main_window();
+    let tab = start_saved(
+        &mut rdp,
+        &mut windows,
+        clipboard_session(dir.path(), ClipboardSharing::Both),
+        Some("pw"),
+    );
+    let click = workspace::Event::RemoteDisplay {
+        tab,
+        event: remote_display::Event::Input(vec![RemoteInputEvent::PointerButton {
+            button: PointerButton::Left,
+            pressed: true,
+            x: 1,
+            y: 1,
+        }]),
+    };
+    let mut reads = 0;
+    for event in [click, workspace::Event::KeyboardGained { tab }] {
+        reads += rdp
+            .on_workspace_event(window, event, &effective, &locked, &mut windows)
+            .task
+            .units();
+    }
+    assert_eq!(reads, 1);
+}
+
 /// A paste chord in the display reads the clipboard for it and schedules the fallback; plain
 /// typing does neither, and input held without the keyboard on the display goes at once.
 #[test]

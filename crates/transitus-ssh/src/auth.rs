@@ -11,7 +11,8 @@
 //!   extend it from their own modules; nothing in this file's dispatch loop changes.
 //! - [`AuthNegotiator`] - the dispatch loop: runs the registry's plan in order, skips
 //!   methods the server did not offer, stops at the first success and reports which method
-//!   won ([`AuthSuccess`]) for the 5-11 status bar.
+//!   won ([`AuthSuccess`]) for the 5-11 status bar. Bounded by a budget that pauses while
+//!   the [`AuthPause`] is held (prompts, signer calls, app-side waits on the user).
 //! - [`AuthSession`] - the per-connection view an `AuthMethod` drives russh through.
 //!
 //! Default order (5-1 Steps, 3): `none` (discovers the offered methods) -> `publickey`
@@ -22,6 +23,7 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
@@ -29,6 +31,7 @@ use russh::keys::{Algorithm, HashAlg};
 use tokio::sync::broadcast;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_proto::timeout::pausable_timeout;
 use transitus_vault::EntryKind;
 
 pub use russh::{GssapiError, GssapiStep};
@@ -38,7 +41,10 @@ use crate::credentials::{CredentialError, CredentialProvider};
 use crate::events::SshEvent;
 use crate::handler::ClientHandler;
 use crate::keys::KeyError;
-use crate::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
+use crate::prompt::{
+    AuthPause, AuthPrompter, PausingPrompter, PromptField, PromptKind, PromptRequest,
+    PromptResponse,
+};
 use crate::signer::{
     RusshSignerAdapter, SignerContext, SignerError, SignerIdentity, SshSigner, order_identities,
 };
@@ -319,18 +325,21 @@ pub struct AuthSession<'s> {
     host: String,
     port: u16,
     prompter: Arc<dyn AuthPrompter>,
+    pause: AuthPause,
     events: broadcast::Sender<SshEvent>,
     offered: Option<Vec<AuthMethodKind>>,
     rsa_hash: Option<Option<HashAlg>>,
 }
 
 impl<'s> AuthSession<'s> {
+    /// Every prompt through `prompter` holds `pause` while it waits.
     pub(crate) fn new(
         handle: &'s mut Handle<ClientHandler>,
         username: String,
         host: String,
         port: u16,
         prompter: Arc<dyn AuthPrompter>,
+        pause: AuthPause,
         events: broadcast::Sender<SshEvent>,
     ) -> Self {
         Self {
@@ -338,11 +347,18 @@ impl<'s> AuthSession<'s> {
             username,
             host,
             port,
-            prompter,
+            prompter: Arc::new(PausingPrompter::new(prompter, pause.clone())),
+            pause,
             events,
             offered: None,
             rsa_hash: None,
         }
+    }
+
+    /// The waits on the user of this authentication; a method that waits on the user other
+    /// than through [`prompter`](Self::prompter) holds it meanwhile.
+    pub fn pause(&self) -> &AuthPause {
+        &self.pause
     }
 
     pub fn username(&self) -> &str {
@@ -423,7 +439,7 @@ impl<'s> AuthSession<'s> {
             username: &self.username,
             prompter: &*self.prompter,
         };
-        let mut adapter = RusshSignerAdapter::new(signer, &context, identity);
+        let mut adapter = RusshSignerAdapter::new(signer, &context, identity, &self.pause);
         let result = match &identity.certificate {
             Some(certificate) => {
                 self.handle
@@ -618,7 +634,11 @@ impl PublicKeyMethod {
         {
             let context = session.signer_context();
             for (index, signer) in self.signers.iter().enumerate() {
-                match signer.identities(&context).await {
+                // Listing may unlock a key or log in to a token (passphrase, PIN).
+                let held = session.pause().hold();
+                let listed = signer.identities(&context).await;
+                drop(held);
+                match listed {
                     Ok(identities) => per_signer.push((index, identities)),
                     Err(SignerError::ChosenKeyNotFound) => {
                         chosen_missing
@@ -978,6 +998,7 @@ pub struct AuthRegistry {
     decider: Option<Arc<dyn OrderDecider>>,
     methods: Vec<Arc<dyn AuthMethod>>,
     signers: Vec<Arc<dyn SshSigner>>,
+    pause: AuthPause,
 }
 
 impl AuthRegistry {
@@ -988,7 +1009,16 @@ impl AuthRegistry {
             decider: None,
             methods: Vec::new(),
             signers: Vec::new(),
+            pause: AuthPause::new(),
         }
+    }
+
+    /// The waits on the user of authentications run with this registry (clones share it).
+    /// Prompts and signer calls hold it on their own; a component that waits on the user
+    /// another way (a credential provider asking for a vault unlock) holds it meanwhile, so
+    /// the authentication timeout leaves that wait out.
+    pub fn pause(&self) -> &AuthPause {
+        &self.pause
     }
 
     /// `none` and `keyboard-interactive` registered; add signers, a password source and
@@ -1096,12 +1126,18 @@ impl AuthNegotiator {
     /// Tries each planned method in order, skipping methods the server's last response did
     /// not offer, and stops at the first full success. User cancellation and connection loss
     /// abort immediately; everything else falls through to the next method.
+    ///
+    /// The attempts are bounded by `budget`, which does not elapse while the session's
+    /// [`AuthPause`] is held (a prompt or signer waiting on the user); `None` when it runs
+    /// out. Every planned method is told it [`finished`](AuthMethod::finished) either way.
     pub async fn run(
         registry: &AuthRegistry,
         session: &mut AuthSession<'_>,
-    ) -> Result<AuthSuccess, AuthError> {
+        budget: Duration,
+    ) -> Option<Result<AuthSuccess, AuthError>> {
         let plan = registry.decided_plan().await;
-        let result = Self::dispatch(&plan, session).await;
+        let paused = session.pause.subscribe();
+        let result = pausable_timeout(budget, paused, Self::dispatch(&plan, session)).await;
         for method in &plan {
             method.finished().await;
         }

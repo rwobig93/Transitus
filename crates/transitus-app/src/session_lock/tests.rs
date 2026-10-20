@@ -7,6 +7,7 @@ use transitus_core::model::{
     TerminalSettings, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
+use transitus_ssh::prompt::AuthPause;
 use transitus_vault::{
     EntryKind, KeyringStore, MasterPasswordKek, Result as VaultResult, VaultEntry, VaultError,
 };
@@ -737,6 +738,32 @@ async fn an_ssh_credential_read_while_locked_asks_to_unlock_and_reads_after_it()
 
     let entry = reading.await.expect("task").expect("read after the unlock");
     assert_eq!(password_of(&entry), "hunter2");
+}
+
+#[tokio::test]
+async fn an_unlock_asked_for_during_authentication_pauses_its_timeout_while_it_waits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut lock, credential, mut requests) = hub_setup(dir.path());
+    let pause = AuthPause::new();
+    let provider = Arc::new(
+        UnlockingCredentials::new(
+            lock.vault().expect("vault"),
+            lock.unlock_hub().expect("hub"),
+        )
+        .with_pause(pause.clone()),
+    );
+    let reading = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.resolve(credential).await }
+    });
+
+    requests.recv().await.expect("an unlock request");
+    assert!(pause.is_paused(), "the dialog waits on the user");
+    let _ = lock.update(Message::Requested);
+    let (result, _) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(result, Ok(()));
+    reading.await.expect("task").expect("read after the unlock");
+    assert!(!pause.is_paused());
 }
 
 #[tokio::test]

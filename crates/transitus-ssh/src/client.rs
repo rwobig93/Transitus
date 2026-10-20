@@ -25,7 +25,8 @@ use crate::pty::{SessionRequest, SshSession};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::verifier::{HostKeyContext, HostKeyVerifier};
 
-/// Default bound for TCP connect plus SSH version exchange and key exchange.
+/// Default bound for TCP connect plus SSH version exchange and key exchange, and afresh for
+/// authentication.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default wait for a `keepalive@openssh.com` reply.
 pub const DEFAULT_KEEPALIVE_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -41,7 +42,8 @@ pub struct SshConnectConfig {
     pub username: String,
     /// Bound on TCP connect + SSH handshake (version exchange and key exchange). The clock is
     /// paused while the [`HostKeyVerifier`] runs, so a TOFU prompt waiting on the user does not
-    /// time out the connection; the verifier bounds its own prompt.
+    /// time out the connection; the verifier bounds its own prompt. Authentication gets a
+    /// fresh budget of the same length (see [`SshClient::authenticate`]).
     pub connect_timeout: Duration,
     /// Keepalive profile: `tcp_keepalive` is applied to the socket at connect time;
     /// `protocol_keepalive`/`custom` are driven by the 2-6 scheduler through
@@ -251,6 +253,10 @@ impl SshClient {
 
     /// Runs the registry's auth plan (see [`AuthNegotiator`]) and records the winner.
     ///
+    /// Bounded by a fresh `config.connect_timeout` ([`SshError::Timeout`]) that does not count
+    /// the waits on the user: prompts, signer calls and whatever holds the registry's
+    /// [`pause`](AuthRegistry::pause).
+    ///
     /// Fails with [`SshError::HandleShared`] while a
     /// [`ForwardManager`](crate::forward::ForwardManager) (which shares the connection) is
     /// alive; authenticate before creating one.
@@ -266,9 +272,14 @@ impl SshClient {
             self.config.host.clone(),
             self.config.port,
             prompter,
+            registry.pause().clone(),
             self.shared.events.clone(),
         );
-        let success = AuthNegotiator::run(registry, &mut session).await?;
+        let budget = self.config.connect_timeout;
+        let Some(result) = AuthNegotiator::run(registry, &mut session, budget).await else {
+            return Err(timeout_error(&self.config));
+        };
+        let success = result?;
         self.authenticated = Some(success.clone());
         Ok(success)
     }

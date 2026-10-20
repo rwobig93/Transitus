@@ -314,14 +314,18 @@ impl ConnectSpec {
         }
     }
 
-    /// The connect timeout the protocol enforces: SSH's and Telnet's, none for serial or FTP.
+    /// The connect limit the protocol enforces: SSH's two budgets (connect and handshake, then
+    /// a fresh one for authentication) and Telnet's. None for serial or FTP, nor through a
+    /// chain, where every hop has budgets of its own.
     pub fn connect_timeout(&self) -> Option<std::time::Duration> {
-        match self.target {
-            Target::Ssh(_) => Some(transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT),
-            Target::Telnet { .. } => {
+        match &self.target {
+            Target::Ssh(ssh) if ssh.chain.is_none() => {
+                Some(transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT * 2)
+            }
+            Target::Telnet { chain: None, .. } => {
                 Some(transitus_telnet::TelnetConfig::default().connect_timeout)
             }
-            Target::Ftp(_) | Target::Serial(_) => None,
+            Target::Ssh(_) | Target::Telnet { .. } | Target::Ftp(_) | Target::Serial(_) => None,
         }
     }
 
@@ -909,6 +913,11 @@ mod tests {
         assert_eq!(spec.protocol(), Protocol::Ssh);
         assert!(spec.needs_username());
         assert_eq!(spec.route(), None);
+        assert_eq!(
+            spec.connect_timeout(),
+            Some(transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT * 2),
+            "the handshake budget, then a fresh one for authentication"
+        );
         let spec = spec.with_username("alice");
         assert!(!spec.needs_username());
         assert_eq!(spec.endpoint(), "alice@core.lan:22");
@@ -1052,6 +1061,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(spec.route().as_deref(), Some("bastion -> inner"));
+        assert_eq!(
+            spec.connect_timeout(),
+            None,
+            "every hop has budgets of its own"
+        );
     }
 
     #[test]
@@ -1136,6 +1150,11 @@ mod tests {
 
         assert_eq!(locked.route(), None);
         assert!(open.route().is_some());
+        assert_eq!(
+            locked.connect_timeout(),
+            Some(transitus_telnet::TelnetConfig::default().connect_timeout)
+        );
+        assert_eq!(open.connect_timeout(), None);
     }
 
     #[test]

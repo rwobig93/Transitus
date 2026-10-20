@@ -5,7 +5,12 @@
 //! what the server (or key loader) sent - so a phishing-style server prompt is visible to the
 //! user rather than auto-answered. The UI must render them as plain text, never through the
 //! terminal emulator. Nothing in this crate answers a prompt on the user's behalf.
+//!
+//! [`AuthPause`] tracks the waits on the user so the authentication timeout leaves them out.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::sync::watch;
 use transitus_core::logging::Secret;
 
 use crate::BoxFuture;
@@ -95,5 +100,163 @@ pub struct NoPrompter;
 impl AuthPrompter for NoPrompter {
     fn prompt<'a>(&'a self, _request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
         Box::pin(async { PromptResponse::Unavailable })
+    }
+}
+
+/// Tracks the waits on the user during authentication: prompts, signer operations (FIDO touch,
+/// smart card PIN, OS dialogs) and app-side dialogs such as a vault unlock. The authentication
+/// timeout does not elapse while at least one [`AuthPauseGuard`] is alive. Clones share the
+/// count.
+#[derive(Clone, Debug)]
+pub struct AuthPause(Arc<PauseCount>);
+
+#[derive(Debug)]
+struct PauseCount {
+    open: Mutex<usize>,
+    paused: watch::Sender<bool>,
+}
+
+impl PauseCount {
+    fn update(&self, change: impl FnOnce(&mut usize)) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut open);
+        let now = *open > 0;
+        self.paused.send_if_modified(|paused| {
+            let changed = *paused != now;
+            *paused = now;
+            changed
+        });
+    }
+}
+
+impl AuthPause {
+    pub fn new() -> Self {
+        Self(Arc::new(PauseCount {
+            open: Mutex::new(0),
+            paused: watch::Sender::new(false),
+        }))
+    }
+
+    /// Pauses the authentication timeout until the returned guard is dropped.
+    pub fn hold(&self) -> AuthPauseGuard {
+        self.0.update(|open| *open += 1);
+        AuthPauseGuard(self.0.clone())
+    }
+
+    /// Whether a wait on the user is open.
+    pub fn is_paused(&self) -> bool {
+        *self.0.paused.borrow()
+    }
+
+    /// `true` while a wait on the user is open.
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.0.paused.subscribe()
+    }
+}
+
+impl Default for AuthPause {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// One open wait on the user; see [`AuthPause::hold`].
+#[must_use = "the pause ends when the guard is dropped"]
+#[derive(Debug)]
+pub struct AuthPauseGuard(Arc<PauseCount>);
+
+impl Drop for AuthPauseGuard {
+    fn drop(&mut self) {
+        self.0.update(|open| *open = open.saturating_sub(1));
+    }
+}
+
+/// Holds an [`AuthPause`] for as long as each call to the wrapped prompter waits, so every
+/// prompt kind pauses the authentication timeout. The wrapped prompter is called as soon as
+/// the wrapper is, as it would be unwrapped: a notice raised next to other work (FIDO touch)
+/// is shown even when its future is dropped before it is polled.
+pub struct PausingPrompter {
+    inner: Arc<dyn AuthPrompter>,
+    pause: AuthPause,
+}
+
+impl PausingPrompter {
+    pub fn new(inner: Arc<dyn AuthPrompter>, pause: AuthPause) -> Self {
+        Self { inner, pause }
+    }
+}
+
+impl AuthPrompter for PausingPrompter {
+    fn prompt<'a>(&'a self, request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
+        let held = self.pause.hold();
+        let answer = self.inner.prompt(request);
+        Box::pin(async move {
+            let _held = held;
+            answer.await
+        })
+    }
+
+    fn confirm_trusted_x11<'a>(&'a self, request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
+        let held = self.pause.hold();
+        let answer = self.inner.confirm_trusted_x11(request);
+        Box::pin(async move {
+            let _held = held;
+            answer.await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_guards_keep_it_paused_until_both_end() {
+        let pause = AuthPause::new();
+        let mut paused = pause.subscribe();
+        assert!(!pause.is_paused());
+        let first = pause.hold();
+        let second = pause.clone().hold();
+        assert!(pause.is_paused());
+        assert!(*paused.borrow_and_update());
+        drop(first);
+        assert!(pause.is_paused());
+        assert!(
+            !paused.has_changed().unwrap(),
+            "still paused, nothing to report"
+        );
+        drop(second);
+        assert!(!pause.is_paused());
+        assert!(paused.has_changed().unwrap());
+        assert!(!*paused.borrow_and_update());
+    }
+
+    struct Pending;
+
+    impl AuthPrompter for Pending {
+        fn prompt<'a>(&'a self, _request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_pauses_while_it_waits_and_not_after() {
+        let pause = AuthPause::new();
+        let prompter = PausingPrompter::new(Arc::new(Pending), pause.clone());
+        let request = PromptRequest {
+            kind: PromptKind::Password,
+            host: "host".into(),
+            username: "alice".into(),
+            name: String::new(),
+            instructions: String::new(),
+            fields: Vec::new(),
+            attempt: 1,
+        };
+        let mut waiting = prompter.prompt(&request);
+        assert!(pause.is_paused(), "paused from the call on");
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(pause.is_paused());
+        drop(waiting);
+        assert!(!pause.is_paused(), "a dropped prompt ends its pause");
     }
 }

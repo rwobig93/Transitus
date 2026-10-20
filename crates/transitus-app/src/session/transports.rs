@@ -53,7 +53,7 @@ use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, ProxyHop, SshHop, SshHopSetup,
 };
 use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary};
-use transitus_ssh::prompt::AuthPrompter;
+use transitus_ssh::prompt::{AuthPause, AuthPrompter};
 use transitus_ssh::proxy::ProxyCredentials;
 use transitus_ssh::pty::{
     PtyRequest, SessionControl, SessionRequest, SshChannelReader, SshChannelWriter,
@@ -443,6 +443,8 @@ pub struct UnlockingCredentials {
     inner: VaultCredentials,
     unlock: UnlockHub,
     asked: AtomicBool,
+    /// Held while the unlock waits, so the authentication timeout leaves it out.
+    pause: Option<AuthPause>,
 }
 
 impl UnlockingCredentials {
@@ -451,7 +453,14 @@ impl UnlockingCredentials {
             inner: VaultCredentials::new(vault),
             unlock,
             asked: AtomicBool::new(false),
+            pause: None,
         }
+    }
+
+    /// Holds `pause` while an unlock waits on the user.
+    pub fn with_pause(mut self, pause: AuthPause) -> Self {
+        self.pause = Some(pause);
+        self
     }
 }
 
@@ -467,7 +476,10 @@ impl CredentialProvider for UnlockingCredentials {
             {
                 return first;
             }
-            if self.unlock.ask().await {
+            let held = self.pause.as_ref().map(AuthPause::hold);
+            let unlocked = self.unlock.ask().await;
+            drop(held);
+            if unlocked {
                 self.inner.resolve(credential).await
             } else {
                 first
@@ -547,10 +559,17 @@ impl AuthFactory {
         )
     }
 
-    fn credentials(&self) -> Option<Arc<dyn CredentialProvider>> {
+    /// Reads the vault; an unlock it asks for holds `pause` (an authentication's) meanwhile.
+    fn credentials(&self, pause: Option<&AuthPause>) -> Option<Arc<dyn CredentialProvider>> {
         let vault = self.vault.clone()?;
         Some(match &self.unlock {
-            Some(unlock) => Arc::new(UnlockingCredentials::new(vault, unlock.clone())),
+            Some(unlock) => {
+                let provider = UnlockingCredentials::new(vault, unlock.clone());
+                Arc::new(match pause {
+                    Some(pause) => provider.with_pause(pause.clone()),
+                    None => provider,
+                })
+            }
             None => Arc::new(VaultCredentials::new(vault)),
         })
     }
@@ -587,7 +606,7 @@ impl AuthFactory {
         smartcard_key: Option<&SmartCardKeyChoice>,
     ) -> AuthRegistry {
         let mut registry = AuthRegistry::standard(Self::order(method));
-        let credentials = self.credentials();
+        let credentials = self.credentials(Some(registry.pause()));
         let stored = credential.zip(credentials.clone());
         if let Some((credential, provider)) = &stored {
             registry
@@ -896,7 +915,7 @@ impl ChainEnvironment for AppChainEnv {
                     "the proxy credential needs a user name".into(),
                 ));
             };
-            let provider = self.0.auth.credentials().ok_or_else(|| {
+            let provider = self.0.auth.credentials(None).ok_or_else(|| {
                 CredentialError::Vault(
                     "there is no credential vault for the proxy credential".into(),
                 )
@@ -2080,7 +2099,7 @@ mod tests {
         assert!(quiet.env.auth.vault.is_some(), "the vault is still read");
 
         // With the prompt in place this read would wait for a dialog nobody answers.
-        let credentials = quiet.env.auth.credentials().expect("vault credentials");
+        let credentials = quiet.env.auth.credentials(None).expect("vault credentials");
         let read = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             credentials.resolve(CredentialRef::random()),

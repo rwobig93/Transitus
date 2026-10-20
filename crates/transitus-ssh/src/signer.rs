@@ -26,7 +26,7 @@ use crate::BoxFuture;
 use crate::agent::AgentError;
 use crate::credentials::{CredentialError, CredentialProvider};
 use crate::keys::{self, KeyError, LoadedKey, PassphrasePrompt};
-use crate::prompt::AuthPrompter;
+use crate::prompt::{AuthPause, AuthPrompter};
 
 /// A public key (optionally as an OpenSSH user certificate) a signer can sign for.
 #[derive(Clone, Debug)]
@@ -193,11 +193,13 @@ pub(crate) fn append_signature(mut to_sign: Vec<u8>, blob: &[u8]) -> Result<Vec<
 /// and the next authentication attempt hangs. A failing signer instead completes the exchange
 /// with a well-formed but invalid signature (the server just rejects that key) and the real
 /// error is recorded in [`failure`](Self::failure) for the caller to report after russh
-/// returns, so "a signer error skips to the next key" holds on the same connection.
+/// returns, so "a signer error skips to the next key" holds on the same connection. The
+/// signing call holds `pause`: it may wait on the user (touch, PIN, OS dialog).
 pub(crate) struct RusshSignerAdapter<'a> {
     pub signer: &'a dyn SshSigner,
     pub context: &'a SignerContext<'a>,
     pub identity: &'a SignerIdentity,
+    pub pause: &'a AuthPause,
     /// The signer's error, if signing failed.
     pub failure: Option<SignerError>,
 }
@@ -207,11 +209,13 @@ impl<'a> RusshSignerAdapter<'a> {
         signer: &'a dyn SshSigner,
         context: &'a SignerContext<'a>,
         identity: &'a SignerIdentity,
+        pause: &'a AuthPause,
     ) -> Self {
         Self {
             signer,
             context,
             identity,
+            pause,
             failure: None,
         }
     }
@@ -260,11 +264,13 @@ impl russh::Signer for RusshSignerAdapter<'_> {
         to_sign: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + Send {
         async move {
-            match self
+            let held = self.pause.hold();
+            let signed = self
                 .signer
                 .sign(self.context, self.identity, hash_alg, &to_sign)
-                .await
-            {
+                .await;
+            drop(held);
+            match signed {
                 Ok(blob) => append_signature(to_sign, &blob),
                 Err(err) => {
                     self.failure = Some(err);

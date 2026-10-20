@@ -708,8 +708,8 @@ impl ChainConnector {
     }
 
     /// Bound on each non-SSH step: TCP connect, `direct-tcpip` channel open, proxy handshake.
-    /// SSH handshakes use each hop's own `connect_timeout`; authentication is not bounded
-    /// here (it may wait on the user).
+    /// SSH handshakes and authentication use each hop's own `connect_timeout` (see
+    /// [`SshClient::authenticate`]), not this one.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self

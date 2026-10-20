@@ -6,9 +6,11 @@
 //! - [`connect`] resolves what to connect ([`connect::VncTarget`]: saved session or quick
 //!   connect, 5-4 jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
 //!   vault credential, pins, the framebuffer sink);
-//! - [`tab`] is the tab's chrome (7-14): connection, bar with the standing warnings, in-tab
-//!   identity and password questions, clipboard and view-only; the display itself is the
-//!   workspace tab's generic `Content::RemoteDisplay`, shared with RDP;
+//! - [`tab`] is the tab's chrome (7-14): connection, bar with the standing warnings, clipboard
+//!   and view-only; the display itself is the workspace tab's generic `Content::RemoteDisplay`,
+//!   shared with RDP;
+//! - [`prompt`] holds the connect questions (server identity, password) as dialogs drawn over
+//!   the asking tab's window, like RDP's and SSH's;
 //! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
 //! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
 //! - [`retry`] makes a saved session's automatic reconnects read the session again;
@@ -35,10 +37,10 @@
 //!
 //! # Security
 //!
-//! Credentials come from the vault by reference (or are typed into the tab and kept only in
-//! memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session shows a
-//! warning in its bar for the session's life, with no dismiss. Unknown server identities are
-//! asked about in the tab and pinned in `<data>/vnc/known_servers`; a changed one is asked
+//! Credentials come from the vault by reference (or are typed into the password dialog and kept
+//! only in memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session
+//! shows a warning in its bar for the session's life, with no dismiss. Unknown server identities
+//! are asked about in a dialog and pinned in `<data>/vnc/known_servers`; a changed one is asked
 //! about too (both fingerprints side by side, Close first) and only "Update and connect"
 //! replaces the pin - Close, a timeout or a closed tab keeps it and never reconnects.
 //! Clipboard directions are off unless the session enables them, and view-only sends nothing.
@@ -54,35 +56,39 @@ pub mod connect;
 pub mod input;
 pub mod multimonitor;
 pub mod pins;
+pub mod prompt;
 pub mod retry;
 pub mod tab;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use iced::{Task, window};
-use tokio::sync::{mpsc, oneshot};
+use iced::{Element, Task, window};
+use tokio::sync::mpsc;
 use transitus_core::model::SessionId;
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
-use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
+use transitus_rfb::session::{LinkState, ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 
 use self::connect::{Follow, Recipe, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
+use self::prompt::{IdentityAsk, Outcome, PromptQueue};
 use self::tab::VncTab;
+use crate::dialogs::{self, home::DialogOwner};
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::START_FALLBACK;
+pub use crate::remote_prompt::Reply;
 use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
 use crate::strings;
 use crate::widgets::remote_display;
@@ -139,33 +145,6 @@ impl FromStr for VncKey {
     }
 }
 
-/// A one-shot answer that can travel inside a (cloneable) message.
-pub struct Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>);
-
-impl<T> Clone for Reply<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T> fmt::Debug for Reply<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Reply")
-    }
-}
-
-impl<T> Reply<T> {
-    pub fn new(sender: oneshot::Sender<T>) -> Self {
-        Self(Arc::new(Mutex::new(Some(sender))))
-    }
-
-    /// Answers; false when already answered or nobody waits any more.
-    pub fn send(&self, value: T) -> bool {
-        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        sender.is_some_and(|sender| sender.send(value).is_ok())
-    }
-}
-
 /// Where every VNC connection reports: one channel for all tabs, read by one iced task.
 #[derive(Clone, Debug)]
 pub struct Hub(mpsc::UnboundedSender<Message>);
@@ -186,7 +165,7 @@ pub enum Message {
         generation: u64,
         event: SessionEvent,
     },
-    /// The server's identity is unknown or changed; the tab asks the user. `previous` is the
+    /// The server's identity is unknown or changed; a dialog asks the user. `previous` is the
     /// pinned fingerprint of a changed identity.
     Identity {
         tab: TabId,
@@ -214,6 +193,8 @@ pub enum Message {
         recipe: Arc<Recipe>,
         rule: Box<TitleRule>,
     },
+    /// The dialog on screen ([`prompt`]) was answered or typed into.
+    Prompt(prompt::Message),
 }
 
 /// What connecting needs from the rest of the app, read at connect time.
@@ -244,6 +225,10 @@ pub struct VncSessions {
     monitors: VncSplits,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
+    /// The questions of the tabs' connections, as dialogs.
+    prompts: PromptQueue,
+    /// The tabs last told a question waits on them.
+    asking: HashSet<TabId>,
 }
 
 impl Default for VncSessions {
@@ -256,6 +241,8 @@ impl Default for VncSessions {
             policy: ReconnectPolicy::default(),
             monitors: VncSplits::default(),
             monitor_source: crate::monitors::local_monitors,
+            prompts: PromptQueue::default(),
+            asking: HashSet::new(),
         }
     }
 }
@@ -483,9 +470,9 @@ impl VncSessions {
     }
 
     /// Reconnects the restored VNC tabs of `window` in place: each placeholder becomes the
-    /// display of its session, which connects with the usual identity and password questions in
-    /// its own tab. A tab whose session is gone, is no longer VNC or cannot be resolved stays a
-    /// placeholder and adds a notice.
+    /// display of its session, which connects with the usual identity and password questions,
+    /// asked for its own tab. A tab whose session is gone, is no longer VNC or cannot be resolved
+    /// stays a placeholder and adds a notice.
     pub fn restore(
         &mut self,
         window: window::Id,
@@ -619,7 +606,10 @@ impl VncSessions {
     }
 
     fn tab_closed(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
-        self.monitors.close(tab, windows)
+        let task = self.monitors.close(tab, windows);
+        // Its questions go with it.
+        self.sync_prompts(windows);
+        task
     }
 
     /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay.
@@ -739,24 +729,150 @@ impl VncSessions {
         }
     }
 
-    /// Hands a connection event to its tab, wherever the tab is now.
-    pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
-        let tab = match &message {
-            Message::Session { tab, .. }
-            | Message::Identity { tab, .. }
-            | Message::ClipboardReceived { tab, .. }
-            | Message::Monitors { tab, .. }
-            | Message::StartDue { tab }
-            | Message::Retargeted { tab, .. } => *tab,
-        };
-        if let Message::Monitors { request, .. } = message {
-            return self.monitors_request(tab, request, windows);
+    /// Whether a question dialog is waiting.
+    pub fn has_prompt(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
+    /// Who the dialog on screen is for: the tab that asks.
+    pub fn dialog_owner(&self) -> Option<DialogOwner> {
+        self.prompts.front_owner()
+    }
+
+    /// Draws the first pending dialog over `base`; the caller picks the window
+    /// ([`Self::dialog_owner`]).
+    pub fn overlay<'a, M: 'a>(
+        &'a self,
+        base: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        match self.prompts.view() {
+            Some(dialog) => dialogs::modal(base, dialog.map(Message::Prompt).map(wrap)),
+            None => base,
         }
-        if let Message::StartDue { .. } = message {
-            Self::start_due(tab, windows);
+    }
+
+    /// The VNC tab `tab`, in whichever window it is.
+    fn vnc_tab(windows: &WindowModes, tab: TabId) -> Option<&VncTab> {
+        windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)?
+            .chrome_as::<VncTab>()
+    }
+
+    /// Drops the questions nobody waits for (the tab closed, its connection gave up on the
+    /// question or was replaced) and tells each tab whether a question waits on it, which
+    /// pauses its connect clock. The app runs it after every message, like the clock sync of
+    /// the other sessions.
+    pub fn sync_prompts(&mut self, windows: &mut WindowModes) {
+        self.prompts.prune(|tab, generation, asked| {
+            Self::vnc_tab(windows, tab).is_some_and(|vnc| vnc.still_asks(generation, asked))
+        });
+        let waiting: HashSet<TabId> = self.prompts.tabs_waiting().collect();
+        for tab in self.asking.union(&waiting) {
+            if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(*tab) {
+                vnc.set_asking(waiting.contains(tab));
+            }
+        }
+        self.asking = waiting;
+    }
+
+    /// Queues the identity question of `tab`'s connection number `generation`; one of an older
+    /// connection is dropped, which answers it as unavailable.
+    fn ask_identity(
+        &mut self,
+        tab: TabId,
+        generation: u64,
+        identity: PresentedIdentity,
+        previous: Option<Fingerprint>,
+        reply: Reply<TrustDecision>,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let Some(vnc) = Self::vnc_tab(windows, tab).filter(|vnc| vnc.is_current(generation)) else {
             return Task::none();
+        };
+        let ask = IdentityAsk {
+            tab,
+            generation,
+            previous_display: vnc.previous_display(&identity, previous),
+            forbid_update: vnc.forbids_changed_update(),
+            identity,
+            previous,
+            reply,
+        };
+        self.prompts.ask_identity(ask);
+        focus_prompt()
+    }
+
+    /// Queues the password question of `tab` when its connection number `generation` ended
+    /// needing a password nobody stored.
+    fn ask_password(
+        &mut self,
+        tab: TabId,
+        generation: u64,
+        windows: &WindowModes,
+    ) -> Task<Message> {
+        let Some(vnc) = Self::vnc_tab(windows, tab).filter(|vnc| vnc.wants_password()) else {
+            return Task::none();
+        };
+        let (host, port) = vnc.host_port();
+        let title = strings::vnc_password_title(&crate::session::spec::endpoint(host, port));
+        self.prompts
+            .ask_password(tab, generation, title, vnc.summary());
+        focus_prompt()
+    }
+
+    /// The dialog on screen was answered or typed into.
+    fn on_prompt(&mut self, message: prompt::Message, windows: &mut WindowModes) -> Task<Message> {
+        self.sync_prompts(windows);
+        match self.prompts.update(message) {
+            Outcome::Connect { tab, password } => {
+                if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                    vnc.use_password(password);
+                }
+                if self.prompts.is_empty() {
+                    Task::none()
+                } else {
+                    focus_prompt()
+                }
+            }
+            Outcome::Focus => focus_prompt(),
+            Outcome::None => Task::none(),
         }
-        // A closed tab's events are dropped (its identity question fails closed).
+    }
+
+    /// Hands a connection event to its tab, wherever the tab is now, and keeps the questions
+    /// in step with the tabs.
+    pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
+        let task = self.route(message, windows);
+        self.sync_prompts(windows);
+        task
+    }
+
+    fn route(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
+        let tab = match message {
+            Message::Prompt(message) => return self.on_prompt(message, windows),
+            // A closed tab's question is dropped (it fails closed).
+            Message::Identity {
+                tab,
+                generation,
+                identity,
+                previous,
+                reply,
+            } => return self.ask_identity(tab, generation, *identity, previous, reply, windows),
+            Message::Monitors { tab, request } => {
+                return self.monitors_request(tab, request, windows);
+            }
+            Message::StartDue { tab } => {
+                Self::start_due(tab, windows);
+                return Task::none();
+            }
+            Message::Session { tab, .. }
+            | Message::ClipboardReceived { tab, .. }
+            | Message::Retargeted { tab, .. } => tab,
+        };
+        // A closed tab's events are dropped.
         let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return Task::none();
         };
@@ -773,7 +889,18 @@ impl VncSessions {
                     _ => None,
                 };
                 let connected = current && matches!(event, SessionEvent::Connected(_));
+                let ended =
+                    current && matches!(event, SessionEvent::Link(LinkState::Closed { .. }));
                 let task = vnc.on_session_event(display, generation, event);
+                // The server needs a password nobody stored: the dialog asks for it.
+                let task = if ended {
+                    Task::batch([task, self.ask_password(tab, generation, windows)])
+                } else {
+                    task
+                };
+                let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+                    return task;
+                };
                 let claim = (connected && vnc.take_keyboard_claim())
                     .then(|| display.claim_message(transitus_display::Modifiers::default()));
                 if let Some(claim) = claim {
@@ -800,13 +927,6 @@ impl VncSessions {
                 }
                 task
             }
-            Message::Identity {
-                generation,
-                identity,
-                previous,
-                reply,
-                ..
-            } => vnc.on_identity(generation, *identity, previous, reply),
             Message::ClipboardReceived {
                 generation, result, ..
             } => vnc.on_clipboard_received(generation, result),
@@ -822,7 +942,15 @@ impl VncSessions {
                 }
                 Task::none()
             }
-            Message::Monitors { .. } | Message::StartDue { .. } => Task::none(),
+            Message::Prompt(_)
+            | Message::Identity { .. }
+            | Message::Monitors { .. }
+            | Message::StartDue { .. } => Task::none(),
         }
     }
+}
+
+/// Focuses the first control of the dialog on screen.
+fn focus_prompt<T: Send + 'static>() -> Task<T> {
+    iced::widget::operation::focus(prompt::INPUT_ID)
 }

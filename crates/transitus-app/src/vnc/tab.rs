@@ -1,24 +1,19 @@
 //! One VNC tab ([`VncTab`], the [`Chrome`] of a workspace remote display tab, 7-14): the
-//! connection behind the display, its bar (state, view-only, disconnect/reconnect, the standing
-//! security warnings) and the in-tab questions (unknown server identity, password).
+//! connection behind the display and its bar (state, view-only, disconnect/reconnect, the
+//! standing security warnings).
 //!
 //! The display is the tab's `Content::RemoteDisplay`, routed by the workspace like an RDP one:
 //! its input and resize requests reach the app as `workspace::Event::RemoteDisplay`
 //! and are handled by `VncSessions::on_workspace_event`; full screen is the window's
-//! (`WindowModes`, which tells the action bar). Bar and prompt messages reach the tab through
-//! the workspace ([`TabMessage`], or the action bar's own, inside a `ChromeMessage`, routed by
+//! (`WindowModes`, which tells the action bar). Bar messages reach the tab through the
+//! workspace ([`TabMessage`], or the action bar's own, inside a `ChromeMessage`, routed by
 //! display id); connection events come through the app's VNC hub (`super::Message`, routed by
 //! tab id).
 //! Closing the tab drops the tab and with it this chrome, which aborts its connection task.
 //!
-//! # Keyboard
-//!
-//! The identity question can be answered without a mouse (the contract is in `dialogs`):
-//! Reject (Close for a changed identity) has focus when the question appears, Escape answers it
-//! from any focus, Enter presses only the focused button (nothing focused, nothing happens) and
-//! Tab moves between the buttons, so accepting means focusing an accept button and pressing it.
-//! The question is a tab body, not a modal, so the app gives Tab to the remote display;
-//! [`ModalKeys::with_tab_traversal`] moves focus inside the question instead.
+//! The questions of a connection (server identity, password) are dialogs of `super::prompt`,
+//! owned by `VncSessions`; the tab is told whether one waits on it ([`VncTab::set_asking`]),
+//! which pauses its connect clock and marks the tab.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,9 +41,9 @@ use zeroize::Zeroizing;
 use super::connect::{Recipe, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
+use super::prompt::Asked;
 use super::retry::Retargets;
 use super::{Hub, Message, Reply};
-use crate::dialogs::ModalKeys;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
@@ -66,12 +61,6 @@ pub const KIND: &str = "vnc";
 /// Longest desktop name shown.
 const MAX_NAME: usize = 80;
 
-/// The Reject (or Close) button of the identity question: focused when the question appears.
-const REJECT_ID: &str = "vnc-identity-reject";
-
-/// The password field of the password question: focused when the server turns out to need one.
-const PASSWORD_ID: &str = "vnc-password";
-
 /// A message for the VNC tab whose display has [`id`](TabMessage::id).
 #[derive(Clone, Debug)]
 pub struct TabMessage {
@@ -86,8 +75,6 @@ enum Action {
     ViewOnly(bool),
     /// Drop the saved certificate and RA2 key pins of the tab's server.
     ForgetIdentity,
-    Trust(TrustDecision),
-    PasswordInput(String),
     LocalClipboard(Option<String>),
     ClipboardSent(Result<(), ClipboardError>),
     /// Split, span or fit the monitor windows (7-6); handled by the app through the hub.
@@ -109,69 +96,6 @@ pub enum TabState {
     Closed {
         error: Option<String>,
     },
-}
-
-/// A server identity waiting for the user: unknown, or changed when `previous` (the pinned
-/// fingerprint) is set.
-struct IdentityPrompt {
-    identity: PresentedIdentity,
-    previous: Option<Fingerprint>,
-    /// What the server showed for the previous identity, when the pin kept it.
-    previous_display: Option<String>,
-    reply: Reply<TrustDecision>,
-}
-
-/// The buttons of the changed-identity prompt, in display order and with what each answers.
-/// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
-/// accepting is never the default and there is no trust-once for a changed identity.
-const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
-    (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
-    (
-        strings::IDENTITY_CHANGED_UPDATE,
-        TrustDecision::AcceptAndStore,
-    ),
-];
-
-/// The only button left when the admin policy forbids accepting a changed identity (7-16).
-const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
-    [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)];
-
-/// The buttons of the changed-identity prompt: Close only when the policy forbids accepting.
-fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
-    if forbidden {
-        &CHANGED_CHOICES_FORBIDDEN
-    } else {
-        &CHANGED_CHOICES
-    }
-}
-
-/// What the changed-identity prompt shows.
-#[derive(Debug, PartialEq, Eq)]
-struct ChangedIdentityText {
-    title: String,
-    previous: String,
-    previous_display: Option<String>,
-    current: String,
-    display: String,
-}
-
-impl IdentityPrompt {
-    /// The text of the changed-identity prompt; `None` for an unknown identity.
-    fn changed_text(&self) -> Option<ChangedIdentityText> {
-        let previous = self.previous?;
-        let identity = &self.identity;
-        let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
-        Some(ChangedIdentityText {
-            title: strings::vnc_changed_title(identity.kind, &endpoint),
-            previous: previous.to_string(),
-            previous_display: self
-                .previous_display
-                .as_deref()
-                .map(strings::vnc_changed_previous_display),
-            current: identity.fingerprint.to_string(),
-            display: strings::vnc_changed_display_fingerprint(&identity.display_fingerprint),
-        })
-    }
 }
 
 struct Live {
@@ -198,10 +122,10 @@ pub struct VncTab {
     clipboard: ClipboardBridge,
     /// The local text last offered to the server, so a refocus does not resend it.
     offered: Option<String>,
-    prompt: Option<IdentityPrompt>,
-    /// Password typed into the tab (used instead of the stored one), and its draft.
+    /// A question of `super::prompt` waits on the tab (set by `VncSessions`).
+    asking: bool,
+    /// The password typed into the password dialog, used instead of the stored one.
     typed: Option<Zeroizing<Vec<u8>>>,
-    draft: Zeroizing<String>,
     /// The connection ended because the server needs a password nobody gave.
     needs_password: bool,
     /// The connect clock while connecting or reconnecting, paused while a question is open.
@@ -209,7 +133,7 @@ pub struct VncTab {
     /// What went wrong when the connection ended with an error.
     failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
-    /// password field started), unless the tab is view-only.
+    /// password dialog started), unless the tab is view-only.
     claim_on_connect: bool,
     /// A restored tab behind another waits for its first showing before it connects.
     start_pending: bool,
@@ -261,9 +185,8 @@ impl VncTab {
             input: VncInput::default(),
             clipboard: ClipboardBridge::default(),
             offered: None,
-            prompt: None,
+            asking: false,
             typed: None,
-            draft: Zeroizing::new(String::new()),
             needs_password: false,
             clock: None,
             failure: None,
@@ -415,7 +338,6 @@ impl VncTab {
         };
         self.start_pending = false;
         self.live = None;
-        self.prompt = None;
         self.needs_password = false;
         self.generation += 1;
         if tokio::runtime::Handle::try_current().is_err() {
@@ -484,12 +406,47 @@ impl VncTab {
         self.state = TabState::Closed { error };
     }
 
-    /// Pauses the connect clock while the identity question is open.
+    /// Pauses the connect clock while a question waits on the tab.
     fn sync_clock(&mut self) {
-        let paused = self.prompt.is_some();
+        let paused = self.asking;
         if let Some(clock) = &mut self.clock {
             clock.set_paused(paused, Instant::now());
         }
+    }
+
+    /// Whether a question waits on the tab; `VncSessions` keeps it in step with its dialogs.
+    pub fn set_asking(&mut self, asking: bool) {
+        self.asking = asking;
+        self.sync_clock();
+    }
+
+    /// Whether a question of connection `generation` still applies: an identity question
+    /// while that connection runs, a password question while it stays ended.
+    pub fn still_asks(&self, generation: u64, asked: Asked) -> bool {
+        self.is_current(generation)
+            && match asked {
+                Asked::Identity => self.live.is_some(),
+                Asked::Password => self.can_reconnect(),
+            }
+    }
+
+    /// What the server showed for the pinned identity when `previous` says `identity` changed
+    /// from it and the pin kept it (asked before the question is answered, the pin is still the
+    /// old one).
+    pub fn previous_display(
+        &self,
+        identity: &PresentedIdentity,
+        previous: Option<Fingerprint>,
+    ) -> Option<String> {
+        previous.and_then(|_| {
+            let pins = &self.recipe.pins;
+            pins.pinned_display(&identity.host, identity.port, identity.kind)
+        })
+    }
+
+    /// Admin policy (7-16): a changed server identity cannot be accepted.
+    pub fn forbids_changed_update(&self) -> bool {
+        self.recipe.forbid_changed_identity_update
     }
 
     /// Ends the connection and keeps the tab, as the bar's Disconnect does (8-2's automation).
@@ -519,22 +476,19 @@ impl VncTab {
         });
     }
 
-    /// Starts a new connection, as the bar's Reconnect does. A password typed into the tab's
-    /// field is used for it.
+    /// Starts a new connection, as the bar's Reconnect does. A password typed into the password
+    /// dialog before is used for it.
     pub fn reconnect(&mut self) {
         self.identity_note = None;
-        if !self.draft.is_empty() {
-            self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
-            self.draft = Zeroizing::new(String::new());
-            self.claim_on_connect = true;
-        }
         self.connect();
     }
 
-    /// Types `password` into the password field (tests; the field does it in the app).
-    #[cfg(test)]
-    pub fn type_password(&mut self, password: &str) {
-        self.draft = Zeroizing::new(password.to_owned());
+    /// Connects again with `password`, typed into the password dialog; it replaces (and wipes)
+    /// one typed before and stays for this tab's later connections.
+    pub fn use_password(&mut self, password: Zeroizing<Vec<u8>>) {
+        self.typed = Some(password);
+        self.claim_on_connect = true;
+        self.reconnect();
     }
 
     /// Whether the connection has ended or never started, so a new one can be made.
@@ -609,7 +563,7 @@ impl VncTab {
     /// Why typed text and keys cannot go to the desktop now: only a connected, interactive tab
     /// takes them.
     pub fn refusal(&self) -> Option<Refusal> {
-        if self.state != TabState::Connected || self.prompt.is_some() {
+        if self.state != TabState::Connected || self.asking {
             Some(Refusal::NotConnected)
         } else if self.view_only {
             Some(Refusal::ViewOnly)
@@ -674,12 +628,8 @@ impl VncTab {
             SessionEvent::Link(LinkState::Closed { error }) => {
                 self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
                 self.close(error);
-                self.prompt = None;
                 self.live = None;
                 self.claim_on_connect = false;
-                if self.needs_password {
-                    return iced::widget::operation::focus(PASSWORD_ID);
-                }
             }
             SessionEvent::Connected(info) => {
                 self.info = Some(info);
@@ -771,35 +721,6 @@ impl VncTab {
         }
     }
 
-    /// The server's identity needs the user (TLS certificate or RA2 key not trusted yet, or
-    /// changed from the pinned `previous` fingerprint).
-    ///
-    /// The task focuses the question's Reject button (a no-op when the tab is not on screen).
-    pub fn on_identity(
-        &mut self,
-        generation: u64,
-        identity: PresentedIdentity,
-        previous: Option<Fingerprint>,
-        reply: Reply<TrustDecision>,
-    ) -> Task<Message> {
-        if generation != self.generation {
-            return Task::none();
-        }
-        // The pin is still the old one while the question is open, so this is what the user saw.
-        let previous_display = previous.and_then(|_| {
-            let pins = &self.recipe.pins;
-            pins.pinned_display(&identity.host, identity.port, identity.kind)
-        });
-        self.prompt = Some(IdentityPrompt {
-            identity,
-            previous,
-            previous_display,
-            reply,
-        });
-        self.sync_clock();
-        iced::widget::operation::focus(REJECT_ID)
-    }
-
     // ---- UI (through the workspace) ----
 
     fn message(&self, action: Action) -> TabMessage {
@@ -827,24 +748,6 @@ impl VncTab {
                 }
             }
             Action::ForgetIdentity => self.forget_identity(),
-            Action::Trust(decision) => {
-                if let Some(prompt) = self.prompt.take() {
-                    // 7-16: the prompt offers no accept for a changed identity under the policy;
-                    // a stray one is answered as a rejection (the trust layer refuses it too).
-                    let decision = match decision {
-                        TrustDecision::AcceptAndStore
-                            if prompt.previous.is_some()
-                                && self.recipe.forbid_changed_identity_update =>
-                        {
-                            TrustDecision::Reject
-                        }
-                        decision => decision,
-                    };
-                    prompt.reply.send(decision);
-                }
-                self.sync_clock();
-            }
-            Action::PasswordInput(value) => self.draft = Zeroizing::new(value),
             Action::LocalClipboard(Some(text)) => return self.offer_clipboard(text),
             Action::LocalClipboard(None) => {}
             Action::ClipboardSent(result) => {
@@ -943,54 +846,51 @@ impl VncTab {
 
     // ---- view ----
 
-    /// The tab body around `display`: the bar, then the identity question, the display, the
-    /// password field or the state, whichever the connection calls for.
+    /// The tab body around `display`: the bar, then the display, the failure or the state,
+    /// whichever the connection calls for. Questions are dialogs over the window, not bodies.
     pub fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
         let id = self.id();
         let wrap =
             move |message: TabMessage| workspace::Message::Chrome(ChromeMessage::new(id, message));
-        let body: Element<'_, workspace::Message> = if let Some(prompt) = &self.prompt {
-            self.identity_view(prompt).map(wrap)
-        } else if let Some((source, windows)) = self.split_shown {
-            // The screens are in their own windows (7-6); drawing the desktop here as well
-            // would only upload it twice.
-            let server = source == SplitSource::ServerReported;
-            container(
-                text(strings::vnc_split_summary(windows, server))
-                    .style(crate::theme::secondary_text),
-            )
-            .center(Length::Fill)
-            .into()
-        } else if self.shows_display() {
-            let chords = ActionBarSetting::shown() && self.can_send_keys();
-            let display = display.view().map(workspace::Message::RemoteDisplay);
-            self.bar.over_tab(display, id, chords)
-        } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
-            FailurePanel::new(
-                report.clone(),
-                workspace::Message::FailureDetail(tab, report.clone()),
-            )
-            .action(
-                strings::FAILURE_RETRY,
-                failure_panel::RETRY_ID,
-                wrap(self.message(Action::Reconnect)),
-            )
-            .view()
-        } else if self.asks_for_password() {
-            self.password_view().map(wrap)
-        } else if let Some(clock) = &self.clock {
-            let heading = match self.state {
-                TabState::Reconnecting { .. } => strings::CONNECT_RECONNECTING,
-                _ => strings::CONNECT_CONNECTING,
-            };
-            ConnectingView::new(heading, Some(clock), Instant::now())
-                .line(self.recipe.target.route())
-                .view()
-        } else {
-            container(text(self.summary()).style(crate::theme::secondary_text))
+        let body: Element<'_, workspace::Message> =
+            if let Some((source, windows)) = self.split_shown {
+                // The screens are in their own windows (7-6); drawing the desktop here as well
+                // would only upload it twice.
+                let server = source == SplitSource::ServerReported;
+                container(
+                    text(strings::vnc_split_summary(windows, server))
+                        .style(crate::theme::secondary_text),
+                )
                 .center(Length::Fill)
                 .into()
-        };
+            } else if self.shows_display() {
+                let chords = ActionBarSetting::shown() && self.can_send_keys();
+                let display = display.view().map(workspace::Message::RemoteDisplay);
+                self.bar.over_tab(display, id, chords)
+            } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
+                FailurePanel::new(
+                    report.clone(),
+                    workspace::Message::FailureDetail(tab, report.clone()),
+                )
+                .action(
+                    strings::FAILURE_RETRY,
+                    failure_panel::RETRY_ID,
+                    wrap(self.message(Action::Reconnect)),
+                )
+                .view()
+            } else if let Some(clock) = &self.clock {
+                let heading = match self.state {
+                    TabState::Reconnecting { .. } => strings::CONNECT_RECONNECTING,
+                    _ => strings::CONNECT_CONNECTING,
+                };
+                ConnectingView::new(heading, Some(clock), Instant::now())
+                    .line(self.recipe.target.route())
+                    .view()
+            } else {
+                container(text(self.summary()).style(crate::theme::secondary_text))
+                    .center(Length::Fill)
+                    .into()
+            };
         // Exit full screen stays reachable whatever the body is.
         let body = if self.bar.is_fullscreen() && !self.shows_display() {
             self.bar.over_tab(body, id, false)
@@ -1002,11 +902,10 @@ impl VncTab {
             .into()
     }
 
-    /// Whether the body is the remote display: connected (or reconnecting) with no question
-    /// open and the screens not in their own windows.
+    /// Whether the body is the remote display: connected (or reconnecting) with the screens not
+    /// in their own windows.
     fn shows_display(&self) -> bool {
-        self.prompt.is_none()
-            && self.split_shown.is_none()
+        self.split_shown.is_none()
             && self.info.is_some()
             && matches!(
                 self.state,
@@ -1037,28 +936,32 @@ impl VncTab {
         }
     }
 
-    /// Whether the body is the password question: the connection ended and there is no stored
-    /// password to retry with.
-    pub fn asks_for_password(&self) -> bool {
-        matches!(self.state, TabState::Closed { .. }) && !self.recipe.has_stored_password()
+    /// Whether the ended connection calls for the password dialog: no password is stored, and
+    /// the server needs one or refused the one typed in.
+    pub fn wants_password(&self) -> bool {
+        matches!(self.state, TabState::Closed { .. })
+            && !self.recipe.has_stored_password()
+            && (self.needs_password
+                || self
+                    .failure
+                    .as_ref()
+                    .is_some_and(|report| report.reason == FailureReason::SignInFailed))
     }
 
-    /// Whether the tab asks the user something: the server identity or the password.
-    pub fn waiting_for_answer(&self) -> bool {
-        self.prompt.is_some() || (self.asks_for_password() && self.failure_shown().is_none())
+    /// Whether a question waits on the tab.
+    #[cfg(test)]
+    pub fn is_asking(&self) -> bool {
+        self.asking
     }
 
-    /// What the failure panel reports: the connection ended with an error that is not a
-    /// question for the password (the server needs one, or refused the one typed in while no
-    /// password is stored).
+    /// What the failure panel reports once no question waits on the tab: the connection ended
+    /// with an error (a cancelled password question leaves it, with Retry).
     fn failure_shown(&self) -> Option<&FailureReport> {
-        let report = self.failure.as_ref()?;
-        let password_question = self.asks_for_password()
-            && (self.needs_password || report.reason == FailureReason::SignInFailed);
-        (!password_question).then_some(report)
+        self.failure.as_ref().filter(|_| !self.asking)
     }
 
-    fn summary(&self) -> String {
+    /// The bar's line: the connection state, the server and what was negotiated.
+    pub fn summary(&self) -> String {
         let state = match &self.state {
             TabState::Idle | TabState::Connecting => strings::VNC_STATE_CONNECTING.to_owned(),
             TabState::Connected => strings::VNC_STATE_CONNECTED.to_owned(),
@@ -1153,142 +1056,6 @@ impl VncTab {
             .style(style::card)
             .into()
     }
-
-    /// The changed-identity prompt: the warning, both fingerprints side by side, then Close and
-    /// Update.
-    fn changed_view(&self, shown: ChangedIdentityText) -> Element<'_, TabMessage> {
-        let fingerprint = |label: &'static str, value: String, note: Option<String>| {
-            let mut lines = column![
-                text(label).size(13),
-                text(value).font(iced::Font::MONOSPACE).size(13),
-            ]
-            .spacing(4)
-            .width(Length::FillPortion(1));
-            if let Some(note) = note {
-                lines = lines.push(text(note).font(iced::Font::MONOSPACE).size(13));
-            }
-            lines
-        };
-        let fingerprints = row![
-            fingerprint(
-                strings::IDENTITY_CHANGED_PREVIOUS,
-                shown.previous,
-                shown.previous_display
-            ),
-            fingerprint(strings::IDENTITY_CHANGED_CURRENT, shown.current, None),
-        ]
-        .spacing(16);
-        let forbidden = self.recipe.forbid_changed_identity_update;
-        let mut buttons = row![].spacing(8);
-        for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
-            let style = if index == 0 {
-                style::button_primary
-            } else {
-                style::button_danger
-            };
-            let choice = key_button(text(label))
-                .style(style)
-                .on_press(self.message(Action::Trust(decision)));
-            // Close comes first: it is what has focus (updating is never the default).
-            buttons = buttons.push(if index == 0 {
-                choice.id(REJECT_ID)
-            } else {
-                choice
-            });
-        }
-        let mut lines = column![
-            text(shown.title).size(16),
-            text(strings::IDENTITY_CHANGED_WARNING)
-                .size(13)
-                .style(text::danger),
-            fingerprints,
-            text(shown.display).size(13),
-        ]
-        .spacing(10)
-        .max_width(760);
-        if forbidden {
-            lines = lines.push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13));
-        }
-        let lines = lines.push(buttons);
-        container(lines).center(Length::Fill).into()
-    }
-
-    /// The identity question with its keyboard: Escape answers Reject (Close on a changed
-    /// identity) from any focus and Enter presses only the focused button, with no default, so
-    /// accepting needs focus on an accept button and a deliberate press. The question is a tab
-    /// body, not a modal, so the app leaves Tab to the display: the wrapper moves focus between
-    /// the question's buttons itself.
-    fn identity_view<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
-        let scope = if prompt.previous.is_some() {
-            "vnc-changed-identity"
-        } else {
-            "vnc-identity"
-        };
-        ModalKeys::new(scope)
-            .cancel(self.message(Action::Trust(TrustDecision::Reject)))
-            .with_tab_traversal()
-            .wrap(self.identity_question(prompt))
-    }
-
-    fn identity_question<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
-        if let Some(changed) = prompt.changed_text() {
-            return self.changed_view(changed);
-        }
-        let identity = &prompt.identity;
-        let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
-        let mut lines = column![
-            text(strings::vnc_identity_title(identity.kind, &endpoint)).size(16),
-            text(strings::vnc_identity_fingerprint(
-                &identity.display_fingerprint
-            ))
-            .font(iced::Font::MONOSPACE),
-        ]
-        .spacing(8)
-        .max_width(640);
-        if let Some(error) = &identity.chain_error {
-            lines = lines.push(text(strings::vnc_identity_chain_error(error)).size(13));
-        }
-        lines = lines.push(text(strings::VNC_IDENTITY_CHECK).size(13));
-        // Reject first: it has focus and is what Escape answers. The accepting buttons are
-        // plain secondary ones, reached with Tab and pressed on purpose.
-        let buttons = row![
-            key_button(text(strings::VNC_TRUST_REJECT))
-                .id(REJECT_ID)
-                .style(style::button_primary)
-                .on_press(self.message(Action::Trust(TrustDecision::Reject))),
-            key_button(text(strings::VNC_TRUST_ONCE))
-                .style(style::button_secondary)
-                .on_press(self.message(Action::Trust(TrustDecision::AcceptOnce))),
-            key_button(text(strings::VNC_TRUST_STORE))
-                .style(style::button_secondary)
-                .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
-        ]
-        .spacing(8);
-        container(lines.push(buttons)).center(Length::Fill).into()
-    }
-
-    fn password_view(&self) -> Element<'_, TabMessage> {
-        let id = self.id();
-        let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
-            .id(PASSWORD_ID)
-            .secure(true)
-            .on_input(move |value| TabMessage {
-                id,
-                action: Action::PasswordInput(value),
-            })
-            .on_submit(self.message(Action::Reconnect))
-            .width(280);
-        let form = column![
-            text(self.summary()).style(crate::theme::secondary_text),
-            row![text(strings::VNC_PASSWORD_LABEL), input]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            key_button(text(strings::VNC_CONNECT)).on_press(self.message(Action::Reconnect)),
-        ]
-        .spacing(10)
-        .max_width(640);
-        container(form).center(Length::Fill).into()
-    }
 }
 
 impl Chrome for VncTab {
@@ -1328,7 +1095,7 @@ impl Chrome for VncTab {
         };
         Some(TabSignal {
             connection,
-            prompting: self.waiting_for_answer(),
+            prompting: self.asking,
         })
     }
 
@@ -1521,46 +1288,54 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_needs_a_password_asks_for_it_and_the_typed_one_connects_and_claims_the_keyboard()
-     {
+    fn a_server_that_needs_a_password_wants_it_and_the_typed_one_connects_and_claims_the_keyboard()
+    {
         let (mut tab, _hub) = tab();
         let mut display = RemoteDisplay::blank();
         // No runtime: the first connection fails at once, as a number-1 connection.
         tab.start(TabId::test(1));
         assert_eq!(tab.generation, 1);
 
-        let focus = tab.on_session_event(
+        let none = tab.on_session_event(
             &mut display,
             1,
             closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
         );
-        assert_eq!(focus.units(), 1, "the password field gets focus");
-        assert!(tab.asks_for_password());
+        assert_eq!(none.units(), 0, "the tab itself asks nothing");
+        assert!(tab.wants_password(), "the dialog asks for it");
         assert!(tab.summary().contains(strings::VNC_NEEDS_PASSWORD));
         assert!(!tab.summary().contains("Failed"), "{}", tab.summary());
-        {
-            let mut ui = Ui::new(tab.password_view());
-            ui.focus(PASSWORD_ID);
-            assert_eq!(ui.focused(), Some(Ui::<TabMessage>::named(PASSWORD_ID)));
-        }
 
         // Any other end of the connection is a failure that names its reason.
-        let other = tab.on_session_event(&mut display, 1, closed_with("reset"));
-        assert_eq!(other.units(), 0);
+        let _ = tab.on_session_event(&mut display, 1, closed_with("reset"));
+        assert!(!tab.wants_password());
         assert!(tab.summary().contains("Failed: reset"), "{}", tab.summary());
+        // A refused password is asked for again (no stored one to fall back on).
+        let refused = RfbError::Authentication("bad password".into()).to_string();
+        let _ = tab.on_session_event(&mut display, 1, closed_with(&refused));
+        assert!(tab.wants_password());
 
-        let _ = tab.update(tab.message(Action::PasswordInput("hunter2".into())));
-        let _ = tab.update(tab.message(Action::Reconnect));
+        tab.use_password(Zeroizing::new(b"hunter2".to_vec()));
         assert_eq!(tab.generation, 2);
         assert_eq!(
             tab.typed.as_deref().map(Vec::as_slice),
             Some(&b"hunter2"[..])
         );
-        assert!(tab.draft.is_empty());
         let stale = SessionEvent::Link(LinkState::Connecting);
         let _ = tab.on_session_event(&mut display, 1, stale);
         assert!(!tab.is_current(1));
+        tab.reconnect();
+        assert_eq!(
+            tab.typed.as_deref().map(Vec::as_slice),
+            Some(&b"hunter2"[..]),
+            "a later reconnect of the tab uses it too"
+        );
+        assert!(
+            tab.take_keyboard_claim(),
+            "the password dialog connected it"
+        );
 
+        tab.use_password(Zeroizing::new(b"pw".to_vec()));
         let info = SessionInfo {
             name: "desk".into(),
             width: 8,
@@ -1572,12 +1347,24 @@ mod tests {
             },
             security: NegotiatedSecurity::Tight(TightAuth::VncAuth),
         };
-        let _ = tab.on_session_event(&mut display, 2, SessionEvent::Connected(info));
+        let generation = tab.generation;
+        let _ = tab.on_session_event(&mut display, generation, SessionEvent::Connected(info));
         assert_eq!(tab.state, TabState::Connected);
+        assert!(!tab.wants_password());
         assert!(!tab.summary().contains("Failed"), "{}", tab.summary());
         assert_eq!(tab.refusal(), None);
-        assert!(tab.take_keyboard_claim(), "typed into the password field");
+        assert!(tab.take_keyboard_claim(), "typed into the password dialog");
         assert!(!tab.take_keyboard_claim(), "asked once");
+    }
+
+    #[test]
+    fn a_user_disconnect_wants_no_password_dialog() {
+        let (mut tab, _hub) = tab();
+        tab.start(TabId::test(1));
+        let closed = LinkState::Closed { error: None };
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 1, SessionEvent::Link(closed));
+        assert!(tab.can_reconnect());
+        assert!(!tab.wants_password(), "the user ended it");
     }
 
     #[test]
@@ -1590,9 +1377,8 @@ mod tests {
         tab.reconnect();
         assert!(!tab.take_keyboard_claim(), "the bar's Reconnect leaves it");
 
-        let _ = tab.update(tab.message(Action::PasswordInput("pw".into())));
         let _ = tab.update(tab.message(Action::ViewOnly(true)));
-        tab.reconnect();
+        tab.use_password(Zeroizing::new(b"pw".to_vec()));
         assert!(!tab.take_keyboard_claim(), "view-only never types");
     }
 
@@ -1607,124 +1393,65 @@ mod tests {
         }
     }
 
-    /// Asks the tab (through its prompter and the hub, as a connection does) and returns the
-    /// pending answer.
-    async fn ask(
-        tab: &mut VncTab,
-        hub: &mut tokio::sync::mpsc::UnboundedReceiver<Message>,
-        identity: &PresentedIdentity,
-        previous: Option<Fingerprint>,
-    ) -> tokio::task::JoinHandle<TrustDecision> {
+    #[tokio::test]
+    async fn the_prompter_hands_the_question_to_the_hub_and_the_answer_reaches_the_connection() {
+        let (tab, mut hub) = tab();
         let prompter = TabPrompter {
             hub: tab.hub.clone(),
             tab: TabId::test(1),
-            generation: 0,
+            generation: 3,
         };
+        let identity = presented(b"cert");
+        let previous = Some(Fingerprint::of(b"old"));
         let asked = identity.clone();
         let answer = tokio::spawn(async move { prompter.confirm_identity(&asked, previous).await });
         let Some(Message::Identity {
+            tab: routed_tab,
+            generation,
             identity: shown,
             previous: routed,
             reply,
-            generation,
-            ..
         }) = hub.recv().await
         else {
             panic!("an identity question");
         };
-        assert_eq!(*shown, *identity);
-        assert_eq!(routed, previous, "the previous fingerprint reaches the tab");
-        let _ = tab.on_identity(generation, *shown, routed, reply);
-        assert!(tab.prompt.is_some());
-        answer
-    }
-
-    #[tokio::test]
-    async fn an_unknown_identity_is_asked_in_the_tab_and_the_answer_reaches_the_connection() {
-        let (mut tab, mut hub) = tab();
-        let identity = presented(b"cert");
-        let answer = ask(&mut tab, &mut hub, &identity, None).await;
-        assert!(
-            tab.prompt.as_ref().unwrap().changed_text().is_none(),
-            "an unknown identity gets the unknown-identity prompt"
-        );
-        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
-        assert!(tab.prompt.is_none());
+        assert_eq!((routed_tab, generation), (TabId::test(1), 3));
+        assert_eq!(*shown, identity);
+        assert_eq!(routed, previous, "the previous fingerprint travels with it");
+        assert!(reply.send(TrustDecision::AcceptAndStore));
         assert_eq!(answer.await.unwrap(), TrustDecision::AcceptAndStore);
+
+        // A question nobody answers fails closed.
+        let prompter = TabPrompter {
+            hub: tab.hub.clone(),
+            tab: TabId::test(1),
+            generation: 3,
+        };
+        let answer = tokio::spawn(async move { prompter.confirm_identity(&identity, None).await });
+        drop(hub.recv().await);
+        assert_eq!(answer.await.unwrap(), TrustDecision::Unavailable);
     }
 
     #[test]
-    fn the_changed_identity_prompt_shows_both_fingerprints_and_maps_its_buttons() {
-        let (tab, _hub) = tab();
-        let previous = Fingerprint::of(b"old");
-        let current = presented(b"new");
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let prompt = IdentityPrompt {
-            identity: current.clone(),
-            previous: Some(previous),
-            previous_display: Some("aa-bb".into()),
-            reply: Reply::new(tx),
-        };
-        let shown = prompt.changed_text().expect("a changed identity");
-        assert_eq!(shown.previous, previous.to_string());
-        assert_eq!(
-            shown.previous_display.as_deref(),
-            Some("Previously shown by the server: aa-bb")
-        );
-        assert_eq!(shown.current, current.fingerprint.to_string());
-        assert_ne!(shown.previous, shown.current);
-        assert!(shown.title.contains("kvm.lan:5900") && shown.title.contains("changed"));
-        assert!(shown.display.contains(&current.display_fingerprint));
-        // Builds without panicking.
-        let _ = tab.changed_view(shown);
-
-        // Close first (the default) answers Reject; only Update answers AcceptAndStore; there
-        // is no trust-once.
-        assert_eq!(
-            CHANGED_CHOICES,
-            [
-                (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
-                (
-                    strings::IDENTITY_CHANGED_UPDATE,
-                    TrustDecision::AcceptAndStore
-                ),
-            ]
-        );
-        assert_eq!(strings::IDENTITY_CHANGED_UPDATE, "Update and connect");
-        assert_eq!(strings::IDENTITY_CHANGED_CLOSE, "Close");
-    }
-
-    #[tokio::test]
-    async fn the_changed_prompt_carries_the_display_form_the_old_pin_stored_when_there_is_one() {
+    fn the_changed_question_carries_the_display_form_the_old_pin_stored_when_there_is_one() {
         let old = Fingerprint::of(b"old");
-        for (stored, expected) in [
-            (Some("12-34"), Some("Previously shown by the server: 12-34")),
-            (None, None),
-        ] {
-            let (mut tab, mut hub) = tab();
+        for (stored, expected) in [(Some("12-34"), Some("12-34")), (None, None)] {
+            let (tab, _hub) = tab();
             tab.recipe
                 .pins
                 .pin("kvm.lan", 5900, IdentityKind::TlsCertificate, old, stored)
                 .unwrap();
-            let _answer = ask(&mut tab, &mut hub, &presented(b"new"), Some(old)).await;
-            let shown = tab.prompt.as_ref().unwrap().changed_text().unwrap();
-            assert_eq!(shown.previous_display.as_deref(), expected);
+            assert_eq!(
+                tab.previous_display(&presented(b"new"), Some(old))
+                    .as_deref(),
+                expected
+            );
+            // An unknown identity has no previous form even if a stale pin were stored.
+            assert_eq!(tab.previous_display(&presented(b"new"), None), None);
         }
-
-        // An unknown identity has no previous form even if a stale pin were stored.
-        let (mut tab, mut hub) = tab();
-        tab.recipe
-            .pins
-            .pin(
-                "kvm.lan",
-                5900,
-                IdentityKind::TlsCertificate,
-                old,
-                Some("12-34"),
-            )
-            .unwrap();
-        let _answer = ask(&mut tab, &mut hub, &presented(b"new"), None).await;
-        assert_eq!(tab.prompt.as_ref().unwrap().previous_display, None);
+        let (tab, _hub) = tab_with_policy(true);
+        assert!(tab.forbids_changed_update());
+        assert!(!self::tab().0.forbids_changed_update());
     }
 
     fn pin_both_kinds(tab: &VncTab) {
@@ -1833,65 +1560,6 @@ mod tests {
         assert!(note.contains("cannot forget"), "{note}");
     }
 
-    #[tokio::test]
-    async fn a_changed_identity_is_asked_with_both_fingerprints_and_close_or_update_answers() {
-        for (choice, expected) in [
-            (0, TrustDecision::Reject),
-            (1, TrustDecision::AcceptAndStore),
-        ] {
-            let (mut tab, mut hub) = tab();
-            let identity = presented(b"new");
-            let answer = ask(&mut tab, &mut hub, &identity, Some(Fingerprint::of(b"old"))).await;
-            let shown = tab.prompt.as_ref().unwrap().changed_text();
-            assert!(shown.is_some(), "a changed identity gets its own prompt");
-
-            let (label, decision) = CHANGED_CHOICES[choice];
-            assert!(!label.is_empty());
-            let _ = tab.update(tab.message(Action::Trust(decision)));
-            assert!(tab.prompt.is_none());
-            assert_eq!(answer.await.unwrap(), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn the_policy_leaves_a_changed_identity_prompt_with_close_and_the_policy_message() {
-        assert_eq!(
-            changed_choices(true),
-            [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
-            "no update option"
-        );
-        assert_eq!(changed_choices(false), CHANGED_CHOICES);
-        assert_eq!(
-            strings::CHANGED_IDENTITY_FORBIDDEN,
-            "Your administrator does not allow accepting a changed server identity"
-        );
-
-        let (mut tab, mut hub) = tab_with_policy(true);
-        let identity = presented(b"new");
-        let answer = ask(&mut tab, &mut hub, &identity, Some(Fingerprint::of(b"old"))).await;
-        let shown = tab
-            .prompt
-            .as_ref()
-            .unwrap()
-            .changed_text()
-            .expect("changed");
-        // Builds without panicking.
-        let _ = tab.changed_view(shown);
-
-        // Even a stray accept is answered as a rejection.
-        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
-        assert_eq!(answer.await.unwrap(), TrustDecision::Reject);
-    }
-
-    #[tokio::test]
-    async fn the_policy_does_not_touch_the_unknown_identity_prompt() {
-        let (mut tab, mut hub) = tab_with_policy(true);
-        let identity = presented(b"cert");
-        let answer = ask(&mut tab, &mut hub, &identity, None).await;
-        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
-        assert_eq!(answer.await.unwrap(), TrustDecision::AcceptAndStore);
-    }
-
     #[test]
     fn view_only_follows_the_toggle_and_a_tab_without_a_connection_sends_nothing() {
         let (mut tab, _hub) = tab();
@@ -1932,13 +1600,13 @@ mod tests {
 
         tab.state = TabState::Connected;
         assert_eq!(tab.refusal(), None);
-        tab.prompt = Some(question(None));
+        tab.set_asking(true);
         assert_eq!(
             tab.refusal(),
             Some(Refusal::NotConnected),
             "a tab asking about a server identity takes no keys"
         );
-        tab.prompt = None;
+        tab.set_asking(false);
         tab.view_only = true;
         assert_eq!(tab.refusal(), Some(Refusal::ViewOnly));
         assert_eq!(tab.type_keys(&strokes), Err(Refusal::ViewOnly));
@@ -1954,168 +1622,15 @@ mod tests {
 
     use iced::keyboard::key::Named;
 
-    use crate::dialogs::keys::harness::{Ui, press, release};
+    use crate::dialogs::keys::harness::Ui;
 
     /// The answers the question published, as the names their actions debug-print to.
     fn answers(messages: &[TabMessage]) -> Vec<String> {
         messages.iter().map(|m| format!("{:?}", m.action)).collect()
     }
 
-    fn question(previous: Option<Fingerprint>) -> IdentityPrompt {
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        IdentityPrompt {
-            identity: presented(b"new"),
-            previous,
-            previous_display: None,
-            reply: Reply::new(tx),
-        }
-    }
-
-    fn tab_key() -> iced::Event {
-        press(Named::Tab, false)
-    }
-
     #[test]
-    fn an_unknown_identity_is_rejected_by_enter_on_the_focused_reject_and_by_escape() {
-        let (tab, _hub) = tab();
-        let prompt = question(None);
-        for (focused, keys) in [
-            (true, "enter"),
-            (true, "space"),
-            (true, "escape"),
-            (false, "escape"),
-        ] {
-            let mut ui = Ui::new(tab.identity_view(&prompt));
-            if focused {
-                ui.focus(REJECT_ID);
-                assert_eq!(ui.focused(), Some(Ui::<TabMessage>::named(REJECT_ID)));
-            }
-            let sent = match keys {
-                "enter" => ui.tap(Named::Enter),
-                "space" => ui.tap(Named::Space),
-                _ => ui.send(&[press(Named::Escape, false)], None),
-            };
-            assert_eq!(
-                answers(&sent),
-                ["Trust(Reject)"],
-                "{keys}, focused {focused}"
-            );
-        }
-    }
-
-    #[test]
-    fn escape_rejects_an_identity_from_every_focus() {
-        let (tab, _hub) = tab();
-        for previous in [None, Some(Fingerprint::of(b"old"))] {
-            let prompt = question(previous);
-            for tabs in [None, Some(0), Some(1), Some(2)] {
-                let mut ui = Ui::new(tab.identity_view(&prompt));
-                if let Some(tabs) = tabs {
-                    ui.focus(REJECT_ID);
-                    for _ in 0..tabs {
-                        ui.send(&[tab_key()], None);
-                    }
-                }
-                let sent = ui.send(&[press(Named::Escape, false)], None);
-                assert_eq!(answers(&sent), ["Trust(Reject)"], "after {tabs:?} tabs");
-            }
-        }
-    }
-
-    #[test]
-    fn enter_with_nothing_focused_does_nothing_on_an_identity_question() {
-        let (tab, _hub) = tab();
-        for previous in [None, Some(Fingerprint::of(b"old"))] {
-            let prompt = question(previous);
-            let mut ui = Ui::new(tab.identity_view(&prompt));
-            assert_eq!(ui.focused_position(), None, "nothing focused yet");
-            assert!(ui.tap(Named::Enter).is_empty());
-        }
-    }
-
-    #[test]
-    fn accepting_an_unknown_identity_needs_tab_to_an_accept_button_and_a_press() {
-        // The question is a tab body: the app leaves Tab to the display, so the question
-        // moves focus itself.
-        let (tab, _hub) = tab();
-        let prompt = question(None);
-        let mut ui = Ui::new(tab.identity_view(&prompt));
-        ui.focus(REJECT_ID);
-        ui.send(&[tab_key()], None);
-        assert_eq!(ui.focused_position(), Some(1));
-        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptOnce)"]);
-        ui.send(&[tab_key()], None);
-        assert_eq!(ui.focused_position(), Some(2));
-        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptAndStore)"]);
-    }
-
-    #[test]
-    fn no_amount_of_enter_or_escape_accepts_an_identity() {
-        let (tab, _hub) = tab();
-        for previous in [None, Some(Fingerprint::of(b"old"))] {
-            let prompt = question(previous);
-            let mut ui = Ui::new(tab.identity_view(&prompt));
-            // Nothing focused: Enter sends nothing. On the focused Reject: only Reject.
-            assert!(ui.tap(Named::Enter).is_empty());
-            ui.focus(REJECT_ID);
-            let mut all = ui.tap(Named::Enter);
-            all.extend(ui.tap(Named::Enter));
-            all.extend(ui.tap(Named::Enter));
-            all.extend(ui.send(&[press(Named::Escape, false)], None));
-            assert!(!all.is_empty());
-            assert!(
-                answers(&all).iter().all(|m| m == "Trust(Reject)"),
-                "{:?}",
-                answers(&all)
-            );
-        }
-    }
-
-    #[test]
-    fn a_changed_identity_starts_on_close_and_updating_is_only_a_deliberate_press() {
-        let (tab, _hub) = tab();
-        let prompt = question(Some(Fingerprint::of(b"old")));
-        let mut ui = Ui::new(tab.identity_view(&prompt));
-        ui.focus(REJECT_ID);
-        assert_eq!(ui.focused_position(), Some(0), "Close comes first");
-        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
-        ui.send(&[tab_key()], None);
-        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptAndStore)"]);
-
-        let (tab, _hub) = tab_with_policy(true);
-        let mut ui = Ui::new(tab.identity_view(&prompt));
-        assert_eq!(ui.focusables().len(), 1, "under the policy: Close only");
-    }
-
-    #[test]
-    fn an_enter_held_down_from_before_the_question_cannot_answer_it() {
-        let (tab, _hub) = tab();
-        let prompt = question(None);
-        let mut ui = Ui::new(tab.identity_view(&prompt));
-        ui.focus(REJECT_ID);
-        let mut events: Vec<iced::Event> = (0..20).map(|_| press(Named::Enter, true)).collect();
-        events.push(release(Named::Enter));
-        assert!(ui.send(&events, None).is_empty());
-    }
-
-    #[test]
-    fn an_arriving_question_asks_for_focus_unless_it_belongs_to_an_older_connection() {
-        let (mut tab, _hub) = tab();
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let current = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
-        assert_eq!(current.units(), 1, "Reject gets focus");
-        assert!(tab.prompt.is_some());
-
-        let (tab_two, _hub) = tab_with_policy(false);
-        let mut tab_two = tab_two;
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
-        assert_eq!(stale.units(), 0);
-        assert!(tab_two.prompt.is_none(), "a stale question is dropped");
-    }
-
-    #[test]
-    fn the_connect_clock_pauses_for_the_identity_question_and_a_failure_shows_the_panel() {
+    fn the_connect_clock_pauses_while_a_question_waits_and_a_failure_shows_the_panel() {
         use crate::widgets::connecting::probe as connecting;
         use crate::widgets::failure_panel::probe as failures;
         use transitus_rfb::session::DEFAULT_CONNECT_TIMEOUT;
@@ -2138,10 +1653,14 @@ mod tests {
         );
 
         let paused = |tab: &VncTab| tab.clock.is_some_and(|clock| clock.is_paused());
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let _ = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        tab.set_asking(true);
         assert!(paused(&tab), "the question waits on the user");
-        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptOnce)));
+        assert_eq!(
+            connecting::connecting(tab.view(&display)).len(),
+            1,
+            "the question is a dialog over the window: the tab keeps its body"
+        );
+        tab.set_asking(false);
         assert!(!paused(&tab), "answered");
 
         let timed_out = RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT).to_string();
@@ -2156,21 +1675,22 @@ mod tests {
             "a failure is not a question, even with no stored password"
         );
 
-        // A refused password typed into the tab asks for it again rather than failing.
-        let refused = RfbError::Authentication("bad password".into()).to_string();
-        let _ = tab.on_session_event(&mut display, 0, closed_with(&refused));
-        assert!(failures::reports(tab.view(&display)).is_empty());
-        assert!(tab.signal().expect("tracked").prompting);
-
+        // A password the server needs is a question: while its dialog waits the tab shows no
+        // failure; cancelled, the failure stays with Retry.
         let _ = tab.on_session_event(
             &mut display,
             0,
             closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
         );
-        assert!(
-            failures::reports(tab.view(&display)).is_empty(),
-            "a password the server needs is a question"
-        );
+        assert!(tab.wants_password());
+        tab.set_asking(true);
+        assert!(failures::reports(tab.view(&display)).is_empty());
+        assert!(tab.signal().expect("tracked").prompting);
+        tab.set_asking(false);
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports.len(), 1, "cancelled: the failure panel and Retry");
+        assert_eq!(reports[0].reason, FailureReason::SignInFailed);
+        assert!(!tab.signal().expect("tracked").prompting);
     }
 
     #[test]
@@ -2184,8 +1704,7 @@ mod tests {
             0,
             SessionEvent::Link(LinkState::Connecting),
         );
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let _ = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        tab.set_asking(true);
         assert_eq!(
             signal(&tab),
             TabSignal {
@@ -2194,7 +1713,7 @@ mod tests {
             }
         );
 
-        let _ = tab.update(tab.message(Action::Trust(TrustDecision::Reject)));
+        tab.set_asking(false);
         assert!(!signal(&tab).prompting, "answered");
 
         connected(&mut tab, NegotiatedSecurity::VncAuth);
@@ -2206,9 +1725,9 @@ mod tests {
             signal(&tab),
             TabSignal {
                 connection: ConnState::Down,
-                prompting: true,
+                prompting: false,
             },
-            "with no stored password the closed tab asks for one"
+            "a tab the user disconnected asks nothing"
         );
     }
 
@@ -2279,13 +1798,13 @@ mod tests {
 
         drop(tab.view(&display));
 
-        tab.prompt = Some(question(None));
+        tab.set_asking(true);
         assert_eq!(
             tab.keyboard_cue(&display),
-            None,
-            "a question replaces the display"
+            Some(false),
+            "a question is a dialog over the window, the display stays the body"
         );
-        tab.prompt = None;
+        tab.set_asking(false);
         tab.split_shown = Some((SplitSource::ServerReported, 2));
         assert_eq!(
             tab.keyboard_cue(&display),

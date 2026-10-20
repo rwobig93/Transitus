@@ -23,7 +23,7 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 - AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
 - The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen. **Exit full screen** on their action bar does the same, see [Leave full screen](#leave-full-screen)
 
-While a dialog is open in the main window (a password prompt, a host key question, the session editor), the full-screen monitor windows send nothing to the remote desktop and show "A dialog is open in the main window". Keys they held are released when the dialog opens, and clicking a window after the dialog closes resumes its input
+While a dialog is open in the main window (a password prompt, a host key or server identity question, the session editor), the full-screen monitor windows send nothing to the remote desktop and show "A dialog is open in the main window". Keys they held are released when the dialog opens, and clicking a window after the dialog closes resumes its input
 
 After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
 
@@ -115,8 +115,8 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 ### Quickstart
 
 1. Create a VNC session (protocol **VNC**, port 5900) or use quick connect with **VNC**
-2. Double-click it. If the server needs a password, the tab asks for it, or uses the session's vault credential
-3. If the server presents an unknown TLS certificate or RA2 key, compare the fingerprint, then choose **Trust and remember**
+2. Double-click it. If the server needs a password, Transitus uses the session's vault credential, or a dialog asks for it
+3. If the server presents an unknown TLS certificate or RA2 key, a dialog shows its fingerprint: compare it, then choose **Trust and remember**
 
 ### Settings
 
@@ -133,7 +133,9 @@ The tab's bar shows the connection state, the negotiated security and a **View o
 
 ### Server identities
 
-Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. The prompt starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md)). **Forget saved server identity** in the tab's bar removes the saved certificate and RA2 key of that server and port, so the next connection asks about its identity again; the open connection stays
+The password and server identity questions are dialogs, like the RDP and SSH ones: each opens over the window that holds its tab, and while one is open the desktops get no keys. The password dialog opens when the server needs a password that the session's vault credential does not supply, or refused the one you typed. **Connect** uses the typed password for this tab until you close it, never saving it; **Cancel** leaves the tab with its failure and **Retry**, which asks again when the server still needs a password
+
+Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a dialog with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the dialog keeps the old pin and does not reconnect. The dialog starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md)). **Forget saved server identity** in the tab's bar removes the saved certificate and RA2 key of that server and port, so the next connection asks about its identity again; the open connection stays
 
 ### Several screens
 

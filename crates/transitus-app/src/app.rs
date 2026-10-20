@@ -1673,6 +1673,8 @@ impl App {
     /// tab menu what its items allow. Any message may change a connection or open or answer a
     /// prompt.
     fn refresh_tab_status(&mut self) {
+        // VNC questions of closed or replaced connections go; their tabs pause their clocks.
+        self.vnc.sync_prompts(&mut self.windows);
         let mut waiting = self.sessions.tabs_waiting();
         waiting.extend(self.rdp.tabs_waiting());
         // A prompt for the tab, or a vault dialog any connect may wait on, pauses its clock.
@@ -2136,7 +2138,7 @@ impl App {
         }
     }
 
-    /// The session and RDP prompt dialogs over `base`, when their owner is in `window`.
+    /// The session, RDP and VNC prompt dialogs over `base`, when their owner is in `window`.
     fn prompt_overlays<'a>(
         &'a self,
         window: window::Id,
@@ -2145,6 +2147,12 @@ impl App {
         let base = match self.rdp.dialog_owner() {
             Some(owner) if self.windows.window_for(owner) == window => {
                 self.rdp.overlay(base, Message::Rdp)
+            }
+            _ => base,
+        };
+        let base = match self.vnc.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.vnc.overlay(base, Message::Vnc)
             }
             _ => base,
         };
@@ -2404,7 +2412,7 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open in any window: the folder picker, a session or RDP
+    /// Whether a modal dialog is open in any window: the folder picker, a session, RDP or VNC
     /// prompt, or a vault dialog (unlock, create). Session properties, credential manager and
     /// profile editors windows are not modal.
     fn modal_open(&self) -> bool {
@@ -2413,6 +2421,7 @@ impl App {
             || self.paste_reviews.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
+            || self.vnc.has_prompt()
     }
 
     /// Whether a dialog that always stays in the main window is open.
@@ -2429,6 +2438,7 @@ impl App {
         let prompts = [
             self.sessions.dialog_owner(),
             self.rdp.dialog_owner(),
+            self.vnc.dialog_owner(),
             self.session_lock.unlock_owner(),
         ];
         (window == self.windows.main_window() && self.main_modal_open())
@@ -3791,6 +3801,97 @@ mod tests {
             assert!(!shows_dialog(&app, window, &PROMPT_IDS));
             assert!(!app.modal_in(window));
         }
+    }
+
+    /// The VNC questions are dialogs like the SSH and RDP ones: drawn in the asking tab's window
+    /// only, modal (the display gets no keys), and the tab's clock waits meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vnc_question_is_a_dialog_in_the_window_of_its_tab_and_takes_the_keyboard() {
+        use transitus_rfb::security::{
+            Fingerprint, IdentityKind, PresentedIdentity, TrustDecision,
+        };
+
+        const VNC_IDS: [&str; 1] = [crate::vnc::prompt::INPUT_ID];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        let closed = crate::session::test_support::ClosedPort::reserve();
+        let _ = app.vnc_action(&session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Vnc,
+                username: None,
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+            },
+        ));
+        let tab = app
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|tab| tab.kind() == crate::vnc::tab::KIND)
+            .map(workspace::Tab::id)
+            .expect("the VNC tab");
+        let window = app.windows.find_tab(tab).expect("its window");
+        let others: Vec<_> = [main, alpha, bravo]
+            .into_iter()
+            .filter(|other| *other != window)
+            .collect();
+        let _ = app.update(Message::SystemThemeMode(Mode::None));
+        assert!(!app.modal_open());
+        assert!(!app.modal_in(window));
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let identity = PresentedIdentity {
+            host: "127.0.0.1".into(),
+            port: closed.port(),
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(b"cert"),
+            display_fingerprint: Fingerprint::of(b"cert").to_string(),
+            chain_error: None,
+        };
+        let _ = app.update(Message::Vnc(crate::vnc::Message::Identity {
+            tab,
+            generation: 1,
+            identity: Box::new(identity),
+            previous: None,
+            reply: crate::vnc::Reply::new(tx),
+        }));
+
+        assert!(app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
+        assert!(app.modal_in(window), "the asking tab's window");
+        assert!(shows_dialog(&app, window, &VNC_IDS));
+        for other in &others {
+            assert!(!app.modal_in(*other));
+            assert!(!shows_dialog(&app, *other, &VNC_IDS));
+        }
+        assert!(
+            app.windows
+                .workspace(window)
+                .is_some_and(|workspace| !workspace.has_keyboard_focus()),
+            "the display behind the dialog gets no keys"
+        );
+        let (_, vnc) = app
+            .windows
+            .display_tab_mut::<VncTab>(tab)
+            .expect("the VNC tab");
+        assert!(vnc.is_asking(), "its connect clock waits");
+
+        let _ = app.update(Message::Vnc(crate::vnc::Message::Prompt(
+            crate::vnc::prompt::Message::Trust(TrustDecision::Reject),
+        )));
+        assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+        assert!(!app.modal_open());
+        for window in [main, alpha, bravo, window] {
+            assert!(!app.modal_in(window));
+            assert!(!shows_dialog(&app, window, &VNC_IDS));
+        }
+        let (_, vnc) = app
+            .windows
+            .display_tab_mut::<VncTab>(tab)
+            .expect("the VNC tab");
+        assert!(!vnc.is_asking());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

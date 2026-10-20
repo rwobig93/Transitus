@@ -3856,6 +3856,11 @@ pub fn vnc_identity_forget_failed(endpoint: &str, error: &str) -> String {
 }
 
 pub const VNC_NEEDS_PASSWORD: &str = "This server needs a password";
+
+/// Title of the password dialog of a VNC tab connecting to `endpoint`.
+pub fn vnc_password_title(endpoint: &str) -> String {
+    format!("Password for {endpoint}")
+}
 pub const VNC_PASSWORD_LABEL: &str = "Password";
 pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
 pub const VNC_CONNECT: &str = "Connect";

@@ -1,0 +1,616 @@
+//! The questions a VNC connection asks the user, as dialogs (the style RDP and SSH questions
+//! use): an unknown or changed server identity, and the password a server needs that no stored
+//! credential supplies. They wait in arrival order; the first one is drawn over the window of
+//! the tab that asks (`VncSessions::overlay`).
+//!
+//! # Security
+//!
+//! The identity question follows the shared rules of `remote_prompt`: the user's decision
+//! alone, withdrawn when its connection stops waiting, Close first and no trust-once for a
+//! changed identity, Close only under the admin policy. A typed password stays in a zeroizing
+//! draft, moves to the tab as bytes on Connect (the draft is wiped) and is never printed.
+//!
+//! # Keyboard
+//!
+//! The identity question starts on Reject (Close), Escape rejects and Enter presses only the
+//! focused button. The password question starts on the password field; Enter connects and
+//! Escape cancels.
+
+use std::collections::VecDeque;
+use std::fmt;
+
+use iced::widget::{column, row, space, text};
+use iced::{Alignment, Element};
+use transitus_rfb::security::{Fingerprint, PresentedIdentity, TrustDecision};
+use zeroize::Zeroizing;
+
+use crate::dialogs::ModalKeys;
+use crate::dialogs::home::DialogOwner;
+use crate::remote_prompt::{
+    self, ChangedIdentity, IdentityQuestion, Labels, Presented, Reply, UnknownIdentity,
+};
+use crate::strings;
+use crate::style;
+use crate::widgets::key_button::key_button;
+use crate::workspace::TabId;
+
+/// Id of the control a question starts on: Reject (Close), or the password field.
+pub const INPUT_ID: &str = "vnc-prompt-input";
+
+/// A server identity question of `tab`'s connection number `generation`: unknown, or changed
+/// from the pinned `previous` fingerprint.
+#[derive(Debug)]
+pub struct IdentityAsk {
+    pub tab: TabId,
+    pub generation: u64,
+    pub identity: PresentedIdentity,
+    pub previous: Option<Fingerprint>,
+    /// What the server showed for the previous identity, when the pin kept it.
+    pub previous_display: Option<String>,
+    /// Admin policy (7-16): a changed identity cannot be accepted.
+    pub forbid_update: bool,
+    pub reply: Reply<TrustDecision>,
+}
+
+impl IdentityAsk {
+    /// The question as every remote desktop identity question is shown.
+    pub fn question(&self) -> IdentityQuestion {
+        let identity = &self.identity;
+        let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
+        let presented = match self.previous {
+            None => Presented::Unknown(UnknownIdentity {
+                title: strings::vnc_identity_title(identity.kind, &endpoint),
+                lines: Vec::new(),
+                fingerprint: strings::vnc_identity_fingerprint(&identity.display_fingerprint),
+                notes: identity
+                    .chain_error
+                    .as_deref()
+                    .map(strings::vnc_identity_chain_error)
+                    .into_iter()
+                    .chain([strings::VNC_IDENTITY_CHECK.to_owned()])
+                    .collect(),
+                labels: Labels {
+                    reject: strings::VNC_TRUST_REJECT,
+                    once: strings::VNC_TRUST_ONCE,
+                    remember: strings::VNC_TRUST_STORE,
+                },
+            }),
+            Some(previous) => Presented::Changed(ChangedIdentity {
+                title: strings::vnc_changed_title(identity.kind, &endpoint),
+                previous: previous.to_string(),
+                previous_note: self
+                    .previous_display
+                    .as_deref()
+                    .map(strings::vnc_changed_previous_display),
+                current: identity.fingerprint.to_string(),
+                details: vec![strings::vnc_changed_display_fingerprint(
+                    &identity.display_fingerprint,
+                )],
+            }),
+        };
+        IdentityQuestion::new(presented, self.forbid_update)
+    }
+}
+
+/// The password `tab`'s connection number `generation` ended without.
+struct PasswordAsk {
+    tab: TabId,
+    generation: u64,
+    title: String,
+    /// Where the tab stands (why it asks), as its bar says it.
+    summary: String,
+    /// Wiped when replaced and when the dialog ends.
+    draft: Zeroizing<String>,
+}
+
+enum Pending {
+    Identity(IdentityAsk),
+    Password(PasswordAsk),
+}
+
+/// What a question is about, for deciding whether it still applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Identity,
+    Password,
+}
+
+impl Pending {
+    fn tab(&self) -> TabId {
+        match self {
+            Self::Identity(ask) => ask.tab,
+            Self::Password(ask) => ask.tab,
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Identity(ask) => ask.generation,
+            Self::Password(ask) => ask.generation,
+        }
+    }
+
+    fn asked(&self) -> Asked {
+        match self {
+            Self::Identity(_) => Asked::Identity,
+            Self::Password(_) => Asked::Password,
+        }
+    }
+
+    /// Whether nobody waits for the answer any more (the connection gave up on it).
+    fn withdrawn(&self) -> bool {
+        match self {
+            Self::Identity(ask) => ask.reply.is_closed(),
+            Self::Password(_) => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Message {
+    Trust(TrustDecision),
+    /// The typed password: never printed, see `Debug`.
+    Password(String),
+    Submit,
+    Cancel,
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
+            Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::Submit => f.write_str("Submit"),
+            Self::Cancel => f.write_str("Cancel"),
+        }
+    }
+}
+
+/// What answering a question asks `VncSessions` to do.
+pub enum Outcome {
+    None,
+    /// The question was answered and the next one is now on screen: focus its first control.
+    Focus,
+    /// Connect `tab` again with `password` (wiped when dropped).
+    Connect {
+        tab: TabId,
+        password: Zeroizing<Vec<u8>>,
+    },
+}
+
+impl fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Focus => f.write_str("Focus"),
+            Self::Connect { tab, .. } => f
+                .debug_struct("Connect")
+                .field("tab", tab)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// Pending questions in arrival order; the first one is shown.
+#[derive(Default)]
+pub struct PromptQueue {
+    items: VecDeque<Pending>,
+}
+
+impl fmt::Debug for PromptQueue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptQueue")
+            .field("pending", &self.items.len())
+            .finish()
+    }
+}
+
+impl PromptQueue {
+    /// Whether no question is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn ask_identity(&mut self, ask: IdentityAsk) {
+        self.items.push_back(Pending::Identity(ask));
+    }
+
+    /// Asks for the password of `tab`, whose connection number `generation` ended needing one;
+    /// a tab asking already keeps its question (and draft), now for `generation`.
+    pub fn ask_password(&mut self, tab: TabId, generation: u64, title: String, summary: String) {
+        let asking = self.items.iter_mut().find_map(|item| match item {
+            Pending::Password(ask) if ask.tab == tab => Some(ask),
+            _ => None,
+        });
+        match asking {
+            Some(ask) => {
+                ask.generation = generation;
+                ask.summary = summary;
+            }
+            None => self.items.push_back(Pending::Password(PasswordAsk {
+                tab,
+                generation,
+                title,
+                summary,
+                draft: Zeroizing::new(String::new()),
+            })),
+        }
+    }
+
+    /// Who the question on screen is for: always its tab.
+    pub fn front_owner(&self) -> Option<DialogOwner> {
+        Some(DialogOwner::Tab(self.items.front()?.tab()))
+    }
+
+    /// The tabs a question waits on.
+    pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.items
+            .iter()
+            .filter(|item| !item.withdrawn())
+            .map(Pending::tab)
+    }
+
+    /// Drops the questions nobody waits for: withdrawn by their connection, or no longer
+    /// `current` (the tab closed, or another connection replaced the asking one).
+    pub fn prune(&mut self, current: impl Fn(TabId, u64, Asked) -> bool) {
+        self.items.retain(|item| {
+            !item.withdrawn() && current(item.tab(), item.generation(), item.asked())
+        });
+    }
+
+    pub fn update(&mut self, message: Message) -> Outcome {
+        self.items.retain(|item| !item.withdrawn());
+        let waiting = self.items.len();
+        let Some(front) = self.items.front_mut() else {
+            return Outcome::None;
+        };
+        match (front, message) {
+            (Pending::Identity(ask), Message::Trust(decision)) => {
+                ask.reply.send(ask.question().answer(decision));
+                self.items.pop_front();
+            }
+            (Pending::Identity(ask), Message::Cancel) => {
+                ask.reply.send(TrustDecision::Reject);
+                self.items.pop_front();
+            }
+            (Pending::Password(ask), Message::Password(value)) => {
+                // The old draft is wiped as it is replaced; the new text moves in unchanged.
+                ask.draft = Zeroizing::new(value);
+            }
+            (Pending::Password(ask), Message::Submit) if ask.draft.is_empty() => {}
+            (Pending::Password(ask), Message::Submit) => {
+                let tab = ask.tab;
+                // The bytes move out of the draft without a copy; the empty draft is dropped.
+                let password = Zeroizing::new(std::mem::take(&mut *ask.draft).into_bytes());
+                self.items.pop_front();
+                return Outcome::Connect { tab, password };
+            }
+            (Pending::Password(_), Message::Cancel) => {
+                // Dropping the question wipes its draft; the tab stays closed with Reconnect.
+                self.items.pop_front();
+            }
+            _ => {}
+        }
+        if self.items.len() < waiting && !self.items.is_empty() {
+            Outcome::Focus
+        } else {
+            Outcome::None
+        }
+    }
+
+    fn front_keys(&self) -> Option<ModalKeys<Message>> {
+        Some(match self.items.front()? {
+            Pending::Identity(ask) => ask.question().keys(Message::Trust),
+            Pending::Password(_) => ModalKeys::new("vnc-password")
+                .cancel(Message::Cancel)
+                .default_action(Message::Submit),
+        })
+    }
+
+    pub fn view(&self) -> Option<Element<'_, Message>> {
+        let body = match self.items.front()? {
+            Pending::Identity(ask) => ask.question().view(INPUT_ID, Message::Trust),
+            Pending::Password(ask) => password_view(ask),
+        };
+        let keys = self.front_keys()?;
+        Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
+    }
+}
+
+fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
+    let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &ask.draft)
+        .id(INPUT_ID)
+        .secure(true)
+        .on_input(Message::Password)
+        .on_submit(Message::Submit);
+    let connect = key_button(text(strings::VNC_CONNECT));
+    column![
+        text(ask.title.as_str()).size(18),
+        text(ask.summary.as_str())
+            .size(13)
+            .style(crate::theme::secondary_text),
+        row![text(strings::VNC_PASSWORD_LABEL), input]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        row![
+            space::horizontal(),
+            key_button(text(strings::PROMPT_CANCEL))
+                .style(style::button_secondary)
+                .on_press(Message::Cancel),
+            if ask.draft.is_empty() {
+                connect
+            } else {
+                connect.on_press(Message::Submit)
+            },
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::Named;
+    use tokio::sync::oneshot;
+    use transitus_rfb::security::IdentityKind;
+
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+
+    fn presented(data: &[u8]) -> PresentedIdentity {
+        PresentedIdentity {
+            host: "kvm.lan".into(),
+            port: 5900,
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(data),
+            display_fingerprint: Fingerprint::of(data).to_string(),
+            chain_error: Some("UnknownIssuer".into()),
+        }
+    }
+
+    fn identity(
+        tab: u64,
+        previous: Option<Fingerprint>,
+        forbid_update: bool,
+    ) -> (IdentityAsk, oneshot::Receiver<TrustDecision>) {
+        let (tx, rx) = oneshot::channel();
+        let ask = IdentityAsk {
+            tab: TabId::test(tab),
+            generation: 1,
+            identity: presented(b"new"),
+            previous,
+            previous_display: previous.map(|_| "aa-bb".to_owned()),
+            forbid_update,
+            reply: Reply::new(tx),
+        };
+        (ask, rx)
+    }
+
+    fn names(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    #[test]
+    fn an_identity_question_is_for_its_tab_and_its_answer_reaches_the_connection() {
+        let mut queue = PromptQueue::default();
+        let (ask, mut rx) = identity(3, None, false);
+        queue.ask_identity(ask);
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(3))));
+        assert_eq!(queue.tabs_waiting().collect::<Vec<_>>(), [TabId::test(3)]);
+
+        queue.update(Message::Submit);
+        assert!(rx.try_recv().is_err(), "Submit does not answer an identity");
+        queue.update(Message::Trust(TrustDecision::AcceptAndStore));
+        assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndStore));
+        assert!(queue.is_empty());
+        assert_eq!(queue.front_owner(), None);
+    }
+
+    #[test]
+    fn the_identity_question_keeps_the_vnc_wording_and_both_fingerprints() {
+        let (unknown, _rx) = identity(1, None, false);
+        let Presented::Unknown(shown) = unknown.question().presented else {
+            panic!("unknown");
+        };
+        assert!(shown.title.contains("kvm.lan:5900"), "{}", shown.title);
+        assert!(
+            shown
+                .fingerprint
+                .contains(&unknown.identity.display_fingerprint)
+        );
+        assert_eq!(
+            shown.notes,
+            [
+                strings::vnc_identity_chain_error("UnknownIssuer"),
+                strings::VNC_IDENTITY_CHECK.to_owned()
+            ]
+        );
+        assert_eq!(
+            unknown.question().choices(),
+            [
+                (strings::VNC_TRUST_REJECT, TrustDecision::Reject),
+                (strings::VNC_TRUST_ONCE, TrustDecision::AcceptOnce),
+                (strings::VNC_TRUST_STORE, TrustDecision::AcceptAndStore),
+            ]
+        );
+
+        let old = Fingerprint::of(b"old");
+        let (changed, _rx) = identity(1, Some(old), false);
+        let Presented::Changed(shown) = changed.question().presented else {
+            panic!("changed");
+        };
+        assert_eq!(shown.previous, old.to_string());
+        assert_eq!(shown.current, changed.identity.fingerprint.to_string());
+        assert_eq!(
+            shown.previous_note.as_deref(),
+            Some("Previously shown by the server: aa-bb")
+        );
+        assert!(shown.title.contains("kvm.lan:5900") && shown.title.contains("changed"));
+        assert!(shown.details[0].contains(&changed.identity.display_fingerprint));
+    }
+
+    #[test]
+    fn a_changed_identity_is_answered_by_close_or_update_and_the_policy_rejects_an_update() {
+        for (forbid, given, expected) in [
+            (false, TrustDecision::Reject, TrustDecision::Reject),
+            (
+                false,
+                TrustDecision::AcceptAndStore,
+                TrustDecision::AcceptAndStore,
+            ),
+            (false, TrustDecision::AcceptOnce, TrustDecision::Reject),
+            (true, TrustDecision::AcceptAndStore, TrustDecision::Reject),
+        ] {
+            let mut queue = PromptQueue::default();
+            let (ask, mut rx) = identity(1, Some(Fingerprint::of(b"old")), forbid);
+            queue.ask_identity(ask);
+            queue.update(Message::Trust(given));
+            assert_eq!(rx.try_recv(), Ok(expected), "{given:?}, policy {forbid}");
+        }
+        // The policy leaves an unknown identity alone.
+        let mut queue = PromptQueue::default();
+        let (ask, mut rx) = identity(1, None, true);
+        queue.ask_identity(ask);
+        queue.update(Message::Trust(TrustDecision::AcceptAndStore));
+        assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndStore));
+    }
+
+    #[test]
+    fn a_question_nobody_waits_for_or_of_a_replaced_connection_is_withdrawn() {
+        let mut queue = PromptQueue::default();
+        let (first, rx) = identity(1, None, false);
+        let (second, _rx) = identity(2, None, false);
+        queue.ask_identity(first);
+        queue.ask_identity(second);
+        queue.ask_password(TabId::test(3), 4, "t".into(), "s".into());
+
+        drop(rx);
+        assert_eq!(
+            queue.tabs_waiting().collect::<Vec<_>>(),
+            [TabId::test(2), TabId::test(3)],
+            "the closed reply no longer counts"
+        );
+        queue.prune(|_, _, _| true);
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(2))));
+
+        queue.prune(|tab, generation, asked| {
+            !(tab == TabId::test(3) && generation == 4 && asked == Asked::Password)
+        });
+        assert_eq!(queue.tabs_waiting().collect::<Vec<_>>(), [TabId::test(2)]);
+        queue.prune(|_, _, _| false);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn two_questions_queue_and_answering_the_first_focuses_the_second() {
+        let mut queue = PromptQueue::default();
+        let (first, mut rx1) = identity(1, None, false);
+        let (second, mut rx2) = identity(2, None, false);
+        queue.ask_identity(first);
+        queue.ask_identity(second);
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(1))));
+
+        assert!(matches!(queue.update(Message::Cancel), Outcome::Focus));
+        assert_eq!(rx1.try_recv(), Ok(TrustDecision::Reject), "Cancel rejects");
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(2))));
+        assert!(matches!(
+            queue.update(Message::Trust(TrustDecision::AcceptOnce)),
+            Outcome::None
+        ));
+        assert_eq!(rx2.try_recv(), Ok(TrustDecision::AcceptOnce));
+    }
+
+    #[test]
+    fn the_password_connects_its_tab_once_with_the_typed_value_and_is_never_printed() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let printed = format!("{:?}", Message::Password("hunter2".into()));
+        assert!(!printed.contains("hunter2"), "{printed}");
+
+        let mut queue = PromptQueue::default();
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into());
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(5))));
+        assert!(
+            matches!(queue.update(Message::Submit), Outcome::None),
+            "nothing typed yet"
+        );
+        queue.update(Message::Password("hunter2".into()));
+        let Some(Pending::Password(ask)) = queue.items.front() else {
+            panic!("the password question is first");
+        };
+        assert_zeroize_on_drop(&ask.draft);
+
+        let outcome = queue.update(Message::Submit);
+        let printed = format!("{outcome:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        let Outcome::Connect { tab, password } = outcome else {
+            panic!("Connect");
+        };
+        assert_eq!(tab, TabId::test(5));
+        assert_zeroize_on_drop(&password);
+        assert_eq!(password.as_slice(), b"hunter2");
+        assert!(queue.is_empty(), "asked once");
+        assert!(matches!(queue.update(Message::Submit), Outcome::None));
+    }
+
+    #[test]
+    fn cancelling_the_password_drops_it_and_a_second_ask_for_the_tab_keeps_one_question() {
+        let mut queue = PromptQueue::default();
+        queue.ask_password(TabId::test(5), 1, "t".into(), "first".into());
+        queue.update(Message::Password("typed".into()));
+        queue.ask_password(TabId::test(5), 2, "t".into(), "second".into());
+        assert_eq!(queue.items.len(), 1);
+        let Some(Pending::Password(ask)) = queue.items.front() else {
+            panic!("password");
+        };
+        assert_eq!((ask.generation, ask.summary.as_str()), (2, "second"));
+        assert_eq!(ask.draft.as_str(), "typed", "the draft stays");
+
+        assert!(matches!(queue.update(Message::Cancel), Outcome::None));
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_password_question_starts_on_the_field_enter_connects_and_escape_cancels() {
+        let mut queue = PromptQueue::default();
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into());
+        queue.update(Message::Password("pw".into()));
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        assert_eq!(ui.focused(), Some(Ui::<Message>::named(INPUT_ID)));
+        assert_eq!(ui.focused_position(), Some(0), "the field comes first");
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Submit"]);
+        assert_eq!(
+            names(&ui.send(
+                &[crate::dialogs::keys::harness::press(Named::Escape, false)],
+                None
+            )),
+            ["Cancel"]
+        );
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Submit"], "Connect");
+    }
+
+    #[test]
+    fn the_identity_dialog_starts_on_reject_and_escape_rejects() {
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let mut queue = PromptQueue::default();
+            let (ask, _rx) = identity(1, previous, false);
+            queue.ask_identity(ask);
+            let mut ui = Ui::new(queue.view().expect("dialog"));
+            assert!(ui.tap(Named::Enter).is_empty(), "no Enter default");
+            ui.focus(INPUT_ID);
+            assert_eq!(ui.focused_position(), Some(0), "Reject or Close first");
+            assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
+            assert_eq!(
+                names(&ui.send(
+                    &[crate::dialogs::keys::harness::press(Named::Escape, false)],
+                    None
+                )),
+                ["Trust(Reject)"]
+            );
+        }
+    }
+}

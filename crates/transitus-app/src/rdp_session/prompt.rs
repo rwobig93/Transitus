@@ -3,13 +3,13 @@
 //!
 //! # Security
 //!
-//! Certificate decisions are the user's alone: nothing is answered on their behalf, a prompt
-//! whose session went away is withdrawn (its reply is closed), and a *changed* certificate
-//! (7-15) gets its own prompt with the previous and the presented fingerprint side by side,
-//! "Close" first and "Update and connect" never the default, and no trust-once. A typed
-//! password becomes a `Secret` on submit and the draft is zeroized whenever the dialog ends.
-//! Certificate names come from the server and are shown as plain text, control characters
-//! removed.
+//! Certificate decisions are the user's alone, with the rules every remote desktop identity
+//! question shares (`remote_prompt`): a prompt whose session went away is withdrawn (its reply
+//! is closed), and a *changed* certificate (7-15) gets its own prompt with the previous and the
+//! presented fingerprint side by side, "Close" first and "Update and connect" never the default,
+//! and no trust-once. A typed password becomes a `Secret` on submit and the draft is zeroized
+//! whenever the dialog ends. Certificate names come from the server and are shown as plain text,
+//! control characters removed.
 //!
 //! # Keyboard
 //!
@@ -22,11 +22,9 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::widget::{column, container, row, space, text};
-use iced::{Element, Font, Length};
-use tokio::sync::oneshot;
+use iced::Element;
+use iced::widget::{column, row, space, text};
 use transitus_core::logging::Secret;
 use transitus_rdp::{TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroizing;
@@ -35,49 +33,22 @@ use super::RdpTarget;
 use super::monitor_picker::{self, MonitorPicker};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
+use crate::remote_prompt::{
+    self, ChangedIdentity, IdentityQuestion, Labels, Presented, Reply, UnknownIdentity,
+};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::workspace::TabId;
 
-/// The dialog's width.
-const DIALOG_WIDTH: f32 = 640.0;
 /// Id of the first input of the dialog, for focusing it.
 pub const INPUT_ID: &str = "rdp-prompt-input";
 /// Longest certificate name shown, in characters.
 const MAX_NAME: usize = 300;
 
 /// The one-shot answer to a certificate question, cloneable so it can travel in a message.
-#[derive(Clone)]
-pub struct TrustReply(Arc<Mutex<Option<oneshot::Sender<TrustDecision>>>>);
-
-impl fmt::Debug for TrustReply {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TrustReply")
-    }
-}
-
-impl TrustReply {
-    pub fn new(sender: oneshot::Sender<TrustDecision>) -> Self {
-        Self(Arc::new(Mutex::new(Some(sender))))
-    }
-
-    /// Answers; false when already answered or nobody waits any more.
-    fn send(&self, decision: TrustDecision) -> bool {
-        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        sender.is_some_and(|sender| sender.send(decision).is_ok())
-    }
-
-    /// Whether the session stopped waiting (it was closed).
-    fn is_closed(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(oneshot::Sender::is_closed)
-    }
-}
+pub type TrustReply = Reply<TrustDecision>;
 
 /// A certificate question from a session thread.
 #[derive(Clone, Debug)]
@@ -313,20 +284,9 @@ impl PromptQueue {
             }
             (Pending::Trust { ask }, Message::Trust(decision)) => {
                 // Accept-once is not allowed for a changed certificate (the TLS layer refuses
-                // it too); answer what it counts as.
-                // 7-16: under the admin policy neither is offered for a changed certificate.
-                let decision = match (decision, &ask.certificate.problem) {
-                    (TrustDecision::AcceptOnce, TrustProblem::Changed { .. }) => {
-                        TrustDecision::Reject
-                    }
-                    (TrustDecision::AcceptAndRemember, TrustProblem::Changed { .. })
-                        if self.forbid_changed_update =>
-                    {
-                        TrustDecision::Reject
-                    }
-                    (decision, _) => decision,
-                };
-                ask.reply.send(decision);
+                // it too), nor an update under the admin policy (7-16); answer what it counts as.
+                let question = question(&ask.certificate, self.forbid_changed_update);
+                ask.reply.send(question.answer(decision));
                 self.items.pop_front();
             }
             (Pending::Trust { ask }, Message::Cancel) => {
@@ -367,11 +327,7 @@ impl PromptQueue {
                 .cancel(Message::Cancel)
                 .default_action(Message::Submit),
             Pending::Trust { ask } => {
-                let scope = match ask.certificate.problem {
-                    TrustProblem::Unknown { .. } => "certificate",
-                    TrustProblem::Changed { .. } => "changed-certificate",
-                };
-                ModalKeys::new(scope).cancel(Message::Trust(TrustDecision::Reject))
+                question(&ask.certificate, self.forbid_changed_update).keys(Message::Trust)
             }
             Pending::Notice(_) => ModalKeys::new("notice")
                 .cancel(Message::Dismiss)
@@ -387,7 +343,8 @@ impl PromptQueue {
                 password,
                 monitors,
             } => account_view(request, username, password, monitors),
-            Pending::Trust { ask } => trust_view(&ask.certificate, self.forbid_changed_update),
+            Pending::Trust { ask } => question(&ask.certificate, self.forbid_changed_update)
+                .view(INPUT_ID, Message::Trust),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -400,18 +357,8 @@ impl PromptQueue {
             .spacing(12)
             .into(),
         };
-        let mut content = column![body].spacing(8);
-        if self.items.len() > 1 {
-            content =
-                content.push(text(strings::prompt_more_waiting(self.items.len() - 1)).size(12));
-        }
-        let dialog: Element<'_, Message> = container(style::scroll(content))
-            .padding(16)
-            .max_width(DIALOG_WIDTH)
-            .max_height(640)
-            .style(style::card)
-            .into();
-        Some(self.front_keys()?.wrap(dialog))
+        let keys = self.front_keys()?;
+        Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
     }
 }
 
@@ -464,162 +411,45 @@ fn account_view<'a>(
         .into()
 }
 
-/// The buttons of the changed-certificate prompt, in display order and with what each answers.
-/// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
-/// updating is never the default and there is no trust-once for a changed certificate.
-const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
-    (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
-    (
-        strings::IDENTITY_CHANGED_UPDATE,
-        TrustDecision::AcceptAndRemember,
-    ),
-];
-
-/// The only button left when the admin policy forbids accepting a changed identity (7-16).
-const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
-    [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)];
-
-/// The buttons of the changed-certificate prompt: Close only when the policy forbids updating.
-fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
-    if forbidden {
-        &CHANGED_CHOICES_FORBIDDEN
-    } else {
-        &CHANGED_CHOICES
-    }
-}
-
-/// What the changed-certificate prompt shows, control characters removed.
-#[derive(Debug, PartialEq, Eq)]
-struct ChangedText {
-    title: String,
-    previous: String,
-    current: String,
-    subject: String,
-    issuer: String,
-    expires: String,
-}
-
-impl ChangedText {
-    /// `None` for an unknown certificate.
-    fn of(certificate: &UntrustedCertificate) -> Option<Self> {
-        let TrustProblem::Changed { pinned } = &certificate.problem else {
-            return None;
-        };
-        let info = &certificate.info;
-        let clean = |value: &str| clean_remote_text(value, MAX_NAME);
-        Some(Self {
+/// The certificate question `certificate` asks, as every remote desktop identity question is
+/// shown (`remote_prompt`); `forbid_update` is the admin policy of 7-16. Server text is cleaned.
+fn question(certificate: &UntrustedCertificate, forbid_update: bool) -> IdentityQuestion {
+    let info = &certificate.info;
+    let clean = |value: &str| clean_remote_text(value, MAX_NAME);
+    let details = vec![
+        strings::rdp_cert_subject(&clean(&info.subject)),
+        strings::rdp_cert_issuer(&clean(&info.issuer)),
+        strings::rdp_cert_expires(&clean(&info.not_after)),
+    ];
+    let presented = match &certificate.problem {
+        TrustProblem::Unknown { reason } => {
+            let intro = strings::rdp_cert_unknown_intro(&clean(&info.endpoint), &clean(reason));
+            Presented::Unknown(UnknownIdentity {
+                title: strings::RDP_CERT_UNKNOWN_TITLE.to_owned(),
+                lines: std::iter::once(intro).chain(details).collect(),
+                fingerprint: strings::rdp_cert_fingerprint(&info.fingerprint.colon_hex()),
+                notes: vec![strings::RDP_CERT_VERIFY_ADVICE.to_owned()],
+                labels: Labels {
+                    reject: strings::RDP_CERT_REJECT,
+                    once: strings::RDP_CERT_ACCEPT_ONCE,
+                    remember: strings::RDP_CERT_REMEMBER,
+                },
+            })
+        }
+        TrustProblem::Changed { pinned } => Presented::Changed(ChangedIdentity {
             title: strings::rdp_cert_changed_title(&clean(&info.endpoint)),
             previous: pinned.colon_hex(),
+            previous_note: None,
             current: info.fingerprint.colon_hex(),
-            subject: strings::rdp_cert_subject(&clean(&info.subject)),
-            issuer: strings::rdp_cert_issuer(&clean(&info.issuer)),
-            expires: strings::rdp_cert_expires(&clean(&info.not_after)),
-        })
-    }
-}
-
-fn trust_view(certificate: &UntrustedCertificate, forbidden: bool) -> Element<'_, Message> {
-    if let Some(changed) = ChangedText::of(certificate) {
-        return changed_view(changed, forbidden);
-    }
-    let info = &certificate.info;
-    let endpoint = clean_remote_text(&info.endpoint, MAX_NAME);
-    let reason = match &certificate.problem {
-        TrustProblem::Unknown { reason } => clean_remote_text(reason, MAX_NAME),
-        TrustProblem::Changed { .. } => String::new(),
+            details,
+        }),
     };
-    column![
-        text(strings::RDP_CERT_UNKNOWN_TITLE).size(18),
-        text(strings::rdp_cert_unknown_intro(&endpoint, &reason)),
-        text(strings::rdp_cert_subject(&clean_remote_text(
-            &info.subject,
-            MAX_NAME
-        ))),
-        text(strings::rdp_cert_issuer(&clean_remote_text(
-            &info.issuer,
-            MAX_NAME
-        ))),
-        text(strings::rdp_cert_expires(&clean_remote_text(
-            &info.not_after,
-            MAX_NAME
-        ))),
-        text(strings::rdp_cert_fingerprint(&info.fingerprint.colon_hex()))
-            .font(Font::MONOSPACE)
-            .size(12),
-        text(strings::RDP_CERT_VERIFY_ADVICE).size(13),
-        row![
-            space::horizontal(),
-            // Reject has focus and is what Escape answers; it is also the emphasised button.
-            // Accepting means moving focus to an accept button and pressing it.
-            key_button(text(strings::RDP_CERT_REJECT))
-                .id(INPUT_ID)
-                .style(style::button_primary)
-                .on_press(Message::Trust(TrustDecision::Reject)),
-            key_button(text(strings::RDP_CERT_ACCEPT_ONCE))
-                .style(style::button_secondary)
-                .on_press(Message::Trust(TrustDecision::AcceptOnce)),
-            key_button(text(strings::RDP_CERT_REMEMBER))
-                .style(style::button_secondary)
-                .on_press(Message::Trust(TrustDecision::AcceptAndRemember)),
-        ]
-        .spacing(8),
-    ]
-    .spacing(8)
-    .into()
-}
-
-/// The changed-certificate prompt: the warning, both fingerprints side by side, the current
-/// certificate's details, then Close and Update (Close only, with the policy message, when the
-/// admin policy forbids accepting a changed identity, 7-16).
-fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message> {
-    let fingerprint = |label: &'static str, value: String| {
-        column![
-            text(label).size(13),
-            text(value).font(Font::MONOSPACE).size(12),
-        ]
-        .spacing(4)
-        .width(Length::FillPortion(1))
-    };
-    let mut buttons = row![space::horizontal()].spacing(8);
-    for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
-        let style = if index == 0 {
-            style::button_primary
-        } else {
-            style::button_danger
-        };
-        let choice = key_button(text(label))
-            .style(style)
-            .on_press(Message::Trust(decision));
-        // Close comes first: it is what has focus (updating is never the default).
-        buttons = buttons.push(if index == 0 {
-            choice.id(INPUT_ID)
-        } else {
-            choice
-        });
-    }
-    let mut content = column![
-        text(shown.title).size(18).style(text::danger),
-        text(strings::IDENTITY_CHANGED_WARNING)
-            .size(13)
-            .style(text::danger),
-        row![
-            fingerprint(strings::IDENTITY_CHANGED_PREVIOUS, shown.previous),
-            fingerprint(strings::IDENTITY_CHANGED_CURRENT, shown.current),
-        ]
-        .spacing(16),
-        text(shown.subject).size(13),
-        text(shown.issuer).size(13),
-        text(shown.expires).size(13),
-    ]
-    .spacing(8);
-    if forbidden {
-        content = content.push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13));
-    }
-    content.push(buttons).into()
+    IdentityQuestion::new(presented, forbid_update)
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::oneshot;
     use transitus_core::model::{RdpMonitorChoice, RdpSecurity};
     use transitus_rdp::{CertificateInfo, Fingerprint};
 
@@ -825,19 +655,23 @@ mod tests {
     fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons() {
         let previous = Fingerprint::of(b"old");
         let changed = certificate(TrustProblem::Changed { pinned: previous });
-        let shown = ChangedText::of(&changed).expect("a changed certificate");
+        let Presented::Changed(shown) = question(&changed, false).presented else {
+            panic!("a changed certificate gets the changed prompt");
+        };
         assert_eq!(shown.previous, previous.colon_hex());
         assert_eq!(shown.current, changed.info.fingerprint.colon_hex());
         assert_ne!(shown.previous, shown.current);
         assert!(shown.title.contains("win:3389") && shown.title.contains("changed"));
-        assert!(!shown.subject.contains('\x1b'), "server text is cleaned");
-        // Builds without panicking.
-        let _ = trust_view(&changed, false);
+        assert_eq!(shown.details.len(), 3, "subject, issuer, expiry");
+        assert!(
+            shown.details.iter().all(|line| !line.contains('\x1b')),
+            "server text is cleaned"
+        );
 
         // Close first (the primary) answers Reject; only Update answers AcceptAndRemember;
         // there is no trust-once.
         assert_eq!(
-            CHANGED_CHOICES,
+            question(&changed, false).choices(),
             [
                 (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
                 (
@@ -846,32 +680,42 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(strings::IDENTITY_CHANGED_UPDATE, "Update and connect");
-        assert_eq!(strings::IDENTITY_CHANGED_CLOSE, "Close");
 
         // An unknown certificate has no previous fingerprint and keeps its own prompt.
-        let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
-        assert!(ChangedText::of(&unknown).is_none());
-        let _ = trust_view(&unknown, false);
+        let unknown = certificate(TrustProblem::Unknown {
+            reason: "self\x1b[0m-signed".into(),
+        });
+        let Presented::Unknown(shown) = question(&unknown, false).presented else {
+            panic!("an unknown certificate gets the unknown prompt");
+        };
+        assert_eq!(shown.title, strings::RDP_CERT_UNKNOWN_TITLE);
+        assert!(shown.lines.iter().all(|line| !line.contains('\x1b')));
+        assert!(shown.lines[0].contains("win:3389"));
+        assert_eq!(
+            question(&unknown, false).choices(),
+            [
+                (strings::RDP_CERT_REJECT, TrustDecision::Reject),
+                (strings::RDP_CERT_ACCEPT_ONCE, TrustDecision::AcceptOnce),
+                (strings::RDP_CERT_REMEMBER, TrustDecision::AcceptAndRemember),
+            ]
+        );
     }
 
     #[test]
     fn the_policy_leaves_the_changed_certificate_prompt_with_close_and_the_policy_message() {
-        assert_eq!(
-            changed_choices(true),
-            [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
-            "no update option"
-        );
-        assert_eq!(changed_choices(false), CHANGED_CHOICES);
         let changed = certificate(TrustProblem::Changed {
             pinned: Fingerprint::of(b"old"),
         });
-        // Builds without panicking, for a changed and (unaffected) an unknown certificate.
-        let _ = trust_view(&changed, true);
-        let _ = trust_view(
-            &certificate(TrustProblem::Unknown { reason: "x".into() }),
-            true,
+        let forbidden = question(&changed, true);
+        assert!(forbidden.forbid_update);
+        assert_eq!(
+            forbidden.choices(),
+            [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
+            "no update option"
         );
+        // The unknown certificate prompt is unaffected.
+        let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
+        assert_eq!(question(&unknown, true).choices::<TrustDecision>().len(), 3);
     }
 
     #[test]
@@ -999,92 +843,6 @@ mod tests {
                 queue.update(message);
             }
             assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
-        }
-    }
-
-    #[test]
-    fn escape_rejects_a_certificate_from_every_focus() {
-        for problem in [unknown(), changed()] {
-            for tabs in [None, Some(0), Some(1), Some(2)] {
-                let (mut queue, mut rx) = trust_queue(problem.clone(), false);
-                let sent = {
-                    let mut ui = Ui::new(queue.view().expect("dialog"));
-                    if let Some(tabs) = tabs {
-                        ui.focus(INPUT_ID);
-                        for _ in 0..tabs {
-                            ui.tab();
-                        }
-                    }
-                    ui.send(&[escape()], None)
-                };
-                assert_eq!(names(&sent), ["Trust(Reject)"], "after {tabs:?} tabs");
-                for message in sent {
-                    queue.update(message);
-                }
-                assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
-            }
-        }
-    }
-
-    #[test]
-    fn enter_with_nothing_focused_does_nothing_on_a_certificate_question() {
-        for problem in [unknown(), changed()] {
-            let (queue, mut rx) = trust_queue(problem, false);
-            let mut ui = Ui::new(queue.view().expect("dialog"));
-            assert_eq!(ui.focused_position(), None, "nothing focused yet");
-            assert!(ui.tap(Named::Enter).is_empty());
-            drop(ui);
-            assert!(rx.try_recv().is_err(), "the question is still open");
-
-            // No Enter default exists to fall back on; Escape still rejects.
-            let keys = queue.front_keys().expect("dialog shown");
-            assert!(keys.default_message().is_none());
-            assert!(keys.cancel_message().is_some());
-        }
-    }
-
-    #[test]
-    fn accepting_a_certificate_needs_focus_on_an_accept_button_and_a_press() {
-        for (tabs, expected, answer) in [
-            (1, "Trust(AcceptOnce)", TrustDecision::AcceptOnce),
-            (
-                2,
-                "Trust(AcceptAndRemember)",
-                TrustDecision::AcceptAndRemember,
-            ),
-        ] {
-            let (mut queue, mut rx) = trust_queue(unknown(), false);
-            let sent = {
-                let mut ui = Ui::new(queue.view().expect("dialog"));
-                ui.focus(INPUT_ID);
-                for _ in 0..tabs {
-                    ui.tab();
-                }
-                assert_eq!(ui.focused_position(), Some(tabs));
-                ui.tap(Named::Enter)
-            };
-            assert_eq!(names(&sent), [expected]);
-            for message in sent {
-                queue.update(message);
-            }
-            assert_eq!(rx.try_recv(), Ok(answer));
-        }
-    }
-
-    #[test]
-    fn no_amount_of_enter_or_escape_accepts_a_certificate() {
-        for problem in [unknown(), changed()] {
-            let (queue, mut rx) = trust_queue(problem, false);
-            let mut ui = Ui::new(queue.view().expect("dialog"));
-            // Nothing focused: Enter sends nothing. On the focused Reject: only Reject.
-            assert!(ui.tap(Named::Enter).is_empty());
-            ui.focus(INPUT_ID);
-            let mut all = ui.tap(Named::Enter);
-            all.extend(ui.tap(Named::Enter));
-            all.extend(ui.send(&[escape()], None));
-            assert!(!all.is_empty());
-            assert!(names(&all).iter().all(|m| m == "Trust(Reject)"), "{all:?}");
-            assert!(rx.try_recv().is_err(), "nothing was applied here");
         }
     }
 

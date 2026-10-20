@@ -32,13 +32,17 @@ use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::verifier::PinnedHostKeys;
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
+use tokio::sync::oneshot;
+use transitus_rfb::security::{Fingerprint, IdentityKind, PresentedIdentity, TrustDecision};
+
 use super::connect::VncTarget;
 use super::tab::{TabState, VncTab};
-use super::{ConnectEnv, Message, VncKey, VncSessions};
+use super::{ConnectEnv, Message, Reply, VncKey, VncSessions, prompt};
+use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::rdp_session::RdpKey;
 use crate::session::spec::{SavedStop, SessionKey};
-use crate::session::test_support::{PasswordDesk, SshServer, bounded, policy};
+use crate::session::test_support::{ClosedPort, PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
@@ -432,17 +436,160 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         }
     );
     let (display, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
-    assert!(vnc_tab.asks_for_password());
+    assert!(vnc_tab.is_asking(), "the password dialog waits on the tab");
     assert!(!display.has_keyboard(), "nothing connected to type into");
 
-    vnc_tab.type_password(VNC_PASSWORD);
-    vnc_tab.reconnect();
+    answer_password(&mut vnc, &mut windows, tab, VNC_PASSWORD);
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         state(windows, tab) == TabState::Connected
     })
     .await;
-    let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    let (display, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
     assert!(display.has_keyboard(), "the connection took the keyboard");
+    assert!(!vnc_tab.is_asking());
+    assert!(!vnc.has_prompt());
+}
+
+/// Answers the password dialog on screen, which must be `tab`'s, with `password`.
+fn answer_password(vnc: &mut VncSessions, windows: &mut WindowModes, tab: TabId, password: &str) {
+    assert_eq!(
+        vnc.dialog_owner(),
+        Some(DialogOwner::Tab(tab)),
+        "the dialog asks for the tab's password"
+    );
+    for message in [
+        prompt::Message::Password(password.to_owned()),
+        prompt::Message::Submit,
+    ] {
+        let _ = vnc.update(Message::Prompt(message), windows);
+    }
+}
+
+/// A quick VNC tab connecting to a port nobody listens on; it stays connecting while the hub
+/// is not read.
+fn connecting_tab(
+    vnc: &mut VncSessions,
+    windows: &mut WindowModes,
+    closed: &ClosedPort,
+    forbid_changed_identity_update: bool,
+) -> TabId {
+    let no_chains = |_: &str, _| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update,
+        tab_title: &TabTitle::app_default(),
+        chains: &no_chains,
+    };
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: closed.port(),
+    };
+    let _opened = vnc.connect_quick(&request, &env, windows).expect("VNC");
+    only_tab(windows)
+}
+
+fn presented(data: &[u8]) -> PresentedIdentity {
+    PresentedIdentity {
+        host: "127.0.0.1".into(),
+        port: 5900,
+        kind: IdentityKind::TlsCertificate,
+        fingerprint: Fingerprint::of(data),
+        display_fingerprint: Fingerprint::of(data).to_string(),
+        chain_error: None,
+    }
+}
+
+/// Asks `tab`'s connection number `generation` about a server identity, as its prompter does
+/// through the hub; returns the task the update ran and the receiver of the answer.
+fn ask_identity(
+    vnc: &mut VncSessions,
+    windows: &mut WindowModes,
+    tab: TabId,
+    generation: u64,
+    previous: Option<Fingerprint>,
+) -> (iced::Task<Message>, oneshot::Receiver<TrustDecision>) {
+    let (tx, rx) = oneshot::channel();
+    let task = vnc.update(
+        Message::Identity {
+            tab,
+            generation,
+            identity: Box::new(presented(b"new")),
+            previous,
+            reply: Reply::new(tx),
+        },
+        windows,
+    );
+    (task, rx)
+}
+
+fn asking(windows: &mut WindowModes, tab: TabId) -> bool {
+    let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    vnc_tab.is_asking()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_identity_question_is_a_dialog_for_its_tab_and_the_answer_reaches_the_connection() {
+    let closed = ClosedPort::reserve();
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let tab = connecting_tab(&mut vnc, &mut windows, &closed, false);
+
+    // A question of an older connection of the tab is dropped, which fails it closed.
+    let (_, mut stale) = ask_identity(&mut vnc, &mut windows, tab, 9, None);
+    assert!(!vnc.has_prompt());
+    assert!(stale.try_recv().is_err(), "dropped unanswered");
+
+    let (focus, mut rx) = ask_identity(&mut vnc, &mut windows, tab, 1, None);
+    assert_eq!(focus.units(), 1, "the dialog's Reject gets focus");
+    assert!(vnc.has_prompt());
+    assert_eq!(vnc.dialog_owner(), Some(DialogOwner::Tab(tab)));
+    assert!(asking(&mut windows, tab), "the tab waits: its clock pauses");
+    assert_eq!(
+        state(&mut windows, tab),
+        TabState::Connecting,
+        "the tab keeps connecting behind the dialog"
+    );
+
+    let _ = vnc.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::AcceptOnce)),
+        &mut windows,
+    );
+    assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptOnce));
+    assert!(!vnc.has_prompt());
+    assert!(!asking(&mut windows, tab));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_questions_queue_and_a_closed_tab_takes_its_question_with_it() {
+    let closed = ClosedPort::reserve();
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let tab = connecting_tab(&mut vnc, &mut windows, &closed, true);
+
+    let (_, mut first) = ask_identity(&mut vnc, &mut windows, tab, 1, Some(Fingerprint::of(b"o")));
+    let (_, _second) = ask_identity(&mut vnc, &mut windows, tab, 1, None);
+    // The admin policy travels with the question: a stray update of a changed identity is a
+    // rejection.
+    let focus = vnc.update(
+        Message::Prompt(prompt::Message::Trust(TrustDecision::AcceptAndStore)),
+        &mut windows,
+    );
+    assert_eq!(first.try_recv(), Ok(TrustDecision::Reject));
+    assert_eq!(focus.units(), 1, "the next question gets focus");
+    assert!(vnc.has_prompt());
+
+    let main = windows.main_window();
+    let workspace = windows.workspace_mut(main).expect("main workspace");
+    assert!(workspace.close_tab(tab));
+    vnc.sync_prompts(&mut windows);
+    assert!(!vnc.has_prompt(), "the closed tab's question went with it");
 }
 
 /// Opens a VNC tab in the main window against the fake server, and returns what keeps it alive.
@@ -1655,10 +1802,24 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
             .all(|tab| matches!(state(windows, *tab), TabState::Closed { .. }))
     })
     .await;
-    for tab in tabs {
-        let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
-        assert!(vnc_tab.asks_for_password());
+    for tab in &tabs {
+        assert!(
+            asking(&mut windows, *tab),
+            "each tab has its password dialog"
+        );
     }
+    // The dialogs queue in the order the tabs asked; cancelling one leaves its tab closed
+    // with Retry and shows the next.
+    assert_eq!(vnc.dialog_owner(), Some(DialogOwner::Tab(shown)));
+    let _ = vnc.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+    assert_eq!(vnc.dialog_owner(), Some(DialogOwner::Tab(hidden)));
+    assert!(!asking(&mut windows, shown));
+    assert!(matches!(
+        state(&mut windows, shown),
+        TabState::Closed { .. }
+    ));
+    let _ = vnc.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+    assert!(!vnc.has_prompt());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2203,10 +2364,9 @@ async fn another_credential_or_a_locked_vault_for_an_edited_server_stops_the_aut
     assert_eq!((server.accepted(), other.accepted()), (2, 0));
 }
 
-/// Types the password into `tab`, which asks for it, and reconnects it from the bar.
+/// Types the password into the dialog `tab` asks it with, which connects the tab again.
 async fn type_and_reconnect(
     tab: TabId,
-    env: &ConnectEnv<'_>,
     vnc: &mut VncSessions,
     hub: &mut mpsc::UnboundedReceiver<Message>,
     windows: &mut WindowModes,
@@ -2215,10 +2375,7 @@ async fn type_and_reconnect(
         matches!(state(windows, tab), TabState::Closed { .. })
     })
     .await;
-    let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
-    assert!(vnc_tab.asks_for_password());
-    vnc_tab.type_password(VNC_PASSWORD);
-    assert_eq!(vnc.reconnect(tab, env, windows), None);
+    answer_password(vnc, windows, tab, VNC_PASSWORD);
     until_connected(tab, vnc, hub, windows).await;
 }
 
@@ -2236,7 +2393,7 @@ async fn a_typed_password_follows_a_security_edit_but_is_never_sent_to_an_edited
         .connect_saved(saved.id, &env, &mut windows)
         .expect("VNC");
     let tab = only_tab(&windows);
-    type_and_reconnect(tab, &env, &mut vnc, &mut hub, &mut windows).await;
+    type_and_reconnect(tab, &mut vnc, &mut hub, &mut windows).await;
 
     // Same server, another security choice: a new negotiator, still with the typed password.
     if let ProtocolConfig::Vnc(config) = &mut saved.protocol {
@@ -2279,7 +2436,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         .connect_quick(&request, &env, &mut windows)
         .expect("VNC");
     let tab = only_tab(&windows);
-    type_and_reconnect(tab, &env, &mut vnc, &mut hub, &mut windows).await;
+    type_and_reconnect(tab, &mut vnc, &mut hub, &mut windows).await;
 
     let settled = cut_and_settle(&server, tab, &mut vnc, &mut hub, &mut windows).await;
     assert_eq!(settled, TabState::Connected);

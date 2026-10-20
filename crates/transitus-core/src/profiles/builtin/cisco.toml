@@ -1,2 +1,107 @@
 slug = "cisco"
 name = "Cisco IOS / NX-OS"
+summary = "syslog severity tags, interface and protocol states, error counters, spanning-tree, OSPF and BGP states, config mode, CLI errors"
+sample = '''
+GigabitEthernet0/1 is up, line protocol is up
+Vlan100 is administratively down, line protocol is down
+*Mar  1 00:00:12.345: %LINK-3-UPDOWN: Interface GigabitEthernet0/3, changed state to down
+Oct 17 12:00:01 sw1 %PM-4-ERR_DISABLE: bpduguard error detected on Gi0/7, putting Gi0/7 in err-disable state
+  12 input errors, 3 CRC, 0 frame, 0 overrun, 0 ignored
+10.0.0.2 4 65001 0 0 1 0 0 00:05:12 Active
+% Invalid input detected at '^' marker.
+sw1(config-if)#shutdown
+Internet  10.1.2.3  5  aabb.cc00.0100  ARPA  Vlan10
+%OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.9 on Gi0/1 from LOADING to FULL, Loading Done
+'''
+
+[[rule]]
+use = "n-tag-crit"
+
+[[rule]]
+use = "n-tag-err"
+
+[[rule]]
+use = "n-tag-warn"
+
+[[rule]]
+use = "n-tag-info"
+
+[[rule]]
+use = "n-tag-muted"
+
+[[rule]]
+use = "n-clierr"
+
+[[rule]]
+use = "n-config"
+
+[[rule]]
+use = "n-counters"
+
+[[rule]]
+use = "n-drops"
+
+[[rule]]
+use = "n-errdis"
+
+[[rule]]
+use = "n-admin"
+
+[[rule]]
+use = "n-down"
+
+[[rule]]
+use = "n-up"
+
+[[rule]]
+use = "n-half"
+
+[[rule]]
+use = "n-stp"
+
+[[rule]]
+use = "n-ospf"
+
+[[rule]]
+use = "n-bgp-warn"
+
+[[rule]]
+use = "n-bgp-idle"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\bIncomplete\b'
+note = "unresolved ARP entry"
+
+[[rule]]
+use = "n-ifname"
+
+[[rule]]
+use = "n-asn"
+
+[[rule]]
+use = "n-cpu"
+
+[[rule]]
+use = "t-syslog"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err-net"
+
+[[rule]]
+use = "s-warn-net"

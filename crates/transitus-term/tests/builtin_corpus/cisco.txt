@@ -1,0 +1,14 @@
+# Golden lines for the Cisco IOS / NX-OS profile; {{role:text}} must be coloured with that role.
+{{id:GigabitEthernet0/1}} is {{ok:up}}, line protocol is {{ok:up}}
+{{id:Vlan100}} is {{warn:administratively down}}, line protocol is {{err:down}}
+{{muted:*Mar  1 00:00:12.345}}: {{err:%LINK-3-UPDOWN}}: Interface {{id:GigabitEthernet0/3}}, changed state to {{err:down}}
+{{muted:Oct 17 12:00:01}} sw1 {{warn:%PM-4-ERR_DISABLE}}: {{err:bpduguard}} error detected on {{id:Gi0/7}}, putting {{id:Gi0/7}} in {{err:err-disable}} state
+  {{err:12 input errors}}, {{err:3 CRC}}, 0 frame, 0 overrun, 0 ignored
+{{addr:10.0.0.2}} 4 65001 0 0 1 0 0 {{muted:00:05:12}} {{warn:Active}}
+{{err:% Invalid input detected at '^' marker.}}
+sw1{{warn:(config-if)#}}shutdown
+Internet  {{addr:10.1.2.3}}  5  {{mac:aabb.cc00.0100}}  ARPA  {{id:Vlan10}}
+{{info:%OSPF-5-ADJCHG}}: Process 1, Nbr {{addr:10.0.0.9}} on {{id:Gi0/1}} from {{warn:LOADING}} to {{ok:FULL}}, {{warn:Loading}} Done
+just plain words and the number 42 stay uncoloured
+  0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+  0 output drops, 0 input queue drops, 0 output errors

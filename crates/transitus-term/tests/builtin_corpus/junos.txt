@@ -1,0 +1,12 @@
+# Golden lines for the Juniper Junos profile; {{role:text}} must be coloured with that role.
+{{id:ge-0/0/0}}                {{ok:up}}    {{ok:up}}
+{{muted:Oct 17 12:34:56}}  srx {{id:mib2d[1234]:}} {{err:SNMP_TRAP_LINK_DOWN:}} ifIndex 507, ifAdminStatus {{ok:up}}(1), ifOperStatus {{err:down}}(2), ifName {{id:ge-0/0/0}}
+{{warn:root@srx# }}set interfaces {{id:ge-0/0/1}} disable
+{{warn:[edit interfaces ge-0/0/1]}}
+{{ok:+   disable;}}
+{{ok:commit complete}}
+Neighbor: {{addr:192.0.2.1}} {{id:AS 65001}} State: {{ok:Established}}
+Input errors: 0, Drops: 0, {{err:Framing errors: 4}}
+just plain words and the number 42 stay uncoloured
+Speed: 1000mbps, Link-level type: Ethernet
+show configuration | display set

@@ -1,2 +1,149 @@
 slug = "junos"
 name = "Juniper Junos"
+summary = "commit results, config mode, show | compare, message tags, chassis alarms, interface counters, protocol states"
+sample = '''
+ge-0/0/0                up    up
+Oct 17 12:34:56  srx mib2d[1234]: SNMP_TRAP_LINK_DOWN: ifIndex 507, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-0/0/0
+root@srx# set interfaces ge-0/0/1 disable
+[edit interfaces ge-0/0/1]
++   disable;
+commit complete
+Neighbor: 192.0.2.1 AS 65001 State: Established
+Input errors: 0, Drops: 0, Framing errors: 4
+'''
+
+[[rule]]
+role = "err"
+regex = '^ *(?:error: |syntax error|unknown command|missing argument|statement not found|configuration check-out failed)[^\n]*'
+note = "CLI/commit errors, whole line"
+
+[[rule]]
+role = "warn"
+regex = '^ *warning: [^\n]*'
+note = "CLI warnings, whole line"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:commit complete|configuration check succeeds|commit check succeeds)\b'
+note = "commit succeeded"
+
+[[rule]]
+role = "warn"
+regex = '(?i)(?-u:\b)commit confirmed[^\n]*'
+note = "commit confirmed rolls back unless confirmed"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b[A-Za-z0-9._-]+@[A-Za-z0-9._-]+# ?'
+note = "configuration mode prompt"
+
+[[rule]]
+role = "warn"
+regex = '^\[edit[^\]]*\]'
+note = "edit hierarchy marker"
+
+[[rule]]
+role = "ok"
+regex = '^\+ [^\n]*'
+note = "show | compare: added line"
+
+[[rule]]
+role = "err"
+regex = '^- [^\n]*'
+note = "show | compare: removed line"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_[A-Z0-9]*(?:DOWN|FAIL|FAILED|FAILURE|ERR|ERROR|LOST|DENIED|REJECT|REJECTED|INVALID|ALARM|CRIT|CRITICAL|DROP|TIMEOUT|EXPIRED|ABORT)(?:_[A-Z0-9]+)*\b:?'
+note = "message tag naming a failure"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:UP|COMPLETE|COMPLETED|SUCCESS|SUCCEEDED|ESTABLISHED|OK|READY|ACCEPTED)(?:_[A-Z0-9]+)*\b:?'
+note = "message tag naming a success"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+:'
+note = "other message tags"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b[A-Za-z][A-Za-z0-9_.@-]*\[[0-9]+\]:'
+note = "daemon[pid]: tag"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\bMajor\b'
+note = "major chassis alarm"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\bMinor\b'
+note = "minor chassis alarm"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\bNo alarms currently active\b'
+note = "no chassis alarms"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:input errors|output errors|drops|framing errors|runts|giants|policed discards|l3 incompletes|l2 channel errors|l2 mismatch timeouts|fifo errors|resource errors|carrier transitions|collisions): [1-9][0-9]*\b'
+note = "non-zero error counters in show interfaces extensive"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b(?:(?:ge|xe|et|mge|ae|lo|me|fxp|vme|em|reth|lt|gr|ip|st|fti|vtep)-?[0-9]+(?:/[0-9]+){0,3}(?::[0-9]+)?(?:\.[0-9]+)?|irb(?:\.[0-9]+)?)\b'
+note = "interface names"
+
+[[rule]]
+use = "n-admin"
+
+[[rule]]
+use = "n-down"
+
+[[rule]]
+use = "n-up"
+
+[[rule]]
+use = "n-half"
+
+[[rule]]
+use = "n-ospf"
+
+[[rule]]
+use = "n-bgp-warn"
+
+[[rule]]
+use = "n-bgp-idle"
+
+[[rule]]
+use = "n-asn"
+
+[[rule]]
+use = "t-syslog"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err-net"
+
+[[rule]]
+use = "s-warn-net"

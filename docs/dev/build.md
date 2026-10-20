@@ -109,6 +109,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`. Not part of `cargo xtask ci` |
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
+| RemoteFX decode timing | Nothing extra, a quiet machine | `#[ignore]` timing test `crates/transitus-rdp/tests/rfx_decode_timing.rs` (synthetic 64x64 tiles through the ironrdp-graphics decode path); [`scripts/rfx-decode-timing.sh`](../../scripts/rfx-decode-timing.sh) builds it per release profile variant and runs them in turn. Not part of `cargo xtask ci` |
 | Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` and with `screenshots` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
 | Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci` and not run by CI: a local release check |
 

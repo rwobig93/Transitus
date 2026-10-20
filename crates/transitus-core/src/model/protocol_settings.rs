@@ -1,0 +1,1177 @@
+//! The overlay groups sessions and protocol profiles share, one per kind of setting, each with
+//! the built-in baseline that ends every inheritance chain.
+//!
+//! A protocol uses the groups that apply to it (SSH: endpoint, SSH connection, SSH extras, login,
+//! connect through, terminal, keepalive, tab title; serial: serial line, login, terminal, tab
+//! title; and so on). Host, name, description, notes and the serial device stay per session and
+//! are not part of any group.
+
+use crate::model::inheritable;
+use crate::model::{
+    AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
+    FtpSecurity, HighlightProfileId, KeepaliveProfileId, Parity, PortForwardSpec, ProfileChoice,
+    ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDriveShare,
+    RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging,
+    SmartCardKey, SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard, VncScaleMode,
+    VncSecurityPreference, X11Settings,
+};
+
+inheritable! {
+    /// How an SSH, SFTP or SCP session authenticates and negotiates.
+    pub struct SshConnectionOverrides, SshConnectionSettings, SshConnectionSources {
+        auth_method: plain SshAuthMethod,
+        /// Resolves to nothing when no layer chooses, so the engine applies its default profile.
+        algorithms: optional AlgorithmChoice,
+        /// Delegate the Kerberos credential to the server (GSSAPI delegation).
+        delegate_credentials: plain bool,
+        smartcard_key: plain SmartCardKey,
+    }
+}
+
+impl SshConnectionSettings {
+    pub fn builtin() -> Self {
+        Self {
+            auth_method: SshAuthMethod::PublicKey,
+            algorithms: None,
+            delegate_credentials: false,
+            smartcard_key: SmartCardKey::Auto,
+        }
+    }
+}
+
+inheritable! {
+    /// What an SSH terminal session asks of the server beyond connecting (file sessions never
+    /// forward).
+    pub struct SshExtrasOverrides, SshExtrasSettings, SshExtrasSources {
+        transfer_mode: plain TransferMode,
+        agent_forwarding: plain bool,
+        x11: plain X11Settings,
+        /// One unit: a list set on a layer replaces the lists below it; an empty list is
+        /// "explicitly no forwards".
+        forwards: plain Vec<PortForwardSpec>,
+    }
+}
+
+impl SshExtrasSettings {
+    pub fn builtin() -> Self {
+        Self {
+            transfer_mode: TransferMode::default(),
+            agent_forwarding: false,
+            x11: X11Settings::default(),
+            forwards: Vec::new(),
+        }
+    }
+}
+
+inheritable! {
+    /// Where a network session connects (every protocol but serial).
+    pub struct EndpointOverrides, EndpointSettings, EndpointSources {
+        /// Resolves to nothing only for FTP, whose port follows its resolved security.
+        port: optional u16,
+    }
+}
+
+impl EndpointSettings {
+    /// The SSH, SFTP and SCP baseline.
+    pub const SSH: Self = Self { port: Some(22) };
+    pub const TELNET: Self = Self { port: Some(23) };
+    pub const RDP: Self = Self { port: Some(3389) };
+    pub const VNC: Self = Self { port: Some(5900) };
+    /// The FTP and FTPS baseline: no fixed port ([`Self::port_or`]).
+    pub const FTP: Self = Self { port: None };
+
+    /// The port to connect to; without one, the default port of `security` (FTP).
+    pub fn port_or(&self, security: FtpSecurity) -> u16 {
+        self.port.unwrap_or(security.default_port())
+    }
+}
+
+inheritable! {
+    /// Who a session signs in as.
+    pub struct LoginOverrides, LoginSettings, LoginSources {
+        /// Empty is "explicitly no user name" (asked for at connect, or the credential's name).
+        /// Unverified: every `validate_username` must accept an empty name as that.
+        #[serde(rename = "username")]
+        user_name: plain String,
+        credential: plain CredentialChoice,
+    }
+}
+
+impl LoginSettings {
+    pub fn builtin() -> Self {
+        Self {
+            user_name: String::new(),
+            credential: CredentialChoice::None,
+        }
+    }
+}
+
+inheritable! {
+    /// The hop a network session connects through (every protocol but serial).
+    pub struct ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources {
+        #[serde(rename = "proxy")]
+        connect_through: plain ProxyChoice,
+    }
+}
+
+impl ConnectThroughSettings {
+    pub fn builtin() -> Self {
+        Self {
+            connect_through: ProxyChoice::Direct,
+        }
+    }
+}
+
+inheritable! {
+    /// How an SSH, Telnet or serial terminal looks, logs and takes input.
+    pub struct TerminalOverrides, TerminalGroupSettings, TerminalSources {
+        color_profile: plain ProfileChoice<ColorProfileId>,
+        highlight_profile: plain ProfileChoice<HighlightProfileId>,
+        logging: sentinel SessionLogging,
+        copy_on_select: plain bool,
+        confirm_multiline_paste: plain bool,
+        alternate_scroll: plain bool,
+    }
+}
+
+impl TerminalGroupSettings {
+    pub fn builtin() -> Self {
+        Self {
+            color_profile: ProfileChoice::Off,
+            highlight_profile: ProfileChoice::Off,
+            logging: SessionLogging::Off,
+            copy_on_select: false,
+            confirm_multiline_paste: true,
+            alternate_scroll: true,
+        }
+    }
+}
+
+inheritable! {
+    /// The keepalive of an SSH, SFTP, SCP or Telnet session.
+    pub struct KeepaliveOverrides, KeepaliveSettings, KeepaliveSources {
+        #[serde(rename = "keepalive_profile")]
+        keepalive: plain ProfileChoice<KeepaliveProfileId>,
+    }
+}
+
+impl KeepaliveSettings {
+    pub fn builtin() -> Self {
+        Self {
+            keepalive: ProfileChoice::Off,
+        }
+    }
+}
+
+inheritable! {
+    /// What a session's tab shows (every protocol).
+    pub struct TabTitleOverrides, TabTitleSettings, TabTitleSources {
+        tab_title: sentinel TabTitle,
+    }
+}
+
+impl TabTitleSettings {
+    pub fn builtin() -> Self {
+        Self {
+            tab_title: TabTitle::app_default(),
+        }
+    }
+}
+
+inheritable! {
+    /// Telnet negotiation.
+    pub struct TelnetOverrides, TelnetSettings, TelnetSources {
+        terminal_type: plain String,
+    }
+}
+
+impl TelnetSettings {
+    pub fn builtin() -> Self {
+        Self {
+            terminal_type: "xterm-256color".into(),
+        }
+    }
+}
+
+inheritable! {
+    /// The line settings of a serial port.
+    pub struct SerialLineOverrides, SerialLineSettings, SerialLineSources {
+        baud_rate: plain u32,
+        data_bits: plain DataBits,
+        parity: plain Parity,
+        stop_bits: plain StopBits,
+        flow_control: plain FlowControl,
+    }
+}
+
+impl SerialLineSettings {
+    pub fn builtin() -> Self {
+        Self {
+            baud_rate: 115_200,
+            data_bits: DataBits::Eight,
+            parity: Parity::None,
+            stop_bits: StopBits::One,
+            flow_control: FlowControl::None,
+        }
+    }
+}
+
+inheritable! {
+    /// RDP security, display and what the session shares with the server.
+    pub struct RdpOverrides, RdpSettings, RdpSources {
+        security: plain RdpSecurity,
+        /// Retries of a lost connection; 0 turns auto-reconnect off.
+        reconnect_attempts: plain u32,
+        scale: plain RdpScale,
+        monitors: plain RdpMonitorChoice,
+        clipboard: plain ClipboardSharing,
+        drive: plain RdpShare<RdpDriveShare>,
+        smartcard: plain RdpShare<RdpSmartCardShare>,
+    }
+}
+
+impl RdpSettings {
+    pub fn builtin() -> Self {
+        Self {
+            security: RdpSecurity::default(),
+            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            scale: RdpScale::FollowOs,
+            monitors: RdpMonitorChoice::default(),
+            clipboard: RdpChannelSettings::default().clipboard,
+            drive: RdpShare::Off,
+            smartcard: RdpShare::Off,
+        }
+    }
+}
+
+inheritable! {
+    /// VNC security and display.
+    pub struct VncOverrides, VncSettings, VncSources {
+        security: plain VncSecurityPreference,
+        /// VeNCrypt Plain (no TLS) may send the password in cleartext.
+        allow_plaintext_credentials: plain bool,
+        view_only: plain bool,
+        scale: plain VncScaleMode,
+        clipboard: plain VncClipboard,
+    }
+}
+
+impl VncSettings {
+    pub fn builtin() -> Self {
+        Self {
+            security: VncSecurityPreference::default(),
+            allow_plaintext_credentials: false,
+            view_only: false,
+            scale: VncScaleMode::default(),
+            clipboard: VncClipboard::default(),
+        }
+    }
+}
+
+inheritable! {
+    /// The remote-desktop tab around an RDP or VNC session.
+    pub struct RemoteDesktopUiOverrides, RemoteDesktopUiSettings, RemoteDesktopUiSources {
+        action_bar: plain bool,
+    }
+}
+
+impl RemoteDesktopUiSettings {
+    pub fn builtin() -> Self {
+        Self { action_bar: true }
+    }
+}
+
+inheritable! {
+    /// FTP and FTPS connection protection and data mode.
+    pub struct FtpOverrides, FtpSettings, FtpSources {
+        security: plain FtpSecurity,
+        passive: plain bool,
+    }
+}
+
+impl FtpSettings {
+    pub fn builtin() -> Self {
+        Self {
+            security: FtpSecurity::default(),
+            passive: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde::{Deserialize, Deserializer, Serialize};
+
+    use super::*;
+    use crate::model::{
+        CredentialRef, InlineAlgorithms, ProxyRef, SessionId, SmartCardKeyChoice, Source,
+        TabTitleMode, X11Mode,
+    };
+
+    // The groups are embedded with `#[serde(flatten)]` inside an enum tagged like
+    // `ProtocolConfig`; these shapes prove that mechanism carries every unit type through TOML
+    // and JSON.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "protocol")]
+    enum Protocol {
+        Ssh(Ssh),
+        Telnet(Telnet),
+        Serial(Serial),
+        Rdp(Rdp),
+        Vnc(Vnc),
+        Ftp(Ftp),
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Ssh {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        connection: SshConnectionOverrides,
+        #[serde(flatten)]
+        extras: SshExtrasOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Telnet {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        telnet: TelnetOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Serial {
+        port: String,
+        #[serde(flatten)]
+        line: SerialLineOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Rdp {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        rdp: RdpOverrides,
+        #[serde(flatten)]
+        ui: RemoteDesktopUiOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Vnc {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        vnc: VncOverrides,
+        #[serde(flatten)]
+        ui: RemoteDesktopUiOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    /// Like `FtpSessionConfig`: written by the derive, read by a hand-written `Deserialize`.
+    #[derive(Debug, Default, PartialEq, Serialize)]
+    struct Ftp {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        ftp: FtpOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    #[derive(Deserialize)]
+    struct FtpFields {
+        host: String,
+        #[serde(flatten)]
+        endpoint: EndpointOverrides,
+        #[serde(flatten)]
+        ftp: FtpOverrides,
+        #[serde(flatten)]
+        login: LoginOverrides,
+        #[serde(flatten)]
+        through: ConnectThroughOverrides,
+    }
+
+    impl<'de> Deserialize<'de> for Ftp {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let fields = FtpFields::deserialize(deserializer)?;
+            Ok(Self {
+                host: fields.host,
+                endpoint: fields.endpoint,
+                ftp: fields.ftp,
+                login: fields.login,
+                through: fields.through,
+            })
+        }
+    }
+
+    /// Like `Session`: values, the protocol table, the terminal table, then a value again.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Session {
+        name: String,
+        protocol: Protocol,
+        #[serde(default)]
+        terminal: Terminal,
+        schema_version: u32,
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Terminal {
+        #[serde(flatten)]
+        terminal: TerminalOverrides,
+        #[serde(flatten)]
+        keepalive: KeepaliveOverrides,
+        #[serde(flatten)]
+        tab_title: TabTitleOverrides,
+    }
+
+    fn session(protocol: Protocol, terminal: Terminal) -> Session {
+        Session {
+            name: "core-sw-1".into(),
+            protocol,
+            terminal,
+            schema_version: 1,
+        }
+    }
+
+    /// Round-trips `session` through TOML and JSON; returns the TOML text.
+    fn round_trip(session: &Session) -> String {
+        let text = toml::to_string(session).expect("toml");
+        let loaded: Session = toml::from_str(&text).expect("toml back");
+        assert_eq!(&loaded, session, "{text}");
+        let json = serde_json::to_string(session).expect("json");
+        let loaded: Session = serde_json::from_str(&json).expect("json back");
+        assert_eq!(&loaded, session, "{json}");
+        text
+    }
+
+    fn uuid() -> uuid::Uuid {
+        uuid::Uuid::new_v4()
+    }
+
+    fn full_ssh_connection() -> SshConnectionSettings {
+        SshConnectionSettings {
+            auth_method: SshAuthMethod::Agent,
+            algorithms: Some(AlgorithmChoice::Inline(InlineAlgorithms {
+                kex: vec!["curve25519-sha256".into()],
+                ..InlineAlgorithms::default()
+            })),
+            delegate_credentials: true,
+            smartcard_key: SmartCardKey::Key(SmartCardKeyChoice {
+                key_id: Some("a1".into()),
+                ..SmartCardKeyChoice::default()
+            }),
+        }
+    }
+
+    fn full_ssh_extras() -> SshExtrasSettings {
+        SshExtrasSettings {
+            transfer_mode: TransferMode::SftpWithScpFallback,
+            agent_forwarding: true,
+            x11: X11Settings {
+                mode: X11Mode::Untrusted,
+                screen: 1,
+                display_override: None,
+            },
+            forwards: vec![
+                PortForwardSpec::Local {
+                    bind_addr: "127.0.0.1".into(),
+                    bind_port: 8080,
+                    remote_host: "intranet".into(),
+                    remote_port: 80,
+                    allow_non_loopback_bind: false,
+                },
+                PortForwardSpec::Dynamic {
+                    bind_addr: "127.0.0.1".into(),
+                    bind_port: 1080,
+                    allow_non_loopback_bind: false,
+                    socks_auth_required: true,
+                    credential: Some(CredentialRef(uuid())),
+                },
+            ],
+        }
+    }
+
+    fn full_login() -> LoginSettings {
+        LoginSettings {
+            user_name: "alice".into(),
+            credential: CredentialChoice::Use(CredentialRef(uuid())),
+        }
+    }
+
+    fn via_session() -> ConnectThroughSettings {
+        ConnectThroughSettings {
+            connect_through: ProxyChoice::Via(ProxyRef::Session(SessionId(uuid()))),
+        }
+    }
+
+    fn via_http() -> ConnectThroughSettings {
+        ConnectThroughSettings {
+            connect_through: ProxyChoice::Via(ProxyRef::Http {
+                host: "proxy.example".into(),
+                port: 3128,
+                credential: Some(CredentialRef(uuid())),
+                username: Some("bob".into()),
+            }),
+        }
+    }
+
+    fn full_terminal() -> TerminalGroupSettings {
+        TerminalGroupSettings {
+            color_profile: ProfileChoice::Use(ColorProfileId(uuid())),
+            highlight_profile: ProfileChoice::Off,
+            logging: SessionLogging::On,
+            copy_on_select: true,
+            confirm_multiline_paste: false,
+            alternate_scroll: false,
+        }
+    }
+
+    fn full_keepalive() -> KeepaliveSettings {
+        KeepaliveSettings {
+            keepalive: ProfileChoice::Use(KeepaliveProfileId(uuid())),
+        }
+    }
+
+    fn full_tab_title() -> TabTitleSettings {
+        TabTitleSettings {
+            tab_title: TabTitle {
+                mode: TabTitleMode::Template,
+                template: "{user}@{host}".into(),
+            },
+        }
+    }
+
+    fn full_telnet() -> TelnetSettings {
+        TelnetSettings {
+            terminal_type: "vt100".into(),
+        }
+    }
+
+    fn full_serial_line() -> SerialLineSettings {
+        SerialLineSettings {
+            baud_rate: 9600,
+            data_bits: DataBits::Seven,
+            parity: Parity::Even,
+            stop_bits: StopBits::Two,
+            flow_control: FlowControl::Hardware,
+        }
+    }
+
+    fn full_rdp() -> RdpSettings {
+        RdpSettings {
+            security: RdpSecurity::TlsOnly,
+            reconnect_attempts: 0,
+            scale: RdpScale::Percent(150),
+            monitors: RdpMonitorChoice {
+                on_monitors: true,
+                left_out: BTreeSet::from(["DISPLAY2".to_owned()]),
+                span: true,
+            },
+            clipboard: ClipboardSharing::ToRemote,
+            drive: RdpShare::On(RdpDriveShare::new("C:/share")),
+            smartcard: RdpShare::On(RdpSmartCardShare {
+                reader: "Reader 0".into(),
+                sign_in_without_nla: true,
+            }),
+        }
+    }
+
+    fn full_vnc() -> VncSettings {
+        VncSettings {
+            security: VncSecurityPreference::VeNCrypt,
+            allow_plaintext_credentials: true,
+            view_only: true,
+            scale: VncScaleMode::Fit,
+            clipboard: VncClipboard::Both,
+        }
+    }
+
+    fn full_ui() -> RemoteDesktopUiSettings {
+        RemoteDesktopUiSettings { action_bar: false }
+    }
+
+    fn full_ftp() -> FtpSettings {
+        FtpSettings {
+            security: FtpSecurity::ImplicitTls,
+            passive: false,
+        }
+    }
+
+    fn full_terminal_groups() -> Terminal {
+        Terminal {
+            terminal: TerminalOverrides::complete(&full_terminal()),
+            keepalive: KeepaliveOverrides::complete(&full_keepalive()),
+            tab_title: TabTitleOverrides::complete(&full_tab_title()),
+        }
+    }
+
+    fn port(port: u16) -> EndpointOverrides {
+        EndpointOverrides::complete(&EndpointSettings { port: Some(port) })
+    }
+
+    fn full_ssh() -> Protocol {
+        Protocol::Ssh(Ssh {
+            host: "10.0.0.1".into(),
+            endpoint: port(2222),
+            connection: SshConnectionOverrides::complete(&full_ssh_connection()),
+            extras: SshExtrasOverrides::complete(&full_ssh_extras()),
+            login: LoginOverrides::complete(&full_login()),
+            through: ConnectThroughOverrides::complete(&via_session()),
+        })
+    }
+
+    fn full_protocols() -> Vec<Protocol> {
+        vec![
+            full_ssh(),
+            Protocol::Telnet(Telnet {
+                host: "10.0.0.2".into(),
+                endpoint: port(2323),
+                telnet: TelnetOverrides::complete(&full_telnet()),
+                login: LoginOverrides::complete(&full_login()),
+                through: ConnectThroughOverrides::complete(&via_http()),
+            }),
+            Protocol::Serial(Serial {
+                port: "COM3".into(),
+                line: SerialLineOverrides::complete(&full_serial_line()),
+                login: LoginOverrides::complete(&full_login()),
+            }),
+            Protocol::Rdp(Rdp {
+                host: "desktop".into(),
+                endpoint: port(3390),
+                rdp: RdpOverrides::complete(&full_rdp()),
+                ui: RemoteDesktopUiOverrides::complete(&full_ui()),
+                login: LoginOverrides::complete(&full_login()),
+                through: ConnectThroughOverrides::complete(&ConnectThroughSettings::builtin()),
+            }),
+            Protocol::Vnc(Vnc {
+                host: "kiosk".into(),
+                endpoint: port(5901),
+                vnc: VncOverrides::complete(&full_vnc()),
+                ui: RemoteDesktopUiOverrides::complete(&full_ui()),
+                login: LoginOverrides::complete(&full_login()),
+                through: ConnectThroughOverrides::complete(&via_session()),
+            }),
+            Protocol::Ftp(Ftp {
+                host: "files".into(),
+                endpoint: port(2121),
+                ftp: FtpOverrides::complete(&full_ftp()),
+                login: LoginOverrides::complete(&full_login()),
+                through: ConnectThroughOverrides::complete(&via_http()),
+            }),
+        ]
+    }
+
+    fn empty_protocols() -> Vec<Protocol> {
+        vec![
+            Protocol::Ssh(Ssh::default()),
+            Protocol::Telnet(Telnet::default()),
+            Protocol::Serial(Serial::default()),
+            Protocol::Rdp(Rdp::default()),
+            Protocol::Vnc(Vnc::default()),
+            Protocol::Ftp(Ftp::default()),
+        ]
+    }
+
+    #[test]
+    fn flatten_carries_every_unit_inside_an_internally_tagged_enum() {
+        for protocol in full_protocols() {
+            round_trip(&session(protocol, full_terminal_groups()));
+        }
+    }
+
+    #[test]
+    fn flatten_leaves_unset_units_out_of_the_file() {
+        for protocol in empty_protocols() {
+            let text = round_trip(&session(protocol, Terminal::default()));
+            let keys: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.split_once(" = ").map(|(key, _)| key))
+                .collect();
+            // Only the per-session keys and `logging`, which sessions have always written.
+            let allowed = [
+                "name",
+                "schema_version",
+                "protocol",
+                "host",
+                "port",
+                "logging",
+            ];
+            assert!(keys.iter().all(|key| allowed.contains(key)), "{text}");
+            assert!(text.contains("logging = \"inherit\""), "{text}");
+        }
+    }
+
+    #[test]
+    fn flatten_keeps_direct_apart_from_a_proxy_table() {
+        let with = |through: ConnectThroughSettings| {
+            session(
+                Protocol::Ssh(Ssh {
+                    host: "h".into(),
+                    through: ConnectThroughOverrides::complete(&through),
+                    ..Ssh::default()
+                }),
+                Terminal::default(),
+            )
+        };
+        let direct = round_trip(&with(ConnectThroughSettings::builtin()));
+        assert!(direct.contains("proxy = \"direct\""), "{direct}");
+        let http = round_trip(&with(via_http()));
+        assert!(
+            http.contains("[protocol.proxy]") && http.contains("kind = \"Http\""),
+            "{http}"
+        );
+        let jump = round_trip(&with(via_session()));
+        assert!(jump.contains("kind = \"Session\""), "{jump}");
+    }
+
+    #[test]
+    fn flatten_keeps_an_empty_forward_list_apart_from_an_absent_one() {
+        let with = |forwards: Option<Vec<PortForwardSpec>>| {
+            session(
+                Protocol::Ssh(Ssh {
+                    host: "h".into(),
+                    extras: SshExtrasOverrides {
+                        forwards,
+                        ..SshExtrasOverrides::default()
+                    },
+                    ..Ssh::default()
+                }),
+                Terminal::default(),
+            )
+        };
+        let empty = round_trip(&with(Some(Vec::new())));
+        assert!(empty.contains("forwards = []"), "{empty}");
+        let absent = round_trip(&with(None));
+        assert!(!absent.contains("forwards"), "{absent}");
+    }
+
+    #[test]
+    fn flatten_through_a_hand_written_deserialize_reads_an_absent_port_as_unset() {
+        let text = "name = \"f\"\nschema_version = 1\n\n[protocol]\nprotocol = \"Ftp\"\nhost = \"files\"\nsecurity = \"ImplicitTls\"\n\n[terminal]\nlogging = \"inherit\"\n";
+        let loaded: Session = toml::from_str(text).expect("ftp without a port");
+        let Protocol::Ftp(ftp) = &loaded.protocol else {
+            panic!("{loaded:?}");
+        };
+        assert_eq!(ftp.endpoint.port, None);
+        assert_eq!(ftp.ftp.security, Some(FtpSecurity::ImplicitTls));
+        let (endpoint, _) =
+            EndpointOverrides::fold(&[(Source::Session, &ftp.endpoint)], &EndpointSettings::FTP);
+        assert_eq!(endpoint.port_or(FtpSecurity::ImplicitTls), 990);
+        assert_eq!(toml::to_string(&loaded).expect("toml"), text);
+    }
+
+    #[test]
+    fn an_overlay_between_nested_tables_serialises_in_a_valid_key_order() {
+        // `x11` and `forwards` (tables) come before `username` and `credential` (values) in the
+        // field order, and `schema_version` follows the protocol and terminal tables.
+        let text = round_trip(&session(full_ssh(), full_terminal_groups()));
+        let header = text.find("[protocol.").expect("a nested table");
+        for key in ["username = ", "credential = ", "auth_method = "] {
+            assert!(text.find(key).expect(key) < header, "{text}");
+        }
+    }
+
+    #[test]
+    fn overlay_wire_names_match_the_v1_keys() {
+        let text = toml::to_string(&session(full_ssh(), full_terminal_groups())).expect("toml");
+        for key in [
+            "\nusername = ",
+            "\ncredential = ",
+            "\nkeepalive_profile = ",
+            "\n[protocol.proxy]",
+        ] {
+            assert!(text.contains(key), "{key} in {text}");
+        }
+        assert!(!text.contains("user_name") && !text.contains("connect_through"));
+    }
+
+    #[test]
+    fn the_first_layer_that_sets_a_unit_wins_and_names_its_source() {
+        let color = ProfileChoice::Use(ColorProfileId(uuid()));
+        let highlight = ProfileChoice::Use(HighlightProfileId(uuid()));
+        let session = TerminalOverrides {
+            color_profile: Some(color),
+            ..TerminalOverrides::default()
+        };
+        let profile = TerminalOverrides {
+            color_profile: Some(ProfileChoice::Off),
+            highlight_profile: Some(highlight),
+            ..TerminalOverrides::default()
+        };
+        let default_profile = TerminalOverrides {
+            highlight_profile: Some(ProfileChoice::Off),
+            logging: SessionLogging::On,
+            ..TerminalOverrides::default()
+        };
+        let legacy = TerminalOverrides {
+            logging: SessionLogging::Off,
+            copy_on_select: Some(true),
+            ..TerminalOverrides::default()
+        };
+        let policy = TerminalOverrides {
+            copy_on_select: Some(false),
+            confirm_multiline_paste: Some(false),
+            ..TerminalOverrides::default()
+        };
+        let (settings, sources) = TerminalOverrides::fold(
+            &[
+                (Source::Session, &session),
+                (Source::Profile, &profile),
+                (Source::DefaultProfile, &default_profile),
+                (Source::Legacy, &legacy),
+                (Source::Policy, &policy),
+            ],
+            &TerminalGroupSettings::builtin(),
+        );
+        assert_eq!(
+            settings,
+            TerminalGroupSettings {
+                color_profile: color,
+                highlight_profile: highlight,
+                logging: SessionLogging::On,
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: true,
+            }
+        );
+        assert_eq!(
+            sources,
+            TerminalSources {
+                color_profile: Source::Session,
+                highlight_profile: Source::Profile,
+                logging: Source::DefaultProfile,
+                copy_on_select: Source::Legacy,
+                confirm_multiline_paste: Source::Policy,
+                alternate_scroll: Source::BuiltIn,
+            }
+        );
+    }
+
+    #[test]
+    fn an_inheriting_sentinel_lets_the_next_layer_decide() {
+        let session = TabTitleOverrides {
+            tab_title: TabTitle {
+                mode: TabTitleMode::Inherit,
+                template: "{host}".into(),
+            },
+        };
+        let profile = TabTitleOverrides {
+            tab_title: TabTitle {
+                mode: TabTitleMode::Host,
+                template: String::new(),
+            },
+        };
+        let (settings, sources) = TabTitleOverrides::fold(
+            &[(Source::Session, &session), (Source::Profile, &profile)],
+            &TabTitleSettings::builtin(),
+        );
+        assert_eq!(settings.tab_title.mode, TabTitleMode::Host);
+        assert_eq!(sources.tab_title, Source::Profile);
+
+        let (settings, sources) =
+            TabTitleOverrides::fold(&[(Source::Session, &session)], &TabTitleSettings::builtin());
+        assert_eq!(settings, TabTitleSettings::builtin());
+        assert_eq!(sources.tab_title, Source::BuiltIn);
+    }
+
+    /// Every value of a sources struct, as the names `Source` serialises to.
+    fn source_names(sources: impl Serialize) -> Vec<String> {
+        let value = serde_json::to_value(sources).expect("sources");
+        value
+            .as_object()
+            .expect("an object")
+            .values()
+            .map(|source| source.as_str().expect("a name").to_owned())
+            .collect()
+    }
+
+    /// For one group: an empty stack resolves to the baseline from `BuiltIn`; a complete overlay
+    /// of `full` folds back to exactly `full`, every value from the layer holding it; a complete
+    /// overlay of the baseline (a built-in profile) folds back to the baseline.
+    macro_rules! check_group {
+        ($overrides:ty, $full:expr, $baseline:expr) => {{
+            let baseline = $baseline;
+            let empty = <$overrides>::default();
+            let (settings, sources) = <$overrides>::fold(&[(Source::Session, &empty)], &baseline);
+            assert_eq!(settings, baseline);
+            assert!(source_names(sources).iter().all(|name| name == "built_in"));
+
+            let full = $full;
+            let complete = <$overrides>::complete(&full);
+            let (settings, sources) =
+                <$overrides>::fold(&[(Source::Profile, &complete)], &baseline);
+            assert_eq!(settings, full);
+            assert!(source_names(sources).iter().all(|name| name == "profile"));
+
+            let complete = <$overrides>::complete(&baseline);
+            let (settings, _) = <$overrides>::fold(&[(Source::Profile, &complete)], &baseline);
+            assert_eq!(settings, baseline);
+        }};
+    }
+
+    #[test]
+    fn complete_then_fold_gives_the_settings_back_for_every_group() {
+        check_group!(
+            SshConnectionOverrides,
+            full_ssh_connection(),
+            SshConnectionSettings::builtin()
+        );
+        check_group!(
+            SshExtrasOverrides,
+            full_ssh_extras(),
+            SshExtrasSettings::builtin()
+        );
+        check_group!(
+            EndpointOverrides,
+            EndpointSettings { port: Some(2222) },
+            EndpointSettings::SSH
+        );
+        check_group!(LoginOverrides, full_login(), LoginSettings::builtin());
+        check_group!(
+            ConnectThroughOverrides,
+            via_http(),
+            ConnectThroughSettings::builtin()
+        );
+        check_group!(
+            TerminalOverrides,
+            full_terminal(),
+            TerminalGroupSettings::builtin()
+        );
+        check_group!(
+            KeepaliveOverrides,
+            full_keepalive(),
+            KeepaliveSettings::builtin()
+        );
+        check_group!(
+            TabTitleOverrides,
+            full_tab_title(),
+            TabTitleSettings::builtin()
+        );
+        check_group!(TelnetOverrides, full_telnet(), TelnetSettings::builtin());
+        check_group!(
+            SerialLineOverrides,
+            full_serial_line(),
+            SerialLineSettings::builtin()
+        );
+        check_group!(RdpOverrides, full_rdp(), RdpSettings::builtin());
+        check_group!(VncOverrides, full_vnc(), VncSettings::builtin());
+        check_group!(
+            RemoteDesktopUiOverrides,
+            full_ui(),
+            RemoteDesktopUiSettings::builtin()
+        );
+        check_group!(FtpOverrides, full_ftp(), FtpSettings::builtin());
+    }
+
+    #[test]
+    fn an_optional_unit_resolved_to_nothing_stays_unset_in_a_complete_overlay() {
+        let complete = SshConnectionOverrides::complete(&SshConnectionSettings::builtin());
+        assert_eq!(complete.algorithms, None);
+        assert!(complete.auth_method.is_some() && complete.smartcard_key.is_some());
+        assert_eq!(
+            EndpointOverrides::complete(&EndpointSettings::FTP).port,
+            None
+        );
+    }
+
+    #[test]
+    fn builtin_baselines_hold_the_documented_values() {
+        assert_eq!(
+            SshConnectionSettings::builtin(),
+            SshConnectionSettings {
+                auth_method: SshAuthMethod::PublicKey,
+                algorithms: None,
+                delegate_credentials: false,
+                smartcard_key: SmartCardKey::Auto,
+            }
+        );
+        assert_eq!(
+            SshExtrasSettings::builtin(),
+            SshExtrasSettings {
+                transfer_mode: TransferMode::Sftp,
+                agent_forwarding: false,
+                x11: X11Settings {
+                    mode: X11Mode::Off,
+                    screen: 0,
+                    display_override: None,
+                },
+                forwards: Vec::new(),
+            }
+        );
+        for (endpoint, port) in [
+            (EndpointSettings::SSH, Some(22)),
+            (EndpointSettings::TELNET, Some(23)),
+            (EndpointSettings::RDP, Some(3389)),
+            (EndpointSettings::VNC, Some(5900)),
+            (EndpointSettings::FTP, None),
+        ] {
+            assert_eq!(endpoint.port, port);
+        }
+        for (security, port) in [
+            (FtpSecurity::Plain, 21),
+            (FtpSecurity::ExplicitTls, 21),
+            (FtpSecurity::ImplicitTls, 990),
+        ] {
+            assert_eq!(EndpointSettings::FTP.port_or(security), port);
+            assert_eq!(EndpointSettings::SSH.port_or(security), 22);
+        }
+        assert_eq!(
+            LoginSettings::builtin(),
+            LoginSettings {
+                user_name: String::new(),
+                credential: CredentialChoice::None,
+            }
+        );
+        assert_eq!(
+            ConnectThroughSettings::builtin().connect_through,
+            ProxyChoice::Direct
+        );
+        assert_eq!(
+            TerminalGroupSettings::builtin(),
+            TerminalGroupSettings {
+                color_profile: ProfileChoice::Off,
+                highlight_profile: ProfileChoice::Off,
+                logging: SessionLogging::Off,
+                copy_on_select: false,
+                confirm_multiline_paste: true,
+                alternate_scroll: true,
+            }
+        );
+        assert_eq!(KeepaliveSettings::builtin().keepalive, ProfileChoice::Off);
+        assert_eq!(
+            TabTitleSettings::builtin().tab_title,
+            TabTitle {
+                mode: TabTitleMode::NameAndHost,
+                template: String::new(),
+            }
+        );
+        assert_eq!(TelnetSettings::builtin().terminal_type, "xterm-256color");
+        assert_eq!(
+            SerialLineSettings::builtin(),
+            SerialLineSettings {
+                baud_rate: 115_200,
+                data_bits: DataBits::Eight,
+                parity: Parity::None,
+                stop_bits: StopBits::One,
+                flow_control: FlowControl::None,
+            }
+        );
+        assert_eq!(
+            RdpSettings::builtin(),
+            RdpSettings {
+                security: RdpSecurity::Nla,
+                reconnect_attempts: 5,
+                scale: RdpScale::FollowOs,
+                monitors: RdpMonitorChoice {
+                    on_monitors: false,
+                    left_out: BTreeSet::new(),
+                    span: false,
+                },
+                clipboard: ClipboardSharing::Both,
+                drive: RdpShare::Off,
+                smartcard: RdpShare::Off,
+            }
+        );
+        assert_eq!(
+            VncSettings::builtin(),
+            VncSettings {
+                security: VncSecurityPreference::Auto,
+                allow_plaintext_credentials: false,
+                view_only: false,
+                scale: VncScaleMode::Smart,
+                clipboard: VncClipboard::Off,
+            }
+        );
+        assert!(RemoteDesktopUiSettings::builtin().action_bar);
+        assert_eq!(
+            FtpSettings::builtin(),
+            FtpSettings {
+                security: FtpSecurity::ExplicitTls,
+                passive: true,
+            }
+        );
+    }
+
+    #[cfg(feature = "jsonschema")]
+    #[test]
+    fn the_overlay_schemas_name_each_unit_type() {
+        fn defs<T: schemars::JsonSchema>() -> serde_json::Map<String, serde_json::Value> {
+            schemars::schema_for!(T)
+                .get("$defs")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        let terminal = defs::<TerminalOverrides>();
+        for name in [
+            "ColorProfileChoice",
+            "HighlightProfileChoice",
+            "SessionLogging",
+        ] {
+            assert!(terminal.contains_key(name), "{name}: {terminal:?}");
+        }
+        assert_eq!(
+            terminal["ColorProfileChoice"]["anyOf"][0],
+            serde_json::json!({ "type": "string", "const": "off" })
+        );
+        let rdp = defs::<RdpOverrides>();
+        for name in ["RdpScale", "RdpDriveShareChoice", "RdpSmartCardShareChoice"] {
+            assert!(rdp.contains_key(name), "{name}: {rdp:?}");
+        }
+        let through = defs::<ConnectThroughOverrides>();
+        assert_eq!(
+            through["ProxyChoice"]["anyOf"][1],
+            serde_json::json!({ "$ref": "#/$defs/ProxyRef" })
+        );
+        let login = defs::<LoginOverrides>();
+        assert!(login.contains_key("CredentialChoice"), "{login:?}");
+        let ssh = defs::<SshConnectionOverrides>();
+        for name in ["SmartCardKey", "AlgorithmChoice"] {
+            assert!(ssh.contains_key(name), "{name}: {ssh:?}");
+        }
+        // The resolved and source structs build too.
+        defs::<SshConnectionSettings>();
+        defs::<SshConnectionSources>();
+        defs::<SshExtrasSettings>();
+        defs::<EndpointSettings>();
+        defs::<LoginSettings>();
+        defs::<ConnectThroughSettings>();
+        defs::<TerminalGroupSettings>();
+        defs::<KeepaliveSettings>();
+        defs::<TabTitleSettings>();
+        defs::<TelnetSettings>();
+        defs::<SerialLineSettings>();
+        defs::<RdpSettings>();
+        defs::<VncSettings>();
+        defs::<RemoteDesktopUiSettings>();
+        defs::<FtpSettings>();
+    }
+}

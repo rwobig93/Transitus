@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::model::inherit::{Wire, wire_json_schema};
 use crate::model::{credential_ref::CredentialRef, session::SessionId};
 
 /// A proxy hop a session connects through: another session used as a jump
@@ -32,6 +33,42 @@ pub enum ProxyRef {
         version: SocksVersion,
     },
 }
+
+/// The connect-through unit: connect directly, or through this hop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyChoice {
+    Direct,
+    Via(ProxyRef),
+}
+
+// Wire: "direct" or the `ProxyRef` `{ kind, value }` table; v1 stores the table, or no key for
+// "direct". A session file written before protocol profiles must stay readable by the previous
+// build.
+impl Serialize for ProxyChoice {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Direct => serializer.serialize_str("direct"),
+            Self::Via(proxy) => proxy.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProxyChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Wire::<ProxyRef, ProxyRef>::read(
+                deserializer,
+                Some("direct"),
+                "\"direct\" or a proxy table",
+            )? {
+                Wire::Keyword => Self::Direct,
+                Wire::Scalar(proxy) | Wire::Table(proxy) => Self::Via(proxy),
+            },
+        )
+    }
+}
+
+wire_json_schema!(ProxyChoice, Some("direct"), ProxyRef);
 
 /// The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +252,64 @@ mod tests {
             !text.contains("username") && !text.contains("version"),
             "{text}"
         );
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct ChoiceHolder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy: Option<ProxyChoice>,
+    }
+
+    #[test]
+    fn a_proxy_choice_is_direct_or_the_v1_table() {
+        let direct = ChoiceHolder {
+            proxy: Some(ProxyChoice::Direct),
+        };
+        let text = toml::to_string(&direct).expect("toml");
+        assert_eq!(text, "proxy = \"direct\"\n");
+        assert_eq!(toml::from_str::<ChoiceHolder>(&text).expect("load"), direct);
+        let json = serde_json::to_string(&direct).expect("json");
+        assert_eq!(json, r#"{"proxy":"direct"}"#);
+        assert_eq!(
+            serde_json::from_str::<ChoiceHolder>(&json).expect("load"),
+            direct
+        );
+
+        for proxy in [
+            ProxyRef::Session(SessionId::random()),
+            ProxyRef::Http {
+                host: "proxy.example".into(),
+                port: 8080,
+                credential: Some(CredentialRef::random()),
+                username: Some("alice".into()),
+            },
+            socks(SocksVersion::V4a, None),
+        ] {
+            let v1 = Holder {
+                proxy: proxy.clone(),
+            };
+            let via = ChoiceHolder {
+                proxy: Some(ProxyChoice::Via(proxy)),
+            };
+            let v1_toml = toml::to_string(&v1).expect("v1 toml");
+            assert_eq!(
+                toml::from_str::<ChoiceHolder>(&v1_toml).expect("v1 table"),
+                via
+            );
+            assert_eq!(toml::to_string(&via).expect("toml"), v1_toml);
+            let v1_json = serde_json::to_string(&v1).expect("v1 json");
+            assert_eq!(
+                serde_json::from_str::<ChoiceHolder>(&v1_json).expect("v1 object"),
+                via
+            );
+            assert_eq!(serde_json::to_string(&via).expect("json"), v1_json);
+        }
+
+        let unset: ChoiceHolder = toml::from_str("").expect("missing key");
+        assert_eq!(unset.proxy, None);
+        assert_eq!(toml::to_string(&unset).expect("toml"), "");
+        assert_eq!(serde_json::to_string(&unset).expect("json"), "{}");
+        assert!(toml::from_str::<ChoiceHolder>("proxy = \"Direct\"").is_err());
     }
 
     #[test]

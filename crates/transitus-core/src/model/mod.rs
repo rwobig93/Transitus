@@ -9,7 +9,9 @@ mod button_bar;
 mod color_profile;
 mod credential_ref;
 mod highlight_profile;
+mod inherit;
 mod keepalive_profile;
+mod protocol_settings;
 mod proxy_ref;
 mod resolve;
 mod session;
@@ -23,10 +25,26 @@ pub use button_bar::{Button, ButtonBar, ButtonBarId};
 pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
 pub use credential_ref::CredentialRef;
 pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule, TextStyle};
+pub(crate) use inherit::inheritable;
+pub use inherit::{
+    AlgorithmChoice, CredentialChoice, InheritUnit, ProfileChoice, RdpScale, RdpShare,
+    SmartCardKey, Source,
+};
 pub use keepalive_profile::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
 };
-pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyRef, ProxyRefError, SocksVersion};
+pub use protocol_settings::{
+    ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
+    EndpointSettings, EndpointSources, FtpOverrides, FtpSettings, FtpSources, KeepaliveOverrides,
+    KeepaliveSettings, KeepaliveSources, LoginOverrides, LoginSettings, LoginSources, RdpOverrides,
+    RdpSettings, RdpSources, RemoteDesktopUiOverrides, RemoteDesktopUiSettings,
+    RemoteDesktopUiSources, SerialLineOverrides, SerialLineSettings, SerialLineSources,
+    SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
+    SshExtrasSettings, SshExtrasSources, TabTitleOverrides, TabTitleSettings, TabTitleSources,
+    TelnetOverrides, TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides,
+    TerminalSources, VncOverrides, VncSettings, VncSources,
+};
+pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyChoice, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,

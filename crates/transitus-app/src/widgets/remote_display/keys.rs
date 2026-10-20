@@ -39,6 +39,11 @@ pub fn text(modified_key: &Key, typed: Option<&str>) -> Option<char> {
     }
 }
 
+/// Whether the logical key is AltGraph, which the physical key (Right Alt on Linux) cannot say.
+pub fn is_altgraph(key: &Key) -> bool {
+    *key == Key::Named(keyboard::key::Named::AltGraph)
+}
+
 pub fn modifiers(modifiers: keyboard::Modifiers) -> Modifiers {
     Modifiers {
         shift: modifiers.shift(),

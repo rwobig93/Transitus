@@ -621,6 +621,7 @@ mod tests {
         RemoteInputEvent::Key(KeyEvent {
             scancode: Some(scancode),
             text,
+            altgraph: false,
             pressed,
         })
     }

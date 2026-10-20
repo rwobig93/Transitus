@@ -828,11 +828,7 @@ mod tests {
     fn pointer_positions_move_into_the_server_desktop_and_clamp_at_its_edge() {
         use transitus_display::{KeyEvent, PointerButton, Scancode};
 
-        let key = RemoteInputEvent::Key(KeyEvent {
-            scancode: Some(Scancode::new(0x1E)),
-            text: Some('a'),
-            pressed: true,
-        });
+        let key = RemoteInputEvent::Key(KeyEvent::new(Some(Scancode::new(0x1E)), Some('a'), true));
         let events = vec![
             RemoteInputEvent::PointerMove { x: 2000, y: 400 },
             RemoteInputEvent::PointerButton {

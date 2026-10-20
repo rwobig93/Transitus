@@ -133,6 +133,8 @@ pub enum LocalInput {
         scancode: Option<Scancode>,
         /// The text the key typed locally, if exactly one character.
         text: Option<char>,
+        /// The logical key is AltGraph (the third-level shift), whatever physical key sent it.
+        altgraph: bool,
         repeat: bool,
     },
     KeyReleased {
@@ -155,12 +157,26 @@ pub enum LocalInput {
 }
 
 /// One key transition for the remote side; see the module docs for how protocols use the two
-/// halves. A release carries the text of its press.
+/// halves. A release carries the text and the AltGraph flag of its press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     pub scancode: Option<Scancode>,
     pub text: Option<char>,
+    /// The key is AltGraph; only protocols that send logical keys use it (VNC).
+    pub altgraph: bool,
     pub pressed: bool,
+}
+
+impl KeyEvent {
+    /// An ordinary key event, not AltGraph.
+    pub const fn new(scancode: Option<Scancode>, text: Option<char>, pressed: bool) -> Self {
+        Self {
+            scancode,
+            text,
+            altgraph: false,
+            pressed,
+        }
+    }
 }
 
 /// Input for the remote side, protocol-neutral. Positions are remote desktop pixels (the
@@ -242,11 +258,29 @@ impl KeyCombo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyboardLayout(pub u32);
 
+/// What a held key's press carried, repeated on its release.
+#[derive(Clone, Copy, Debug, Default)]
+struct Held {
+    text: Option<char>,
+    altgraph: bool,
+}
+
+impl Held {
+    fn event(self, scancode: Scancode, pressed: bool) -> RemoteInputEvent {
+        RemoteInputEvent::Key(KeyEvent {
+            scancode: Some(scancode),
+            text: self.text,
+            altgraph: self.altgraph,
+            pressed,
+        })
+    }
+}
+
 /// Turns [`LocalInput`] into [`RemoteInputEvent`]s, tracking what the remote side holds.
 #[derive(Clone, Debug, Default)]
 pub struct InputMapper {
-    /// Keys the remote side holds, with the text of their press.
-    pressed: BTreeMap<Scancode, Option<char>>,
+    /// Keys the remote side holds, with what their press carried.
+    pressed: BTreeMap<Scancode, Held>,
     buttons: BTreeSet<PointerButton>,
     pointer: (u32, u32),
     origin: (u32, u32),
@@ -272,10 +306,16 @@ impl InputMapper {
                 let full = std::mem::take(&mut self.resync_pending);
                 self.sync_modifiers(modifiers, full)
             }
-            LocalInput::KeyPressed { scancode, text, .. } if self.focused => match scancode {
+            LocalInput::KeyPressed {
+                scancode,
+                text,
+                altgraph,
+                ..
+            } if self.focused => match scancode {
                 Some(scancode) => {
-                    self.pressed.insert(scancode, text);
-                    vec![key(Some(scancode), text, true)]
+                    let held = Held { text, altgraph };
+                    self.pressed.insert(scancode, held);
+                    vec![held.event(scancode, true)]
                 }
                 None => text.map_or_else(Vec::new, |c| {
                     vec![key(None, Some(c), true), key(None, Some(c), false)]
@@ -286,7 +326,7 @@ impl InputMapper {
             } if self.focused => self
                 .pressed
                 .remove(&scancode)
-                .map(|text| vec![key(Some(scancode), text, false)])
+                .map(|held| vec![held.event(scancode, false)])
                 .unwrap_or_default(),
             LocalInput::PointerMoved { x, y } => {
                 if (x, y) == self.pointer {
@@ -383,7 +423,7 @@ impl InputMapper {
         let mut events: Vec<_> = others
             .into_iter()
             .chain(mods)
-            .map(|(scancode, text)| key(Some(scancode), text, false))
+            .map(|(scancode, held)| held.event(scancode, false))
             .collect();
         for button in std::mem::take(&mut self.buttons) {
             events.push(self.button(button, false));
@@ -401,7 +441,7 @@ impl InputMapper {
                 .filter(|k| self.pressed.contains_key(k))
                 .collect();
             if held && remote.is_empty() && full {
-                self.pressed.insert(keys[0], None);
+                self.pressed.insert(keys[0], Held::default());
                 events.push(key(Some(keys[0]), None, true));
             } else if !held {
                 for scancode in remote {
@@ -439,11 +479,7 @@ impl InputMapper {
 }
 
 fn key(scancode: Option<Scancode>, text: Option<char>, pressed: bool) -> RemoteInputEvent {
-    RemoteInputEvent::Key(KeyEvent {
-        scancode,
-        text,
-        pressed,
-    })
+    RemoteInputEvent::Key(KeyEvent::new(scancode, text, pressed))
 }
 
 #[cfg(test)]
@@ -456,6 +492,7 @@ mod tests {
         LocalInput::KeyPressed {
             scancode: Some(scancode),
             text,
+            altgraph: false,
             repeat: false,
         }
     }
@@ -587,6 +624,7 @@ mod tests {
         let unknown = LocalInput::KeyPressed {
             scancode: None,
             text: Some('é'),
+            altgraph: false,
             repeat: false,
         };
         assert_eq!(
@@ -602,6 +640,41 @@ mod tests {
         assert_eq!(KEY_C.qnum(), 0x2E);
     }
 
+    #[test]
+    fn the_altgraph_flag_of_a_press_survives_into_its_release_and_the_focus_loss_release() {
+        let altgraph = LocalInput::KeyPressed {
+            scancode: Some(Scancode::ALT_RIGHT),
+            text: None,
+            altgraph: true,
+            repeat: false,
+        };
+        let event = |pressed| {
+            RemoteInputEvent::Key(KeyEvent {
+                scancode: Some(Scancode::ALT_RIGHT),
+                text: None,
+                altgraph: true,
+                pressed,
+            })
+        };
+        let mut mapper = focused();
+        assert_eq!(mapper.map(altgraph.clone()), vec![event(true)]);
+        assert_eq!(mapper.map(release(Scancode::ALT_RIGHT)), vec![event(false)]);
+
+        mapper.map(altgraph);
+        assert_eq!(mapper.map(LocalInput::FocusLost), vec![event(false)]);
+
+        // A plain Right Alt stays unflagged, press and release.
+        mapper.map(LocalInput::FocusGained(Modifiers::default()));
+        assert_eq!(
+            mapper.map(press(Scancode::ALT_RIGHT, None)),
+            vec![key(Some(Scancode::ALT_RIGHT), None, true)]
+        );
+        assert_eq!(
+            mapper.map(release(Scancode::ALT_RIGHT)),
+            vec![key(Some(Scancode::ALT_RIGHT), None, false)]
+        );
+    }
+
     /// `combo`'s events as (scancode, pressed), checking each is a key with no text.
     fn sequence(combo: KeyCombo) -> Vec<(Scancode, bool)> {
         combo
@@ -611,6 +684,7 @@ mod tests {
                 RemoteInputEvent::Key(KeyEvent {
                     scancode: Some(code),
                     text: None,
+                    altgraph: false,
                     pressed,
                 }) => (code, pressed),
                 other => panic!("{combo:?} sent {other:?}"),

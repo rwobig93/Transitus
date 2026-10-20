@@ -1607,6 +1607,7 @@ fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
         RemoteInputEvent::Key(KeyEvent {
             scancode: Some(Scancode::new(code)),
             text,
+            altgraph: false,
             pressed,
         })
     };

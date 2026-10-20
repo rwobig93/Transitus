@@ -501,6 +501,7 @@ async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
         let ctrl = display.input_message(LocalInput::KeyPressed {
             scancode: Some(Scancode::CONTROL_LEFT),
             text: None,
+            altgraph: false,
             repeat: false,
         });
         (display.click_message(), ctrl)
@@ -523,6 +524,7 @@ async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
     let released = RemoteInputEvent::Key(KeyEvent {
         scancode: Some(Scancode::CONTROL_LEFT),
         text: None,
+        altgraph: false,
         pressed: false,
     });
     let events = workspace.take_events();

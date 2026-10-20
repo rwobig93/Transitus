@@ -346,8 +346,12 @@ fn level3(key: &KeyEvent) -> Outbound {
     }
 }
 
-/// The keysym of a key event: its text for character keys, its scancode otherwise.
+/// The keysym of a key event: the level 3 shift for AltGraph, its text for character keys, its
+/// scancode otherwise.
 pub fn keysym(key: &KeyEvent) -> Option<u32> {
+    if key.altgraph {
+        return Some(ISO_LEVEL3_SHIFT);
+    }
     key.text
         .map(char_keysym)
         .or_else(|| key.scancode.and_then(scancode_keysym))
@@ -437,10 +441,13 @@ mod tests {
     use super::*;
 
     fn key(scancode: Option<Scancode>, text: Option<char>, pressed: bool) -> RemoteInputEvent {
+        RemoteInputEvent::Key(KeyEvent::new(scancode, text, pressed))
+    }
+
+    fn altgraph_key(scancode: Scancode, pressed: bool) -> RemoteInputEvent {
         RemoteInputEvent::Key(KeyEvent {
-            scancode,
-            text,
-            pressed,
+            altgraph: true,
+            ..KeyEvent::new(Some(scancode), None, pressed)
         })
     }
 
@@ -456,20 +463,9 @@ mod tests {
                 keycode: Some(0x1E)
             }]
         );
+        assert_eq!(keysym(&KeyEvent::new(None, Some('é'), true)), Some(0xE9));
         assert_eq!(
-            keysym(&KeyEvent {
-                scancode: None,
-                text: Some('é'),
-                pressed: true
-            }),
-            Some(0xE9)
-        );
-        assert_eq!(
-            keysym(&KeyEvent {
-                scancode: None,
-                text: Some('€'),
-                pressed: true
-            }),
+            keysym(&KeyEvent::new(None, Some('€'), true)),
             Some(0x0100_20AC)
         );
         // No text: Enter, arrows, modifiers, F-keys by scancode; extended keys fold into QNum.
@@ -500,6 +496,47 @@ mod tests {
             input
                 .translate(key(Some(Scancode::new(0x7F)), None, true))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_altgraph_key_is_the_level3_shift_on_every_target_and_a_plain_right_alt_stays_alt_r() {
+        let alt = Scancode::ALT_RIGHT;
+        let mut input = VncInput::default();
+        input.altgr.enabled = false;
+        assert_eq!(
+            input.translate(altgraph_key(alt, true)),
+            vec![out(true, 0xFE03, Some(alt))]
+        );
+        assert_eq!(
+            input.translate(altgraph_key(alt, false)),
+            vec![out(false, 0xFE03, Some(alt))]
+        );
+        assert_eq!(
+            input.translate(key(Some(alt), None, true)),
+            vec![out(true, 0xFFEA, Some(alt))]
+        );
+    }
+
+    #[test]
+    fn an_altgraph_key_after_the_ctrl_alt_fold_is_one_level3_press_and_release() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Scancode::ALT_RIGHT;
+        let mut sent = rig.at(0, key(ctrl, None, true));
+        sent.extend(rig.at(1, altgraph_key(alt, true)));
+        sent.extend(rig.at(100, key(ctrl, None, false)));
+        sent.extend(rig.at(101, altgraph_key(alt, false)));
+        assert_eq!(
+            sent,
+            vec![out(true, 0xFE03, Some(alt)), out(false, 0xFE03, Some(alt))]
+        );
+        // Without the fake Ctrl the flag alone does the job, with no stray Left Ctrl.
+        let mut sent = rig.at(200, altgraph_key(alt, true));
+        sent.extend(rig.at(300, altgraph_key(alt, false)));
+        assert_eq!(
+            sent,
+            vec![out(true, 0xFE03, Some(alt)), out(false, 0xFE03, Some(alt))]
         );
     }
 

@@ -133,11 +133,7 @@ mod tests {
     use super::*;
 
     fn key(scancode: Option<Scancode>, text: Option<char>, pressed: bool) -> RemoteInputEvent {
-        RemoteInputEvent::Key(KeyEvent {
-            scancode,
-            text,
-            pressed,
-        })
+        RemoteInputEvent::Key(KeyEvent::new(scancode, text, pressed))
     }
 
     #[test]

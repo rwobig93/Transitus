@@ -497,6 +497,7 @@ impl RemoteDisplayWidget<'_> {
                 Some(Kind::Input(LocalInput::KeyPressed {
                     scancode: keys::scancode(physical_key),
                     text: keys::text(modified_key, text.as_deref()),
+                    altgraph: keys::is_altgraph(key),
                     repeat: *repeat,
                 }))
             }
@@ -652,6 +653,7 @@ mod tests {
             LocalInput::KeyPressed {
                 scancode: Some(scancode),
                 text: None,
+                altgraph: false,
                 repeat: false,
             }
         } else {
@@ -662,11 +664,7 @@ mod tests {
     }
 
     fn released(scancode: Scancode) -> RemoteInputEvent {
-        RemoteInputEvent::Key(KeyEvent {
-            scancode: Some(scancode),
-            text: None,
-            pressed: false,
-        })
+        RemoteInputEvent::Key(KeyEvent::new(Some(scancode), None, false))
     }
 
     /// The "Alt+Tab away and back" sequence through the display: the window loses focus with
@@ -868,6 +866,29 @@ mod tests {
         }
     }
 
+    /// Linux reports AltGr as the physical Right Alt with the logical key AltGraph; only the
+    /// logical key tells it from a plain Right Alt.
+    #[test]
+    fn the_altgraph_logical_key_is_flagged_and_a_plain_right_alt_is_not() {
+        use keyboard::key::Named;
+
+        let display = display(8, 8);
+        let flag = |key: keyboard::Key| match sent(
+            &display,
+            &press(key, Code::AltRight, keyboard::Modifiers::empty(), false),
+        ) {
+            Some(LocalInput::KeyPressed {
+                scancode, altgraph, ..
+            }) => {
+                assert_eq!(scancode, Some(Scancode::ALT_RIGHT));
+                altgraph
+            }
+            other => panic!("not a key press: {other:?}"),
+        };
+        assert!(flag(keyboard::Key::Named(Named::AltGraph)));
+        assert!(!flag(keyboard::Key::Named(Named::Alt)));
+    }
+
     /// Releases and modifier changes always reach the remote side, so the key of a dropped
     /// chord (or a key pressed before the chord's modifiers) never stays held there.
     #[test]
@@ -947,11 +968,11 @@ mod tests {
         );
         assert_eq!(
             display.update(claim),
-            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent {
-                scancode: Some(Scancode::SHIFT_LEFT),
-                text: None,
-                pressed: true
-            })])),
+            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent::new(
+                Some(Scancode::SHIFT_LEFT),
+                None,
+                true
+            ))])),
             "the held modifiers are pressed on the remote side"
         );
         assert!(display.has_keyboard());
@@ -985,11 +1006,11 @@ mod tests {
                     ..Modifiers::default()
                 })))
             ),
-            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent {
-                scancode: Some(Scancode::SHIFT_LEFT),
-                text: None,
-                pressed: true
-            })]))
+            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent::new(
+                Some(Scancode::SHIFT_LEFT),
+                None,
+                true
+            ))]))
         );
     }
 

@@ -605,6 +605,7 @@ mod tests {
         LocalInput::KeyPressed {
             scancode: Some(transitus_display::Scancode::SHIFT_LEFT),
             text: None,
+            altgraph: false,
             repeat: false,
         }
     }

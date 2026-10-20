@@ -4042,6 +4042,7 @@ mod tests {
                 transitus_display::KeyEvent {
                     scancode: Some(scancode),
                     text: None,
+                    altgraph: false,
                     pressed,
                 },
             )]),
@@ -4066,6 +4067,7 @@ mod tests {
             Message::RemoteDisplay(display.input_message(LocalInput::KeyPressed {
                 scancode: Some(scancode),
                 text: None,
+                altgraph: false,
                 repeat: false,
             }))
         };
@@ -4152,6 +4154,7 @@ mod tests {
             Message::RemoteDisplay(display.input_message(LocalInput::KeyPressed {
                 scancode: Some(Scancode::CONTROL_LEFT),
                 text: None,
+                altgraph: false,
                 repeat: false,
             }))
         };

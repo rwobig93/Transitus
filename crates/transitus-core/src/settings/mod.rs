@@ -20,7 +20,10 @@ mod script_library;
 mod system_proxy;
 mod user_settings;
 
-pub use locks::{LockedSessionField, changed_locked_fields, locked_fields};
+pub use locks::{
+    LockedSessionField, changed_locked_effective, changed_locked_fields, changed_locked_overrides,
+    locked_fields,
+};
 pub use merge::{
     DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields,
     MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, SshAlgorithmPolicy, resolve_settings,

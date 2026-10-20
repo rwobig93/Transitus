@@ -360,6 +360,21 @@ impl ProfileLayer {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// The SSH extras the profile sets; unset when its protocol has no such group.
+    pub fn ssh_extras(&self) -> &SshExtrasOverrides {
+        &self.layer.ssh_extras
+    }
+
+    /// The RDP units the profile sets; unset when its protocol is not RDP.
+    pub fn rdp(&self) -> &RdpOverrides {
+        &self.layer.rdp
+    }
+
+    /// The connect-through unit the profile sets; unset when its protocol has none.
+    pub fn connect_through(&self) -> &ConnectThroughOverrides {
+        &self.layer.connect_through
+    }
 }
 
 /// Which overlay groups a protocol uses: the groups of its profile kind.

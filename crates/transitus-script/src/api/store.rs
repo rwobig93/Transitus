@@ -5,7 +5,10 @@ use transitus_core::model::{
     self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
     ProtocolConfig, SessionId, SshConfigProfile, TerminalSettings,
 };
-use transitus_core::profiles::ProfileKind as CoreProfileKind;
+use transitus_core::profiles::{
+    ConnectChange, PolicyBaseline, ProfileKind as CoreProfileKind, ProfileLayer,
+    ProtocolProfileSet, check_connect_through,
+};
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
 
@@ -89,7 +92,9 @@ impl ApiStore {
         };
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;
-        self.policy.check(None, &session)?;
+        let profiles = self.profile_set();
+        self.policy.check(&profiles, None, &session)?;
+        self.check_connect_through(&profiles, ConnectChange::Session(&session))?;
         self.check_folder(session.folder)?;
         self.sessions.save(&session)?;
         self.announce(Event::SessionCreated {
@@ -107,7 +112,9 @@ impl ApiStore {
         next.protocol_profile = previous.protocol_profile;
         next.name = valid_name(next.name)?;
         valid_protocol(&next.protocol)?;
-        self.policy.check(Some(&previous), &next)?;
+        let profiles = self.profile_set();
+        self.policy.check(&profiles, Some(&previous), &next)?;
+        self.check_connect_through(&profiles, ConnectChange::Session(&next))?;
         if next.folder != previous.folder {
             self.check_folder(next.folder)?;
         }
@@ -288,6 +295,32 @@ impl ApiStore {
             .load(id)
             .map_err(|err| missing(err, "folder", id.0))?
             .into_value())
+    }
+
+    /// The protocol profiles as stored now. The lock and loop checks read units that neither the
+    /// legacy tier nor the admin baseline carry, so those layers are left out.
+    fn profile_set(&self) -> ProtocolProfileSet {
+        ProtocolProfileSet::load(&self.root, &PolicyBaseline::default(), None)
+    }
+
+    fn check_connect_through(
+        &self,
+        profiles: &ProtocolProfileSet,
+        change: ConnectChange<'_>,
+    ) -> Result<(), ApiError> {
+        check_connect_through(profiles, &self.sessions, change)
+            .map_err(|err| ApiError::invalid(err.to_string()))
+    }
+
+    /// Refuses a protocol profile write that turns a locked feature on or makes some session
+    /// connect through itself. Deleting a profile or changing a default is not checked: the
+    /// connect path still enforces locks and reports a loop.
+    pub fn check_protocol_profile(&self, profile: &ProfileLayer) -> Result<(), ApiError> {
+        let profiles = self.profile_set();
+        self.policy
+            .profiles()
+            .check(profiles.profile(profile.id()), profile)?;
+        self.check_connect_through(&profiles, ConnectChange::Profile(profile))
     }
 
     /// A session may only name a folder that exists; `None` is the top level.

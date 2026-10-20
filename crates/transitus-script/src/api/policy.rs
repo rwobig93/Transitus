@@ -1,5 +1,8 @@
 use transitus_core::model::Session;
-use transitus_core::settings::{LockedFields, LockedSessionField, changed_locked_fields};
+use transitus_core::profiles::{ProfileLayer, ProtocolProfileSet};
+use transitus_core::settings::{
+    LockedFields, LockedSessionField, changed_locked_effective, changed_locked_overrides,
+};
 
 use super::error::ApiError;
 
@@ -7,6 +10,10 @@ use super::error::ApiError;
 /// enforces them (`FieldPolicy` in transitus-app): a locked field keeps its stored value, or its
 /// default for a new session. The API rejects a write that changes one instead of silently
 /// dropping the change, so a script learns why its edit did not apply.
+///
+/// A session is judged on the values it resolves to (its own, else its protocol profile's, else
+/// the built-in), so resetting a unit to inherited or switching profile cannot turn a locked
+/// feature on either.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionPolicy {
     locked: LockedFields,
@@ -17,9 +24,49 @@ impl SessionPolicy {
         Self { locked }
     }
 
+    /// Checks `next` against `previous` (`None` when creating), both resolved with `profiles`.
+    pub fn check(
+        &self,
+        profiles: &ProtocolProfileSet,
+        previous: Option<&Session>,
+        next: &Session,
+    ) -> Result<(), ApiError> {
+        let previous = previous.map(|session| profiles.resolve(session));
+        match changed_locked_effective(&self.locked, previous.as_ref(), &profiles.resolve(next))
+            .first()
+        {
+            Some(field) => Err(locked(*field)),
+            None => Ok(()),
+        }
+    }
+
+    /// The same locks, applied to protocol profile writes.
+    pub fn profiles(&self) -> ProfilePolicy {
+        ProfilePolicy {
+            locked: self.locked,
+        }
+    }
+}
+
+/// The locks applied to a protocol profile write: a unit the profile sets to a locked-on value
+/// is refused, an unset unit counts as the built-in baseline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProfilePolicy {
+    locked: LockedFields,
+}
+
+impl ProfilePolicy {
+    pub fn new(locked: LockedFields) -> Self {
+        Self { locked }
+    }
+
     /// Checks `next` against `previous` (`None` when creating).
-    pub fn check(&self, previous: Option<&Session>, next: &Session) -> Result<(), ApiError> {
-        match changed_locked_fields(&self.locked, previous, next).first() {
+    pub fn check(
+        &self,
+        previous: Option<&ProfileLayer>,
+        next: &ProfileLayer,
+    ) -> Result<(), ApiError> {
+        match changed_locked_overrides(&self.locked, previous, next).first() {
             Some(field) => Err(locked(*field)),
             None => Ok(()),
         }
@@ -50,8 +97,46 @@ mod tests {
         SshSessionOptions, TerminalSettings, X11Mode, X11Settings,
     };
 
+    use transitus_core::model::SshProtocolProfile;
+    use transitus_core::profiles::PolicyBaseline;
+
     use super::*;
     use crate::api::error::ErrorKind;
+
+    fn no_profiles() -> ProtocolProfileSet {
+        ProtocolProfileSet::new(&PolicyBaseline::default(), None)
+    }
+
+    fn agent_profile(on: bool) -> ProfileLayer {
+        let mut profile = SshProtocolProfile::empty("agent".into());
+        profile.ssh_extras.agent_forwarding = on.then_some(true);
+        ProfileLayer::from(&profile)
+    }
+
+    #[test]
+    fn a_profile_turning_a_locked_feature_on_is_denied_and_the_same_profile_unset_passes() {
+        let policy = SessionPolicy::new(LockedFields {
+            ssh_agent_forwarding: true,
+            ..LockedFields::default()
+        })
+        .profiles();
+
+        let denied = policy
+            .check(None, &agent_profile(true))
+            .expect_err("locked");
+
+        assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+        assert_eq!(
+            denied.message,
+            "SSH agent forwarding is locked by the administrator policy"
+        );
+        assert!(policy.check(None, &agent_profile(false)).is_ok());
+        assert!(
+            ProfilePolicy::default()
+                .check(None, &agent_profile(true))
+                .is_ok()
+        );
+    }
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
         Session {
@@ -103,9 +188,11 @@ mod tests {
         });
         let nla = rdp(RdpChannelSettings::default(), None);
 
-        let created = policy.check(None, &tls_only_session()).expect_err("locked");
+        let created = policy
+            .check(&no_profiles(), None, &tls_only_session())
+            .expect_err("locked");
         let updated = policy
-            .check(Some(&nla), &tls_only_session())
+            .check(&no_profiles(), Some(&nla), &tls_only_session())
             .expect_err("locked");
 
         assert_eq!(created.kind, ErrorKind::PermissionDenied);
@@ -113,9 +200,11 @@ mod tests {
             updated.message,
             "RDP without NLA is locked by the administrator policy"
         );
-        assert!(policy.check(None, &nla).is_ok());
+        assert!(policy.check(&no_profiles(), None, &nla).is_ok());
         assert!(
-            policy.check(Some(&tls_only_session()), &nla).is_ok(),
+            policy
+                .check(&no_profiles(), Some(&tls_only_session()), &nla)
+                .is_ok(),
             "switching a stored TLS-only session to NLA is always allowed"
         );
     }
@@ -193,20 +282,29 @@ mod tests {
             let off = ssh_session(SshSessionOptions::default());
             let on = ssh_session(on);
 
-            let created = policy.check(None, &on).expect_err(name);
-            let updated = policy.check(Some(&off), &on).expect_err(name);
+            let created = policy.check(&no_profiles(), None, &on).expect_err(name);
+            let updated = policy
+                .check(&no_profiles(), Some(&off), &on)
+                .expect_err(name);
 
             assert_eq!(created.kind, ErrorKind::PermissionDenied);
             assert_eq!(
                 updated.message,
                 format!("{name} is locked by the administrator policy")
             );
-            assert!(policy.check(None, &off).is_ok(), "{name}: off is allowed");
             assert!(
-                policy.check(Some(&on), &off).is_ok(),
+                policy.check(&no_profiles(), None, &off).is_ok(),
+                "{name}: off is allowed"
+            );
+            assert!(
+                policy.check(&no_profiles(), Some(&on), &off).is_ok(),
                 "{name}: turning it off is always allowed"
             );
-            assert!(SessionPolicy::default().check(Some(&off), &on).is_ok());
+            assert!(
+                SessionPolicy::default()
+                    .check(&no_profiles(), Some(&off), &on)
+                    .is_ok()
+            );
         }
     }
 
@@ -215,6 +313,7 @@ mod tests {
         let policy = SessionPolicy::default();
 
         let created = policy.check(
+            &no_profiles(),
             None,
             &rdp(clipboard_on(), Some(ProxyRef::Session(SessionId::random()))),
         );
@@ -232,13 +331,15 @@ mod tests {
         let stored = rdp(RdpChannelSettings::default(), None);
 
         let create = policy
-            .check(None, &rdp(clipboard_on(), None))
+            .check(&no_profiles(), None, &rdp(clipboard_on(), None))
             .expect_err("locked");
         let jump = rdp(
             RdpChannelSettings::default(),
             Some(ProxyRef::Session(SessionId::random())),
         );
-        let update = policy.check(Some(&stored), &jump).expect_err("locked");
+        let update = policy
+            .check(&no_profiles(), Some(&stored), &jump)
+            .expect_err("locked");
 
         assert_eq!(create.kind, ErrorKind::PermissionDenied);
         assert_eq!(update.kind, ErrorKind::PermissionDenied);
@@ -255,7 +356,9 @@ mod tests {
             ..RdpChannelSettings::default()
         };
 
-        let denied = policy.check(None, &rdp(drive, None)).expect_err("locked");
+        let denied = policy
+            .check(&no_profiles(), None, &rdp(drive, None))
+            .expect_err("locked");
 
         assert_eq!(
             denied.message,
@@ -273,6 +376,10 @@ mod tests {
         let mut renamed = stored.clone();
         renamed.name = "renamed".into();
 
-        assert!(policy.check(Some(&stored), &renamed).is_ok());
+        assert!(
+            policy
+                .check(&no_profiles(), Some(&stored), &renamed)
+                .is_ok()
+        );
     }
 }

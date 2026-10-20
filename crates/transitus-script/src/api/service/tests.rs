@@ -13,6 +13,7 @@ use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::request::WaitPattern;
 use crate::api::validators::ProfileValidators;
 
+mod locks;
 mod profiles;
 
 /// A host that records what it was asked to do; `wait_for` never matches.

@@ -3,9 +3,11 @@
 
 use super::LockedFields;
 use crate::model::{
-    PortForwardSpec, ProtocolConfig, ProxyChoice, RdpChannelSettings, RdpSecurity, Session,
-    SshOptionSettings, X11Mode,
+    ConnectThroughOverrides, ConnectThroughSettings, PortForwardSpec, ProtocolConfig, ProxyChoice,
+    RdpChannelSettings, RdpOverrides, RdpSecurity, RdpSettings, Session, Source,
+    SshExtrasOverrides, SshExtrasSettings, X11Mode,
 };
+use crate::profiles::{Effective, ProfileLayer};
 
 /// A per-session field the admin policy can lock. A locked field keeps its stored value (its
 /// default for a new session); adding a variant makes every `match` on it fail to compile until
@@ -70,105 +72,169 @@ pub fn locked_fields(locked: &LockedFields) -> Vec<LockedSessionField> {
 }
 
 /// The locked fields that `next` changes against `previous` (`None` when creating, where a
-/// locked field must keep its default), in a fixed order.
+/// locked field must keep its default), in a fixed order. A plain session has no protocol
+/// profile, so its stored values are its resolved ones.
 pub fn changed_locked_fields(
     locked: &LockedFields,
     previous: Option<&Session>,
     next: &Session,
 ) -> Vec<LockedSessionField> {
-    let edit = Edit::of(previous, next);
+    changed(
+        locked,
+        previous.map(|session| Facts::of_session(&session.protocol)),
+        &Facts::of_session(&next.protocol),
+    )
+}
+
+/// [`changed_locked_fields`] over the values sessions resolve to, so inheriting a locked-on
+/// value from a profile counts as setting it.
+pub fn changed_locked_effective(
+    locked: &LockedFields,
+    previous: Option<&Effective<'_>>,
+    next: &Effective<'_>,
+) -> Vec<LockedSessionField> {
+    changed(
+        locked,
+        previous.map(Facts::of_effective),
+        &Facts::of_effective(next),
+    )
+}
+
+/// [`changed_locked_fields`] for a protocol profile write: a unit the profile sets counts as its
+/// value, an unset one as the built-in baseline (off, empty, direct).
+pub fn changed_locked_overrides(
+    locked: &LockedFields,
+    previous: Option<&ProfileLayer>,
+    next: &ProfileLayer,
+) -> Vec<LockedSessionField> {
+    changed(
+        locked,
+        previous.map(Facts::of_profile),
+        &Facts::of_profile(next),
+    )
+}
+
+fn changed(
+    locked: &LockedFields,
+    previous: Option<Facts>,
+    next: &Facts,
+) -> Vec<LockedSessionField> {
+    let previous = previous.unwrap_or_else(Facts::baseline);
     LockedSessionField::ALL
         .into_iter()
-        .filter(|field| field.is_locked(locked) && edit.changes(*field))
+        .filter(|field| field.is_locked(locked) && next.changes(&previous, *field))
         .collect()
 }
 
-/// A session before and after an edit.
-struct Edit<'a> {
-    before: Option<&'a ProtocolConfig>,
-    after: &'a ProtocolConfig,
-    old: RdpChannelSettings,
-    new: RdpChannelSettings,
-    old_ssh: SshOptionSettings,
-    new_ssh: SshOptionSettings,
+/// The values the lock rules read, however they were resolved.
+struct Facts {
+    connect_through: ProxyChoice,
+    channels: RdpChannelSettings,
+    security: RdpSecurity,
+    forwards: Vec<PortForwardSpec>,
+    agent_forwarding: bool,
+    x11: X11Mode,
 }
 
-impl<'a> Edit<'a> {
-    fn of(previous: Option<&'a Session>, next: &'a Session) -> Self {
-        let before = previous.map(|session| &session.protocol);
+impl Facts {
+    /// What a session that sets nothing resolves to.
+    fn baseline() -> Self {
         Self {
-            before,
-            after: &next.protocol,
-            old: channels(before),
-            new: channels(Some(&next.protocol)),
-            old_ssh: ssh_options(before),
-            new_ssh: ssh_options(Some(&next.protocol)),
+            connect_through: ProxyChoice::Direct,
+            channels: RdpChannelSettings::default(),
+            security: RdpSecurity::default(),
+            forwards: Vec::new(),
+            agent_forwarding: false,
+            x11: X11Mode::Off,
         }
     }
 
-    fn changes(&self, field: LockedSessionField) -> bool {
+    /// A session's stored values, an unset unit as its baseline.
+    fn of_session(protocol: &ProtocolConfig) -> Self {
+        let ssh = protocol
+            .ssh()
+            .map(|ssh| ssh.options.effective())
+            .unwrap_or_default();
+        let rdp = protocol.rdp();
+        Self {
+            connect_through: protocol.effective_connection().connect_through,
+            channels: rdp
+                .as_ref()
+                .map_or_else(RdpChannelSettings::default, RdpSettings::channels),
+            security: rdp.map_or_else(RdpSecurity::default, |rdp| rdp.security),
+            forwards: ssh.forwards,
+            agent_forwarding: ssh.agent_forwarding,
+            x11: ssh.x11.mode,
+        }
+    }
+
+    fn of_effective(effective: &Effective<'_>) -> Self {
+        let baseline = Self::baseline();
+        let ssh = effective.ssh_extras.as_ref().map(|group| &group.settings);
+        let rdp = effective.rdp.as_ref().map(|group| &group.settings);
+        Self {
+            connect_through: effective
+                .connect_through()
+                .map_or(baseline.connect_through, |(choice, _)| choice.clone()),
+            channels: rdp.map_or(baseline.channels, RdpSettings::channels),
+            security: rdp.map_or(baseline.security, |rdp| rdp.security),
+            forwards: ssh.map_or(baseline.forwards, |ssh| ssh.forwards.clone()),
+            agent_forwarding: ssh.is_some_and(|ssh| ssh.agent_forwarding),
+            x11: ssh.map_or(baseline.x11, |ssh| ssh.x11.mode),
+        }
+    }
+
+    fn of_profile(profile: &ProfileLayer) -> Self {
+        let own = Source::Profile;
+        let (ssh, _) = SshExtrasOverrides::fold(
+            &[(own, profile.ssh_extras())],
+            &SshExtrasSettings::builtin(),
+        );
+        let (rdp, _) = RdpOverrides::fold(&[(own, profile.rdp())], &RdpSettings::builtin());
+        let (hop, _) = ConnectThroughOverrides::fold(
+            &[(own, profile.connect_through())],
+            &ConnectThroughSettings::builtin(),
+        );
+        Self {
+            connect_through: hop.connect_through,
+            channels: rdp.channels(),
+            security: rdp.security,
+            forwards: ssh.forwards,
+            agent_forwarding: ssh.agent_forwarding,
+            x11: ssh.x11.mode,
+        }
+    }
+
+    /// Whether `self`, the value after an edit, changes `field` against `old`.
+    fn changes(&self, old: &Self, field: LockedSessionField) -> bool {
         match field {
-            LockedSessionField::Proxy => {
-                connect_through(self.before) != connect_through(Some(self.after))
+            LockedSessionField::Proxy => self.connect_through != old.connect_through,
+            LockedSessionField::RdpClipboard => self.channels.clipboard != old.channels.clipboard,
+            LockedSessionField::RdpDrive => self.channels.drive != old.channels.drive,
+            LockedSessionField::RdpSmartCard => reader(&self.channels) != reader(&old.channels),
+            LockedSessionField::RdpSmartCardSignIn => {
+                sign_in(&self.channels) != sign_in(&old.channels)
             }
-            LockedSessionField::RdpClipboard => self.old.clipboard != self.new.clipboard,
-            LockedSessionField::RdpDrive => self.old.drive != self.new.drive,
-            LockedSessionField::RdpSmartCard => reader(&self.old) != reader(&self.new),
-            LockedSessionField::RdpSmartCardSignIn => sign_in(&self.old) != sign_in(&self.new),
             LockedSessionField::RdpTlsOnly => {
-                security(Some(self.after)) == RdpSecurity::TlsOnly
-                    && security(self.before) != RdpSecurity::TlsOnly
+                self.security == RdpSecurity::TlsOnly && old.security != RdpSecurity::TlsOnly
             }
-            LockedSessionField::SshPortForwarding => self.added_forward(|_| true),
+            LockedSessionField::SshPortForwarding => self.added_forward(old, |_| true),
             LockedSessionField::SshNonLoopbackBinds => {
-                self.added_forward(PortForwardSpec::is_exposed)
+                self.added_forward(old, PortForwardSpec::is_exposed)
             }
             LockedSessionField::SshAgentForwarding => {
-                self.new_ssh.agent_forwarding && !self.old_ssh.agent_forwarding
+                self.agent_forwarding && !old.agent_forwarding
             }
-            LockedSessionField::SshX11Forwarding => {
-                self.new_ssh.x11.mode != X11Mode::Off
-                    && self.new_ssh.x11.mode != self.old_ssh.x11.mode
-            }
+            LockedSessionField::SshX11Forwarding => self.x11 != X11Mode::Off && self.x11 != old.x11,
         }
     }
 
-    /// Whether the edit adds a forward matching `wanted` that the session did not have.
-    fn added_forward(&self, wanted: impl Fn(&PortForwardSpec) -> bool) -> bool {
-        self.new_ssh
-            .forwards
+    /// Whether `self` has a forward matching `wanted` that `old` did not.
+    fn added_forward(&self, old: &Self, wanted: impl Fn(&PortForwardSpec) -> bool) -> bool {
+        self.forwards
             .iter()
-            .any(|forward| wanted(forward) && !self.old_ssh.forwards.contains(forward))
+            .any(|forward| wanted(forward) && !old.forwards.contains(forward))
     }
-}
-
-/// The channels an RDP session resolves to, so an unset unit and its explicit baseline value
-/// are the same.
-fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
-    protocol
-        .and_then(ProtocolConfig::rdp)
-        .map_or_else(RdpChannelSettings::default, |rdp| rdp.channels())
-}
-
-/// The hop a session resolves to, so an unset unit and "direct" are the same.
-fn connect_through(protocol: Option<&ProtocolConfig>) -> ProxyChoice {
-    protocol.map_or(ProxyChoice::Direct, |protocol| {
-        protocol.effective_connection().connect_through
-    })
-}
-
-/// The SSH options a session resolves to: an unset forward list and an empty one are the same.
-fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshOptionSettings {
-    protocol
-        .and_then(ProtocolConfig::ssh)
-        .map(|ssh| ssh.options.effective())
-        .unwrap_or_default()
-}
-
-fn security(protocol: Option<&ProtocolConfig>) -> RdpSecurity {
-    protocol
-        .and_then(ProtocolConfig::rdp)
-        .map_or_else(RdpSecurity::default, |rdp| rdp.security)
 }
 
 fn reader(channels: &RdpChannelSettings) -> Option<String> {
@@ -187,9 +253,11 @@ mod tests {
     use super::*;
     use crate::model::{
         ClipboardSharing, FolderId, ProxyRef, RdpChannelOverrides, RdpDisplayOverrides,
-        RdpDriveShare, RdpSecurity, RdpSessionConfig, RdpShare, RdpSmartCardShare, SessionId,
-        SshSessionConfig, SshSessionOptions, TerminalSettings, X11Settings,
+        RdpDriveShare, RdpProtocolProfile, RdpSecurity, RdpSessionConfig, RdpShare,
+        RdpSmartCardShare, SessionId, SshProtocolProfile, SshSessionConfig, SshSessionOptions,
+        TerminalSettings, X11Settings,
     };
+    use crate::profiles::{PolicyBaseline, ProfileStore, Profiles, ProtocolProfileSet};
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
         with_security(RdpSecurity::Nla, channels, proxy)
@@ -786,5 +854,261 @@ mod tests {
         );
         assert!(changed_locked_fields(&locked, Some(&exposed), &unset).is_empty());
         assert!(changed_locked_fields(&locked, Some(&exposed), &empty).is_empty());
+    }
+
+    fn locked_only(edit: impl FnOnce(&mut LockedFields)) -> LockedFields {
+        let mut locked = LockedFields::default();
+        edit(&mut locked);
+        locked
+    }
+
+    fn extras(edit: impl FnOnce(&mut SshExtrasOverrides)) -> SshProtocolProfile {
+        let mut profile = SshProtocolProfile::empty("profile".into());
+        edit(&mut profile.ssh_extras);
+        profile
+    }
+
+    fn via(id: SessionId) -> Option<ProxyChoice> {
+        Some(ProxyChoice::Via(ProxyRef::Session(id)))
+    }
+
+    fn hop(choice: Option<ProxyChoice>) -> SshProtocolProfile {
+        let mut profile = SshProtocolProfile::empty("profile".into());
+        profile.connect_through.connect_through = choice;
+        profile
+    }
+
+    /// The profiles stored under `dir`, `default` being the SSH default.
+    fn stored(
+        dir: &std::path::Path,
+        profiles: &[&SshProtocolProfile],
+        default: Option<&SshProtocolProfile>,
+    ) -> ProtocolProfileSet {
+        let store = ProfileStore::<SshProtocolProfile>::open(dir).expect("open the store");
+        for profile in profiles {
+            store.save(profile).expect("save the profile");
+        }
+        Profiles::<SshProtocolProfile>::open(dir)
+            .expect("open the profiles")
+            .set_default(default.map(|profile| profile.id))
+            .expect("save the default");
+        ProtocolProfileSet::load(dir, &PolicyBaseline::default(), None)
+    }
+
+    fn layer(profile: &SshProtocolProfile) -> ProfileLayer {
+        ProfileLayer::from(profile)
+    }
+
+    #[test]
+    fn a_profile_that_turns_a_locked_feature_on_is_refused_and_one_that_leaves_it_unset_is_not() {
+        let cases = [
+            (
+                locked_only(|l| l.ssh_agent_forwarding = true),
+                extras(|e| e.agent_forwarding = Some(true)),
+                LockedSessionField::SshAgentForwarding,
+            ),
+            (
+                locked_only(|l| l.ssh_x11_forwarding = true),
+                extras(|e| {
+                    e.x11 = Some(X11Settings {
+                        mode: X11Mode::Untrusted,
+                        ..X11Settings::default()
+                    });
+                }),
+                LockedSessionField::SshX11Forwarding,
+            ),
+            (
+                locked_only(|l| l.ssh_port_forwarding = true),
+                extras(|e| e.forwards = Some(vec![forward("127.0.0.1")])),
+                LockedSessionField::SshPortForwarding,
+            ),
+            (
+                locked_only(|l| l.ssh_non_loopback_binds = true),
+                extras(|e| e.forwards = Some(vec![forward("0.0.0.0")])),
+                LockedSessionField::SshNonLoopbackBinds,
+            ),
+            (
+                locked_only(|l| l.proxy = true),
+                hop(via(SessionId::random())),
+                LockedSessionField::Proxy,
+            ),
+        ];
+        let unset = SshProtocolProfile::empty("profile".into());
+        for (locked, on, field) in cases {
+            assert_eq!(
+                changed_locked_overrides(&locked, None, &layer(&on)),
+                [field]
+            );
+            assert_eq!(
+                changed_locked_overrides(&locked, Some(&layer(&unset)), &layer(&on)),
+                [field]
+            );
+            assert!(changed_locked_overrides(&locked, None, &layer(&unset)).is_empty());
+            // Any change of the hop counts, so only the on/off features can be switched back.
+            if field != LockedSessionField::Proxy {
+                assert!(
+                    changed_locked_overrides(&locked, Some(&layer(&on)), &layer(&unset)).is_empty(),
+                    "{field:?}: unsetting the unit is allowed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_that_sets_a_unit_to_its_baseline_changes_nothing() {
+        let locked = all_locked();
+        let mut baseline = extras(|e| {
+            e.agent_forwarding = Some(false);
+            e.forwards = Some(Vec::new());
+            e.x11 = Some(X11Settings::default());
+        });
+        baseline.connect_through.connect_through = Some(ProxyChoice::Direct);
+        let unset = SshProtocolProfile::empty("profile".into());
+
+        assert!(
+            changed_locked_overrides(&locked, Some(&layer(&unset)), &layer(&baseline)).is_empty()
+        );
+        assert!(changed_locked_overrides(&locked, None, &layer(&baseline)).is_empty());
+    }
+
+    #[test]
+    fn a_profile_edit_counts_an_added_forward_or_a_changed_hop_but_not_a_removal() {
+        let locked = locked_only(|l| {
+            l.ssh_port_forwarding = true;
+            l.proxy = true;
+        });
+        let (a, b) = (SessionId::random(), SessionId::random());
+        let one = extras(|e| e.forwards = Some(vec![forward("127.0.0.1")]));
+        let two = extras(|e| e.forwards = Some(vec![forward("127.0.0.1"), forward("127.0.0.2")]));
+        let (via_a, via_b) = (hop(via(a)), hop(via(b)));
+
+        assert_eq!(
+            changed_locked_overrides(&locked, Some(&layer(&one)), &layer(&two)),
+            [LockedSessionField::SshPortForwarding]
+        );
+        assert!(changed_locked_overrides(&locked, Some(&layer(&two)), &layer(&one)).is_empty());
+        assert_eq!(
+            changed_locked_overrides(&locked, Some(&layer(&via_a)), &layer(&via_b)),
+            [LockedSessionField::Proxy]
+        );
+        assert!(changed_locked_overrides(&locked, Some(&layer(&via_a)), &layer(&via_a)).is_empty());
+    }
+
+    #[test]
+    fn an_rdp_profile_that_opens_a_channel_or_allows_tls_only_is_refused() {
+        let locked = all_locked();
+        let unset = RdpProtocolProfile::empty("profile".into());
+        let mut open = RdpProtocolProfile::empty("profile".into());
+        open.rdp.clipboard = Some(ClipboardSharing::ToRemote);
+        open.rdp.drive = Some(RdpShare::On(RdpDriveShare::new("/share")));
+        open.rdp.security = Some(RdpSecurity::TlsOnly);
+
+        assert_eq!(
+            changed_locked_overrides(&locked, None, &ProfileLayer::from(&open)),
+            [
+                LockedSessionField::RdpClipboard,
+                LockedSessionField::RdpDrive,
+                LockedSessionField::RdpTlsOnly
+            ]
+        );
+        assert!(changed_locked_overrides(&locked, None, &ProfileLayer::from(&unset)).is_empty());
+    }
+
+    #[test]
+    fn resetting_a_session_to_inherited_cannot_turn_on_what_its_profile_has_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let profile = extras(|e| e.agent_forwarding = Some(true));
+        let set = stored(dir.path(), &[&profile], Some(&profile));
+        let locked = locked_only(|l| l.ssh_agent_forwarding = true);
+        let own = |agent| {
+            ssh(SshSessionOptions {
+                agent_forwarding: agent,
+                ..SshSessionOptions::default()
+            })
+        };
+        let (off, inherited) = (own(Some(false)), own(None));
+        let mut renamed = inherited.clone();
+        renamed.name = "renamed".into();
+
+        assert_eq!(
+            changed_locked_effective(&locked, Some(&set.resolve(&off)), &set.resolve(&inherited)),
+            [LockedSessionField::SshAgentForwarding]
+        );
+        assert_eq!(
+            changed_locked_effective(&locked, None, &set.resolve(&inherited)),
+            [LockedSessionField::SshAgentForwarding],
+            "a new session inherits it too"
+        );
+        assert!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&inherited)),
+                &set.resolve(&renamed)
+            )
+            .is_empty(),
+            "an inherited value that does not change is not blamed on the edit"
+        );
+        assert!(
+            changed_locked_effective(&locked, Some(&set.resolve(&inherited)), &set.resolve(&off))
+                .is_empty(),
+            "turning it off is allowed"
+        );
+    }
+
+    #[test]
+    fn switching_to_a_profile_with_another_proxy_is_refused_while_the_proxy_is_locked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let via_first = hop(via(SessionId::random()));
+        let via_second = hop(via(SessionId::random()));
+        let set = stored(dir.path(), &[&via_first, &via_second], Some(&via_first));
+        let locked = locked_only(|l| l.proxy = true);
+        let on_default = ssh(SshSessionOptions::default());
+        let mut switched = on_default.clone();
+        switched.protocol_profile = Some(via_second.id);
+        let mut same = on_default.clone();
+        same.protocol_profile = Some(via_first.id);
+
+        assert_eq!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&on_default)),
+                &set.resolve(&switched)
+            ),
+            [LockedSessionField::Proxy]
+        );
+        assert!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&on_default)),
+                &set.resolve(&same)
+            )
+            .is_empty(),
+            "naming the profile it already inherits changes nothing"
+        );
+    }
+
+    #[test]
+    fn removing_a_forward_from_a_session_that_inherits_a_list_is_allowed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let profile = extras(|e| e.forwards = Some(vec![forward("127.0.0.1")]));
+        let set = stored(dir.path(), &[&profile], Some(&profile));
+        let locked = locked_only(|l| l.ssh_port_forwarding = true);
+        let inherited = ssh(SshSessionOptions::default());
+        let none = ssh(forwarding(Vec::new()));
+        let own = ssh(forwarding(vec![forward("127.0.0.1")]));
+
+        assert!(
+            changed_locked_effective(&locked, Some(&set.resolve(&inherited)), &set.resolve(&none))
+                .is_empty()
+        );
+        assert!(
+            changed_locked_effective(&locked, Some(&set.resolve(&inherited)), &set.resolve(&own))
+                .is_empty(),
+            "the same list, set by the session itself"
+        );
+        assert_eq!(
+            changed_locked_effective(&locked, Some(&set.resolve(&none)), &set.resolve(&inherited)),
+            [LockedSessionField::SshPortForwarding]
+        );
     }
 }

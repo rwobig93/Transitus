@@ -1,2 +1,131 @@
 slug = "linux-servers"
 name = "Linux servers"
+summary = "syslog and journal, systemd, kernel errors, authentication, sockets"
+sample = '''
+Oct 17 12:34:56 web1 sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2
+Oct 17 12:34:56 web1 systemd[1]: nginx.service: Failed with result 'exit-code'.
+[ 1234.567890] EXT4-fs error (device sda1): ext4_find_entry:1455: inode #2: comm ls
+Active: active (running) since Fri 2026-10-17 12:00:00 UTC; 3h ago
+/dev/sda1        50G   48G  2.0G  96% /var/log
+LISTEN 0      128          0.0.0.0:22         0.0.0.0:*
+Out of memory: Killed process 4321 (java) total-vm:8388608kB
+fe80::a00:27ff:fe4e:66a1/64 scope link
+'''
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\b(?:kernel panic|oops|call trace|general protection fault|hung task|soft lockup|hard lockup|out of memory|oom[- ]kill(?:er|ed)?|killed process|segfault|segmentation fault|core dumped|machine check|hardware error|emerg(?:ency)?|fatal|panic)\b'
+note = "kernel and process death"
+
+[[rule]]
+role = "crit"
+regex = '(?-u)\bBUG:'
+note = "kernel BUG marker"
+
+[[rule]]
+use = "x-auth"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\b(?:accepted (?:password|publickey|keyboard-interactive/pam|hostbased)|session opened for user|new session [0-9]+ of user|authentication succeeded)\b'
+note = "successful login"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:i/o error|buffer i/o error|ext[234]-fs error|xfs_[a-z_]+ error|medium error|read-only file ?system|no space left on device|disk quota exceeded|too many open files|cannot allocate memory|connection reset by peer|broken pipe|connection refused|connection timed out|no route to host|host is down|network is unreachable|temporary failure in name resolution|name or service not known|operation not permitted|permission denied|no such file or directory|input/output error|bad file descriptor)\b'
+note = "errno and filesystem failures"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\b(?:failed to (?:start|stop|mount|connect|open|bind|load|enable)|failed with result|dependency failed|entered failed state|start request repeated too quickly|main process exited|status=[1-9][0-9]*/[a-z]+|code=(?:killed|dumped)|result: (?:exit-code|signal|timeout|core-dump|oom-kill|resources))\b'
+note = "systemd unit failures"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\bactive \((?:running|exited|listening|mounted|waiting)\)|\b(?:started|finished|reached target|listening on|mounted|activated|enabled)\b'
+note = "systemd unit healthy"
+
+[[rule]]
+role = "warn"
+regex = '(?i-u)\b(?:activating|deactivating|reloading|stopping|stopped|inactive|disabled|masked|auto-restart|restarting|starting|degraded)\b'
+note = "systemd unit in transition or off"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b[A-Za-z0-9_.@\:-]+\.(?:service|socket|target|timer|mount|automount|path|slice|scope|swap|device)\b'
+note = "systemd unit names"
+
+[[rule]]
+role = "id"
+regex = '(?-u)\b(?:[A-Za-z][A-Za-z0-9_.@-]*\[[0-9]+\]|kernel):'
+note = "process[pid]: and kernel: tags"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\[ *[0-9]+\.[0-9]{6}\]'
+note = "dmesg timestamp"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\b(?:LISTEN|ESTAB|ESTABLISHED|UP)\b'
+note = "socket and link states (ss, netstat, ip)"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b(?:SYN[-_]SENT|SYN[-_]RECV|FIN[-_]WAIT[12]?|TIME[-_]WAIT|CLOSE[-_]WAIT|LAST[-_]ACK|CLOSING|UNKNOWN)\b'
+note = "transitional socket states"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:DOWN|NO-CARRIER|LOWERLAYERDOWN)\b'
+note = "link down (ip link)"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\b(?:9[0-9]|100)%'
+note = "disk or memory at 90 percent or more (df)"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "u-path"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "s-ok"
+
+[[rule]]
+use = "s-info"
+
+[[rule]]
+use = "s-debug"
+
+[[rule]]
+use = "t-syslog"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

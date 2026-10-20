@@ -1,0 +1,11 @@
+# Golden lines for the Linux servers profile; {{role:text}} must be coloured with that role.
+{{muted:Oct 17 12:34:56}} web1 {{id:sshd[1234]:}} {{sec:Failed password}} for {{sec:invalid user}} admin from {{addr:203.0.113.9}} port 51234 ssh2
+{{muted:Oct 17 12:34:56}} web1 {{id:systemd[1]:}} {{id:nginx.service}}: {{err:Failed with result}} 'exit-code'.
+{{muted:[ 1234.567890]}} {{err:EXT4-fs error}} (device sda1): ext4_find_entry:1455: inode #2: comm ls
+Active: {{ok:active (running)}} since Fri {{muted:2026-10-17 12:00:00 UTC}}; 3h ago
+{{link:/dev/sda1}}        50G   48G  2.0G  {{warn:96%}} {{link:/var/log}}
+{{ok:LISTEN}} 0      128          {{addr:0.0.0.0:22}}         {{addr:0.0.0.0}}:*
+{{crit:Out of memory}}: {{crit:Killed process}} 4321 (java) total-vm:8388608kB
+{{addr:fe80::a00:27ff:fe4e:66a1/64}} scope link
+the quick brown fox jumps over the lazy dog
+the job wrote its report to the spool and went back to sleep

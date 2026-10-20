@@ -1,0 +1,9 @@
+# Golden lines for the Serial console / embedded profile; {{role:text}} must be coloured with that role.
+{{ok:[  OK  ]}} {{ok:Started}} OpenSSH server daemon.
+{{err:[FAILED]}} {{err:Failed}} to start Network Manager.
+{{info:U-Boot}} 2024.01 (Oct 17 2026 - {{muted:12:00:00}} +0000)
+{{info:Hit any key to stop autoboot}}:  3
+{{crit:Kernel panic - not syncing}}: {{crit:VFS: Unable to mount root fs}} on unknown-block(0,0)
+{{err:NO CARRIER}}
+the board came up and the shell is waiting for input
+console output stops at the login prompt until a key is pressed

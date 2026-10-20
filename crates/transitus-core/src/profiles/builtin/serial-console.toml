@@ -1,2 +1,72 @@
 slug = "serial-console"
 name = "Serial console / embedded"
+summary = "kernel boot faults, systemd boot status, modem results, boot loader banners"
+sample = '''
+[  OK  ] Started OpenSSH server daemon.
+[FAILED] Failed to start Network Manager.
+U-Boot 2024.01 (Oct 17 2026 - 12:00:00 +0000)
+Hit any key to stop autoboot:  3
+Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)
+NO CARRIER
+'''
+
+[[rule]]
+role = "crit"
+regex = '(?i-u)\b(?:kernel panic - not syncing|vfs: unable to mount root fs|unable to mount root|no init found|not syncing|bad magic number|bad block|uncorrectable|ecc error|cpu stall|bus error|undefined instruction|prefetch abort|data abort)\b'
+note = "boot-stopping kernel and flash faults"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\[ +OK +\]|\[OK\]'
+note = "systemd/busybox boot status OK"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\[ *(?:FAILED|FAIL|DEPEND|TIME|ERROR) *\]'
+note = "systemd boot status failure"
+
+[[rule]]
+role = "warn"
+regex = '(?-u)\[ *(?:SKIP|WARN) *\]'
+note = "boot status skipped or warn"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:NO CARRIER|NO DIALTONE|NO ANSWER|BUSY|ERROR|\+CME ERROR|\+CMS ERROR)\b'
+note = "modem and AT command failures"
+
+[[rule]]
+role = "ok"
+regex = '(?-u)\b(?:OK|CONNECT(?: [0-9]+)?|RING)\b'
+note = "modem and AT command success"
+
+[[rule]]
+role = "info"
+regex = '(?-u)\b(?:U-Boot|ROMMON|rommon|GRUB|ONIE|BusyBox|OpenWrt|Starting kernel|Uncompressing Linux|Booting Linux|Hit any key to stop autoboot|Press any key)\b'
+note = "boot loader and firmware banners"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)\[ *[0-9]+\.[0-9]{6}\]'
+note = "kernel boot timestamp"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "s-ok"
+
+[[rule]]
+use = "a-mac"
+
+[[rule]]
+use = "a-v4"
+
+[[rule]]
+use = "t-hms"

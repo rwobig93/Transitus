@@ -1,0 +1,10 @@
+# Golden lines for the Application logs / stack traces profile; {{role:text}} must be coloured with that role.
+{{err:Traceback (most recent call last):}}
+{{link:  File "/app/main.py", line 12}}, in <module>
+{{err:ValueError}}: {{err:invalid}} literal for int() with base 10: 'x'
+{{muted:	at com.example.Foo.bar(Foo.java:12)}}
+{{err:Exception in thread "main"}} {{err:java.lang.NullPointerException}}: x
+{{crit:panic: runtime error: index out of range [3] with length 3}}
+process {{err:exited with code 1}}
+the service restarted and served requests normally
+the process exited without a message

@@ -611,12 +611,18 @@ mod tests {
     }
     #[test]
     fn a_profile_without_rules_is_hidden_but_keeps_its_id() {
-        let stub = Catalog::parse_profile(&REGISTRY[1], REGISTRY[1].source, fragments()).unwrap();
+        let row = Entry {
+            slug: "stub",
+            name: "Stub",
+            id: "00000000-0000-5000-8000-000000000001",
+            source: "",
+        };
+        let stub = Catalog::parse_profile(&row, "slug = \"stub\"\nname = \"Stub\"\n", fragments())
+            .unwrap();
         assert!(stub.is_none());
-        assert!(id_of("linux-servers").is_some());
-        assert!(get(id_of("linux-servers").unwrap()).is_none());
-        assert_eq!(all().len(), 1);
-        assert_eq!(all()[0].slug, "common");
+        assert_eq!(row.id().0.get_version_num(), 5);
+        assert!(get(row.id()).is_none());
+        assert!(all().iter().all(|highlight| highlight.slug != "stub"));
     }
 
     #[test]

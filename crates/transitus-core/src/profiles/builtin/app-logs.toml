@@ -1,2 +1,97 @@
 slug = "app-logs"
 name = "Application logs / stack traces"
+summary = "Go, Rust, Python, Java, .NET and Node panics, stack traces, exception names, exit codes"
+sample = '''
+Traceback (most recent call last):
+  File "/app/main.py", line 12, in <module>
+ValueError: invalid literal for int() with base 10: 'x'
+	at com.example.Foo.bar(Foo.java:12)
+Exception in thread "main" java.lang.NullPointerException: x
+panic: runtime error: index out of range [3] with length 3
+process exited with code 1
+'''
+
+[[rule]]
+role = "crit"
+regex = '^panic:[^\n]*|(?-u:\b)fatal error:[^\n]*|thread \x27[^\x27]+\x27 panicked[^\n]*'
+note = "Go and Rust panics, whole line"
+
+[[rule]]
+role = "err"
+regex = '^Traceback \(most recent call last\):|^Caused by:|(?-u:\b)Exception in thread "[^"]*"|(?-u:\b)Unhandled exception\.?'
+note = "start of a trace"
+
+[[rule]]
+role = "err"
+regex = '(?-u)\b(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Z][A-Za-z0-9_$]*(?:Exception|Error)\b'
+note = "exception class names (Java, .NET, Python, JS)"
+
+[[rule]]
+role = "link"
+regex = '^ +File "[^"]+", line [0-9]+'
+note = "Python frame location"
+
+[[rule]]
+role = "muted"
+regex = '^[ \t]+at [^\n]*'
+note = "Java, Node and .NET stack frames"
+
+[[rule]]
+role = "muted"
+regex = '(?-u)^goroutine [0-9]+ \[[a-z0-9 ,]+\]:'
+note = "Go goroutine header"
+
+[[rule]]
+role = "err"
+regex = '(?i-u)\bexit(?:ed)?(?: with)?(?: code| status)? [1-9][0-9]*\b'
+note = "non-zero exit"
+
+[[rule]]
+role = "ok"
+regex = '(?i-u)\bexit(?:ed)?(?: with)?(?: code| status)? 0\b'
+note = "zero exit"
+
+[[rule]]
+use = "u-url"
+
+[[rule]]
+use = "u-path"
+
+[[rule]]
+use = "u-winpath"
+
+[[rule]]
+use = "s-kv-err"
+
+[[rule]]
+use = "s-kv-warn"
+
+[[rule]]
+use = "s-crit"
+
+[[rule]]
+use = "s-err"
+
+[[rule]]
+use = "s-warn"
+
+[[rule]]
+use = "s-ok"
+
+[[rule]]
+use = "s-info"
+
+[[rule]]
+use = "s-debug"
+
+[[rule]]
+use = "t-iso"
+
+[[rule]]
+use = "t-hms"
+
+[[rule]]
+use = "a-v6"
+
+[[rule]]
+use = "a-v4"

@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
 use transitus_core::model::{
-    Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SocksVersion, SshAuthMethod,
-    SshSessionConfig, TerminalSettings,
+    Folder, FolderId, ProxyRef, RdpDisplayOverrides, RdpScale, RdpSessionConfig, RdpShare,
+    SocksVersion, SshAuthMethod, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_core::storage::TypedStore;
@@ -51,15 +51,16 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
     ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
         port: 3390,
-        display: RdpDisplaySettings {
-            scale_percent: Some(150),
+        display: RdpDisplayOverrides {
+            scale_percent: Some(RdpScale::Percent(150)),
             ..Default::default()
         },
         credential: None,
         proxy,
-        security,
-        reconnect_attempts: 3,
+        security: Some(security),
+        reconnect_attempts: Some(3),
         channels: Default::default(),
+        action_bar: None,
     })
 }
 
@@ -572,11 +573,11 @@ fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
         config.port = 1;
-        config.display.monitors = RdpMonitorChoice {
+        config.display.monitors = Some(RdpMonitorChoice {
             on_monitors: true,
             left_out: [left_out.clone()].into(),
             span: false,
-        };
+        });
     }
     TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
         .expect("store")
@@ -644,11 +645,11 @@ fn a_saved_monitor_choice_beyond_the_limits_starts_the_dialog_on_a_tab() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut session = saved(rdp(RdpSecurity::Nla, None));
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
-        config.display.monitors = RdpMonitorChoice {
+        config.display.monitors = Some(RdpMonitorChoice {
             on_monitors: true,
             left_out: (0..33).map(|n| format!("DP-{n}")).collect(),
             span: false,
-        };
+        });
     }
     TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
         .expect("store")
@@ -973,10 +974,10 @@ fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
         config.port = 1;
-        config.channels.smartcard = Some(transitus_core::model::RdpSmartCardShare {
+        config.channels.smartcard = Some(RdpShare::On(transitus_core::model::RdpSmartCardShare {
             reader: "Reader 0".into(),
             sign_in_without_nla: sign_in,
-        });
+        }));
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
         .expect("store")
@@ -1128,7 +1129,7 @@ fn shared_folder_session(dir: &Path, folder: &Path, read_only: bool) -> RdpTarge
         config.port = 1;
         let mut share = transitus_core::model::RdpDriveShare::new(folder);
         share.read_only = read_only;
-        config.channels.drive = Some(share);
+        config.channels.drive = Some(RdpShare::On(share));
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
         .expect("store")
@@ -1548,7 +1549,7 @@ fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharin
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.host = "127.0.0.1".into();
         config.port = 1;
-        config.channels.clipboard = sharing;
+        config.channels.clipboard = Some(sharing);
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
         .expect("store")

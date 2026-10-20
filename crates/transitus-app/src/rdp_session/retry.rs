@@ -63,10 +63,11 @@ impl SavedRetry {
         if rdp.credential != self.running.credential {
             return Err(strings::RDP_RETRY_STOP_CREDENTIAL.to_owned());
         }
-        if rdp.channels != self.channels {
+        let settings = rdp.settings();
+        if settings.channels() != self.channels {
             return Err(strings::RDP_RETRY_STOP_CHANNELS.to_owned());
         }
-        if !self.gate.permits(rdp.security) {
+        if !self.gate.permits(settings.security) {
             return Err(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
         }
         let target =

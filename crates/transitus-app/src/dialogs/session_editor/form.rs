@@ -788,7 +788,7 @@ mod v1_tests {
 
     use super::*;
 
-    const STEMS: [&str; 14] = [
+    const STEMS: [&str; 22] = [
         "ssh-full",
         "ssh-agent-only",
         "ssh-minimal",
@@ -803,6 +803,14 @@ mod v1_tests {
         "ftp-explicit",
         "ftp-implicit",
         "ftp-implicit-no-port",
+        "rdp-default",
+        "rdp-shares",
+        "vnc-default",
+        "vnc-security-none",
+        "vnc-security-vncauth",
+        "vnc-security-tight",
+        "vnc-security-ra2",
+        "vnc-security-ard",
     ];
 
     /// A frozen session file of the shape the previous build writes, and the session it holds.

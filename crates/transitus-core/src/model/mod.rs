@@ -54,15 +54,15 @@ pub use protocol_settings::{
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyChoice, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
-    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
-    RdpMonitorChoiceError, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,
+    RdpMonitorChoice, RdpMonitorChoiceError, RdpSmartCardShare,
 };
 pub use session::{
     DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity, FtpSessionConfig,
     MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
-    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
+    RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
     SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
-    VncDisplaySettings, VncSessionConfig,
+    VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};

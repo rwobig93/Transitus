@@ -1,0 +1,24 @@
+id = "7a3c0000-0000-4000-8000-000000000015"
+name = "vnc-security-ard"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Vnc"
+host = "vnc-security-ard.example"
+port = 5900
+credential = "7a3c0000-0000-4000-8000-000000000079"
+
+[protocol.display]
+security = "Ard"
+allow_plaintext_credentials = false
+view_only = false
+scale = "Actual"
+clipboard = "FromRemote"
+
+[protocol.proxy]
+kind = "Session"
+value = "7a3c0000-0000-4000-8000-000000000002"
+
+[terminal]
+logging = "inherit"

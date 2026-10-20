@@ -601,7 +601,9 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::key::Named;
     use iced::{Rectangle, Theme};
-    use transitus_core::model::{Folder, ProtocolConfig, RdpDriveShare, Session, TabTitleMode};
+    use transitus_core::model::{
+        Folder, ProtocolConfig, RdpDriveShare, RdpShare, Session, TabTitleMode,
+    };
     use transitus_core::storage::TypedStore;
 
     use super::super::fields::Unchanged;
@@ -1247,11 +1249,44 @@ mod tests {
         let ProtocolConfig::Rdp(config) = &mut session.protocol else {
             panic!("rdp");
         };
-        config.channels.drive = Some(RdpDriveShare {
+        config.channels.drive = Some(RdpShare::On(RdpDriveShare {
             read_only,
             ..RdpDriveShare::new(shared_folder())
-        });
+        }));
         session
+    }
+
+    #[test]
+    fn a_bulk_rdp_edit_stores_only_the_edited_unit() {
+        use transitus_core::model::ClipboardSharing;
+
+        let lab = folder("Lab", None);
+        let sessions = vec![
+            of_kind(ProtocolKind::Rdp, "a", &lab),
+            of_kind(ProtocolKind::Rdp, "b", &lab),
+        ];
+        let (dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
+        let rdp = |edit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+        send(
+            &mut editors,
+            window,
+            vec![
+                Message::Tab(Tab::Protocol(ProtocolKind::Rdp)),
+                rdp(RdpEdit::Clipboard(ClipboardSharing::ToRemote)),
+            ],
+        );
+
+        assert!(editors.update(window, Message::Save).closed);
+        for before in &sessions {
+            let (ProtocolConfig::Rdp(original), ProtocolConfig::Rdp(mut saved)) =
+                (&before.protocol, stored(dir.path(), before.id).protocol)
+            else {
+                panic!("rdp");
+            };
+            assert_eq!(saved.channels.clipboard, Some(ClipboardSharing::ToRemote));
+            saved.channels.clipboard = None;
+            assert_eq!(&saved, original, "every other unit stays unset");
+        }
     }
 
     #[test]
@@ -1303,7 +1338,7 @@ mod tests {
             };
             assert_eq!(
                 config.channels.drive,
-                Some(RdpDriveShare::new(shared_folder())),
+                Some(RdpShare::On(RdpDriveShare::new(shared_folder()))),
                 "writable now, same folder"
             );
         }
@@ -1333,10 +1368,10 @@ mod tests {
             };
             assert_eq!(
                 config.channels.drive,
-                Some(RdpDriveShare {
+                Some(RdpShare::On(RdpDriveShare {
                     read_only: true,
                     ..RdpDriveShare::new(shared_folder())
-                })
+                }))
             );
         }
     }

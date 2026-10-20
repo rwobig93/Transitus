@@ -89,7 +89,7 @@ async fn a_retry_dials_the_edited_host_and_the_tab_shows_where_it_went() {
     f.edit(|config| {
         config.host = "127.0.0.1".into();
         config.port = port;
-        config.reconnect_attempts = 7;
+        config.reconnect_attempts = Some(7);
     });
     let target = update(hook.refresh());
 
@@ -119,7 +119,7 @@ async fn a_retry_dials_the_edited_host_and_the_tab_shows_where_it_went() {
 fn a_security_mode_the_policy_allows_follows_and_shows_its_warning() {
     let mut f = Fixture::new();
     let mut hook = f.hook();
-    f.edit(|config| config.security = RdpSecurity::TlsOnly);
+    f.edit(|config| config.security = Some(RdpSecurity::TlsOnly));
 
     let target = update(hook.refresh());
     f.send(RdpEvent::State(TransportState::Connecting));
@@ -133,7 +133,7 @@ fn a_security_mode_the_policy_forbids_stops_the_retries_with_the_policy_text() {
     let mut f = Fixture::new();
     f.rdp.gate = tls_only_forbidden();
     let mut hook = f.hook();
-    f.edit(|config| config.security = RdpSecurity::TlsOnly);
+    f.edit(|config| config.security = Some(RdpSecurity::TlsOnly));
 
     assert_eq!(stop(hook.refresh()), strings::RDP_TLS_ONLY_FORBIDDEN);
 }
@@ -146,7 +146,7 @@ fn edits_that_need_the_user_stop_the_retries() {
             strings::RDP_RETRY_STOP_CREDENTIAL,
         ),
         (
-            |config| config.channels.clipboard = ClipboardSharing::Off,
+            |config| config.channels.clipboard = Some(ClipboardSharing::Off),
             strings::RDP_RETRY_STOP_CHANNELS,
         ),
     ];

@@ -1,0 +1,19 @@
+id = "7a3c0000-0000-4000-8000-00000000000e"
+name = "terminal-server"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Rdp"
+host = "ts.example"
+port = 3389
+security = "Nla"
+reconnect_attempts = 5
+
+[protocol.display]
+
+[protocol.channels]
+clipboard = "Both"
+
+[terminal]
+logging = "inherit"

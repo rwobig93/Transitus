@@ -1961,57 +1961,72 @@
         }
       ]
     },
-    "RdpChannelSettings": {
-      "description": "What an RDP session shares with the server over virtual channels (7-4). By default only the\nclipboard, in both directions (the admin policy can turn it off); no local folder or smart\ncard reader.",
+    "RdpChannelOverrides": {
+      "description": "The channels an RDP session stores (7-4); a unit left out inherits.",
       "properties": {
         "clipboard": {
-          "$ref": "#/$defs/VncClipboard",
-          "default": "Both",
-          "description": "Clipboard text directions."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VncClipboard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Clipboard text directions; absent inherits (both)."
         },
         "drive": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RdpDriveShare"
+              "$ref": "#/$defs/RdpDriveShareChoice"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "The one local folder the server may use as a drive; `None` shares no files. Only this\nfolder and what is inside it is visible to the server, never the rest of the disk."
+          "description": "The one local folder the server may use as a drive; absent inherits (none)."
         },
         "smartcard": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RdpSmartCardShare"
+              "$ref": "#/$defs/RdpSmartCardShareChoice"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "The one local smart card reader the server may use (7-11); `None` redirects none.\nOther local readers stay hidden from the server."
+          "description": "The one local smart card reader the server may use (7-11); absent inherits (none)."
         }
       },
       "type": "object"
     },
-    "RdpDisplaySettings": {
-      "description": "RDP display negotiation (7-2). The resolution always follows the window; multi-monitor\nlayout is 7-3's.",
+    "RdpDisplayOverrides": {
+      "description": "RDP display negotiation as a session stores it (7-2); a unit left out inherits. The\nresolution always follows the window.",
       "properties": {
         "monitors": {
-          "$ref": "#/$defs/RdpMonitorChoice",
-          "description": "Which local monitors the session uses; the default is a window (tab)."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpMonitorChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which local monitors the session uses; absent inherits (a window, the tab)."
         },
         "scale_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpScale"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "Desktop scale factor to ask the server for, in percent (100-500), overriding the OS\nscale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "description": "Desktop scale factor to ask the server for, in percent (100-500), overriding the OS\nscale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale)."
         }
       },
       "type": "object"
@@ -2031,6 +2046,17 @@
         "path"
       ],
       "type": "object"
+    },
+    "RdpDriveShareChoice": {
+      "anyOf": [
+        {
+          "const": "off",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/RdpDriveShare"
+        }
+      ]
     },
     "RdpMonitorChoice": {
       "description": "The local monitors an RDP session uses. Monitors are remembered by OS name and the ones\nleft out are stored, so a monitor plugged in later starts selected.",
@@ -2057,6 +2083,19 @@
       },
       "type": "object"
     },
+    "RdpScale": {
+      "anyOf": [
+        {
+          "const": "follow_os",
+          "type": "string"
+        },
+        {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      ]
+    },
     "RdpSecurity": {
       "description": "How an RDP session authenticates before the desktop is shown (security.md section 4).",
       "oneOf": [
@@ -2074,14 +2113,20 @@
     },
     "RdpSessionConfig": {
       "properties": {
+        "action_bar": {
+          "description": "Show the action bar over the remote desktop; absent inherits (shown).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "channels": {
-          "$ref": "#/$defs/RdpChannelSettings",
+          "$ref": "#/$defs/RdpChannelOverrides",
           "default": {
-            "clipboard": "Both",
             "drive": null,
             "smartcard": null
           },
-          "description": "Virtual channels (7-4); a session saved without them shares the clipboard both ways and\nnothing else."
+          "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
         },
         "credential": {
           "format": "uuid",
@@ -2091,7 +2136,7 @@
           ]
         },
         "display": {
-          "$ref": "#/$defs/RdpDisplaySettings"
+          "$ref": "#/$defs/RdpDisplayOverrides"
         },
         "host": {
           "type": "string"
@@ -2113,16 +2158,24 @@
           ]
         },
         "reconnect_attempts": {
-          "default": 5,
-          "description": "How many times a lost connection is retried with backoff before giving up; 0 turns\nauto-reconnect off.",
+          "description": "How many times a lost connection is retried with backoff before giving up; 0 turns\nauto-reconnect off. Absent inherits (5).",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "security": {
-          "$ref": "#/$defs/RdpSecurity",
-          "default": "Nla",
-          "description": "Sessions saved before 7-2 have none and get NLA."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpSecurity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."
         }
       },
       "required": [
@@ -2148,6 +2201,17 @@
         "reader"
       ],
       "type": "object"
+    },
+    "RdpSmartCardShareChoice": {
+      "anyOf": [
+        {
+          "const": "off",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/RdpSmartCardShare"
+        }
+      ]
     },
     "ReadScrollbackRequest": {
       "additionalProperties": false,
@@ -3006,27 +3070,48 @@
       ],
       "type": "string"
     },
-    "VncDisplaySettings": {
-      "description": "VNC session settings (7-9). Every field defaults, so sessions saved before a field existed\nload unchanged. Multi-monitor layout is 7-6's.",
+    "VncDisplayOverrides": {
+      "description": "VNC session settings as a session stores them (7-9); a unit left out inherits. The username\nis the session's own. Multi-monitor layout is 7-6's.",
       "properties": {
         "allow_plaintext_credentials": {
-          "default": false,
-          "description": "VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.",
-          "type": "boolean"
+          "description": "VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "clipboard": {
-          "$ref": "#/$defs/VncClipboard",
-          "default": "Off",
-          "description": "Which clipboard directions are enabled; none by default."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VncClipboard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which clipboard directions are enabled; absent inherits (none)."
         },
         "scale": {
-          "$ref": "#/$defs/VncScaleMode",
-          "default": "Smart"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VncScaleMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the remote desktop is scaled into the tab; absent inherits (smart)."
         },
         "security": {
-          "$ref": "#/$defs/VncSecurityPreference",
-          "default": "Auto",
-          "description": "Which RFB security type to negotiate."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VncSecurityPreference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which RFB security type to negotiate; absent inherits (the strongest both sides offer)."
         },
         "username": {
           "default": null,
@@ -3037,9 +3122,11 @@
           ]
         },
         "view_only": {
-          "default": false,
-          "description": "Open the session in view-only mode (no keyboard, pointer or clipboard sent).",
-          "type": "boolean"
+          "description": "Open the session in view-only mode; absent inherits (off).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -3092,6 +3179,13 @@
     },
     "VncSessionConfig": {
       "properties": {
+        "action_bar": {
+          "description": "Show the action bar over the remote desktop; absent inherits (shown).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "credential": {
           "format": "uuid",
           "type": [
@@ -3100,7 +3194,7 @@
           ]
         },
         "display": {
-          "$ref": "#/$defs/VncDisplaySettings"
+          "$ref": "#/$defs/VncDisplayOverrides"
         },
         "host": {
           "type": "string"

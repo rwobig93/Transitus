@@ -64,7 +64,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
-    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, Session, SessionId,
+    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -204,15 +204,16 @@ impl RdpTarget {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
+        let settings = rdp.settings();
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),
             title: session.name.clone(),
             host: rdp.host.clone(),
             port: rdp.port,
-            security: rdp.security,
+            security: settings.security,
             credential: rdp.credential,
-            scale_percent: rdp.display.scale_percent,
-            reconnect_attempts: rdp.reconnect_attempts,
+            scale_percent: settings.scale.percent(),
+            reconnect_attempts: settings.reconnect_attempts,
             chain: chain.map(Box::new),
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
@@ -714,30 +715,29 @@ impl RdpSessions {
         SavedSession::found(self.data_dir.as_deref()?, id).map(|saved| saved.session)
     }
 
-    /// The channel settings the session of `key` stores now (7-4); a quick connect has the
-    /// defaults (the clipboard both ways, nothing else).
-    fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
+    /// The settings the saved session of `key` resolves to now; `None` for a quick connect or a
+    /// session that is gone or no longer RDP.
+    fn saved_settings(&self, key: &RdpKey) -> Option<RdpSettings> {
         let RdpKey::Saved(id) = key else {
-            return RdpChannelSettings::default();
+            return None;
         };
-        match self.load(*id).map(|session| session.protocol) {
-            Some(ProtocolConfig::Rdp(rdp)) => rdp.channels,
-            _ => RdpChannelSettings::default(),
-        }
+        self.load(*id).and_then(|session| session.protocol.rdp())
     }
 
-    /// The monitors the session of `key` saved; the tab when none or when the saved choice is
+    /// The channel settings the session of `key` resolves to now (7-4); a quick connect has the
+    /// defaults (the clipboard both ways, nothing else).
+    fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
+        self.saved_settings(key)
+            .map_or_else(RdpChannelSettings::default, |settings| settings.channels())
+    }
+
+    /// The monitors the session of `key` resolves to; the tab when none or when the choice is
     /// not valid.
     fn saved_monitors(&self, key: &RdpKey) -> RdpMonitorChoice {
-        let RdpKey::Saved(id) = key else {
-            return RdpMonitorChoice::default();
-        };
-        match self.load(*id).map(|session| session.protocol) {
-            Some(ProtocolConfig::Rdp(rdp)) if rdp.display.monitors.validate().is_ok() => {
-                rdp.display.monitors
-            }
-            _ => RdpMonitorChoice::default(),
-        }
+        self.saved_settings(key)
+            .map(|settings| settings.monitors)
+            .filter(|monitors| monitors.validate().is_ok())
+            .unwrap_or_default()
     }
 
     /// Where the account dialog's monitor picker starts: what was picked for `key` this run,

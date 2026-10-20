@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    FolderId, RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshSessionConfig,
+    FolderId, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SshSessionConfig,
     TerminalSettings, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
@@ -508,12 +508,13 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
     let rdp = saved(ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
         port: 3389,
-        display: RdpDisplaySettings::default(),
+        display: RdpDisplayOverrides::default(),
         credential: Some(credential),
         proxy: None,
-        security: RdpSecurity::Nla,
-        reconnect_attempts: 3,
+        security: Some(RdpSecurity::Nla),
+        reconnect_attempts: Some(3),
         channels: Default::default(),
+        action_bar: None,
     }));
     let ssh = saved(ProtocolConfig::Ssh(SshSessionConfig {
         credential: Some(credential),
@@ -557,12 +558,13 @@ fn rdp_session(credential: Option<CredentialRef>) -> Session {
     saved(ProtocolConfig::Rdp(RdpSessionConfig {
         host: "win.example".into(),
         port: 3389,
-        display: RdpDisplaySettings::default(),
+        display: RdpDisplayOverrides::default(),
         credential,
         proxy: None,
-        security: RdpSecurity::Nla,
-        reconnect_attempts: 3,
+        security: Some(RdpSecurity::Nla),
+        reconnect_attempts: Some(3),
         channels: Default::default(),
+        action_bar: None,
     }))
 }
 
@@ -570,9 +572,10 @@ fn vnc_session(credential: Option<CredentialRef>) -> Session {
     saved(ProtocolConfig::Vnc(VncSessionConfig {
         host: "desk.example".into(),
         port: 5900,
-        display: VncDisplaySettings::default(),
+        display: VncDisplaySettings::default().into(),
         credential,
         proxy: None,
+        action_bar: None,
     }))
 }
 

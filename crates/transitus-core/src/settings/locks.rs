@@ -142,11 +142,12 @@ impl<'a> Edit<'a> {
     }
 }
 
+/// The channels an RDP session resolves to, so an unset unit and its explicit baseline value
+/// are the same.
 fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
-    match protocol {
-        Some(ProtocolConfig::Rdp(rdp)) => rdp.channels.clone(),
-        _ => RdpChannelSettings::default(),
-    }
+    protocol
+        .and_then(ProtocolConfig::rdp)
+        .map_or_else(RdpChannelSettings::default, |rdp| rdp.channels())
 }
 
 fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshOptionSettings {
@@ -157,10 +158,9 @@ fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshOptionSettings {
 }
 
 fn security(protocol: Option<&ProtocolConfig>) -> RdpSecurity {
-    match protocol {
-        Some(ProtocolConfig::Rdp(rdp)) => rdp.security,
-        _ => RdpSecurity::default(),
-    }
+    protocol
+        .and_then(ProtocolConfig::rdp)
+        .map_or_else(RdpSecurity::default, |rdp| rdp.security)
 }
 
 fn reader(channels: &RdpChannelSettings) -> Option<String> {
@@ -178,9 +178,9 @@ fn sign_in(channels: &RdpChannelSettings) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        ClipboardSharing, FolderId, ProxyRef, RdpDisplaySettings, RdpDriveShare, RdpSecurity,
-        RdpSessionConfig, RdpSmartCardShare, SessionId, SshSessionConfig, SshSessionOptions,
-        TerminalSettings, X11Settings,
+        ClipboardSharing, FolderId, ProxyRef, RdpChannelOverrides, RdpDisplayOverrides,
+        RdpDriveShare, RdpSecurity, RdpSessionConfig, RdpShare, RdpSmartCardShare, SessionId,
+        SshSessionConfig, SshSessionOptions, TerminalSettings, X11Settings,
     };
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
@@ -200,12 +200,13 @@ mod tests {
             protocol: ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desk.example".into(),
                 port: 3389,
-                display: RdpDisplaySettings::default(),
+                display: RdpDisplayOverrides::default(),
                 credential: None,
                 proxy,
-                security,
-                reconnect_attempts: 5,
-                channels,
+                security: Some(security),
+                reconnect_attempts: Some(5),
+                channels: channels.into(),
+                action_bar: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
@@ -657,6 +658,48 @@ mod tests {
         assert_eq!(
             changed_locked_fields(&all_locked(), None, &set),
             [LockedSessionField::Proxy, LockedSessionField::RdpClipboard]
+        );
+    }
+
+    #[test]
+    fn an_unset_rdp_unit_counts_as_its_baseline() {
+        let session = |channels: RdpChannelOverrides, security: Option<RdpSecurity>| {
+            let mut session = rdp(RdpChannelSettings::default(), None);
+            if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+                config.channels = channels;
+                config.security = security;
+            }
+            session
+        };
+        let unset = session(RdpChannelOverrides::default(), None);
+        let explicit = session(
+            RdpChannelOverrides {
+                clipboard: Some(ClipboardSharing::Both),
+                drive: Some(RdpShare::Off),
+                smartcard: Some(RdpShare::Off),
+            },
+            Some(RdpSecurity::Nla),
+        );
+        for (before, after) in [(&unset, &explicit), (&explicit, &unset)] {
+            assert!(changed_locked_fields(&all_locked(), Some(before), after).is_empty());
+        }
+        assert!(changed_locked_fields(&all_locked(), None, &unset).is_empty());
+
+        let drive = session(
+            RdpChannelOverrides {
+                drive: Some(RdpShare::On(RdpDriveShare::new("/share"))),
+                ..RdpChannelOverrides::default()
+            },
+            None,
+        );
+        assert_eq!(
+            changed_locked_fields(&all_locked(), Some(&unset), &drive),
+            [LockedSessionField::RdpDrive]
+        );
+        let tls = session(RdpChannelOverrides::default(), Some(RdpSecurity::TlsOnly));
+        assert_eq!(
+            changed_locked_fields(&all_locked(), Some(&unset), &tls),
+            [LockedSessionField::RdpTlsOnly]
         );
     }
 

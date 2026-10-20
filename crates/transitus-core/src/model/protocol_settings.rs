@@ -242,6 +242,15 @@ impl RdpSettings {
             smartcard: RdpShare::Off,
         }
     }
+
+    /// What the session asks to share over virtual channels, before the admin gate.
+    pub fn channels(&self) -> RdpChannelSettings {
+        RdpChannelSettings {
+            clipboard: self.clipboard,
+            drive: self.drive.clone().into_option(),
+            smartcard: self.smartcard.clone().into_option(),
+        }
+    }
 }
 
 inheritable! {

@@ -29,13 +29,14 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, text};
 use transitus_core::model::{
-    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
+    RdpScale, RdpSettings, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
-    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
+    RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
-    VncDisplaySettings, VncSessionConfig,
+    VncDisplayOverrides, VncSessionConfig,
 };
 use transitus_core::model::{
     InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SerialLineSettings,
@@ -685,39 +686,33 @@ pub struct RdpForm {
 
 impl Default for RdpForm {
     fn default() -> Self {
-        Self {
-            nla: true,
-            scale: String::new(),
-            reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
-            monitors: RdpMonitorChoice::default(),
-            clipboard: RdpChannelSettings::default().clipboard,
-            drive: DriveForm::default(),
-            smartcard: None,
-            smartcard_sign_in: false,
-        }
+        Self::with_settings(&RdpSettings::builtin())
     }
 }
 
 impl RdpForm {
     fn from_config(config: &RdpSessionConfig) -> Self {
+        Self::with_settings(&config.settings())
+    }
+
+    fn with_settings(settings: &RdpSettings) -> Self {
+        let channels = settings.channels();
         Self {
-            nla: config.security == RdpSecurity::Nla,
-            scale: config
-                .display
-                .scale_percent
+            nla: settings.security == RdpSecurity::Nla,
+            scale: settings
+                .scale
+                .percent()
                 .map(|scale| scale.to_string())
                 .unwrap_or_default(),
-            reconnects: config.reconnect_attempts.to_string(),
-            monitors: config.display.monitors.clone(),
-            clipboard: config.channels.clipboard,
-            drive: DriveForm::from_config(&config.channels),
-            smartcard: config
-                .channels
+            reconnects: settings.reconnect_attempts.to_string(),
+            monitors: settings.monitors.clone(),
+            clipboard: channels.clipboard,
+            drive: DriveForm::from_config(&channels),
+            smartcard: channels
                 .smartcard
                 .as_ref()
                 .map(|share| share.reader.clone()),
-            smartcard_sign_in: config
-                .channels
+            smartcard_sign_in: channels
                 .smartcard
                 .as_ref()
                 .is_some_and(|share| share.sign_in_without_nla),
@@ -770,50 +765,63 @@ impl RdpForm {
     }
 
     fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
+        let resolved = config.settings();
         // Locked by a policy that forbids TLS only: the one choice left is NLA, so saving a
         // session stored without it is how it is fixed.
-        config.security = if self.nla || !policy.allows(FieldId::RdpNla) {
+        let security = if self.nla || !policy.allows(FieldId::RdpNla) {
             RdpSecurity::Nla
         } else {
             RdpSecurity::TlsOnly
         };
+        config.security.write(security, &resolved.security);
         if policy.allows(FieldId::RdpScale)
             && let Ok(scale) = self.scale()
         {
-            config.display.scale_percent = scale;
+            let scale = scale.map_or(RdpScale::FollowOs, RdpScale::Percent);
+            config.display.scale_percent.write(scale, &resolved.scale);
         }
         if policy.allows(FieldId::RdpReconnects)
             && let Some(attempts) = self.reconnects()
         {
-            config.reconnect_attempts = attempts;
+            config
+                .reconnect_attempts
+                .write(attempts, &resolved.reconnect_attempts);
         }
         if policy.allows(FieldId::RdpMonitors) && self.monitors.validate().is_ok() {
-            config.display.monitors = self.monitors.clone();
+            config
+                .display
+                .monitors
+                .write(self.monitors.clone(), &resolved.monitors);
         }
+        let channels = &mut config.channels;
         if policy.allows(FieldId::RdpClipboard) {
-            config.channels.clipboard = self.clipboard;
+            channels
+                .clipboard
+                .write(self.clipboard, &resolved.clipboard);
         }
         if policy.allows(FieldId::RdpDrive)
             && let Ok(drive) = self.drive.share()
         {
-            config.channels.drive = drive;
+            channels.drive.write(drive.into(), &resolved.drive);
         }
         if policy.allows(FieldId::RdpSmartCard) {
-            // 7-12: a locked sign-in choice stays as stored.
-            let stored_sign_in = config
-                .channels
-                .smartcard
-                .as_ref()
-                .is_some_and(|share| share.sign_in_without_nla);
+            // 7-12: a locked sign-in choice stays as resolved.
+            let stored_sign_in = matches!(
+                &resolved.smartcard,
+                RdpShare::On(share) if share.sign_in_without_nla
+            );
             let sign_in = if policy.allows(FieldId::RdpSmartCardSignIn) {
                 self.smartcard_sign_in
             } else {
                 stored_sign_in
             };
-            config.channels.smartcard = self.smartcard.clone().map(|reader| RdpSmartCardShare {
+            let smartcard = self.smartcard.clone().map(|reader| RdpSmartCardShare {
                 reader,
                 sign_in_without_nla: sign_in,
             });
+            channels
+                .smartcard
+                .write(smartcard.into(), &resolved.smartcard);
         }
     }
 
@@ -886,10 +894,10 @@ pub struct VncForm {
 
 impl VncForm {
     fn from_config(config: &VncSessionConfig) -> Self {
-        let display = &config.display;
+        let display = config.display_settings();
         Self {
             security: display.security,
-            username: display.username.clone().unwrap_or_default(),
+            username: display.username.unwrap_or_default(),
             allow_plaintext_credentials: display.allow_plaintext_credentials,
             view_only: display.view_only,
             scale: display.scale,
@@ -909,9 +917,10 @@ impl VncForm {
     }
 
     fn apply(&self, config: &mut VncSessionConfig, policy: &FieldPolicy) {
+        let resolved = config.settings();
         let display = &mut config.display;
         if policy.allows(FieldId::VncSecurity) {
-            display.security = self.security;
+            display.security.write(self.security, &resolved.security);
         }
         if policy.allows(FieldId::VncUsername) {
             // Control characters never reach the server; an empty name stores none.
@@ -924,16 +933,19 @@ impl VncForm {
             display.username = (!name.is_empty()).then_some(name);
         }
         if policy.allows(FieldId::VncPlaintext) {
-            display.allow_plaintext_credentials = self.allow_plaintext_credentials;
+            display.allow_plaintext_credentials.write(
+                self.allow_plaintext_credentials,
+                &resolved.allow_plaintext_credentials,
+            );
         }
         if policy.allows(FieldId::VncViewOnly) {
-            display.view_only = self.view_only;
+            display.view_only.write(self.view_only, &resolved.view_only);
         }
         if policy.allows(FieldId::VncScale) {
-            display.scale = self.scale;
+            display.scale.write(self.scale, &resolved.scale);
         }
         if policy.allows(FieldId::VncClipboard) {
-            display.clipboard = self.clipboard;
+            display.clipboard.write(self.clipboard, &resolved.clipboard);
         }
     }
 }
@@ -1155,19 +1167,21 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
         ProtocolKind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
             host: String::new(),
             port: default_port,
-            display: RdpDisplaySettings::default(),
-            channels: transitus_core::model::RdpChannelSettings::default(),
-            security: RdpSecurity::default(),
-            reconnect_attempts: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            display: RdpDisplayOverrides::default(),
+            channels: RdpChannelOverrides::default(),
+            security: None,
+            reconnect_attempts: None,
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
         ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: String::new(),
             port: default_port,
-            display: VncDisplaySettings::default(),
+            display: VncDisplayOverrides::default(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     }
 }
@@ -2633,7 +2647,7 @@ mod tests {
     #[test]
     fn a_new_rdp_session_requires_nla_and_the_opt_out_is_saved() {
         let stored = stored_rdp();
-        assert_eq!(stored.security, RdpSecurity::Nla);
+        assert_eq!(stored.settings().security, RdpSecurity::Nla);
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
         assert!(forms.rdp.nla);
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
@@ -2647,14 +2661,96 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = config else {
             panic!("rdp config");
         };
-        assert_eq!(saved.security, RdpSecurity::TlsOnly);
-        assert_eq!(saved.display.scale_percent, Some(150));
-        assert_eq!(saved.reconnect_attempts, 0);
+        assert_eq!(saved.settings().security, RdpSecurity::TlsOnly);
+        assert_eq!(saved.display.scale_percent, Some(RdpScale::Percent(150)));
+        assert_eq!(saved.reconnect_attempts, Some(0));
         assert_eq!(
             ProtocolForms::from_config(&ProtocolConfig::Rdp(saved))
                 .rdp
                 .scale,
             "150"
+        );
+    }
+
+    /// A unit is stored only when the draft moves off what the session resolves to, so an
+    /// untouched save of a new session stores nothing and a value set back is unset again.
+    #[test]
+    fn an_rdp_unit_is_stored_only_when_the_draft_moves_off_its_resolved_value() {
+        let stored = stored_rdp();
+        assert_eq!(
+            stored.overrides(),
+            transitus_core::model::RdpOverrides::default()
+        );
+        let saved = |forms: &ProtocolForms| {
+            let mut config = ProtocolConfig::Rdp(stored.clone());
+            forms.apply(&mut config, &none());
+            let ProtocolConfig::Rdp(saved) = config else {
+                panic!("rdp config");
+            };
+            saved
+        };
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert_eq!(saved(&forms), stored, "an untouched draft stores no unit");
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("125".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(ClipboardSharing::Off)));
+        let changed = saved(&forms);
+        assert_eq!(changed.display.scale_percent, Some(RdpScale::Percent(125)));
+        assert_eq!(changed.channels.clipboard, Some(ClipboardSharing::Off));
+        assert_eq!(
+            (changed.security, changed.reconnect_attempts),
+            (None, None),
+            "units left alone stay unset"
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale(String::new())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
+            ClipboardSharing::Both,
+        )));
+        assert_eq!(
+            saved(&forms),
+            stored,
+            "set back to the baseline: unset again"
+        );
+
+        // A baseline value the session stores stays stored when the draft keeps it.
+        let mut kept = stored.clone();
+        kept.security = Some(RdpSecurity::Nla);
+        kept.channels.clipboard = Some(ClipboardSharing::Both);
+        let mut config = ProtocolConfig::Rdp(kept.clone());
+        ProtocolForms::from_config(&config).apply(&mut config, &none());
+        assert_eq!(config, ProtocolConfig::Rdp(kept));
+    }
+
+    #[test]
+    fn a_vnc_unit_is_stored_only_when_the_draft_moves_off_its_resolved_value() {
+        let ProtocolConfig::Vnc(stored) = blank_config(ProtocolKind::Vnc) else {
+            panic!("vnc config");
+        };
+        let saved = |forms: &ProtocolForms| {
+            let mut config = ProtocolConfig::Vnc(stored.clone());
+            forms.apply(&mut config, &none());
+            let ProtocolConfig::Vnc(saved) = config else {
+                panic!("vnc config");
+            };
+            saved
+        };
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Vnc(stored.clone()));
+        assert_eq!(saved(&forms), stored, "an untouched draft stores no unit");
+
+        forms.edit(ProtocolEdit::Vnc(VncEdit::ViewOnly(true)));
+        let changed = saved(&forms);
+        assert_eq!(changed.display.view_only, Some(true));
+        assert_eq!(
+            changed.display.security, None,
+            "units left alone stay unset"
+        );
+
+        forms.edit(ProtocolEdit::Vnc(VncEdit::ViewOnly(false)));
+        assert_eq!(
+            saved(&forms),
+            stored,
+            "set back to the baseline: unset again"
         );
     }
 
@@ -2677,7 +2773,11 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = config else {
             panic!("rdp config");
         };
-        assert_eq!(saved.security, RdpSecurity::Nla, "locked by policy");
+        assert_eq!(
+            saved.settings().security,
+            RdpSecurity::Nla,
+            "locked by policy"
+        );
         assert_eq!(
             saved.display.scale_percent, None,
             "an invalid scale is not written"
@@ -2700,7 +2800,7 @@ mod tests {
         assert!(policy.allows(FieldId::RdpScale), "only the NLA choice");
 
         let mut stored = stored_rdp();
-        stored.security = RdpSecurity::TlsOnly;
+        stored.security = Some(RdpSecurity::TlsOnly);
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
         assert!(!forms.rdp.nla, "opens as stored, not rewritten");
 
@@ -2709,7 +2809,7 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = &config else {
             panic!("rdp config");
         };
-        assert_eq!(saved.security, RdpSecurity::Nla);
+        assert_eq!(saved.settings().security, RdpSecurity::Nla);
 
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
         let mut blank = ProtocolConfig::Rdp(stored_rdp());
@@ -2717,7 +2817,11 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = blank else {
             panic!("rdp config");
         };
-        assert_eq!(saved.security, RdpSecurity::Nla, "never TLS only");
+        assert_eq!(
+            saved.settings().security,
+            RdpSecurity::Nla,
+            "never TLS only"
+        );
     }
 
     fn saved_channels(forms: &ProtocolForms, policy: &FieldPolicy) -> RdpChannelSettings {
@@ -2726,7 +2830,7 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = config else {
             panic!("rdp config");
         };
-        saved.channels
+        saved.settings().channels()
     }
 
     /// 7-4: a new folder is only saved once its warning was accepted; editing the folder again
@@ -2787,7 +2891,7 @@ mod tests {
 
         // Reopened: the stored folder is accepted already; another one asks again.
         let mut stored = stored_rdp();
-        stored.channels = saved;
+        stored.channels = saved.into();
         let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
         assert!(!reopened.rdp.drive.needs_acceptance());
         assert!(reopened.validate(ProtocolKind::Rdp, &none()).is_empty());
@@ -2858,7 +2962,7 @@ mod tests {
         assert_eq!(saved.drive, Some(read_only.clone()));
 
         let mut stored = stored_rdp();
-        stored.channels = saved;
+        stored.channels = saved.into();
         let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
         assert!(reopened.rdp.drive.read_only);
         assert!(!reopened.rdp.drive.needs_acceptance());
@@ -2900,7 +3004,7 @@ mod tests {
             ..RdpDriveShare::new(folder)
         };
         let mut stored = stored_rdp();
-        stored.channels.drive = Some(stored_share.clone());
+        stored.channels.drive = Some(RdpShare::On(stored_share.clone()));
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(false)));
         assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());
@@ -2909,7 +3013,7 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = config else {
             panic!("rdp config");
         };
-        assert_eq!(saved.channels.drive, Some(stored_share));
+        assert_eq!(saved.channels.drive, Some(RdpShare::On(stored_share)));
     }
 
     fn monitor_choice(left_out: &[&str]) -> RdpMonitorChoice {
@@ -2926,7 +3030,7 @@ mod tests {
         let ProtocolConfig::Rdp(saved) = config else {
             panic!("rdp config");
         };
-        saved.display.monitors
+        saved.settings().monitors
     }
 
     /// The monitor choice is saved by name with the monitors left out, and reopens as saved,
@@ -2947,7 +3051,7 @@ mod tests {
         assert_eq!(saved_monitors(&forms), wanted);
 
         let mut stored = stored_rdp();
-        stored.display.monitors = wanted.clone();
+        stored.display.monitors = Some(wanted.clone());
         let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
         assert_eq!(reopened.rdp.monitors, wanted);
         assert_eq!(saved_monitors(&reopened), wanted);
@@ -2986,7 +3090,12 @@ mod tests {
             ),
         ] {
             let mut stored = stored_rdp();
-            stored.display.monitors.left_out.insert(name);
+            stored
+                .display
+                .monitors
+                .get_or_insert_default()
+                .left_out
+                .insert(name);
             let forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
             assert_eq!(
                 forms.validate(ProtocolKind::Rdp, &none()),
@@ -3038,7 +3147,7 @@ mod tests {
             })
         );
         let mut stored = stored_rdp();
-        stored.channels = saved;
+        stored.channels = saved.into();
         let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
         assert_eq!(reopened.rdp.smartcard, Some(reader.clone()));
 
@@ -3071,7 +3180,7 @@ mod tests {
         let saved = saved_channels(&forms, &none());
         assert!(share(saved.clone()).sign_in_without_nla);
         let mut stored = stored_rdp();
-        stored.channels = saved;
+        stored.channels = saved.into();
         let ProtocolConfig::Rdp(applied) = ({
             let mut config = ProtocolConfig::Rdp(stored.clone());
             forms.apply(&mut config, &none());
@@ -3080,7 +3189,7 @@ mod tests {
             panic!("rdp config");
         };
         assert_eq!(
-            applied.security,
+            applied.settings().security,
             RdpSecurity::Nla,
             "the NLA choice is its own"
         );
@@ -3221,13 +3330,16 @@ mod tests {
             panic!("vnc config");
         };
         assert_eq!(saved.host, "kvm");
-        assert_eq!(saved.display.security, VncSecurityPreference::VeNCrypt);
+        assert_eq!(
+            saved.display_settings().security,
+            VncSecurityPreference::VeNCrypt
+        );
         assert_eq!(saved.display.username.as_deref(), Some("ops"));
-        assert!(saved.display.view_only);
-        assert_eq!(saved.display.scale, VncScaleMode::Fit);
-        assert_eq!(saved.display.clipboard, VncClipboard::Both);
+        assert!(saved.display_settings().view_only);
+        assert_eq!(saved.display_settings().scale, VncScaleMode::Fit);
+        assert_eq!(saved.display_settings().clipboard, VncClipboard::Both);
         assert!(
-            !saved.display.allow_plaintext_credentials,
+            !saved.display_settings().allow_plaintext_credentials,
             "the locked opt-in stays as stored"
         );
         assert_eq!(

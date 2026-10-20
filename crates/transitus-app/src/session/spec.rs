@@ -1406,6 +1406,238 @@ mod tests {
         );
     }
 
+    /// Whether `chain` goes through the frozen jump host `bastion` exactly when `via_bastion`.
+    fn routed_via_bastion(chain: Option<&ProxyChain>, via_bastion: bool, stem: &str) {
+        let route = chain.map(ProxyChain::describe);
+        assert_eq!(
+            route
+                .as_deref()
+                .is_some_and(|route| route.starts_with("bastion -> ")),
+            via_bastion,
+            "{stem}: {route:?}"
+        );
+        assert_eq!(route.is_some(), via_bastion, "{stem}");
+    }
+
+    /// The targets of the frozen RDP files, with the jump host (`bastion`) one of them names.
+    #[test]
+    fn v1_rdp_files_connect_with_the_values_they_store() {
+        use transitus_core::model::{
+            ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
+            RdpSecurity, RdpSmartCardShare,
+        };
+        use transitus_core::tab_title::TabTitle;
+
+        use crate::rdp_session::{RdpKey, RdpTarget};
+
+        let bastion = v1_session("ssh-agent-only");
+        let expected =
+            |n, name: &str, host: &str, port, security, credential: Option<u128>| RdpTarget {
+                key: RdpKey::Saved(SessionId(fixture_id(n))),
+                title: name.into(),
+                host: host.into(),
+                port,
+                security,
+                credential: credential.map(|n| CredentialRef(fixture_id(n))),
+                scale_percent: None,
+                reconnect_attempts: 5,
+                chain: None,
+                tab_title: TabTitle::default(),
+                folder: None,
+            };
+        let cases = [
+            (
+                "rdp",
+                RdpTarget {
+                    scale_percent: Some(150),
+                    reconnect_attempts: 0,
+                    ..expected(
+                        9,
+                        "desktop",
+                        "desktop.example",
+                        3390,
+                        RdpSecurity::TlsOnly,
+                        Some(113),
+                    )
+                },
+                true,
+                RdpChannelSettings {
+                    clipboard: ClipboardSharing::ToRemote,
+                    drive: Some(RdpDriveShare {
+                        read_only: true,
+                        ..RdpDriveShare::new("C:/share")
+                    }),
+                    smartcard: Some(RdpSmartCardShare {
+                        reader: "Reader 0".into(),
+                        sign_in_without_nla: true,
+                    }),
+                },
+                RdpMonitorChoice {
+                    on_monitors: true,
+                    left_out: ["DISPLAY2".to_owned()].into(),
+                    span: true,
+                },
+            ),
+            (
+                "rdp-default",
+                expected(
+                    14,
+                    "terminal-server",
+                    "ts.example",
+                    3389,
+                    RdpSecurity::Nla,
+                    None,
+                ),
+                false,
+                RdpChannelSettings::default(),
+                RdpMonitorChoice::default(),
+            ),
+            (
+                "rdp-shares",
+                RdpTarget {
+                    scale_percent: Some(125),
+                    reconnect_attempts: 3,
+                    ..expected(
+                        15,
+                        "build-host",
+                        "build.example",
+                        3389,
+                        RdpSecurity::Nla,
+                        Some(115),
+                    )
+                },
+                false,
+                RdpChannelSettings {
+                    clipboard: ClipboardSharing::Off,
+                    drive: Some(RdpDriveShare::new("D:/exchange")),
+                    smartcard: Some(RdpSmartCardShare {
+                        reader: "Reader 1".into(),
+                        sign_in_without_nla: false,
+                    }),
+                },
+                RdpMonitorChoice::default(),
+            ),
+        ];
+        for (stem, wanted, via_bastion, channels, monitors) in cases {
+            let session = v1_session(stem);
+            let target = RdpTarget::from_session(
+                &session,
+                &store(&[&bastion, &session]),
+                &ProxyMode::System,
+                false,
+            )
+            .expect("RDP")
+            .expect("connectable");
+            routed_via_bastion(target.chain.as_deref(), via_bastion, stem);
+            assert_eq!(
+                RdpTarget {
+                    chain: None,
+                    ..target
+                },
+                wanted,
+                "{stem}"
+            );
+            let settings = session.protocol.rdp().expect("RDP");
+            assert_eq!(settings.channels(), channels, "{stem}");
+            assert_eq!(
+                RdpChannelGate::default().apply(&settings.channels()),
+                channels,
+                "{stem}"
+            );
+            assert_eq!(settings.monitors, monitors, "{stem}");
+        }
+    }
+
+    /// The targets of the frozen VNC files: every security preference, view only and both
+    /// clipboard directions.
+    #[test]
+    fn v1_vnc_files_connect_with_the_values_they_store() {
+        use transitus_core::model::{
+            VncClipboard, VncDisplaySettings, VncScaleMode, VncSecurityPreference,
+        };
+        use transitus_core::tab_title::TabTitle;
+
+        use crate::vnc::VncKey;
+        use crate::vnc::connect::VncTarget;
+
+        let bastion = v1_session("ssh-agent-only");
+        let target = |n, name: &str, port, settings, credential: Option<u128>| VncTarget {
+            key: VncKey::Saved(SessionId(fixture_id(n))),
+            title: name.into(),
+            host: format!("{name}.example"),
+            port,
+            settings,
+            credential: credential.map(|n| CredentialRef(fixture_id(n))),
+            chain: None,
+            tab_title: TabTitle::default(),
+            folder: None,
+        };
+        let mut cases = vec![
+            (
+                "vnc",
+                VncTarget {
+                    title: "kiosk".into(),
+                    host: "kiosk.example".into(),
+                    ..target(
+                        10,
+                        "vnc",
+                        5901,
+                        VncDisplaySettings {
+                            security: VncSecurityPreference::VeNCrypt,
+                            allow_plaintext_credentials: true,
+                            username: Some("viewer".into()),
+                            view_only: true,
+                            scale: VncScaleMode::Fit,
+                            clipboard: VncClipboard::Both,
+                        },
+                        Some(114),
+                    )
+                },
+                false,
+            ),
+            (
+                "vnc-default",
+                target(16, "lab-vnc", 5900, VncDisplaySettings::default(), None),
+                false,
+            ),
+        ];
+        for (n, stem, security) in [
+            (17, "vnc-security-none", VncSecurityPreference::None),
+            (18, "vnc-security-vncauth", VncSecurityPreference::VncAuth),
+            (19, "vnc-security-tight", VncSecurityPreference::Tight),
+            (20, "vnc-security-ra2", VncSecurityPreference::Ra2),
+            (21, "vnc-security-ard", VncSecurityPreference::Ard),
+        ] {
+            let settings = VncDisplaySettings {
+                security,
+                scale: VncScaleMode::Actual,
+                clipboard: VncClipboard::FromRemote,
+                ..VncDisplaySettings::default()
+            };
+            cases.push((stem, target(n, stem, 5900, settings, Some(n + 100)), true));
+        }
+        for (stem, wanted, via_bastion) in cases {
+            let session = v1_session(stem);
+            let resolved = VncTarget::from_session(
+                &session,
+                &store(&[&bastion, &session]),
+                &ProxyMode::System,
+                false,
+            )
+            .expect("VNC")
+            .expect("connectable");
+            routed_via_bastion(resolved.chain.as_ref(), via_bastion, stem);
+            assert_eq!(
+                VncTarget {
+                    chain: None,
+                    ..resolved
+                },
+                wanted,
+                "{stem}"
+            );
+        }
+    }
+
     #[test]
     fn a_jump_host_becomes_a_chain() {
         let jump = ssh_session("bastion", None);
@@ -1963,9 +2195,10 @@ mod tests {
                     display: Default::default(),
                     credential: None,
                     proxy: None,
-                    security: Default::default(),
-                    reconnect_attempts: 3,
+                    security: Some(Default::default()),
+                    reconnect_attempts: Some(3),
                     channels: Default::default(),
+                    action_bar: None,
                 }),
             )
         }
@@ -1979,6 +2212,7 @@ mod tests {
                     display: Default::default(),
                     credential: None,
                     proxy: None,
+                    action_bar: None,
                 }),
             )
         }

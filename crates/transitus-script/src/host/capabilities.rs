@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use transitus_core::model::{CredentialRef, ProtocolConfig};
+use transitus_core::model::{CredentialRef, ProtocolConfig, RdpShare};
 
 use crate::api::{ApiError, ErrorKind, Request, SecretGrant};
 use crate::rpc::Scope;
@@ -275,7 +275,7 @@ impl Capabilities {
             )));
         }
         if let Some(ProtocolConfig::Rdp(rdp)) = saved_protocol(request)
-            && let Some(drive) = &rdp.channels.drive
+            && let Some(RdpShare::On(drive)) = &rdp.channels.drive
         {
             self.check_drive_share(&drive.path)?;
         }

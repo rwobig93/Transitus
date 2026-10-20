@@ -361,8 +361,8 @@ export type ProtocolConfig =
 	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; credential?: string | null; host: string; port: number; proxy?: ProxyRef | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: string | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
-	| { protocol: "Rdp"; channels?: RdpChannelSettings; credential?: string | null; display: RdpDisplaySettings; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number; security?: RdpSecurity }
-	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null }
+	| { protocol: "Rdp"; action_bar?: boolean | null; channels?: RdpChannelOverrides; credential?: string | null; display: RdpDisplayOverrides; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
+	| { protocol: "Vnc"; action_bar?: boolean | null; credential?: string | null; display: VncDisplayOverrides; host: string; port: number; proxy?: ProxyRef | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
 	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
@@ -394,22 +394,22 @@ export interface ProxyRefSocksValue {
 	version?: SocksVersion;
 }
 
-/** What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader. */
-export interface RdpChannelSettings {
-	/** Clipboard text directions. */
-	clipboard?: VncClipboard;
-	/** The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk. */
-	drive?: RdpDriveShare | null;
-	/** The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server. */
-	smartcard?: RdpSmartCardShare | null;
+/** The channels an RDP session stores (7-4); a unit left out inherits. */
+export interface RdpChannelOverrides {
+	/** Clipboard text directions; absent inherits (both). */
+	clipboard?: VncClipboard | null;
+	/** The one local folder the server may use as a drive; absent inherits (none). */
+	drive?: RdpDriveShareChoice | null;
+	/** The one local smart card reader the server may use (7-11); absent inherits (none). */
+	smartcard?: RdpSmartCardShareChoice | null;
 }
 
-/** RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's. */
-export interface RdpDisplaySettings {
-	/** Which local monitors the session uses; the default is a window (tab). */
-	monitors?: RdpMonitorChoice;
-	/** Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale. */
-	scale_percent?: number | null;
+/** RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window. */
+export interface RdpDisplayOverrides {
+	/** Which local monitors the session uses; absent inherits (a window, the tab). */
+	monitors?: RdpMonitorChoice | null;
+	/** Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale). */
+	scale_percent?: RdpScale | null;
 }
 
 /** A local folder shared with an RDP server as a drive (7-4). */
@@ -418,6 +418,8 @@ export interface RdpDriveShare {
 	/** The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write. */
 	read_only?: boolean;
 }
+
+export type RdpDriveShareChoice = "off" | RdpDriveShare;
 
 /** The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected. */
 export interface RdpMonitorChoice {
@@ -429,6 +431,8 @@ export interface RdpMonitorChoice {
 	span?: boolean;
 }
 
+export type RdpScale = "follow_os" | number;
+
 /** How an RDP session authenticates before the desktop is shown (security.md section 4). */
 export type RdpSecurity =
 	/** Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must support it or the connection fails. The default. */
@@ -437,17 +441,19 @@ export type RdpSecurity =
 	| "TlsOnly";
 
 export interface RdpSessionConfig {
-	/** Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else. */
-	channels?: RdpChannelSettings;
+	/** Show the action bar over the remote desktop; absent inherits (shown). */
+	action_bar?: boolean | null;
+	/** Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else). */
+	channels?: RdpChannelOverrides;
 	credential?: string | null;
-	display: RdpDisplaySettings;
+	display: RdpDisplayOverrides;
 	host: string;
 	port: number;
 	proxy?: ProxyRef | null;
-	/** How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. */
-	reconnect_attempts?: number;
-	/** Sessions saved before 7-2 have none and get NLA. */
-	security?: RdpSecurity;
+	/** How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5). */
+	reconnect_attempts?: number | null;
+	/** How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2. */
+	security?: RdpSecurity | null;
 }
 
 /** A local smart card reader redirected to an RDP server (7-11), by its PC/SC name. */
@@ -456,6 +462,8 @@ export interface RdpSmartCardShare {
 	/** 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]). */
 	sign_in_without_nla?: boolean;
 }
+
+export type RdpSmartCardShareChoice = "off" | RdpSmartCardShare;
 
 export interface ReadScrollbackRequest {
 	/** How many of the newest scrollback lines to return. */
@@ -687,19 +695,20 @@ export interface VaultRef {
 /** Clipboard directions a VNC session allows (deny by default, like OSC 52). */
 export type VncClipboard = "Off" | "ToRemote" | "FromRemote" | "Both";
 
-/** VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's. */
-export interface VncDisplaySettings {
-	/** VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in. */
-	allow_plaintext_credentials?: boolean;
-	/** Which clipboard directions are enabled; none by default. */
-	clipboard?: VncClipboard;
-	scale?: VncScaleMode;
-	/** Which RFB security type to negotiate. */
-	security?: VncSecurityPreference;
+/** VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's. */
+export interface VncDisplayOverrides {
+	/** VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off). */
+	allow_plaintext_credentials?: boolean | null;
+	/** Which clipboard directions are enabled; absent inherits (none). */
+	clipboard?: VncClipboard | null;
+	/** How the remote desktop is scaled into the tab; absent inherits (smart). */
+	scale?: VncScaleMode | null;
+	/** Which RFB security type to negotiate; absent inherits (the strongest both sides offer). */
+	security?: VncSecurityPreference | null;
 	/** Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential. */
 	username?: string | null;
-	/** Open the session in view-only mode (no keyboard, pointer or clipboard sent). */
-	view_only?: boolean;
+	/** Open the session in view-only mode; absent inherits (off). */
+	view_only?: boolean | null;
 }
 
 /** How the remote desktop is scaled into the tab. */
@@ -723,8 +732,10 @@ export type VncSecurityPreference =
 	| "Ard";
 
 export interface VncSessionConfig {
+	/** Show the action bar over the remote desktop; absent inherits (shown). */
+	action_bar?: boolean | null;
 	credential?: string | null;
-	display: VncDisplaySettings;
+	display: VncDisplayOverrides;
 	host: string;
 	port: number;
 	proxy?: ProxyRef | null;

@@ -167,9 +167,10 @@ fn sessions() -> Vec<Session> {
                 display: Default::default(),
                 credential: None,
                 proxy: None,
-                security: Default::default(),
-                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+                security: Some(Default::default()),
+                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
                 channels: Default::default(),
+                action_bar: None,
             }),
         ),
         session(
@@ -184,6 +185,7 @@ fn sessions() -> Vec<Session> {
                 display: Default::default(),
                 credential: None,
                 proxy: None,
+                action_bar: None,
             }),
         ),
         session(

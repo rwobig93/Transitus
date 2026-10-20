@@ -1,0 +1,19 @@
+id = "7a3c0000-0000-4000-8000-000000000010"
+name = "lab-vnc"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Vnc"
+host = "lab-vnc.example"
+port = 5900
+
+[protocol.display]
+security = "Auto"
+allow_plaintext_credentials = false
+view_only = false
+scale = "Smart"
+clipboard = "Off"
+
+[terminal]
+logging = "inherit"

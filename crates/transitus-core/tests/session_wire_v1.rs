@@ -592,6 +592,78 @@ mod samples {
                 proxy: None,
             }),
         );
+        let rdp_default = session(
+            14,
+            "terminal-server",
+            ProtocolConfigV1::Rdp(RdpSessionConfigV1 {
+                host: "ts.example".into(),
+                ..rdp_default_config()
+            }),
+        );
+        let rdp_shares = session(
+            15,
+            "build-host",
+            ProtocolConfigV1::Rdp(RdpSessionConfigV1 {
+                host: "build.example".into(),
+                display: RdpDisplaySettingsV1 {
+                    scale_percent: Some(125),
+                    monitors: RdpMonitorChoiceV1::default(),
+                },
+                credential: Some(CredentialRef(id(115))),
+                reconnect_attempts: 3,
+                channels: RdpChannelSettingsV1 {
+                    clipboard: VncClipboard::Off,
+                    drive: Some(RdpDriveShareV1 {
+                        path: "D:/exchange".into(),
+                        read_only: false,
+                    }),
+                    smartcard: Some(RdpSmartCardShareV1 {
+                        reader: "Reader 1".into(),
+                        sign_in_without_nla: false,
+                    }),
+                },
+                ..rdp_default_config()
+            }),
+        );
+        let vnc_default = session(
+            16,
+            "lab-vnc",
+            ProtocolConfigV1::Vnc(VncSessionConfigV1 {
+                host: "lab-vnc.example".into(),
+                port: 5900,
+                display: VncDisplaySettingsV1::default(),
+                credential: None,
+                proxy: None,
+            }),
+        );
+        let vnc_security = [
+            ("vnc-security-none", VncSecurityPreference::None),
+            ("vnc-security-vncauth", VncSecurityPreference::VncAuth),
+            ("vnc-security-tight", VncSecurityPreference::Tight),
+            ("vnc-security-ra2", VncSecurityPreference::Ra2),
+            ("vnc-security-ard", VncSecurityPreference::Ard),
+        ]
+        .into_iter()
+        .zip(17..)
+        .map(|((stem, security), n)| {
+            let sample = session(
+                n,
+                stem,
+                ProtocolConfigV1::Vnc(VncSessionConfigV1 {
+                    host: format!("{stem}.example"),
+                    port: 5900,
+                    display: VncDisplaySettingsV1 {
+                        security,
+                        scale: VncScaleMode::Actual,
+                        clipboard: VncClipboard::FromRemote,
+                        ..VncDisplaySettingsV1::default()
+                    },
+                    credential: Some(CredentialRef(id(n + 100))),
+                    proxy: Some(ProxyRef::Session(SessionId(id(2)))),
+                }),
+            );
+            (stem, sample)
+        });
         vec![
             ("ssh-full", ssh_full),
             ("ssh-agent-only", ssh_agent_only),
@@ -606,7 +678,26 @@ mod samples {
             ("ftp-plain", ftp(11, FtpSecurity::Plain, 21)),
             ("ftp-explicit", ftp(12, FtpSecurity::ExplicitTls, 2121)),
             ("ftp-implicit", ftp(13, FtpSecurity::ImplicitTls, 990)),
+            ("rdp-default", rdp_default),
+            ("rdp-shares", rdp_shares),
+            ("vnc-default", vnc_default),
         ]
+        .into_iter()
+        .chain(vnc_security)
+        .collect()
+    }
+
+    fn rdp_default_config() -> RdpSessionConfigV1 {
+        RdpSessionConfigV1 {
+            host: String::new(),
+            port: 3389,
+            display: RdpDisplaySettingsV1::default(),
+            credential: None,
+            proxy: None,
+            security: RdpSecurity::Nla,
+            reconnect_attempts: 5,
+            channels: RdpChannelSettingsV1::default(),
+        }
     }
 }
 
@@ -716,13 +807,19 @@ fn a_frozen_file_survives_a_load_and_save_through_the_store() {
 
 mod written {
     use transitus_core::model::{
-        ColorProfileId, DataBits, FlowControl, FtpSecurity, FtpSessionConfig, HighlightProfileId,
-        Parity, ProfileChoice, ProtocolConfig, SerialSessionConfig, Session, SessionId,
+        ClipboardSharing, ColorProfileId, DataBits, FlowControl, FtpSecurity, FtpSessionConfig,
+        HighlightProfileId, Parity, ProfileChoice, ProtocolConfig, RdpChannelOverrides,
+        RdpDisplayOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale, RdpSecurity,
+        RdpSessionConfig, RdpShare, RdpSmartCardShare, SerialSessionConfig, Session, SessionId,
         SessionLogging, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
-        TelnetSessionConfig, TerminalSettings, TransferMode, X11Mode, X11Settings,
+        TelnetSessionConfig, TerminalSettings, TransferMode, VncClipboard, VncDisplayOverrides,
+        VncScaleMode, VncSecurityPreference, VncSessionConfig, X11Mode, X11Settings,
     };
 
-    use super::v1::{ProtocolConfigV1, SessionLoggingV1, SessionV1};
+    use super::v1::{
+        ProtocolConfigV1, RdpChannelSettingsV1, RdpDisplaySettingsV1, RdpDriveShareV1,
+        RdpMonitorChoiceV1, RdpSmartCardShareV1, SessionLoggingV1, SessionV1, VncDisplaySettingsV1,
+    };
     use super::{store_read, store_text};
 
     fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
@@ -785,6 +882,25 @@ mod written {
                 passive: None,
                 proxy: None,
             }),
+            "rdp" => ProtocolConfig::Rdp(RdpSessionConfig {
+                host: "h".into(),
+                port: 3389,
+                display: RdpDisplayOverrides::default(),
+                credential: None,
+                proxy: None,
+                security: None,
+                reconnect_attempts: None,
+                channels: RdpChannelOverrides::default(),
+                action_bar: None,
+            }),
+            "vnc" => ProtocolConfig::Vnc(VncSessionConfig {
+                host: "h".into(),
+                port: 5900,
+                display: VncDisplayOverrides::default(),
+                credential: None,
+                proxy: None,
+                action_bar: None,
+            }),
             other => panic!("{other}"),
         }
     }
@@ -801,7 +917,9 @@ mod written {
 
     #[test]
     fn a_session_with_every_unit_unset_is_written_with_the_baselines_v1_requires() {
-        for kind in ["ssh", "sftp", "scp", "telnet", "serial", "ftp"] {
+        for kind in [
+            "ssh", "sftp", "scp", "telnet", "serial", "ftp", "rdp", "vnc",
+        ] {
             let written = read_back(&session(blank(kind), TerminalSettings::default()));
             match written.protocol {
                 ProtocolConfigV1::Ssh(ssh)
@@ -838,10 +956,147 @@ mod written {
                         (FtpSecurity::ExplicitTls, true, 21)
                     );
                 }
-                other => panic!("{other:?}"),
+                ProtocolConfigV1::Rdp(rdp) => {
+                    assert_eq!(rdp.display, RdpDisplaySettingsV1::default());
+                    assert_eq!(
+                        (rdp.security, rdp.reconnect_attempts),
+                        (RdpSecurity::Nla, 5)
+                    );
+                    assert_eq!(rdp.channels, RdpChannelSettingsV1::default());
+                }
+                ProtocolConfigV1::Vnc(vnc) => {
+                    assert_eq!(vnc.display, VncDisplaySettingsV1::default());
+                }
             }
             assert_eq!(written.terminal, Default::default(), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_remote_desktop_session_keeps_its_display_table_while_every_unit_is_unset() {
+        for kind in ["rdp", "vnc"] {
+            let text = store_text(&session(blank(kind), TerminalSettings::default()));
+            assert!(text.contains("[protocol.display]\n"), "{kind}: {text}");
+            let json = serde_json::to_value(session(blank(kind), TerminalSettings::default()))
+                .expect("json");
+            assert!(json["protocol"]["display"].is_object(), "{kind}: {json}");
+        }
+    }
+
+    #[test]
+    fn remote_desktop_units_read_back_with_their_values() {
+        let mut rdp = blank("rdp");
+        if let ProtocolConfig::Rdp(config) = &mut rdp {
+            config.display = RdpDisplayOverrides {
+                scale_percent: Some(RdpScale::Percent(175)),
+                monitors: Some(RdpMonitorChoice {
+                    on_monitors: true,
+                    span: true,
+                    ..RdpMonitorChoice::default()
+                }),
+            };
+            config.security = Some(RdpSecurity::TlsOnly);
+            config.reconnect_attempts = Some(0);
+            config.channels = RdpChannelOverrides {
+                clipboard: Some(ClipboardSharing::Off),
+                drive: Some(RdpShare::On(RdpDriveShare {
+                    read_only: true,
+                    ..RdpDriveShare::new("C:/share")
+                })),
+                smartcard: Some(RdpShare::On(RdpSmartCardShare {
+                    reader: "Reader 0".into(),
+                    sign_in_without_nla: true,
+                })),
+            };
+            config.action_bar = Some(false);
+        }
+        let ProtocolConfigV1::Rdp(written) =
+            read_back(&session(rdp, TerminalSettings::default())).protocol
+        else {
+            panic!("rdp");
+        };
+        assert_eq!(
+            written.display,
+            RdpDisplaySettingsV1 {
+                scale_percent: Some(175),
+                monitors: RdpMonitorChoiceV1 {
+                    on_monitors: true,
+                    span: true,
+                    ..RdpMonitorChoiceV1::default()
+                },
+            }
+        );
+        assert_eq!(
+            (written.security, written.reconnect_attempts),
+            (RdpSecurity::TlsOnly, 0)
+        );
+        assert_eq!(
+            written.channels,
+            RdpChannelSettingsV1 {
+                clipboard: ClipboardSharing::Off,
+                drive: Some(RdpDriveShareV1 {
+                    path: "C:/share".into(),
+                    read_only: true,
+                }),
+                smartcard: Some(RdpSmartCardShareV1 {
+                    reader: "Reader 0".into(),
+                    sign_in_without_nla: true,
+                }),
+            }
+        );
+
+        let mut vnc = blank("vnc");
+        if let ProtocolConfig::Vnc(config) = &mut vnc {
+            config.display = VncDisplayOverrides {
+                security: Some(VncSecurityPreference::Ard),
+                allow_plaintext_credentials: Some(true),
+                username: Some("viewer".into()),
+                view_only: Some(true),
+                scale: Some(VncScaleMode::Actual),
+                clipboard: Some(VncClipboard::Both),
+            };
+            config.action_bar = Some(false);
+        }
+        let ProtocolConfigV1::Vnc(written) =
+            read_back(&session(vnc, TerminalSettings::default())).protocol
+        else {
+            panic!("vnc");
+        };
+        assert_eq!(
+            written.display,
+            VncDisplaySettingsV1 {
+                security: VncSecurityPreference::Ard,
+                allow_plaintext_credentials: true,
+                username: Some("viewer".into()),
+                view_only: true,
+                scale: VncScaleMode::Actual,
+                clipboard: VncClipboard::Both,
+            }
+        );
+    }
+
+    #[test]
+    fn following_the_os_scale_and_sharing_nothing_are_written_as_v1_writes_them() {
+        let mut rdp = blank("rdp");
+        if let ProtocolConfig::Rdp(config) = &mut rdp {
+            config.display.scale_percent = Some(RdpScale::FollowOs);
+            config.channels.drive = Some(RdpShare::Off);
+            config.channels.smartcard = Some(RdpShare::Off);
+        }
+        let session = session(rdp, TerminalSettings::default());
+        let text = store_text(&session);
+        assert!(
+            !text.contains("follow_os") && !text.contains("\"off\""),
+            "{text}"
+        );
+        let ProtocolConfigV1::Rdp(written) = read_back(&session).protocol else {
+            panic!("rdp");
+        };
+        assert_eq!(written.display.scale_percent, None);
+        assert_eq!(
+            (written.channels.drive, written.channels.smartcard),
+            (None, None)
+        );
     }
 
     #[test]
@@ -960,6 +1215,10 @@ mod written {
             serde_json::json!({ "protocol": "Telnet", "host": "h", "port": 23,
                                 "credential": null, "proxy": null }),
             serde_json::json!({ "protocol": "Serial", "port": "COM1", "credential": null }),
+            serde_json::json!({ "protocol": "Rdp", "host": "h", "port": 3389, "display": {},
+                                "credential": null, "proxy": null }),
+            serde_json::json!({ "protocol": "Vnc", "host": "h", "port": 5900, "display": {},
+                                "credential": null, "proxy": null }),
         ] {
             let created: Session = serde_json::from_value(serde_json::json!({
                 "id": SessionId::random(), "name": "s", "tags": [], "protocol": protocol,

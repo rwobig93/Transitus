@@ -5066,7 +5066,7 @@ mod tests {
     mod unlock_before_connect {
         use transitus_core::logging::Secret;
         use transitus_core::model::{
-            CredentialRef, ProtocolConfig, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
+            CredentialRef, ProtocolConfig, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig,
             Session, TerminalSettings, VncDisplaySettings, VncSessionConfig,
         };
         use transitus_core::storage::TypedStore;
@@ -5137,12 +5137,13 @@ mod tests {
                 ProtocolConfig::Rdp(RdpSessionConfig {
                     host: "win.example".into(),
                     port: 3389,
-                    display: RdpDisplaySettings::default(),
+                    display: RdpDisplayOverrides::default(),
                     credential: Some(credential),
                     proxy: None,
-                    security: RdpSecurity::Nla,
-                    reconnect_attempts: 3,
+                    security: Some(RdpSecurity::Nla),
+                    reconnect_attempts: Some(3),
                     channels: Default::default(),
+                    action_bar: None,
                 }),
             )
         }
@@ -5153,9 +5154,10 @@ mod tests {
                 ProtocolConfig::Vnc(VncSessionConfig {
                     host: "127.0.0.1".into(),
                     port,
-                    display: VncDisplaySettings::default(),
+                    display: VncDisplaySettings::default().into(),
                     credential: Some(credential),
                     proxy: None,
+                    action_bar: None,
                 }),
             )
         }

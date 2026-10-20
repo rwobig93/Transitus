@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
     DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplaySettings, RdpSecurity,
+    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
     StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
@@ -838,12 +838,13 @@ impl MappedSession {
             Kind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
                 host: host.clone(),
                 port,
-                display: RdpDisplaySettings::default(),
+                display: RdpDisplayOverrides::default(),
                 credential: None,
                 proxy: None,
-                security: RdpSecurity::default(),
-                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
-                channels: RdpChannelSettings::default(),
+                security: Some(RdpSecurity::default()),
+                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+                channels: RdpChannelSettings::default().into(),
+                action_bar: None,
             }),
             Kind::Serial => unreachable!("serial sessions are mapped by `serial`"),
         };

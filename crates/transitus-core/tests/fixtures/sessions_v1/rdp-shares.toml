@@ -1,0 +1,28 @@
+id = "7a3c0000-0000-4000-8000-00000000000f"
+name = "build-host"
+tags = []
+schema_version = 1
+
+[protocol]
+protocol = "Rdp"
+host = "build.example"
+port = 3389
+credential = "7a3c0000-0000-4000-8000-000000000073"
+security = "Nla"
+reconnect_attempts = 3
+
+[protocol.display]
+scale_percent = 125
+
+[protocol.channels]
+clipboard = "Off"
+
+[protocol.channels.drive]
+path = "D:/exchange"
+
+[protocol.channels.smartcard]
+reader = "Reader 1"
+sign_in_without_nla = false
+
+[terminal]
+logging = "inherit"

@@ -519,22 +519,26 @@ class ProtocolConfigSerial(TypedDict):
 
 class ProtocolConfigRdp(TypedDict):
 	protocol: Literal["Rdp"]
-	channels: NotRequired[RdpChannelSettings]
-	"""Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else."""
+	action_bar: NotRequired[bool | None]
+	"""Show the action bar over the remote desktop; absent inherits (shown)."""
+	channels: NotRequired[RdpChannelOverrides]
+	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[str | None]
-	display: RdpDisplaySettings
+	display: RdpDisplayOverrides
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	reconnect_attempts: NotRequired[int]
-	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off."""
-	security: NotRequired[RdpSecurity]
-	"""Sessions saved before 7-2 have none and get NLA."""
+	reconnect_attempts: NotRequired[int | None]
+	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
+	security: NotRequired[RdpSecurity | None]
+	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
 
 class ProtocolConfigVnc(TypedDict):
 	protocol: Literal["Vnc"]
+	action_bar: NotRequired[bool | None]
+	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	credential: NotRequired[str | None]
-	display: VncDisplaySettings
+	display: VncDisplayOverrides
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]
@@ -627,23 +631,23 @@ class ProxyRefSocksValue(TypedDict):
 	"""Proxy user name (SOCKS5) or user id (SOCKS4/4a)."""
 	version: NotRequired[SocksVersion]
 
-class RdpChannelSettings(TypedDict):
-	"""What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader."""
+class RdpChannelOverrides(TypedDict):
+	"""The channels an RDP session stores (7-4); a unit left out inherits."""
 
-	clipboard: NotRequired[VncClipboard]
-	"""Clipboard text directions."""
-	drive: NotRequired[RdpDriveShare | None]
-	"""The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk."""
-	smartcard: NotRequired[RdpSmartCardShare | None]
-	"""The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server."""
+	clipboard: NotRequired[VncClipboard | None]
+	"""Clipboard text directions; absent inherits (both)."""
+	drive: NotRequired[RdpDriveShareChoice | None]
+	"""The one local folder the server may use as a drive; absent inherits (none)."""
+	smartcard: NotRequired[RdpSmartCardShareChoice | None]
+	"""The one local smart card reader the server may use (7-11); absent inherits (none)."""
 
-class RdpDisplaySettings(TypedDict):
-	"""RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's."""
+class RdpDisplayOverrides(TypedDict):
+	"""RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window."""
 
-	monitors: NotRequired[RdpMonitorChoice]
-	"""Which local monitors the session uses; the default is a window (tab)."""
-	scale_percent: NotRequired[int | None]
-	"""Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale."""
+	monitors: NotRequired[RdpMonitorChoice | None]
+	"""Which local monitors the session uses; absent inherits (a window, the tab)."""
+	scale_percent: NotRequired[RdpScale | None]
+	"""Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale)."""
 
 class RdpDriveShare(TypedDict):
 	"""A local folder shared with an RDP server as a drive (7-4)."""
@@ -651,6 +655,8 @@ class RdpDriveShare(TypedDict):
 	path: str
 	read_only: NotRequired[bool]
 	"""The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write."""
+
+RdpDriveShareChoice: TypeAlias = Literal["off"] | RdpDriveShare
 
 class RdpMonitorChoice(TypedDict):
 	"""The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected."""
@@ -662,21 +668,25 @@ class RdpMonitorChoice(TypedDict):
 	span: NotRequired[bool]
 	"""One desktop spanning the selected monitors instead of one per monitor."""
 
+RdpScale: TypeAlias = Literal["follow_os"] | int
+
 # How an RDP session authenticates before the desktop is shown (security.md section 4).
 RdpSecurity: TypeAlias = Literal["Nla", "TlsOnly"]
 
 class RdpSessionConfig(TypedDict):
-	channels: NotRequired[RdpChannelSettings]
-	"""Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else."""
+	action_bar: NotRequired[bool | None]
+	"""Show the action bar over the remote desktop; absent inherits (shown)."""
+	channels: NotRequired[RdpChannelOverrides]
+	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[str | None]
-	display: RdpDisplaySettings
+	display: RdpDisplayOverrides
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]
-	reconnect_attempts: NotRequired[int]
-	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off."""
-	security: NotRequired[RdpSecurity]
-	"""Sessions saved before 7-2 have none and get NLA."""
+	reconnect_attempts: NotRequired[int | None]
+	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
+	security: NotRequired[RdpSecurity | None]
+	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
 
 class RdpSmartCardShare(TypedDict):
 	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""
@@ -684,6 +694,8 @@ class RdpSmartCardShare(TypedDict):
 	reader: str
 	sign_in_without_nla: NotRequired[bool]
 	"""7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`])."""
+
+RdpSmartCardShareChoice: TypeAlias = Literal["off"] | RdpSmartCardShare
 
 class ReadScrollbackRequest(TypedDict):
 	lines: int
@@ -895,20 +907,21 @@ class VaultRef(TypedDict):
 # Clipboard directions a VNC session allows (deny by default, like OSC 52).
 VncClipboard: TypeAlias = Literal["Off", "ToRemote", "FromRemote", "Both"]
 
-class VncDisplaySettings(TypedDict):
-	"""VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's."""
+class VncDisplayOverrides(TypedDict):
+	"""VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's."""
 
-	allow_plaintext_credentials: NotRequired[bool]
-	"""VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in."""
-	clipboard: NotRequired[VncClipboard]
-	"""Which clipboard directions are enabled; none by default."""
-	scale: NotRequired[VncScaleMode]
-	security: NotRequired[VncSecurityPreference]
-	"""Which RFB security type to negotiate."""
+	allow_plaintext_credentials: NotRequired[bool | None]
+	"""VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off)."""
+	clipboard: NotRequired[VncClipboard | None]
+	"""Which clipboard directions are enabled; absent inherits (none)."""
+	scale: NotRequired[VncScaleMode | None]
+	"""How the remote desktop is scaled into the tab; absent inherits (smart)."""
+	security: NotRequired[VncSecurityPreference | None]
+	"""Which RFB security type to negotiate; absent inherits (the strongest both sides offer)."""
 	username: NotRequired[str | None]
 	"""Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential."""
-	view_only: NotRequired[bool]
-	"""Open the session in view-only mode (no keyboard, pointer or clipboard sent)."""
+	view_only: NotRequired[bool | None]
+	"""Open the session in view-only mode; absent inherits (off)."""
 
 # How the remote desktop is scaled into the tab.
 VncScaleMode: TypeAlias = Literal["Fit", "Smart", "Actual"]
@@ -917,8 +930,10 @@ VncScaleMode: TypeAlias = Literal["Fit", "Smart", "Actual"]
 VncSecurityPreference: TypeAlias = Literal["Auto", "None", "VncAuth", "VeNCrypt", "Tight"] | Literal["Ra2"] | Literal["Ard"]
 
 class VncSessionConfig(TypedDict):
+	action_bar: NotRequired[bool | None]
+	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	credential: NotRequired[str | None]
-	display: VncDisplaySettings
+	display: VncDisplayOverrides
 	host: str
 	port: int
 	proxy: NotRequired[ProxyRef | None]

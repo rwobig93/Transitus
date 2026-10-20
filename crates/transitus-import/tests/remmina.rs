@@ -128,7 +128,7 @@ fn an_rdp_profile_maps_the_target_and_its_security() {
     };
     assert_eq!(rdp.host, "win-jump.example.test");
     assert_eq!(rdp.port, 3390);
-    assert_eq!(rdp.security, RdpSecurity::TlsOnly);
+    assert_eq!(rdp.security, Some(RdpSecurity::TlsOnly));
     assert_eq!(rdp.proxy, None);
 }
 
@@ -142,9 +142,12 @@ fn disableclipboard_turns_the_rdp_clipboard_off_and_its_absence_keeps_both() {
         }
     };
 
-    assert_eq!(clipboard("disableclipboard=1"), ClipboardSharing::Off);
-    assert_eq!(clipboard("disableclipboard=0"), ClipboardSharing::Both);
-    assert_eq!(clipboard(""), ClipboardSharing::Both);
+    assert_eq!(clipboard("disableclipboard=1"), Some(ClipboardSharing::Off));
+    assert_eq!(
+        clipboard("disableclipboard=0"),
+        Some(ClipboardSharing::Both)
+    );
+    assert_eq!(clipboard(""), Some(ClipboardSharing::Both));
 }
 
 #[test]
@@ -169,7 +172,7 @@ fn rdp_security_defaults_to_nla_and_legacy_modes_are_reported() {
         ("ext", RdpSecurity::Nla, true),
     ] {
         let bundle = rdp(value);
-        assert_eq!(security(&bundle), expected, "security={value}");
+        assert_eq!(security(&bundle), Some(expected), "security={value}");
         assert_eq!(
             unmapped(&bundle, "p").contains(&"security".to_owned()),
             reported,
@@ -188,7 +191,7 @@ fn a_vnc_profile_maps_the_display_number_user_and_view_only() {
     assert_eq!(vnc.host, "10.0.0.20");
     assert_eq!(vnc.port, 5901, "display :1");
     assert_eq!(vnc.display.username.as_deref(), Some("viewer"));
-    assert!(vnc.display.view_only);
+    assert_eq!(vnc.display.view_only, Some(true));
 }
 
 #[test]

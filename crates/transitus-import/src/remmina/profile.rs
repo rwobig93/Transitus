@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use transitus_core::model::{
     ClipboardSharing, CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
-    RdpChannelSettings, RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshAuthMethod,
+    RdpChannelSettings, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SshAuthMethod,
     SshSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
@@ -269,12 +269,13 @@ impl<'a> ProfileMapper<'a> {
         Ok(ProtocolConfig::Rdp(RdpSessionConfig {
             host,
             port,
-            display: RdpDisplaySettings::default(),
+            display: RdpDisplayOverrides::default(),
             credential,
             proxy: None,
-            security,
-            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
-            channels,
+            security: Some(security),
+            reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+            channels: channels.into(),
+            action_bar: None,
         }))
     }
 
@@ -310,9 +311,11 @@ impl<'a> ProfileMapper<'a> {
                 username,
                 view_only,
                 ..VncDisplaySettings::default()
-            },
+            }
+            .into(),
             credential,
             proxy: None,
+            action_bar: None,
         }))
     }
 

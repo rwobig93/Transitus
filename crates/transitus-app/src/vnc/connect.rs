@@ -84,7 +84,7 @@ impl VncTarget {
             title: session.name.clone(),
             host: config.host.clone(),
             port: config.port,
-            settings: config.display.clone(),
+            settings: config.display_settings(),
             credential: config.credential,
             chain,
             tab_title: session.terminal.tab_title.clone(),
@@ -540,9 +540,11 @@ mod tests {
                 display: VncDisplaySettings {
                     security,
                     ..VncDisplaySettings::default()
-                },
+                }
+                .into(),
                 credential: None,
                 proxy,
+                action_bar: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),

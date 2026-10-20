@@ -1061,13 +1061,16 @@ mod tests {
             "\tversion?: SocksVersion;",
             "export type SocksVersion =\n\t| \"v5\"\n\t/** IPv4 targets only, a user id but no password. */\n\t| \"v4\"\n",
             // RDP: security, monitor choice and the read-only drive share.
-            "security?: RdpSecurity }",
+            "security?: RdpSecurity | null }",
+            "scale_percent?: RdpScale | null;",
+            "drive?: RdpDriveShareChoice | null;",
             "export type RdpSecurity =\n\t/** Network Level Authentication",
             "export interface RdpMonitorChoice {",
             "\tleft_out?: string[];",
             "\tread_only?: boolean;",
             // VNC and the other protocols.
-            "{ protocol: \"Vnc\"; credential?: string | null; display: VncDisplaySettings;",
+            "{ protocol: \"Vnc\"; action_bar?: boolean | null; credential?: string | null; display: VncDisplayOverrides;",
+            "\tview_only?: boolean | null;",
             "export type VncSecurityPreference =",
             "{ protocol: \"Serial\"; baud_rate?: number | null;",
             "{ protocol: \"Telnet\";",

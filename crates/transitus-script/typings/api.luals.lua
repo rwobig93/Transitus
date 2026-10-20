@@ -465,19 +465,21 @@
 
 ---@class ProtocolConfigRdp
 ---@field protocol "Rdp"
----@field channels? RdpChannelSettings # Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else.
+---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
+---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? string
----@field display RdpDisplaySettings
+---@field display RdpDisplayOverrides
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef
----@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off.
----@field security? RdpSecurity # Sessions saved before 7-2 have none and get NLA.
+---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
+---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
 ---@class ProtocolConfigVnc
 ---@field protocol "Vnc"
+---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field credential? string
----@field display VncDisplaySettings
+---@field display VncDisplayOverrides
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef
@@ -551,21 +553,23 @@
 ---@field username? string # Proxy user name (SOCKS5) or user id (SOCKS4/4a).
 ---@field version? SocksVersion
 
---- What an RDP session shares with the server over virtual channels (7-4). By default only the clipboard, in both directions (the admin policy can turn it off); no local folder or smart card reader.
----@class RdpChannelSettings
----@field clipboard? VncClipboard # Clipboard text directions.
----@field drive? RdpDriveShare # The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk.
----@field smartcard? RdpSmartCardShare # The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server.
+--- The channels an RDP session stores (7-4); a unit left out inherits.
+---@class RdpChannelOverrides
+---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
+---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
+---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use (7-11); absent inherits (none).
 
---- RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's.
----@class RdpDisplaySettings
----@field monitors? RdpMonitorChoice # Which local monitors the session uses; the default is a window (tab).
----@field scale_percent? integer # Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
+--- RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window.
+---@class RdpDisplayOverrides
+---@field monitors? RdpMonitorChoice # Which local monitors the session uses; absent inherits (a window, the tab).
+---@field scale_percent? RdpScale # Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale).
 
 --- A local folder shared with an RDP server as a drive (7-4).
 ---@class RdpDriveShare
 ---@field path string
 ---@field read_only? boolean # The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write.
+
+---@alias RdpDriveShareChoice "off"|RdpDriveShare
 
 --- The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected.
 ---@class RdpMonitorChoice
@@ -573,25 +577,30 @@
 ---@field on_monitors? boolean # Full screen on the selected monitors instead of a tab.
 ---@field span? boolean # One desktop spanning the selected monitors instead of one per monitor.
 
+---@alias RdpScale "follow_os"|integer
+
 --- How an RDP session authenticates before the desktop is shown (security.md section 4).
 ---@alias RdpSecurity
 ---| "Nla" # Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must support it or the connection fails. The default.
 ---| "TlsOnly" # Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing warning is shown for the life of the session.
 
 ---@class RdpSessionConfig
----@field channels? RdpChannelSettings # Virtual channels (7-4); a session saved without them shares the clipboard both ways and nothing else.
+---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
+---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? string
----@field display RdpDisplaySettings
+---@field display RdpDisplayOverrides
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef
----@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off.
----@field security? RdpSecurity # Sessions saved before 7-2 have none and get NLA.
+---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
+---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
 --- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 ---@class RdpSmartCardShare
 ---@field reader string
 ---@field sign_in_without_nla? boolean # 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
+
+---@alias RdpSmartCardShareChoice "off"|RdpSmartCardShare
 
 ---@class ReadScrollbackRequest
 ---@field lines integer # How many of the newest scrollback lines to return.
@@ -775,14 +784,14 @@
 --- Clipboard directions a VNC session allows (deny by default, like OSC 52).
 ---@alias VncClipboard "Off"|"ToRemote"|"FromRemote"|"Both"
 
---- VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's.
----@class VncDisplaySettings
----@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.
----@field clipboard? VncClipboard # Which clipboard directions are enabled; none by default.
----@field scale? VncScaleMode
----@field security? VncSecurityPreference # Which RFB security type to negotiate.
+--- VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's.
+---@class VncDisplayOverrides
+---@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).
+---@field clipboard? VncClipboard # Which clipboard directions are enabled; absent inherits (none).
+---@field scale? VncScaleMode # How the remote desktop is scaled into the tab; absent inherits (smart).
+---@field security? VncSecurityPreference # Which RFB security type to negotiate; absent inherits (the strongest both sides offer).
 ---@field username? string # Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential.
----@field view_only? boolean # Open the session in view-only mode (no keyboard, pointer or clipboard sent).
+---@field view_only? boolean # Open the session in view-only mode; absent inherits (off).
 
 --- How the remote desktop is scaled into the tab.
 ---@alias VncScaleMode
@@ -801,8 +810,9 @@
 ---| "Ard" # Apple Remote Desktop.
 
 ---@class VncSessionConfig
+---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field credential? string
----@field display VncDisplaySettings
+---@field display VncDisplayOverrides
 ---@field host string
 ---@field port integer
 ---@field proxy? ProxyRef

@@ -173,9 +173,10 @@ mod tests {
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port,
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy,
+            action_bar: None,
         })
     }
 

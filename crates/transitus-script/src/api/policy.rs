@@ -46,7 +46,7 @@ fn locked(field: LockedSessionField) -> ApiError {
 mod tests {
     use transitus_core::model::{
         ClipboardSharing, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, RdpChannelSettings,
-        RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SessionId, SshSessionConfig,
+        RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SessionId, SshSessionConfig,
         SshSessionOptions, TerminalSettings, X11Mode, X11Settings,
     };
 
@@ -62,12 +62,13 @@ mod tests {
             protocol: ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "desk.example".into(),
                 port: 3389,
-                display: RdpDisplaySettings::default(),
+                display: RdpDisplayOverrides::default(),
                 credential: None,
                 proxy,
-                security: RdpSecurity::Nla,
-                reconnect_attempts: 5,
-                channels,
+                security: Some(RdpSecurity::Nla),
+                reconnect_attempts: Some(5),
+                channels: channels.into(),
+                action_bar: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),
@@ -90,7 +91,7 @@ mod tests {
         let ProtocolConfig::Rdp(config) = &mut session.protocol else {
             unreachable!("rdp session");
         };
-        config.security = RdpSecurity::TlsOnly;
+        config.security = Some(RdpSecurity::TlsOnly);
         session
     }
 

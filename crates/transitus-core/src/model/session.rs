@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::inherit::v1_wire;
 use crate::model::{
-    AlgorithmChoice, FtpOverrides, FtpSettings, ProtocolProfileId, SerialLineOverrides,
+    AlgorithmChoice, FtpOverrides, FtpSettings, ProtocolProfileId, RdpOverrides, RdpScale,
+    RdpSettings, RdpShare, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
     SerialLineSettings, SmartCardKey, SshConnectionOverrides, SshConnectionSettings,
-    SshExtrasOverrides, SshExtrasSettings, TelnetOverrides, TelnetSettings,
-    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
-    terminal_settings::TerminalSettings,
+    SshExtrasOverrides, SshExtrasSettings, TelnetOverrides, TelnetSettings, VncOverrides,
+    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -244,6 +245,14 @@ impl ProtocolConfig {
     pub fn ftp(&self) -> Option<FtpSettings> {
         match self {
             ProtocolConfig::Ftp(c) => Some(c.settings()),
+            _ => None,
+        }
+    }
+
+    /// The resolved RDP settings of an RDP session.
+    pub fn rdp(&self) -> Option<RdpSettings> {
+        match self {
+            ProtocolConfig::Rdp(c) => Some(c.settings()),
             _ => None,
         }
     }
@@ -487,18 +496,18 @@ impl SerialSessionConfig {
     }
 }
 
-/// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
-/// layout is 7-3's.
+/// RDP display negotiation as a session stores it (7-2); a unit left out inherits. The
+/// resolution always follows the window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
-pub struct RdpDisplaySettings {
+pub struct RdpDisplayOverrides {
     /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
-    /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
-    #[serde(default)]
-    pub scale_percent: Option<u32>,
-    /// Which local monitors the session uses; the default is a window (tab).
-    #[serde(default, skip_serializing_if = "RdpMonitorChoice::is_default")]
-    pub monitors: RdpMonitorChoice,
+    /// scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale).
+    #[serde(default, serialize_with = "v1_wire::rdp_scale")]
+    pub scale_percent: Option<RdpScale>,
+    /// Which local monitors the session uses; absent inherits (a window, the tab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitors: Option<RdpMonitorChoice>,
 }
 
 /// Most monitors a [`RdpMonitorChoice`] may leave out.
@@ -567,42 +576,95 @@ pub enum RdpSecurity {
     TlsOnly,
 }
 
-/// Auto-reconnect attempts after a lost connection when a session saved before 7-2 has none.
+/// Auto-reconnect attempts after a lost connection when nothing else chooses.
 pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
-
-fn rdp_default_reconnect_attempts() -> u32 {
-    RDP_DEFAULT_RECONNECT_ATTEMPTS
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSessionConfig {
     pub host: String,
     pub port: u16,
-    pub display: RdpDisplaySettings,
+    pub display: RdpDisplayOverrides,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
-    /// Sessions saved before 7-2 have none and get NLA.
-    #[serde(default)]
-    pub security: RdpSecurity,
+    /// How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<RdpSecurity>,
     /// How many times a lost connection is retried with backoff before giving up; 0 turns
-    /// auto-reconnect off.
-    #[serde(default = "rdp_default_reconnect_attempts")]
-    pub reconnect_attempts: u32,
-    /// Virtual channels (7-4); a session saved without them shares the clipboard both ways and
-    /// nothing else.
+    /// auto-reconnect off. Absent inherits (5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_attempts: Option<u32>,
+    /// Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
     #[serde(default)]
-    pub channels: RdpChannelSettings,
+    pub channels: RdpChannelOverrides,
+    /// Show the action bar over the remote desktop; absent inherits (shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_bar: Option<bool>,
+}
+
+impl RdpSessionConfig {
+    /// The session's own units of the RDP group.
+    pub fn overrides(&self) -> RdpOverrides {
+        RdpOverrides {
+            security: self.security,
+            reconnect_attempts: self.reconnect_attempts,
+            scale: self.display.scale_percent,
+            monitors: self.display.monitors.clone(),
+            clipboard: self.channels.clipboard,
+            drive: self.channels.drive.clone(),
+            smartcard: self.channels.smartcard.clone(),
+        }
+    }
+
+    /// Security, display and channels: the session's own units over the built-in baseline.
+    pub fn settings(&self) -> RdpSettings {
+        self.overrides().effective()
+    }
+
+    /// The tab around the remote desktop: the session's own units over the built-in baseline.
+    pub fn ui(&self) -> RemoteDesktopUiSettings {
+        RemoteDesktopUiOverrides {
+            action_bar: self.action_bar,
+        }
+        .effective()
+    }
+}
+
+/// The channels an RDP session stores (7-4); a unit left out inherits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct RdpChannelOverrides {
+    /// Clipboard text directions; absent inherits (both).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<ClipboardSharing>,
+    /// The one local folder the server may use as a drive; absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::rdp_share")]
+    pub drive: Option<RdpShare<RdpDriveShare>>,
+    /// The one local smart card reader the server may use (7-11); absent inherits (none).
+    #[serde(default, serialize_with = "v1_wire::rdp_share")]
+    pub smartcard: Option<RdpShare<RdpSmartCardShare>>,
+}
+
+/// The units a file that stores `settings` loads as (every value set, a missing share unset),
+/// as it was written before field-level inheritance.
+impl From<RdpChannelSettings> for RdpChannelOverrides {
+    fn from(settings: RdpChannelSettings) -> Self {
+        Self {
+            clipboard: Some(settings.clipboard),
+            drive: settings.drive.map(RdpShare::On),
+            smartcard: settings.smartcard.map(RdpShare::On),
+        }
+    }
 }
 
 /// The clipboard directions a session shares. VNC (7-9) and RDP (7-4) offer the same choice.
 pub type ClipboardSharing = VncClipboard;
 
-/// What an RDP session shares with the server over virtual channels (7-4). By default only the
-/// clipboard, in both directions (the admin policy can turn it off); no local folder or smart
-/// card reader.
+/// What an RDP session shares with the server over virtual channels (7-4), resolved. By
+/// default only the clipboard, in both directions (the admin policy can turn it off); no local
+/// folder or smart card reader. Its table is the one sessions stored before field-level
+/// inheritance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RdpChannelSettings {
     /// Clipboard text directions.
@@ -722,10 +784,50 @@ impl RdpChannelGate {
     }
 }
 
-/// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
-/// load unchanged. Multi-monitor layout is 7-6's.
+/// VNC session settings as a session stores them (7-9); a unit left out inherits. The username
+/// is the session's own. Multi-monitor layout is 7-6's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct VncDisplayOverrides {
+    /// Which RFB security type to negotiate; absent inherits (the strongest both sides offer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<VncSecurityPreference>,
+    /// VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_plaintext_credentials: Option<bool>,
+    /// Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump
+    /// hosts on the way; the password comes from the session's vault credential.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Open the session in view-only mode; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_only: Option<bool>,
+    /// How the remote desktop is scaled into the tab; absent inherits (smart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<VncScaleMode>,
+    /// Which clipboard directions are enabled; absent inherits (none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<VncClipboard>,
+}
+
+/// The units a file that stores `settings` loads as (every value set), as it was written before
+/// field-level inheritance.
+impl From<VncDisplaySettings> for VncDisplayOverrides {
+    fn from(settings: VncDisplaySettings) -> Self {
+        Self {
+            security: Some(settings.security),
+            allow_plaintext_credentials: Some(settings.allow_plaintext_credentials),
+            username: settings.username,
+            view_only: Some(settings.view_only),
+            scale: Some(settings.scale),
+            clipboard: Some(settings.clipboard),
+        }
+    }
+}
+
+/// VNC session settings (7-9), resolved: what a connection uses. Its table is the one sessions
+/// stored before field-level inheritance.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VncDisplaySettings {
     /// Which RFB security type to negotiate.
@@ -797,9 +899,52 @@ impl VncClipboard {
 pub struct VncSessionConfig {
     pub host: String,
     pub port: u16,
-    pub display: VncDisplaySettings,
+    pub display: VncDisplayOverrides,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+    /// Show the action bar over the remote desktop; absent inherits (shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_bar: Option<bool>,
+}
+
+impl VncSessionConfig {
+    /// The session's own units of the VNC group.
+    pub fn overrides(&self) -> VncOverrides {
+        let display = &self.display;
+        VncOverrides {
+            security: display.security,
+            allow_plaintext_credentials: display.allow_plaintext_credentials,
+            view_only: display.view_only,
+            scale: display.scale,
+            clipboard: display.clipboard,
+        }
+    }
+
+    /// Security and display: the session's own units over the built-in baseline.
+    pub fn settings(&self) -> VncSettings {
+        self.overrides().effective()
+    }
+
+    /// What a connection uses: [`Self::settings`] and the session's username.
+    pub fn display_settings(&self) -> VncDisplaySettings {
+        let settings = self.settings();
+        VncDisplaySettings {
+            security: settings.security,
+            allow_plaintext_credentials: settings.allow_plaintext_credentials,
+            username: self.display.username.clone(),
+            view_only: settings.view_only,
+            scale: settings.scale,
+            clipboard: settings.clipboard,
+        }
+    }
+
+    /// The tab around the remote desktop: the session's own units over the built-in baseline.
+    pub fn ui(&self) -> RemoteDesktopUiSettings {
+        RemoteDesktopUiOverrides {
+            action_bar: self.action_bar,
+        }
+        .effective()
+    }
 }
 
 /// How an FTP session protects its connections.
@@ -1306,9 +1451,10 @@ mod tests {
     fn vnc_settings_saved_before_they_existed_load_as_safe_defaults_and_round_trip() {
         let old: VncSessionConfig =
             toml::from_str("host = \"kvm\"\nport = 5900\n[display]\n").expect("old session");
-        assert_eq!(old.display, VncDisplaySettings::default());
-        assert_eq!(old.display.clipboard, VncClipboard::Off);
-        assert!(!old.display.allow_plaintext_credentials && !old.display.view_only);
+        let display = old.display_settings();
+        assert_eq!(display, VncDisplaySettings::default());
+        assert_eq!(display.clipboard, VncClipboard::Off);
+        assert!(!display.allow_plaintext_credentials && !display.view_only);
 
         let config = VncSessionConfig {
             host: "kvm".into(),
@@ -1320,13 +1466,16 @@ mod tests {
                 view_only: true,
                 scale: VncScaleMode::Fit,
                 clipboard: VncClipboard::FromRemote,
-            },
+            }
+            .into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         };
         let text = toml::to_string(&config).expect("serialize");
         assert_eq!(toml::from_str::<VncSessionConfig>(&text).unwrap(), config);
-        assert!(config.display.clipboard.from_remote() && !config.display.clipboard.to_remote());
+        let clipboard = config.display_settings().clipboard;
+        assert!(clipboard.from_remote() && !clipboard.to_remote());
     }
 
     #[test]
@@ -1374,15 +1523,22 @@ mod tests {
         let ProtocolConfig::Rdp(config) = session.protocol else {
             panic!("rdp session");
         };
-        assert_eq!(config.security, RdpSecurity::Nla);
-        assert_eq!(config.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
-        assert_eq!(config.display.scale_percent, None);
-        assert_eq!(config.channels, RdpChannelSettings::default());
-        assert_eq!(config.channels.clipboard, ClipboardSharing::Both);
-        assert_eq!(config.channels.drive, None);
-        assert_eq!(config.channels.smartcard, None);
-        assert_eq!(config.display.monitors, RdpMonitorChoice::default());
-        assert!(!config.display.monitors.on_monitors && !config.display.monitors.span);
+        let settings = config.settings();
+        assert_eq!(settings.security, RdpSecurity::Nla);
+        assert_eq!(settings.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
+        assert_eq!(settings.scale.percent(), None);
+        let channels = settings.channels();
+        assert_eq!(channels, RdpChannelSettings::default());
+        assert_eq!(channels.clipboard, ClipboardSharing::Both);
+        assert_eq!(channels.drive, None);
+        assert_eq!(channels.smartcard, None);
+        assert_eq!(settings.monitors, RdpMonitorChoice::default());
+        assert!(!settings.monitors.on_monitors && !settings.monitors.span);
+        assert_eq!(
+            config.overrides(),
+            RdpOverrides::default(),
+            "every unit inherits"
+        );
 
         let resaved = toml::to_string(&config).expect("serialize");
         assert!(!resaved.contains("monitors"), "{resaved}");
@@ -1412,25 +1568,27 @@ mod tests {
         let config = RdpSessionConfig {
             host: "win.example".into(),
             port: 3389,
-            display: RdpDisplaySettings {
-                scale_percent: Some(150),
-                monitors: RdpMonitorChoice {
+            display: RdpDisplayOverrides {
+                scale_percent: Some(RdpScale::Percent(150)),
+                monitors: Some(RdpMonitorChoice {
                     on_monitors: true,
                     left_out: ["DELL U2720Q".to_string(), "\\\\.\\DISPLAY2".to_string()].into(),
                     span: true,
-                },
+                }),
             },
             credential: None,
             proxy: None,
-            security: RdpSecurity::default(),
-            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            security: Some(RdpSecurity::default()),
+            reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
             channels: RdpChannelSettings {
                 drive: Some(RdpDriveShare {
                     read_only: true,
                     ..RdpDriveShare::new("/home/me/share")
                 }),
                 ..RdpChannelSettings::default()
-            },
+            }
+            .into(),
+            action_bar: None,
         };
         let text = toml::to_string(&config).expect("serialize");
         assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
@@ -1583,6 +1741,60 @@ mod tests {
         assert!(!forbidden.permits(RdpSecurity::TlsOnly));
     }
 
+    /// Every gate acts on the resolved channels: a unit the session leaves unset is restricted
+    /// as its baseline value would be.
+    #[test]
+    fn each_gate_restricts_the_baseline_of_an_unset_unit() {
+        let unset = RdpSessionConfig {
+            host: "win.example".into(),
+            port: 3389,
+            display: RdpDisplayOverrides::default(),
+            credential: None,
+            proxy: None,
+            security: None,
+            reconnect_attempts: None,
+            channels: RdpChannelOverrides::default(),
+            action_bar: None,
+        }
+        .settings();
+        let channels = unset.channels();
+        assert_eq!(channels, RdpChannelSettings::default());
+
+        let allowed = RdpChannelGate::default();
+        assert_eq!(allowed.apply(&channels).clipboard, ClipboardSharing::Both);
+        let no_clipboard = RdpChannelGate {
+            clipboard: false,
+            ..allowed
+        };
+        assert_eq!(
+            no_clipboard.apply(&channels).clipboard,
+            ClipboardSharing::Off
+        );
+        for gate in [
+            RdpChannelGate {
+                drive_redirection: false,
+                ..allowed
+            },
+            RdpChannelGate {
+                smartcard_redirection: false,
+                ..allowed
+            },
+            RdpChannelGate {
+                smartcard_nla_fallback: false,
+                ..allowed
+            },
+        ] {
+            let applied = gate.apply(&channels);
+            assert_eq!((applied.drive, applied.smartcard), (None, None), "{gate:?}");
+            assert!(!gate.signs_in_with_card(&channels), "{gate:?}");
+        }
+        let no_tls_only = RdpChannelGate {
+            tls_only: false,
+            ..allowed
+        };
+        assert!(no_tls_only.permits(unset.security));
+    }
+
     /// Constructs one of every [`ProtocolConfig`] variant and checks that
     /// `credential` (all variants) and `proxy` (all but serial) round-trip
     /// through the accessor methods, proving every variant actually carries
@@ -1622,19 +1834,21 @@ mod tests {
             ProtocolConfig::Rdp(RdpSessionConfig {
                 host: "host".into(),
                 port: 3389,
-                display: RdpDisplaySettings::default(),
+                display: RdpDisplayOverrides::default(),
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
-                security: RdpSecurity::default(),
-                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
-                channels: RdpChannelSettings::default(),
+                security: Some(RdpSecurity::default()),
+                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+                channels: RdpChannelSettings::default().into(),
+                action_bar: None,
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),
                 port: 5900,
-                display: VncDisplaySettings::default(),
+                display: VncDisplaySettings::default().into(),
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
+                action_bar: None,
             }),
             ProtocolConfig::Sftp(SshSessionConfig {
                 host: "host".into(),

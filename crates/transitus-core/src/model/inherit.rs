@@ -369,11 +369,37 @@ impl<'de> Deserialize<'de> for RdpScale {
 
 wire_json_schema!(RdpScale, Some("follow_os"), u32);
 
+impl RdpScale {
+    /// The fixed percentage; `None` follows the OS scale.
+    pub fn percent(self) -> Option<u32> {
+        match self {
+            Self::FollowOs => None,
+            Self::Percent(percent) => Some(percent),
+        }
+    }
+}
+
 /// An RDP share (drive, smart card reader): nothing shared, or this share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RdpShare<T> {
     Off,
     On(T),
+}
+
+impl<T> RdpShare<T> {
+    /// The share; `None` shares nothing.
+    pub fn into_option(self) -> Option<T> {
+        match self {
+            Self::Off => None,
+            Self::On(share) => Some(share),
+        }
+    }
+}
+
+impl<T> From<Option<T>> for RdpShare<T> {
+    fn from(share: Option<T>) -> Self {
+        share.map_or(Self::Off, Self::On)
+    }
 }
 
 // Wire: "off" or the share's table; v1 stores the table, or no key for "nothing shared". A
@@ -542,8 +568,8 @@ pub(crate) mod v1_wire {
     use serde::{Serialize, Serializer};
 
     use crate::model::{
-        DataBits, FlowControl, Parity, ProfileChoice, SerialLineSettings, SshAuthMethod,
-        SshConnectionSettings, StopBits, TelnetSettings,
+        DataBits, FlowControl, Parity, ProfileChoice, RdpScale, RdpShare, SerialLineSettings,
+        SshAuthMethod, SshConnectionSettings, StopBits, TelnetSettings,
     };
 
     /// `unit`, or `baseline` while it is unset.
@@ -613,6 +639,28 @@ pub(crate) mod v1_wire {
             || SerialLineSettings::builtin().flow_control,
             serializer,
         )
+    }
+
+    /// The RDP scale: v1 stores the percentage, or nothing for "follow the OS scale".
+    pub(crate) fn rdp_scale<S: Serializer>(
+        unit: &Option<RdpScale>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(RdpScale::Percent(percent)) => serializer.serialize_some(percent),
+            Some(RdpScale::FollowOs) | None => serializer.serialize_none(),
+        }
+    }
+
+    /// An RDP share: v1 stores the share's table, or nothing for "nothing shared".
+    pub(crate) fn rdp_share<T: Serialize, S: Serializer>(
+        unit: &Option<RdpShare<T>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match unit {
+            Some(RdpShare::On(share)) => serializer.serialize_some(share),
+            Some(RdpShare::Off) | None => serializer.serialize_none(),
+        }
     }
 
     /// A profile unit: v1 stores the id, or nothing for "the default profile". "No profile" has

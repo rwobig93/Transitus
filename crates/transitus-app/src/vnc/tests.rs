@@ -240,9 +240,11 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
                 security: VncSecurityPreference::VncAuth,
                 username: Some("alice".into()),
                 ..VncDisplaySettings::default()
-            },
+            }
+            .into(),
             credential: Some(entry.id),
             proxy: Some(ProxyRef::Session(jump.id)),
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> =
@@ -352,9 +354,10 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: vnc_addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -402,9 +405,10 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -608,9 +612,10 @@ async fn open_focus_tab(
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: vnc_addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -808,9 +813,10 @@ pub(crate) async fn open_key_tab(
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -922,9 +928,10 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -1136,9 +1143,11 @@ fn vnc_session(name: &str, port: u16, credential: Option<CredentialRef>) -> Sess
             display: VncDisplaySettings {
                 security: VncSecurityPreference::VncAuth,
                 ..VncDisplaySettings::default()
-            },
+            }
+            .into(),
             credential,
             proxy: None,
+            action_bar: None,
         }),
     )
 }
@@ -1887,9 +1896,10 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -1986,9 +1996,10 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         ProtocolConfig::Vnc(VncSessionConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
-            display: VncDisplaySettings::default(),
+            display: VncDisplaySettings::default().into(),
             credential: None,
             proxy: None,
+            action_bar: None,
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
@@ -2259,7 +2270,7 @@ async fn an_automatic_reconnect_of_a_saved_tab_dials_the_edited_port_and_the_tab
 
     let mut edited = vnc_session("desktop", second.port(), Some(data.credential)).protocol;
     if let ProtocolConfig::Vnc(config) = &mut edited {
-        config.display.view_only = true;
+        config.display.view_only = Some(true);
     }
     saved.protocol = edited;
     data.save(&saved);
@@ -2398,7 +2409,7 @@ async fn a_typed_password_follows_a_security_edit_but_is_never_sent_to_an_edited
 
     // Same server, another security choice: a new negotiator, still with the typed password.
     if let ProtocolConfig::Vnc(config) = &mut saved.protocol {
-        config.display.security = VncSecurityPreference::Auto;
+        config.display.security = Some(VncSecurityPreference::Auto);
     }
     data.save(&saved);
     let settled = cut_and_settle(&first, tab, &mut vnc, &mut hub, &mut windows).await;

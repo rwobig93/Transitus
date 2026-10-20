@@ -1,0 +1,37 @@
+# FTP interop tests (21-16): runs the `transitus-ftp` end-to-end tests
+# (crates/transitus-ftp/tests/ftp_e2e.rs) against real vsftpd and ProFTPD servers.
+# `scripts/ftp-e2e.sh` runs the same thing locally with Docker; IIS FTP stays a manual check.
+#
+# The servers need no service image: the job runs `scripts/ftp-e2e.sh --inside` in the CI Linux
+# image (as root), which installs vsftpd and ProFTPD with apt, creates a throwaway account
+# (tuser/hunter2, protects nothing), starts every server on loopback and runs the tests once per
+# server and mode (plain FTP and explicit FTPS, MLSD and LIST listings).
+#
+# --- Contract with the tests -------------------------------------------------------------------
+#   - marked `#[ignore]` and named with the substring `ftp_e2e` (FTP_TEST_FILTER); the job fails
+#     if no test matches, so a rename cannot silently turn it into a no-op
+#   - configured only through the `TRANSITUS_FTP_E2E*` variables the script exports (the gate
+#     `TRANSITUS_FTP_E2E=1` makes an ignored run without it fail)
+
+# Every merge request runs it (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main` no
+# longer runs it after a merge, so a change elsewhere (a shared crate, the toolchain) must not be
+# able to skip it.
+ftp-interop:
+  extends:
+    - .linux_job
+    - .mr_job
+  stage: test
+  timeout: 30m
+  variables:
+    FTP_TEST_FILTER: ftp_e2e
+  script:
+    - |
+      set -eu
+      cargo test -p transitus-ftp --test ftp_e2e --locked --no-run
+      # Guard: zero matching tests would pass silently.
+      count=$(cargo test -p transitus-ftp --test ftp_e2e --locked -- --ignored "$FTP_TEST_FILTER" --list 2>/dev/null | grep -c ': test$' || true)
+      if [ "$count" -eq 0 ]; then
+        echo "no ignored transitus-ftp test matches '$FTP_TEST_FILTER'; see the contract in ci/ftp-interop.yml" >&2
+        exit 1
+      fi
+      bash scripts/ftp-e2e.sh --inside

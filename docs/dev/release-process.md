@@ -25,7 +25,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 |---|---|---|---|---|
 | `lint:linux` (fmt-check, clippy), `lint:windows` (clippy), `commit-lint:linux` | yes | - | - | - |
 | `test:linux`, `test:windows` | yes | - | - | - |
-| `vnc-interop:*` (4 jobs), `rdp-interop` | yes | - | - | - |
+| `vnc-interop:*` (4 jobs), `rdp-interop`, `ftp-interop` | yes | - | - | - |
 | `script-examples:lua-js`, `script-examples:python` | yes | - | - | - |
 | `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |

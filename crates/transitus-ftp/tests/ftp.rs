@@ -626,6 +626,30 @@ async fn every_connection_of_a_tunnelled_session_goes_through_its_dialer() {
 }
 
 #[tokio::test]
+async fn a_download_closes_its_data_connection_before_it_waits_for_the_final_reply() {
+    let cert = TestCert::generate();
+    for options in [
+        Options {
+            await_download_close: true,
+            ..Options::plain()
+        },
+        Options {
+            await_download_close: true,
+            ..Options::tls(Security::Explicit, &cert)
+        },
+    ] {
+        let (_server, fs) = start(&options).await;
+        let local = tempfile::tempdir().expect("temp dir");
+        let queue = TransferQueue::current();
+        fs.register_transfers(&queue);
+        let target = local.path().join("a.txt");
+        let download = TransferRequest::download(TransferProtocol::Ftp, "/srv/a.txt", &target);
+        assert_eq!(run(&queue, download).await.1, TransferState::Completed);
+        assert_eq!(read(&target), b"hello ftp");
+    }
+}
+
+#[tokio::test]
 async fn a_stalled_data_connection_fails_the_transfer() {
     let options = Options {
         stall_downloads: true,

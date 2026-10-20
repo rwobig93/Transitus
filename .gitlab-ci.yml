@@ -72,5 +72,6 @@ include:
   - local: ci/fuzz.yml
   - local: ci/vnc-interop.yml
   - local: ci/rdp-tests.yml
+  - local: ci/ftp-interop.yml
   - local: ci/script-examples.yml
   - local: ci/semgrep.yml

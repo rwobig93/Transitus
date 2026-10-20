@@ -101,6 +101,9 @@ pub struct Options {
     pub auth_tls: bool,
     /// Open the data connection of a download and then send nothing, forever.
     pub stall_downloads: bool,
+    /// Send the final reply of a download only once the client closed the data connection
+    /// (vsftpd over TLS does).
+    pub await_download_close: bool,
 }
 
 impl Options {
@@ -112,6 +115,7 @@ impl Options {
             epsv: true,
             auth_tls: false,
             stall_downloads: false,
+            await_download_close: false,
         }
     }
 
@@ -691,6 +695,10 @@ impl Session {
         }
         data.write_all(&content).await?;
         data.shutdown().await?;
+        if self.shared.options.await_download_close {
+            let mut chunk = [0u8; 64];
+            while data.read(&mut chunk).await.unwrap_or(0) > 0 {}
+        }
         drop(data);
         self.reply("226 transfer complete").await
     }

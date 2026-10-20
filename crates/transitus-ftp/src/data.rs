@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Instant, Sleep};
 use transitus_ssh::BoxFuture;
 
@@ -61,11 +61,20 @@ enum State {
 
 /// Reads the reply that ends the transfer, then drops the data connection. Closing it earlier
 /// with unread bytes in it (TLS 1.3 session tickets after an upload) would reset the connection
-/// and could discard upload bytes the server has not read yet.
-async fn finish(open: Box<Open>) -> io::Result<()> {
+/// and could discard upload bytes the server has not read yet. A download has read everything
+/// by its end, so `close_first` closes the data connection before the reply: vsftpd over TLS
+/// sends the reply only once the client sent its `close_notify`.
+async fn finish(open: Box<Open>, close_first: bool) -> io::Result<()> {
     let Open {
-        data, mut lease, ..
+        mut data,
+        mut lease,
+        timeout,
+        ..
     } = *open;
+    if close_first {
+        // The server may have closed already, which is fine.
+        let _ = tokio::time::timeout(timeout, data.shutdown()).await;
+    }
     let result = lease.client().finish_transfer().await;
     drop(data);
     lease.finish(&result);
@@ -73,9 +82,9 @@ async fn finish(open: Box<Open>) -> io::Result<()> {
 }
 
 impl State {
-    fn start_finishing(&mut self) {
+    fn start_finishing(&mut self, close_first: bool) {
         if let Self::Streaming(open) = std::mem::replace(self, Self::Done) {
-            *self = Self::Finishing(Box::pin(finish(open)));
+            *self = Self::Finishing(Box::pin(finish(open, close_first)));
         }
     }
 
@@ -120,7 +129,7 @@ impl AsyncRead for DataReader {
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {}
                 Err(err) => return Poll::Ready(Err(err)),
             }
-            state.start_finishing();
+            state.start_finishing(true);
         }
         state.poll_finishing(cx)
     }
@@ -169,7 +178,7 @@ impl AsyncWrite for DataWriter {
         if let State::Streaming(open) = state {
             let poll = Pin::new(&mut open.data).poll_shutdown(cx);
             ready!(open.guard(cx, poll))?;
-            state.start_finishing();
+            state.start_finishing(false);
         }
         state.poll_finishing(cx)
     }

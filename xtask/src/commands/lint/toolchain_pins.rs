@@ -76,13 +76,14 @@ pub struct ToolchainPinCheck {
 
 impl ToolchainPinCheck {
     /// Workspace-relative paths of the pins; the first is the reference.
-    const SOURCES: [(&'static str, PinKind); 9] = [
+    const SOURCES: [(&'static str, PinKind); 10] = [
         ("rust-toolchain.toml", PinKind::Channel),
         ("ci/linux/Dockerfile", PinKind::DockerArg),
         ("scripts/linux-check.sh", PinKind::ImageTag),
         ("scripts/fuzz-docker.sh", PinKind::ImageTag),
         ("scripts/kerberos-e2e.sh", PinKind::ImageTag),
         ("scripts/scp-e2e.sh", PinKind::ImageTag),
+        ("scripts/ftp-e2e.sh", PinKind::ImageTag),
         ("scripts/sftp-e2e.sh", PinKind::ImageTag),
         ("scripts/rdp-smartcard-e2e.sh", PinKind::ImageTag),
         ("scripts/python-client-tests.sh", PinKind::ImageTag),

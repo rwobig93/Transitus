@@ -45,6 +45,7 @@ use rsa::traits::PublicKeyParts;
 use rsa::{BoxedUint, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use zeroize::Zeroizing;
 
@@ -278,11 +279,6 @@ fn pad_be(bytes: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-/// Constant-time equality for the hash check.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 /// Runs the whole RSA-AES exchange after the security type was selected, returning the stream
 /// the rest of the session uses (EAX-wrapped for RA2/RA2_256, plain for the `ne` variants).
 #[allow(clippy::too_many_arguments)]
@@ -386,7 +382,7 @@ where
     secure.flush().await?;
     let mut server_hash = vec![0u8; variant.hash_len()];
     secure.read_exact(&mut server_hash).await?;
-    if !ct_eq(&server_hash, &variant.hash(&[&server_bytes, &client_bytes])) {
+    if !bool::from(server_hash.ct_eq(&variant.hash(&[&server_bytes, &client_bytes]))) {
         return Err(failed(
             "server key hash mismatch (possible interception)".into(),
         ));

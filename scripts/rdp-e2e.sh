@@ -43,11 +43,21 @@ MSYS_NO_PATHCONV=1 docker run --detach --rm --name "${container}" "${fuse[@]}" \
     "${image}" >/dev/null
 trap 'docker rm --force "${container}" >/dev/null 2>&1 || true' EXIT
 
-# Both servers are up once they accept TCP connections.
+# A server is up once it answers an X.224 Connection Request with a TPKT frame. Docker's port proxy
+# accepts TCP before the server inside the container listens, so a bare connect is not enough.
+rdp_answers() {
+    (
+        exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1
+        printf '\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00' >&3
+        reply=""
+        read -r -N 4 -t 1 reply <&3 && [ "${reply:0:1}" = $'\x03' ]
+    ) 2>/dev/null
+}
+
 for port in "${tls_port}" "${nla_port}"; do
     ready=0
     for _ in $(seq 1 60); do
-        if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
+        if rdp_answers "${port}"; then
             ready=1
             break
         fi

@@ -64,7 +64,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Setting | Effect | Applied in this build |
 | --- | --- | --- |
 | Theme, window mode | Lock the choice in the Settings window and set the value everywhere. `SystemHighContrast` switches to a high-contrast theme while the operating system's high-contrast setting is on, and behaves like `System` otherwise. A locked theme also overrides a custom theme the user picked. An unknown theme name is rejected and listed under **Administrator policy problems** | Yes |
-| Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` makes it the default for new sessions | Yes |
+| Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` is a baseline, not a lock: sessions of SSH, Telnet and Serial log unless their protocol profile or the session itself turns logging off. See [Locks and protocol profiles](#locks-and-protocol-profiles) | Yes |
 | OSC 52 clipboard write | `Deny` blocks a program in a terminal from writing the clipboard, `Prompt` asks every time, `Allow` writes plain text silently and still asks for binary or control-character payloads. Reading the clipboard from a terminal is always denied and is not a setting | Yes |
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
 | Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
@@ -85,9 +85,19 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
 
+### Locks and protocol profiles
+
+Sessions take settings they do not set themselves from [protocol profiles](../user/profiles.md#protocol-profiles). The locks on this page judge the value a session ends up with, not only what is stored in the session file, and they judge what a profile saves. No registry value or TOML key was added for this, and the Group Policy templates are unchanged
+
+- At connect, a lock restricts the resolved value, as it does a value stored in the session. SSH forwarding, agent forwarding and X11 that a profile turns on and policy forbids are left off and the session connects without them, RDP clipboard, drive and smart card redirection stay off, and a resolved TLS-only RDP setting that policy forbids is refused
+- When a user or a script saves a session, a profile or a protocol default, the change is checked on the resolved values. A value inherited from a profile that policy forbids is refused, a profile that turns on a forbidden feature cannot be saved or made the default, and resetting a setting to inherited is refused when what it would inherit turns on a locked feature. A script gets `permission_denied` naming the lock
+- The proxy lock also covers a jump host or proxy that a profile provides, not only the session's own: it is ignored at connect and only the app-wide policy proxy applies, and the connect through of a profile cannot be edited while the proxy is locked
+- A lock that forces `SessionLoggingDefault` to `0` wins over a profile or session that turns logging on. A value of `1` is only the starting point: a profile or a session may still choose off
+- There are no locks on credentials. A credential a profile gives is used only after the server has proved its identity, or when the user opted in to sending it unencrypted, see [security model](../dev/security-model.md#protocol-profiles-and-inherited-credentials)
+
 ### Allowed SSH profiles
 
-`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the default profile, else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile. A session with its own custom algorithm set counts as the profile **Session override**, which is refused unless its id is listed
+`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the one its protocol profile sets (the default profile of the protocol when the session names none), else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile. A session with its own custom algorithm set counts as the profile **Session override**, which is refused unless its id is listed
 
 | Profile | Id |
 | --- | --- |

@@ -1,27 +1,30 @@
 # Profiles
 
-Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour, SSH algorithm choices and button bars across sessions
+Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour, SSH algorithm choices, button bars and per-protocol defaults across sessions
 
-A profile is a named, reusable set of options. Transitus has five kinds: color, highlight, keepalive, SSH algorithms and button bar. You create them in the **Profiles** window and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
+A profile is a named, reusable set of options. Transitus has six kinds: color, highlight, keepalive, SSH algorithms, button bar and protocol. You create them in the **Profiles** window. A protocol profile holds the defaults of everything a session of one protocol can leave unset, including which color, highlight, keepalive and SSH algorithm profile it uses. See [Protocol profiles](#protocol-profiles)
 
 ## Status
 
 | Profile | Can be created and edited | Used when a session connects |
 | --- | --- | --- |
-| SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
-| Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
-| Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
-| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. Built-in profiles are included and are read-only. See [Highlighting](highlighting.md) |
+| Protocol | Yes, on the **Protocols** tab. See [Protocol profiles](#protocol-profiles) | Yes. A session takes every setting it does not set itself from its protocol profile, or from the default profile of its protocol when it names none |
+| SSH algorithms | Yes | Yes. A session picks one, or inherits the one its protocol profile sets, or uses the built-in **Modern** set |
+| Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or inherits the one its protocol profile sets. Serial sessions have no keepalive |
+| Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or inherits the one its protocol profile sets, or follows the app theme. See [Color profiles](#color-profiles) |
+| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or inherits the one its protocol profile sets, or highlights nothing. Built-in profiles are included and are read-only. See [Highlighting](highlighting.md) |
 | Button bar | Yes | Yes. A saved session shows the bar you chose for it in the **Button bars** panel, or the default bar. See [Button bars](button-bars.md#which-bar-shows) |
 
-## Quickstart: make a keepalive profile the default
+## Quickstart: make a keepalive profile the default for SSH
 
 1. Choose **Profiles** (the sliders icon) in the toolbar. It opens in a window of its own (Ctrl+Shift+A also opens it) with one tab per kind, and the main window stays usable behind it. The window remembers its size
 2. Open the **Keepalive** tab and choose **New profile**
 3. Enter a name, tick **Protocol keepalive** and enter `30` seconds
-4. Choose **Save**, then **Set as default**
+4. Choose **Save**
+5. Open the **Protocols** tab, choose **SSH** in the **Protocol** list and select the profile marked `(default)`. A new install has one called **Default** for every protocol
+6. On its **General** tab, in the **Terminal** group, set **Keepalive profile** to the profile you made, then choose **Save**
 
-New SSH and Telnet connections now send keepalive probes. Sessions already open keep what they started with
+Every SSH session that does not choose its own keepalive profile now sends keepalive probes the next time it connects. Sessions already open keep what they started with. Repeat steps 5 and 6 on **Telnet** to cover Telnet sessions too
 
 ## Work with profiles
 
@@ -29,21 +32,96 @@ New SSH and Telnet connections now send keepalive probes. Sessions already open 
 | --- | --- |
 | Create | **New profile** on the tab of the kind you want |
 | Edit and save | Pick the profile in the list, change it, **Save**. Names are required, at most 80 characters and unique within a kind |
-| Default | **Set as default** marks one profile of the kind. **Remove default** clears it. The default is listed as `name (default)`. The default is stored in `profiles/defaults.toml` |
-| Delete | **Delete**, then confirm. A profile that sessions still use cannot be deleted until you choose what they use instead (**Reassign and delete**) |
+| Default | Button bars and protocol profiles have a default: **Set as default** marks one profile, **Remove default** clears it, and the default is listed as `name (default)`. Color, highlight, keepalive and SSH algorithm profiles have no default of their own: a protocol takes its default from the **Default** profile of that protocol, see [Protocol profiles](#protocol-profiles) |
+| Delete | **Delete**, then confirm. A profile that sessions or protocol profiles still use cannot be deleted until you choose what they use instead (**Reassign and delete**): **Inherit** or another profile for a color, highlight, keepalive or SSH algorithm profile, **Use default** or another profile of the protocol for a protocol profile |
 | Unsaved changes | Closing or switching asks **Discard your changes?** |
-| Open tabs | Saving, deleting or changing the default of a color, highlight or protocol profile updates the colors, highlight rules, input options, remote action bar and tab titles of open tabs at once. Ports, credentials, connect through, forwards and keepalive apply the next time the session connects |
+| Open tabs | Saving or deleting a color, highlight or protocol profile, or changing the default of a protocol, updates the colors, highlight rules, input options, remote action bar and tab titles of open tabs at once. Ports, credentials, connect through, forwards and keepalive apply the next time the session connects |
 
-Each profile is one TOML file in the data folder under `profiles/color`, `profiles/highlight`, `profiles/keepalive` or `profiles/ssh-config`, with the same atomic writes and backups as [sessions](folders.md#where-sessions-are-stored)
+Each profile is one TOML file in the data folder under `profiles/color`, `profiles/highlight`, `profiles/keepalive`, `profiles/ssh-config` or `profiles/protocol/<protocol>` (`ssh`, `sftp`, `scp`, `telnet`, `serial`, `rdp`, `vnc` or `ftp`), with the same atomic writes and backups as [sessions](folders.md#where-sessions-are-stored). The default of each protocol is `profiles/protocol/defaults.toml`. `profiles/defaults.toml` is what versions before protocol profiles used; this version only reads it once, when it upgrades
 
 ### Built-in profiles
 
 The **Highlight** tab also lists the built-in highlight profiles, marked "(built-in)". See [Built-in profiles](highlighting.md#built-in-profiles) for what each one colors
 
 - A built-in profile cannot be edited or deleted. **Duplicate** copies it into a profile you can change, and is offered for highlight profiles as well as button bars
-- A built-in profile can be the default: select it and choose **Set as default**. The default stays empty until you do
+- A built-in highlight profile can be used by a protocol profile like any other: pick it in the **Highlight profile** row. Nothing is highlighted until you do
 - Built-in profiles are part of Transitus, not of the data folder, so they are not in exports. A session keeps only the profile id
-- A session that names a built-in profile this version does not know shows **Profile not found (kept)** and falls back to the default
+- A session that names a built-in profile this version does not know shows **Profile not found (kept)** and highlights nothing
+
+## Protocol profiles
+
+A protocol profile is the place where the settings of one protocol are chosen once for many sessions. A session sets only what is special about it and inherits the rest. Transitus has a profile type for each of eight protocols, and FTP and FTPS share one:
+
+| Protocol | What its profile can set |
+| --- | --- |
+| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SFTP, SCP | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, tab text. They are independent of the SSH profiles |
+| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| Serial | The line settings, color and highlight profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| RDP | Port, credential, connect through, security, scale, reconnect attempts, display, clipboard, shared folder and smart card, remote action bar, tab text |
+| VNC | Port, credential and user name, connect through, security type, view only, scaling, clipboard, the opt-in to send a credential unencrypted, remote action bar, tab text |
+| FTP, FTPS | Port, credential and user name, connect through, encryption, passive mode, the opt-in to send a credential unencrypted, tab text |
+
+Host, name, description, notes and the serial device are never inherited, they always belong to the session
+
+### Where a session gets a value
+
+For every setting, in this order, the first layer that sets it wins:
+
+1. The session itself
+2. Its protocol profile: the one named in the **Protocol profile** row of the session, or the **Default** profile of the protocol when the row says **Default**
+3. The value an administrator manages by [policy](../admin/policy-reference.md), which today is only the transcript logging default
+4. The built-in value of Transitus
+
+Only one profile is read. A session that names a profile does not also read the default profile of its protocol, and a profile never reads another profile, so what a session inherits is always visible in one place. The built-in profile of each protocol (**Built-in (SSH)** and so on) holds nothing: choosing it gives the built-in values
+
+In the session editor, the bulk editor and the profile editor a row that is not set shows what it resolves to, with a line under it that says where the value comes from: `Inherited: 22 (from Default (Default))`, `Inherited: Off (from Built-in)` or `Inherited: On (from Administrator policy)`. Changing the row sets it on the session, and a row that is set has a **Reset to inherited** button that takes it back, so the session follows the profile again. A value that is set equal to the inherited one stays set and does not follow later changes of the profile
+
+### Tasks
+
+| Task | How |
+| --- | --- |
+| Open | The **Protocols** tab of the **Profiles** window, or **Open protocol profiles** under **Protocol defaults** in [Settings](settings.md#protocol-defaults). Choose the protocol in the **Protocol** list; each protocol has its own list, default and profiles |
+| New | **New profile** starts with nothing set: every row shows the built-in value, and you set only the rows that should differ |
+| Duplicate | **Duplicate** copies the values the profile sets, not what it inherits, into a new profile |
+| Default | **Set as default** makes a profile the default of its protocol, **Remove default** leaves the protocol on the built-in values. The default is what sessions inherit from while they name no profile, and what a quick connect starts from |
+| Delete | **Delete**. Sessions that named the profile choose another profile or **Use default**. Deleting the default profile leaves its protocol on the built-in values |
+| Choose for a session | **Protocol profile** on the General tab of the session, or in the bulk editor for sessions of one protocol |
+
+Each protocol starts with an empty profile called **Default**, which is the default. A default profile shows a banner with what it applies to, how many sessions use it, and a warning for every setting that reaches those sessions in a way they notice: a port, credential, the opt-in to send it unencrypted, connect through, port forwards
+
+### Connection settings
+
+A profile can hold the settings that identify where and how a session connects. They are shared by every session that inherits them, so they are worth a second look:
+
+- **Port**. Host keys and certificate pins are stored for a host and port, so a session that inherits a changed port asks about the server's identity again on its first connect. A session without a port of its own on FTP follows the encryption: 21, or 990 with implicit TLS
+- **Credential** and **User name**. Every session that inherits them signs in with them, so a password reaches every server those sessions connect to. Choose **None** on a session to opt out of an inherited credential. A credential from a profile is only used when the server has proved who it is, see [Inherited credentials](sessions.md#inherited-credentials)
+- **Connect through**. A profile can send its sessions through a jump host session, an HTTP proxy or a SOCKS proxy. A choice that makes sessions connect through each other, directly or by what they inherit, or makes a chain of more than 16 jump hosts, is refused when you save, and the message names the path, for example `A -> S -> S`. For a session that would loop through what it inherits, **Set S to connect directly** (S is its name) saves it with **Nothing (connect directly)**
+- **Port forwards**. The list is inherited as a whole: a session that sets any forward replaces the profile's list, and never adds to it. Sessions of the profile that are open at the same time listen on the same ports, so only the first gets them. The profile's banner says so
+
+Saving a change to a port, credential, the unencrypted opt-in, connect through or port forwards of a profile that sessions inherit asks first, naming what changes and for how many sessions: `The port and credential of this profile change for 3 sessions that inherit them. Save anyway?`. An FTP or VNC default profile that sets a credential and the opt-in to send it unencrypted also says in its banner that quick connects use that credential
+
+An [administrator's locks](../admin/policy-reference.md#locks-and-protocol-profiles) apply to what a profile sets: a profile that turns on something that is locked off is refused, and a session that inherits it connects without it
+
+## After upgrading
+
+The first time a version with protocol profiles starts on an install that already has sessions, it moves the install over once, before anything else loads. Transitus shows a notice that names the folder with a copy of what was there. The move changes how settings are stored, not how any session connects
+
+- Copy: `pre-protocol-profiles-<date>T<time>Z`, in the backups folder of Settings under **File system**. It holds the `sessions` and `profiles` folders and `settings.toml` as they were
+- Every protocol gets an empty profile called **Default**, and it becomes the default
+- A session setting that equals the built-in value, such as port 22, no jump host or an empty list of forwards, becomes unset so it inherits. A setting stays on the session wherever unsetting it could change how the session connects, such as a user name
+- The default color, highlight, keepalive and SSH algorithm profile of each kind move into the **Default** profile of the protocols that use them, and into every other profile of those protocols that set none. The old per-kind default no longer exists
+- What used to be under **Settings** and is now per protocol moves into the default profiles: copy on select, confirm multiline paste and wheel as arrows into SSH, Telnet and Serial, the tab text into all protocols, the remote action bar into RDP and VNC, and transcript logging on into SSH, Telnet and Serial. Only values that differ from the built-in value are written. A logging default an administrator manages stays with the administrator
+- A fresh install only gets the empty **Default** profiles, with no copy and no notice
+
+If a step fails, the notice says so and that sessions work as before; Transitus tries again at the next start
+
+What to expect afterwards:
+
+- A downgrade is not supported, because older versions cannot read the upgraded session files. To go back, close Transitus, replace the `sessions` and `profiles` folders in the data folder (and `settings.toml` in the configuration folder) with the ones in the copy, then start the older version. Starting this version on those files again repeats the upgrade
+- A session's own **Logging** choice (on or off for this session) is now honoured. It was stored before but never read, so a session set to **On** that did not log before now does, and a session set to **Off** stops logging even where logging is on by default
+- Scripts and API clients that create a session with no credential, no connect through or no port forwards now leave them unset, so they inherit the ones of the default profile of the protocol. To keep a session on its own, say `"none"` for the credential, `"direct"` for the proxy or `[]` for the forwards, see [Scripting](scripting.md#session-settings)
+- Sessions imported from SecureCRT, PuTTY, Remmina or an OpenSSH config leave the settings that equal the built-in values unset, so they inherit as well. Export files from older versions keep every value they hold, see [Import and export](import-export.md)
 
 ## SSH algorithm profiles
 
@@ -60,7 +138,7 @@ New sessions use the built-in **Modern** set. Old network gear sometimes offers 
 - **Modern** offers the OpenSSH host certificate algorithms (`ssh-ed25519-cert-v01@openssh.com`, the three `ecdsa-sha2-nistp*-cert-v01@openssh.com` forms and `rsa-sha2-512-cert-v01@openssh.com` and `rsa-sha2-256-cert-v01@openssh.com`) ahead of the plain host key algorithms, like OpenSSH. A server with a certified host key is accepted when a trusted `@cert-authority` line signed it ([host keys](sessions.md#host-keys)); without such a line you get the usual unknown host dialog for its key
 - An administrator can forbid every profile that allows legacy algorithms, or limit sessions to a list of profiles ([policy](../admin/policy-reference.md#allowed-ssh-profiles)). A session whose profile is not allowed does not connect and says so; it never switches to another profile
 
-Pick a profile per session on the SSH tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
+Pick a profile per session on the SSH tab (**Algorithm profile**). While the row is inherited it shows the profile the session's protocol profile sets, and **Reset to inherited** takes a chosen one back. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
 
 ## Keepalive profiles
 
@@ -80,7 +158,7 @@ The custom keepalive is written to the session like typed input, only while you 
 
 A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file, typed or picked with **Browse**: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
 
-A terminal session uses the profile chosen in its **Color profile** field, or the default color profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, the terminal follows the [app theme](settings.md#theme). The profile colors only apply to that terminal, the rest of the window keeps the theme. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing. Programs can still change colors with escape sequences while a session runs, and a terminal reset returns to the profile colors
+A terminal session uses the profile chosen in its **Color profile** row. While the row is inherited it uses the one its protocol profile sets. With no profile (the row says **No profile**, the protocol profile sets none, or the chosen profile has been deleted), the terminal follows the [app theme](settings.md#theme). The profile colors only apply to that terminal, the rest of the window keeps the theme. A color profile you save reaches tabs that are already open at once, and so does a change of the color profile in a protocol profile. Programs can still change colors with escape sequences while a session runs, and a terminal reset returns to the profile colors
 
 A profile is drawn exactly as you set it, even when its text is hard to read. If the foreground is under 4.5:1 contrast with the background, the selection and cursor colors are chosen for visibility instead of taken from the profile. A high-contrast theme, including the OS high-contrast mode, ignores color profiles so that text stays readable
 
@@ -92,3 +170,7 @@ A profile is drawn exactly as you set it, even when its text is hard to read. If
 | "A session file cannot be read, so it is not known whether a session uses that profile" | A damaged session file blocks the safety check | Repair or remove the file, then retry |
 | "Another profile already has that name" | Names are unique per kind | Rename |
 | Legacy algorithm cannot be saved | **Allow legacy algorithms** is off | Turn it on only for the equipment that needs it |
+| "Saving would make sessions connect through each other: ..." | A jump host or a profile's connect through leads back to a session | Choose another hop, or **Set S to connect directly** on the session the message names |
+| A profile save is refused and names a lock | The profile turns on something the administrator forbids, such as agent forwarding | Leave that setting off, or ask your administrator |
+| A session does not use what its profile sets | It sets that row itself, or it names another profile | Choose **Reset to inherited** on the row, or check the **Protocol profile** row |
+| "The protocol profile was not found, using the default" | The session names a profile that no longer exists | Choose another profile or **Default** on the session |

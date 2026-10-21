@@ -13,7 +13,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Sessions](user/sessions.md) | Create, edit and open SSH, Telnet and serial sessions, SFTP, SCP and FTP session types; authentication, host keys, terminal behaviour and its security defaults, session logging |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC: security, certificates, clipboard, shared folder, smart card, multiple monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
-| [Profiles](user/profiles.md) | Color, highlight, keepalive and SSH algorithm profiles, defaults |
+| [Profiles](user/profiles.md) | Protocol profiles and inheritance, color, highlight, keepalive and SSH algorithm profiles, the upgrade |
 | [Highlighting](user/highlighting.md) | Regex rules that colour terminal output |
 | [Tabs and tiles](user/tiling.md) | Tabs, splits, maximize, saved layout and shortcuts |
 | [Window modes](user/window-modes.md) | One window with tabs, or one window per session |

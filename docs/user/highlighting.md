@@ -6,13 +6,13 @@ A highlight profile is an ordered list of rules. Each rule is a regular expressi
 
 ## Status
 
-You can create, edit and test highlight profiles, and set one as the default. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** field, or the default highlight profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, nothing is highlighted. Transitus also ships [built-in profiles](#built-in-profiles). They are read-only, and nothing is highlighted until you choose one in a session or set one as the default. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing
+You can create, edit and test highlight profiles. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** row. While the row is inherited it uses the highlight profile set by the session's [protocol profile](profiles.md#protocol-profiles), which is the default profile of the protocol unless the session names another. That setting starts as **No profile**, so nothing is highlighted until you choose a profile. Nothing is highlighted either when the chosen profile has been deleted. Transitus also ships [built-in profiles](#built-in-profiles). They are read-only, and nothing is highlighted until you choose one in a session or in a protocol profile. A highlight profile you save, and a change of the highlight profile of a protocol profile, reach tabs that are already open at once
 
 A rule that does not compile (for example a hand-edited file) is skipped and logged by its number, and the rest of the profile still applies. Highlight colors are exactly what you set: Transitus does not adjust their contrast against the terminal background, including under a high-contrast theme. A selection is drawn over highlighted text
 
 ## Built-in profiles
 
-Transitus ships 12 highlight profiles for common output. They are listed with "(built-in)" after the name. None is applied until you choose one: the default stays empty until you set one, so a session that says **Use default** highlights nothing at first
+Transitus ships 12 highlight profiles for common output. They are listed with "(built-in)" after the name. None is applied until you choose one: the highlight setting of every default profile starts as **No profile**, so a session that inherits it highlights nothing at first
 
 | Profile | What it colors | Example line |
 | --- | --- | --- |
@@ -31,8 +31,8 @@ Transitus ships 12 highlight profiles for common output. They are listed with "(
 
 ### Choose, set as default or duplicate
 
-- To use one for a session, pick it in the session's **Highlight profile** field
-- To use one for every session that says **Use default**, choose **Profiles**, open the **Highlight** tab, select it and choose **Set as default**
+- To use one for a session, pick it in the session's **Highlight profile** row
+- To use one for every session of a protocol that does not choose its own, choose **Profiles**, open the **Protocols** tab, choose **SSH**, **Telnet** or **Serial** in the **Protocol** list, select the profile marked `(default)` and set **Highlight profile** in the **Terminal** group of its **General** tab. Each of the three protocols has its own setting. The settings of the other protocols are not affected
 - A built-in profile cannot be edited or deleted. **Duplicate** makes an editable copy named "<name> copy", which you can change and save like any profile
 - Each rule of a built-in profile shows a short note saying what it matches
 
@@ -62,7 +62,7 @@ Each rule uses one of 11 fixed colors. Severity never relies on color alone: eac
 - Rules look at one terminal line at a time and highlight whole matches only
 - Highlighting stays on in full-screen programs
 - Colors are cosmetic and forgeable. A remote host can print `Accepted publickey` or `[  OK  ]` itself, so do not treat a color as a security signal
-- Saving, deleting or changing the default of a highlight profile updates the rules of open tabs that use it at once
+- Saving or deleting a highlight profile, or changing the highlight profile of a protocol profile, updates the rules of open tabs that use it at once
 
 ## Quickstart: build a rule set
 
@@ -104,7 +104,7 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | "Rule 3: ..." under the list | The pattern is not valid | Fix the pattern named in the message |
 | "A color is not valid: use #rrggbb, or leave it empty" | A color field is malformed | Correct it or clear it |
 | "The rules cannot be combined" | The rules together are too large to compile | Remove or simplify rules |
-| Nothing is highlighted in a session | The session and the default have no highlight profile, or the tab was opened before you saved the profile | Choose a profile in the session's **Highlight profile** field, or set a default, then open a new tab |
-| A rule never matches in a session | The rule did not compile when the tab opened and was skipped | Open the profile in the editor, where the rule shows its error |
+| Nothing is highlighted in a session | The session and its protocol profile set no highlight profile | Choose a profile in the session's **Highlight profile** row, or set one in the protocol's default profile |
+| A rule never matches in a session | The rule did not compile and was skipped | Open the profile in the editor, where the rule shows its error |
 | Save and Delete are missing on a profile | It is a built-in profile, which is read-only | Choose **Duplicate** and edit the copy |
 | Colors are hard to read | The terminal color profile or theme has a mid-tone background | Duplicate the built-in profile and recolor it |

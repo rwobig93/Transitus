@@ -27,12 +27,6 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
 | Script folder | An absolute folder path, or empty | `Default` (`scripts` in the data folder) | Under **Automation**. Where the [script library](scripting.md) lives. Type a path and choose **Apply**, or choose **Browse...** to pick a folder. Empty or `Default` restores the default; a relative path is not used and is listed under the settings problems. Applies after Transitus restarts; existing scripts are not moved. On Linux a warning is listed when other users can write to the folder; Windows permissions are not checked. Stored as `script_library_dir` in `settings.toml`; no administrator policy governs it |
-| Copy on select | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
-| Confirm multiline paste | On, Off | On | Under **Terminal input**. Pasting text with a line break opens a popup where you can edit the text and choose Paste or Cancel. The popup has the same switch as a checkbox, which takes effect at once. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
-| Wheel as arrows | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
-| Remote action bar | On, Off | On | Under **Remote desktop**. Shows the [key buttons](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) on the left edge of RDP and VNC sessions; the tab menu's **Send action** stays either way. Applies at once. Stored as `remote_action_bar` in `settings.toml`; no administrator policy governs it |
-| Tab text | Session name, Name + host title, Host title, Template | Name + host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Panel tab titles** |
-| Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Tab text** is **Template**. Type the template, or click a placeholder in the list under the row to add it at the end, and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
 | Vault idle lock | Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 10080 minutes (7 days) and shown as it is |
 | Panel tab titles | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Send line ending | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
@@ -43,10 +37,6 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Confirm new hosts | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
 | Strict KEX | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
 | Legacy host keys | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
-
-The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
-
-The **Session tab text** settings are read when a tab connects or reconnects, so tabs that are already open keep their text. No administrator policy governs them
 
 The **Panels and sending** and **Panel opening** settings apply at once. The **SSH host keys** settings apply to the sessions that start afterwards (new tabs and reconnects); a tab that is already connected keeps what it connected with. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
@@ -96,6 +86,19 @@ danger = "#f0616d"
 
 Every palette key is required and colors are `#rrggbb`. The `success` and `danger` colors are labelled **Success** and **Failure** in the theme editor, and the remote desktop status bar uses them for its input capture pill. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is added to the **Theme** list as `name (custom)`, after the built-in choices. Picking it uses that theme in place of the built-in choice, and it is remembered across restarts as `custom_theme = "id"` in `settings.toml`; picking a built-in choice clears it. If the theme file is removed or fails to load, Transitus quietly uses the built-in choice again. When an administrator locks the theme by [policy](../admin/policy-reference.md), the locked theme is used and a custom theme is ignored. Files are read at startup, so a hand-edited theme file needs a restart. The font is the bundled JetBrains Mono
 
+### Protocol defaults
+
+The **Protocol defaults** section has one button, **Open protocol profiles**, which opens the **Profiles** window on its **Protocols** tab. Several settings that were in this window are now set per protocol, so a session, a protocol profile or the default profile of a protocol can each choose them. See [Protocol profiles](profiles.md#protocol-profiles)
+
+| Setting that used to be here | Where it is now |
+| --- | --- |
+| Copy on select, Confirm multiline paste, Wheel as arrows | The rows of the same names in the **Terminal** group of a session and of the SSH, Telnet and Serial profiles. See [keys and clipboard](sessions.md#keys-and-clipboard) |
+| Remote action bar | The **Remote action bar** row of an RDP or VNC session and of the RDP and VNC profiles. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
+| Tab text and Template | **Show in tab** and **Template** of a session and of every protocol profile. See [Tab text](sessions.md#tab-text) |
+| `session_logging_default` in `settings.toml` | **Logging** of a session and of the SSH, Telnet and Serial profiles. See [Session logging](sessions.md#session-logging) |
+
+The first start after the upgrade moved the values you had set into the default profiles of the protocols ([After upgrading](profiles.md#after-upgrading)). The old keys stay in `settings.toml` so an older version finds them, and this version no longer reads them. No administrator policy governs these settings, except the logging default, see [policy](../admin/policy-reference.md#locks-and-protocol-profiles)
+
 ### Updates
 
 The **Updates** section shows how Transitus keeps itself up to date. What the notices and buttons do is in [Updates](updates.md)
@@ -127,7 +130,7 @@ The section starts with **Delete logs older than**, a day count. Leave it empty 
 | Configuration | Your settings, panel and workspace layout and window sizes; see [Where files live](#where-files-live) |
 | Data | Sessions, folders, profiles, button bars, send groups, trusted host keys, the script library, downloaded updates and everything else not listed here |
 | Logs | The application log |
-| Backups | Backup copies kept for the data |
+| Backups | Backup copies kept for the data, and the copy made when [protocol profiles](profiles.md#after-upgrading) were introduced |
 | Vault | The [credential vault](vault.md#files) |
 | Scripts | The script library: inside the data folder, or the Script folder chosen under Automation |
 | Session logs | Session transcripts, inside the data folder |
@@ -138,10 +141,6 @@ A folder that does not exist yet (the vault folder before a vault is created, se
 ### Import and export
 
 The **Import and export** section has an **Export...** and an **Import...** button. Both open the Import and export window, on its **Export** or **Import** tab. Export saves what you choose to one encrypted file ([Export to a file](import-export.md#export-to-a-file)). Import reads a Transitus export file, SecureCRT, PuTTY, Remmina or an OpenSSH config, shows a preview with a choice for every conflict and then imports ([Import](import-export.md#import))
-
-### Settings that only exist in the file
-
-`settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
 
 ### Network
 
@@ -210,7 +209,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Config: `command-panel.toml` | Send panel line ending, confirmation threshold and history |
 | Config: `themes/` | Custom themes |
 | Data: `sessions/`, `folders/` | One file per session and folder |
-| Data: `profiles/` | One file per profile in `color`, `highlight`, `keepalive` and `ssh-config`, plus `defaults.toml` |
+| Data: `profiles/` | One file per profile in `color`, `highlight`, `keepalive`, `ssh-config` and `protocol/<protocol>`, plus `protocol/defaults.toml` (the default of each protocol) and `defaults.toml` of older versions |
 | Data: `button-bars/`, `button-bar-assignments.toml`, `broadcast-groups/` | Button bars, which bar each session shows, and send groups |
 | Data: `ssh/known_hosts`, `rdp/certificates`, `vnc/known_servers` | Trusted SSH host keys, RDP certificates and VNC identities |
 | Data: `scripts/` | The script library, unless a Script folder is set |

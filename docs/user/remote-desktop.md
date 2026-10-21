@@ -35,7 +35,7 @@ Windows never passes Ctrl+Alt+Del to an application, so pressing it cannot unloc
 - **Tab menu**: right-click the tab (or press the Menu key or Shift+F10 on it) and choose **Send action**, then the keys. From the keyboard, Right or Enter opens the list, Up and Down move in it, Left or Escape goes back
 - Ctrl+Alt+End is what a remote desktop opened inside this one needs for its own Ctrl+Alt+Del
 - The keys go only to a connected session; a view-only VNC session shows no bar in its tab and offers no **Send action**
-- Turn the bar off with **Remote action bar** under **Remote desktop** in the [settings](settings.md#settings-window); **Send action** stays in the tab menu, and full-screen windows keep a bar with **Exit full screen** alone
+- Turn the bar off with the **Remote action bar** row, on a session or on a [protocol profile](profiles.md#protocol-profiles). Turn it off in the default profile of RDP or VNC to cover every session of that protocol that does not set the row itself. A change in a profile applies to open tabs at once. **Send action** stays in the tab menu, and full-screen windows keep a bar with **Exit full screen** alone
 
 ### Leave full screen
 
@@ -49,6 +49,8 @@ Ctrl+Alt+Enter in a desktop puts its window in full screen, and in full screen t
 
 ### Settings
 
+A session inherits each of these from its [protocol profile](profiles.md#protocol-profiles) until you set the row on the session. The defaults below are the built-in ones, and **Reset to inherited** takes a row back
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
@@ -59,6 +61,7 @@ Ctrl+Alt+Enter in a desktop puts its window in full screen, and in full screen t
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
 | Read-only (the server cannot change files) | Off | On lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
+| Remote action bar | On | The key buttons on the left edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 
 The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar keeps one height while a remote desktop is open in the window. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
 
@@ -120,6 +123,8 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 
 ### Settings
 
+A session inherits each of these from its [protocol profile](profiles.md#protocol-profiles) until you set the row on the session, as RDP does. The defaults below are the built-in ones
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
@@ -128,6 +133,7 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 | Open view only | Off | No keyboard, pointer or clipboard is sent |
 | Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |
 | Clipboard | Off | Off, to the server only, from the server only, or both |
+| Remote action bar | On | The key buttons on the left edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 
 The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch, and it reconnects with backoff after a transient loss, each attempt using the session as saved at that moment. The tab stops and offers **Reconnect** when an edit needs your input or the session was deleted. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
 

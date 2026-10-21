@@ -80,6 +80,19 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 - RDP clipboard text is shared in both directions by default (owner decision, phase 23): new, quick-connect and imported sessions, and saved sessions without an explicit clipboard value, get Both, while a saved value (Off included) is kept. Rationale: copy and paste is what users expect of an RDP client; local text is only offered when the user clicks into, returns to or pastes into the display, and is handed over when the server asks for it (delayed rendering). The admin policy `rdp_clipboard = false` still forces it Off at every connect and locks the field. Drive and smart card redirection stay off by default, and the VNC clipboard stays Off (deny by default, like OSC 52)
 - VNC classic auth is DES with 8-character passwords and no transport encryption: prefer VeNCrypt with TLS, recommend an SSH tunnel, and warn on DES-only servers
 
+## Protocol profiles and inherited credentials
+
+Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect paths. A credential or user name that a session sets itself is the user's choice for that server and is used as before. One that comes from a protocol profile was chosen for many servers, so it must not reach a server that has not proved its identity
+
+- Server identity is verified before an inherited credential is used. SSH, SFTP, SCP and every jump hop check the host key during key exchange, before any authentication request, and a hop's credential waits for its own key. RDP and FTPS check the certificate in the TLS handshake. VNC counts only when every security type it may negotiate authenticates the server (VeNCrypt without plaintext, RA2)
+- A transport without server authentication never gets an inherited credential: plain FTP and VNC that may negotiate None, VNC password, Tight or ARD withhold it, and the connect behaves as if the session had none. The opt-in `allow_cleartext_credential` on the session or its profile lifts that, and never relaxes the rule where the server can be checked. Telnet and serial read no credential at all
+- A quick connect has no session to opt in, so it takes no credential and no jump host from the default profile. Only an FTP or VNC default profile with the opt-in on can give it a credential
+- The trust questions name the login (`InheritedLogin::sign_in_note`): SSH names the destination's login in the host key question, FTPS, RDP and VNC in their identity questions. A hop whose own login is inherited is not named yet. A withheld or unencrypted use shows a notice at each connect
+- An RDP connect with an inherited credential sends an empty routing cookie (`RoutingCookie::Empty`), so the user name is not in the clear before the certificate is checked
+- There are no credential locks: no policy key exists for them. The locks that exist (forwarding, redirection, proxy) judge the resolved values, see [admin policy](../admin/policy-reference.md#locks-and-protocol-profiles). The automation API lets a script clear `allow_cleartext_credential` but not turn it on (`CleartextGuard`)
+- A change of a profile reaches open tabs only for colors, highlight, input options, the action bar and titles, so a live change can never swap a credential, port or hop under a running connection
+- Imported files stay untrusted: an older native bundle keeps every value explicit, so an import never makes a session pick up whatever the importing computer's default profile sets
+
 ## Admin policy and enterprise
 
 - Policy comes from Windows `HKLM\Software\Policies\Transitus` and Linux `/etc/transitus/policy.d/*.toml` (a root-owned directory). Policy overrides user config and locks the UI; any field present in policy is authoritative. On Unix the directory and each file must be root-owned and not group- or world-writable, otherwise they are ignored and reported

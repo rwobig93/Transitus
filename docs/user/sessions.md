@@ -60,18 +60,25 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
-| Host, Port | all but Serial | Defaults: SSH, SFTP and SCP 22, Telnet 23, RDP 3389, VNC 5900, FTP 21 (990 with implicit TLS) |
-| Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
-| Connect through | all but Serial | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
-| User name | SSH, SFTP, SCP | The name to sign in with, at most 255 bytes. Empty uses the credential's name or asks when you connect. See [User name](#user-name) |
+| Protocol profile | all | **Default** or a profile of the session's protocol. The session inherits every setting it does not set itself from it. See [Inherited settings](#inherited-settings) |
+| Host, Port | all but Serial | The port is inherited unless you type one: SSH, SFTP and SCP 22, Telnet 23, RDP 3389, VNC 5900, FTP 21 (990 with implicit TLS) unless the protocol profile sets another |
+| Credential | all | A vault credential, **None**, or inherited from the protocol profile. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) and [Inherited credentials](#inherited-credentials) |
+| Allow sending this credential over an unencrypted connection | FTP, VNC | Off unless the protocol profile turns it on. Only decides about a credential that comes from a profile. See [Inherited credentials](#inherited-credentials) |
+| Connect through | all but Serial | **Nothing (connect directly)**, **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**, or inherited from the protocol profile. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
+| User name | SSH, SFTP, SCP | The name to sign in with, at most 255 bytes. Empty uses the credential's name or asks when you connect. Can be inherited from the protocol profile. See [User name](#user-name) |
 | Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first when no credential is chosen. While a credential is chosen the row is inactive and shows "Set by the credential": the credential decides the method (see [Authentication](#authentication)). The stored choice is kept and applies again when you clear the credential |
-| Algorithm profile | SSH, SFTP, SCP | **Use default** or a saved [SSH algorithm profile](profiles.md) |
+| Algorithm profile | SSH, SFTP, SCP | A saved [SSH algorithm profile](profiles.md), inherited from the protocol profile until you choose one. With none set anywhere the session uses the built-in **Modern** set |
 | Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
 | Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
-| Terminal type | Telnet | Defaults to `xterm` |
-| Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
-| Show in tab | all | What the session's tab shows: **App default** (the entry names the current app choice), **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
+| Terminal type | Telnet | Defaults to `xterm-256color` unless the protocol profile sets another |
+| Color profile | SSH, Telnet, Serial | A saved [color profile](profiles.md#color-profiles) for this session's terminal colors, or **No profile** to follow the app theme. Inherited from the protocol profile until you choose |
+| Highlight profile | SSH, Telnet, Serial | A saved or built-in [highlight profile](highlighting.md), or **No profile**. Inherited from the protocol profile until you choose |
+| Keepalive profile | SSH, Telnet | A saved [keepalive profile](profiles.md#keepalive-profiles), or **No profile**. Inherited from the protocol profile until you choose |
+| Logging | SSH, Telnet, Serial | **Off for this session** or **On for this session**, or inherited. See [Session logging](#session-logging) |
+| Copy on select, Confirm multiline paste, Wheel as arrows | SSH, Telnet, Serial | The terminal input options, inherited from the protocol profile until you set them. See [Keys and clipboard](#keys-and-clipboard) |
+| Remote action bar | RDP, VNC | Shows the key buttons on the left edge of the desktop. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
+| Show in tab | all | What the session's tab shows: **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**, or inherited from the protocol profile. See [Tab text](#tab-text) |
 | Notes | all | Free-form text of any length, kept with the session, at the bottom of the **General** tab. Enter starts a new line and Tab moves on to the next field. It is not shown in the tree or on tabs and is not searched |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
@@ -80,7 +87,37 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
-An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
+An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host, and one its protocol profile provides, is ignored when it connects and only the administrator's proxy applies. A lock judges the value a session ends up with, so a setting a protocol profile turns on that the administrator forbids does not reach the session, see [Locks and protocol profiles](../admin/policy-reference.md#locks-and-protocol-profiles)
+
+## Inherited settings
+
+A session leaves most of its settings to its [protocol profile](profiles.md#protocol-profiles), so one change in a profile reaches every session that does not choose its own value. The profiles, and the order in which a value is looked up, are explained in [Protocol profiles](profiles.md#protocol-profiles)
+
+- **Protocol profile** on the General tab chooses the profile. **Default (name)** is the default profile of the protocol, and follows it when you make another profile the default. Changing the protocol clears the choice. A profile that no longer exists shows "The protocol profile was not found, using the default"
+- A row that is not set shows the value the session will use, with a line under it that says where it comes from, for example `Inherited: 22 (from Default (Default))`. The source is the name of a profile, `Default (name)` for a default profile, **Built-in** or **Administrator policy**
+- Changing a row sets it on the session. A row that is set has a **Reset to inherited** button, which takes the value off the session again. A row that an administrator locks cannot be changed or reset
+- **Port**. Leave it to inherit, or type one. An FTP session without a port of its own follows its encryption, 21 or 990
+- **Credential**. **None** connects without a credential even when the profile gives one. The cleartext opt-in is explained under [Inherited credentials](#inherited-credentials)
+- **Connect through**. While it is inherited the row shows the hop of the profile, if there is one. **Nothing (connect directly)** connects directly even where the profile gives a hop. **Another session**, **HTTP proxy** and **SOCKS proxy** set the session's own hop. A loop is refused when you save, including one made by what sessions inherit, and the message names the path. For a session that would connect through itself, **Set S to connect directly** (S is its name) saves it with **Nothing (connect directly)**
+- **Port forwards**. The list is inherited as a whole, never merged. While the session sets none, the row shows `inherited (N)` with the forwards read-only and an **Override** button that copies them into a list of the session's own. A session with any forward of its own shows `overridden - N port forwards`, with none of the profile's, and `overridden - no forwards` when the list is empty. **Reset to inherited** goes back to the profile's list
+- **Logging**, **Show in tab** and the terminal rows work the same way
+
+A quick connection from the [connect bar](#connect-bar) has no session, so it starts from the default profile of its protocol: its behaviour settings (colors, input options, tab text, remote desktop options) and its port unless you type one. It never takes the profile's jump host or proxy, port forwards or credential, and only the app-wide proxy applies. The one exception is an FTP or VNC default profile with a credential and the opt-in to send it unencrypted, which a quick connection may use
+
+### Inherited credentials
+
+A credential or user name that you set on the session is your choice for that server and is used as always. One that a protocol profile gives was chosen for many servers, so Transitus only uses it where the server has proved who it is before anything is sent:
+
+| Connection | When an inherited credential is used |
+| --- | --- |
+| SSH, SFTP, SCP | After the host key is verified. The question about an unknown or changed host key names the login, for example `This connection will sign in with a stored credential inherited from Servers`, so you can decide knowing what it will use |
+| RDP | After the server certificate is checked, which asks the same way. An inherited user name is also kept out of the first request, which is sent before the certificate check |
+| FTP with TLS (explicit or implicit) | After the certificate is checked |
+| Plain FTP | Only with the opt-in below |
+| VNC | When the security type checks the server (VeNCrypt with TLS, RealVNC RA2). **Strongest available** and the other types do not, so they need the opt-in |
+| Telnet | Never. A Telnet connection sends no credential, the device asks for its login in the terminal |
+
+The opt-in is **Allow sending this credential over an unencrypted connection** on FTP and VNC sessions and profiles. It is off unless a profile or the session turns it on, can be inherited like any row, and asks for confirmation when you turn it on. It never relaxes the rule where the server can be checked. Without it, a connection that cannot check the server behaves as if the session had no such credential, and a notice says that the inherited credential was not used. With it, the connection uses the credential and a notice says that it was sent unencrypted and who allowed it. A quick connection uses a credential of its default profile only for FTP and VNC, and only through a profile with the opt-in on
 
 ## Bulk properties
 
@@ -117,7 +154,7 @@ An SSH, SFTP or SCP session can store a user name (the **User name** row of its 
 
 Transitus uses the first of these:
 
-1. The user name saved in the session (or the `user@` typed in the connect bar)
+1. The user name saved in the session or inherited from its protocol profile (or the `user@` typed in the connect bar)
 2. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
 3. The name you typed for this session earlier in this run
 4. The user name prompt
@@ -180,7 +217,7 @@ The status bar keeps these until the session ends: unencrypted Telnet, a profile
 
 ### Keepalive
 
-Sessions use the default [keepalive profile](profiles.md) if one is set, unless the **Keepalive profile** row in the terminal settings of the session editor (SSH and Telnet) picks another
+Sessions use the [keepalive profile](profiles.md#keepalive-profiles) their protocol profile sets, if there is one, unless the **Keepalive profile** row in the terminal settings of the session editor (SSH and Telnet) picks another. With **No profile** the session sends no keepalive
 
 ### Jump hosts and proxies
 
@@ -189,7 +226,7 @@ Sessions use the default [keepalive profile](profiles.md) if one is set, unless 
 - **Another session** connects through that saved session first, like OpenSSH `ProxyJump`. A filter box narrows the list by name or host. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A loop is refused
 - **HTTP proxy** and **SOCKS proxy** connect through a proxy server. Enter its host and port (defaults 8080 and 1080), an optional user name, and an optional vault credential holding the password. The password is never stored in the session; only the credential is referenced. An HTTP proxy is sent Basic authentication only: a proxy that requires NTLM or Negotiate (Kerberos) is not supported, and the connection fails as authentication required. A SOCKS proxy has a version: **SOCKS 5** (default), **SOCKS 4a** or **SOCKS 4**. SOCKS 4 and 4a send a user name but no password, so a credential is refused for them. The user name is at most 255 bytes without control characters
 
-A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
+A hop can also come from the [protocol profile](profiles.md#connection-settings), and **Nothing (connect directly)** on the session overrides it. A chain of more than 16 hops is refused. A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
 
 ## Telnet
 
@@ -221,13 +258,13 @@ SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. 
 | Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** in [Settings](settings.md#settings-window). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is **Confirm multiline paste** in Settings. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** on the session or in its [protocol profile](profiles.md#protocol-profiles). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is the **Confirm multiline paste** row. The checkbox saves its answer on the session when the session sets that row, and otherwise on its protocol profile (the default profile of the protocol unless the session names another), so the other tabs on that profile follow it at once. With no stored profile to save it in, it changes that tab only. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
 The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** opens the same review as the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
-On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless you turned off **Wheel as arrows** in Settings. A sideways wheel or touchpad swipe reaches only programs that track the mouse
+On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless **Wheel as arrows** is off for the session or its protocol profile. A sideways wheel or touchpad swipe reaches only programs that track the mouse
 
 ### What the remote host may do to your terminal
 
@@ -245,11 +282,11 @@ Clipboard write is allowed by default so remote editors can copy to your clipboa
 
 ### Session logging
 
-Transcript logging is off by default. Each session chooses under **Logging** in the Terminal group of the session editor: **App default**, **Off for this session** or **On for this session**. **App default** follows `session_logging_default` in `settings.toml` (see [Settings](settings.md)), which is `false` unless you set it. A session set to **Off** never logs, even when the default is on, and a session set to **On** logs even when the default is off. Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off for every session, whatever the session chooses
+Transcript logging is off by default. Each session chooses under **Logging** in the Terminal group of the session editor: **Off for this session** or **On for this session**. Until it chooses, the session inherits the **Logging** row of its [protocol profile](profiles.md#protocol-profiles), which is off unless you turn it on, for example in the default profile of SSH, Telnet or Serial to log every session of that protocol. A session set to **Off** never logs, even when its profile has logging on, and a session set to **On** logs even when its profile has it off. Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off for every session, whatever the session or its profile chooses, or make logging the starting value that profiles and sessions may still change ([policy](../admin/policy-reference.md#what-each-setting-does))
 
 ### Tab text
 
-Each session chooses what its tab shows, under **Tab text** on the General tab. The app-wide choice that **App default** follows is under **Session tab text** in [Settings](settings.md); it starts as **Name + host title**
+Each session chooses what its tab shows, under **Tab text** on the General tab. Until it chooses, it inherits the choice of its [protocol profile](profiles.md#protocol-profiles), which starts as **Name + host title**; **Reset to inherited** returns to it
 
 | Choice | The tab shows |
 | --- | --- |
@@ -258,7 +295,7 @@ Each session chooses what its tab shows, under **Tab text** on the General tab. 
 | Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
 | Template | Your own text, filled from the session's properties |
 
-RDP, VNC and file sessions have no host title, so they offer the app setting, **Session name** and **Template** only
+RDP, VNC and file sessions have no host title, so they offer **Session name** and **Template** only
 
 A template is up to 200 characters. These placeholders are replaced with the session's values
 
@@ -277,7 +314,7 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 - Examples: `{user}@{host}:{port}` shows `admin@10.0.0.1:22`, and `{session} ({title})` shows the name followed by the host title in brackets
 - Control characters and text direction marks are removed from every value, and the tab shows at most 100 characters
 - A tab title never contains a secret and never asks a question, so `{vault:..}`, `{prompt:..}`, `{key:..}`, `{date}`, `{time}` and any other name are refused. **Save** is refused while the template is empty or invalid, and the row names the placeholder or position that is wrong
-- The choice is applied when a tab connects or reconnects. Changing it does not relabel tabs that are already open. The window title, the send panel, button bar `{session}` and scripts keep using the session name
+- A choice made on a session is applied when a tab connects or reconnects, and does not relabel tabs that are already open. A tab text saved in a protocol profile also updates the open tabs that inherit it. The window title, the send panel, button bar `{session}` and scripts keep using the session name
 - No administrator policy governs the tab text
 
 ## Troubleshooting

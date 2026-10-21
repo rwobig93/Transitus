@@ -8,6 +8,7 @@
 //! `async-trait` crate.
 
 pub mod keepalive;
+pub mod knock;
 pub mod lifecycle;
 pub mod mock;
 pub mod timeout;

@@ -14,7 +14,9 @@ socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["sync", "time", "io-util", "rt", "net", "macros"] }
 tokio-util = "0.7.19"
+tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }
+tracing-subscriber = "0.3.23"

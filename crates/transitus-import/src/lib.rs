@@ -27,6 +27,7 @@ mod protocol;
 mod putty;
 mod remmina;
 mod securecrt;
+mod settings;
 mod ssh_config;
 mod stores;
 mod terminal;
@@ -53,5 +54,8 @@ pub use putty::{
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
 pub use securecrt::SecureCrtImporter;
+pub use settings::{
+    PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied, SettingsFolder,
+};
 pub use ssh_config::SshConfigImporter;
 pub use stores::Stores;

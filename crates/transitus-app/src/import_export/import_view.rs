@@ -8,7 +8,7 @@ use transitus_import::ImportReport;
 use super::import_wizard::{
     ALL_ID, BACK_ID, CLOSE_ID, Choice, DEFAULTS_ID, FIRST_ID, Field, Group, IMPORT_ID,
     ImportWizard, MAX_LISTED, Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID, PATH_ID,
-    PREF_ID, Review, SourceKind, Step,
+    PREF_ID, Review, SETTINGS_ID, SourceKind, Step,
 };
 use crate::session_lock::VaultState;
 use crate::strings;
@@ -184,6 +184,9 @@ impl ImportWizard {
         if review.has_defaults {
             parts = parts.push(defaults_card(review));
         }
+        if review.has_settings {
+            parts = parts.push(settings_card(review));
+        }
         if !review.conflicts.is_empty() {
             parts = parts.push(conflicts_card(review));
         }
@@ -335,6 +338,30 @@ fn defaults_card(review: &Review) -> Element<'_, Message> {
         .into_element()
 }
 
+/// The settings the source holds, applied only when ticked; each differing setting with its old
+/// and new value, and the ones an administrator manages marked as left alone.
+fn settings_card(review: &Review) -> Element<'_, Message> {
+    let mut card = SectionCard::new(strings::IMPORT_SETTINGS)
+        .push(
+            key_check(review.apply_settings)
+                .label(strings::IMPORT_SETTINGS_OPTION)
+                .id(SETTINGS_ID)
+                .on_toggle(Message::ApplySettings),
+        )
+        .push(note(strings::IMPORT_SETTINGS_NOTE));
+    if review.settings.is_empty() {
+        card = card.push(note(strings::IMPORT_SETTINGS_SAME));
+    }
+    card.push(listing(
+        review
+            .settings
+            .iter()
+            .map(|line| text(line.as_str()).size(style::TEXT_SM).into()),
+        review.settings.len(),
+    ))
+    .into_element()
+}
+
 /// The conflicts: Apply to all, then each listed conflict with its own resolution.
 fn conflicts_card(review: &Review) -> Element<'_, Message> {
     let mut card = SectionCard::new(strings::IMPORT_CONFLICTS)
@@ -382,6 +409,18 @@ fn done_view(report: &ImportReport) -> Element<'_, Message> {
     let mut card = SectionCard::new(strings::IMPORT_DONE);
     for (label, count) in counts {
         card = card.push(text(strings::import_count(label, count)));
+    }
+    for (label, keys) in [
+        (strings::IMPORT_SETTINGS_APPLIED, &report.settings_applied),
+        (strings::IMPORT_SETTINGS_LOCKED, &report.settings_locked),
+    ] {
+        if !keys.is_empty() {
+            let names: Vec<&str> = keys
+                .iter()
+                .map(|&key| strings::setting_label(key))
+                .collect();
+            card = card.push(text(strings::import_settings_line(label, &names)));
+        }
     }
     card = card.push(note(strings::IMPORT_DONE_NOTE));
     column![

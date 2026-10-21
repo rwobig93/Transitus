@@ -293,8 +293,60 @@ pub const fn export_category(category: crate::import_export::service::Category) 
         Category::SshConfigProfiles => "SSH config profiles",
         Category::ProtocolProfiles => "Protocol profiles",
         Category::ButtonBars => "Button bars",
+        Category::BroadcastGroups => "Broadcast groups",
+        Category::BarAssignments => "Button bar assignments",
+        Category::Settings => "Settings",
         Category::Credentials => "Credentials",
     }
+}
+
+/// The name of a setting in a settings export or import.
+pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
+    use transitus_import::SettingKey;
+    match key {
+        SettingKey::Theme => "Theme",
+        SettingKey::ConnectBarChord => "Connect bar shortcut",
+        SettingKey::TooltipDelay => "Tooltip delay",
+        SettingKey::UpdateMode => "Update mode",
+        SettingKey::UpdateChecks => "Background update checks",
+        SettingKey::VaultIdleLock => "Vault idle lock",
+        SettingKey::SessionLogRetention => "Session log retention",
+        SettingKey::Osc52Policy => "OSC 52 clipboard writes",
+        SettingKey::Proxy => "Proxy",
+        SettingKey::HostKeyTofu => "SSH: ask about unknown hosts",
+        SettingKey::HostKeyStrictKex => "SSH: require strict key exchange",
+        SettingKey::HostKeyLegacyAlgorithms => "SSH: accept legacy host key algorithms",
+    }
+}
+
+/// A preview line for the default bar of the exported assignments.
+pub fn export_default_bar(bar: &str) -> String {
+    format!("Default bar: {bar}")
+}
+
+/// A preview line for the bar one exported session shows.
+pub fn export_session_bar(session: &str, bar: &str) -> String {
+    format!("{session}: {bar}")
+}
+
+/// One setting an import would change; an administrator-managed one is left alone.
+pub fn import_setting_change(
+    key: transitus_import::SettingKey,
+    old: &str,
+    new: &str,
+    locked: bool,
+) -> String {
+    let label = setting_label(key);
+    if locked {
+        format!("{label}: {old} (managed by an administrator, stays; the file has {new})")
+    } else {
+        format!("{label}: {old} to {new}")
+    }
+}
+
+/// The settings an import changed or left alone, by name.
+pub fn import_settings_line(label: &str, names: &[&str]) -> String {
+    format!("{label}: {}", names.join(", "))
 }
 
 const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
@@ -308,6 +360,9 @@ const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::SshConfigProfile => "SSH config profiles",
         ItemKind::ProtocolProfile => "Protocol profiles",
         ItemKind::ButtonBar => "Button bars",
+        ItemKind::BroadcastGroup => "Broadcast groups",
+        ItemKind::BarAssignments => "Button bar assignments",
+        ItemKind::Settings => "Settings",
         ItemKind::Credential => "Credentials",
     }
 }
@@ -364,6 +419,12 @@ pub const IMPORT_DEFAULTS: &str = "Default profiles";
 pub const IMPORT_DEFAULTS_OPTION: &str =
     "Make the imported default profiles the defaults on this computer";
 pub const IMPORT_DEFAULTS_NOTE: &str = "The file names the profile that was the default of a protocol where it was exported. Left unticked, they are imported as ordinary profiles and the defaults here stay as they are";
+pub const IMPORT_SETTINGS: &str = "Settings";
+pub const IMPORT_SETTINGS_OPTION: &str = "Apply imported settings";
+pub const IMPORT_SETTINGS_NOTE: &str = "The file holds settings. Left unticked, the settings here stay as they are. Settings an administrator manages are never changed";
+pub const IMPORT_SETTINGS_SAME: &str = "The settings in the file match the ones here";
+pub const IMPORT_SETTINGS_APPLIED: &str = "Settings changed";
+pub const IMPORT_SETTINGS_LOCKED: &str = "Settings left alone (managed by an administrator)";
 pub const IMPORT_CREDENTIALS: &str = "Credentials";
 pub const IMPORT_CREDENTIALS_LOCKED: &str =
     "The vault is locked. Unlock it to check and import them, or import without them";
@@ -490,12 +551,18 @@ const fn item_kind_singular(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::SshConfigProfile => "SSH config profile",
         ItemKind::ProtocolProfile => "Protocol profile",
         ItemKind::ButtonBar => "Button bar",
+        ItemKind::BroadcastGroup => "Broadcast group",
+        ItemKind::BarAssignments => "Button bar assignments",
+        ItemKind::Settings => "Settings",
         ItemKind::Credential => "Credential",
     }
 }
 
-/// One previewed item: its kind and name.
+/// One previewed item: its kind and name; the one item of a kind without names is just the kind.
 pub fn import_item(kind: transitus_import::ItemKind, name: &str) -> String {
+    if kind.is_singleton() {
+        return item_kind_singular(kind).to_owned();
+    }
     format!("{}: {name}", item_kind_singular(kind))
 }
 

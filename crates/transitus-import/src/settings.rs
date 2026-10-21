@@ -1,0 +1,376 @@
+//! The user settings a native export carries and how an import applies them.
+//!
+//! [`PortableSettings`] is a subset of [`UserSettings`]: the preferences that mean the same on
+//! another computer. It holds a credential only as a [`CredentialRef`] (the proxy login), never a
+//! value, and never anything an administrator manages. The other settings stay out, each for a
+//! reason ([`PortableSettings::EXCLUDED`]).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use transitus_core::model::{CredentialRef, SocksVersion};
+use transitus_core::settings::{
+    self, ConnectBarChord, LockedFields, Osc52Policy, ProxyKind, ProxyMode, ThemeChoice,
+    UpdateMode, UserSettings,
+};
+use transitus_core::storage::{LoadError, Loaded};
+
+use crate::error::{ImportError, Result};
+
+/// Where an export reads the user settings and an import changes them. The folder
+/// implementation ([`SettingsFolder`]) edits the settings file under the same lock the app's
+/// settings screen uses; a running app reloads its settings afterwards.
+pub trait SettingsAccess {
+    /// The stored settings; the defaults when none are saved yet.
+    fn current(&self) -> Result<UserSettings>;
+
+    /// The keys an administrator manages, which an import never changes.
+    fn locked(&self) -> Result<LockedFields>;
+
+    /// Changes the stored settings in one locked read-modify-write.
+    fn update(&self, change: &mut dyn FnMut(&mut UserSettings)) -> Result<()>;
+}
+
+/// The settings file of one config folder.
+pub struct SettingsFolder {
+    dir: PathBuf,
+    locked: Option<LockedFields>,
+}
+
+impl SettingsFolder {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            locked: None,
+        }
+    }
+
+    /// Fixed locked keys instead of the ones the platform's admin policy sets.
+    #[must_use]
+    pub fn with_locked(mut self, locked: LockedFields) -> Self {
+        self.locked = Some(locked);
+        self
+    }
+}
+
+impl SettingsAccess for SettingsFolder {
+    fn current(&self) -> Result<UserSettings> {
+        match settings::open_store(&self.dir)?.load() {
+            Ok(loaded) => Ok(loaded.into_value()),
+            Err(LoadError::NotFound(_)) => Ok(UserSettings::default()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn locked(&self) -> Result<LockedFields> {
+        if let Some(locked) = self.locked {
+            return Ok(locked);
+        }
+        match settings::load_effective(&self.dir) {
+            Ok((_, locked, _)) => Ok(locked),
+            Err(settings::SettingsError::Load(err)) => Err(err.into()),
+            Err(settings::SettingsError::Store(err)) => Err(err.into()),
+            Err(settings::SettingsError::Io(err)) => Err(err.into()),
+        }
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut UserSettings)) -> Result<()> {
+        settings::open_store(&self.dir)?.update::<(), ImportError, _>(|current| {
+            let mut user = current.map(Loaded::into_value).unwrap_or_default();
+            change(&mut user);
+            Ok((user, ()))
+        })
+    }
+}
+
+/// One setting an export carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingKey {
+    Theme,
+    ConnectBarChord,
+    TooltipDelay,
+    UpdateMode,
+    UpdateChecks,
+    VaultIdleLock,
+    SessionLogRetention,
+    Osc52Policy,
+    Proxy,
+    HostKeyTofu,
+    HostKeyStrictKex,
+    HostKeyLegacyAlgorithms,
+}
+
+/// A setting an import would change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingChange {
+    pub key: SettingKey,
+    /// The value here now and the value the file holds, as plain text.
+    pub old: String,
+    pub new: String,
+    /// An administrator manages the setting, so the import leaves it as it is.
+    pub locked: bool,
+}
+
+/// What applying settings did, by key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsApplied {
+    pub applied: Vec<SettingKey>,
+    pub locked: Vec<SettingKey>,
+}
+
+/// The user settings an export carries: only preferences, never a credential value and never
+/// an admin policy value. Every other field of [`UserSettings`] is listed in
+/// [`Self::EXCLUDED`], so a new setting has to be put on one side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableSettings {
+    pub theme: ThemeChoice,
+    pub connect_bar_chord: ConnectBarChord,
+    pub tooltip_delay_ms: u32,
+    pub update_mode: UpdateMode,
+    pub update_checks: bool,
+    pub vault_idle_lock_minutes: Option<u32>,
+    pub session_log_retention_days: Option<u16>,
+    pub osc52_policy: Osc52Policy,
+    /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
+    /// credentials when those are exported.
+    pub proxy: ProxyMode,
+    pub host_key_tofu: Option<bool>,
+    pub host_key_strict_kex_required: Option<bool>,
+    pub host_key_allow_legacy_algorithms: Option<bool>,
+}
+
+macro_rules! setting_keys {
+    ($($variant:ident, $name:literal, $field:ident, $locked:expr, $show:expr;)*) => {
+        impl SettingKey {
+            /// Every key, in the order a preview lists them.
+            pub const ALL: [Self; [$(Self::$variant),*].len()] = [$(Self::$variant),*];
+
+            /// The setting's name in the settings file.
+            pub const fn name(self) -> &'static str {
+                match self {$(Self::$variant => $name,)*}
+            }
+
+            /// Whether an administrator manages the setting.
+            pub fn is_locked(self, locked: &LockedFields) -> bool {
+                match self {$(Self::$variant => ($locked)(locked),)*}
+            }
+        }
+
+        impl PortableSettings {
+            fn same(&self, key: SettingKey, other: &Self) -> bool {
+                match key {$(SettingKey::$variant => self.$field == other.$field,)*}
+            }
+
+            fn show(&self, key: SettingKey) -> String {
+                match key {$(SettingKey::$variant => ($show)(self),)*}
+            }
+
+            fn copy(&self, key: SettingKey, to: &mut Self) {
+                match key {$(SettingKey::$variant => to.$field = self.$field.clone(),)*}
+            }
+        }
+    };
+}
+
+setting_keys! {
+    Theme, "theme", theme, |l: &LockedFields| l.theme,
+        |s: &PortableSettings| format!("{:?}", s.theme);
+    ConnectBarChord, "connect_bar_chord", connect_bar_chord, |_: &LockedFields| false,
+        |s: &PortableSettings| format!("{:?}", s.connect_bar_chord);
+    TooltipDelay, "tooltip_delay_ms", tooltip_delay_ms, |_: &LockedFields| false,
+        |s: &PortableSettings| format!("{} ms", s.tooltip_delay_ms);
+    UpdateMode, "update_mode", update_mode, |l: &LockedFields| l.update_mode,
+        |s: &PortableSettings| show_update_mode(&s.update_mode);
+    UpdateChecks, "update_checks", update_checks, |l: &LockedFields| l.background_checks,
+        |s: &PortableSettings| show_bool(s.update_checks);
+    VaultIdleLock, "vault_idle_lock_minutes", vault_idle_lock_minutes,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| s
+            .vault_idle_lock_minutes
+            .map_or_else(|| "never".to_owned(), |minutes| format!("{minutes} min"));
+    SessionLogRetention, "session_log_retention_days", session_log_retention_days,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| s
+            .session_log_retention_days
+            .map_or_else(|| "off".to_owned(), |days| format!("{days} days"));
+    Osc52Policy, "osc52_policy", osc52_policy, |l: &LockedFields| l.osc52_policy,
+        |s: &PortableSettings| format!("{:?}", s.osc52_policy);
+    Proxy, "proxy", proxy, |l: &LockedFields| l.proxy,
+        |s: &PortableSettings| show_proxy(&s.proxy);
+    HostKeyTofu, "ssh_host_key.tofu", host_key_tofu, |l: &LockedFields| l.ssh_host_key_tofu,
+        |s: &PortableSettings| show_choice(s.host_key_tofu);
+    HostKeyStrictKex, "ssh_host_key.strict_kex_required", host_key_strict_kex_required,
+        |l: &LockedFields| l.ssh_host_key_strict_kex,
+        |s: &PortableSettings| show_choice(s.host_key_strict_kex_required);
+    HostKeyLegacyAlgorithms, "ssh_host_key.allow_legacy_hostkey_algos",
+        host_key_allow_legacy_algorithms, |l: &LockedFields| l.ssh_host_key_legacy,
+        |s: &PortableSettings| show_choice(s.host_key_allow_legacy_algorithms);
+}
+
+fn show_bool(on: bool) -> String {
+    if on { "on" } else { "off" }.to_owned()
+}
+
+fn show_choice(choice: Option<bool>) -> String {
+    choice.map_or_else(|| "default".to_owned(), show_bool)
+}
+
+fn show_update_mode(mode: &UpdateMode) -> String {
+    match mode {
+        UpdateMode::Notify => "notify".to_owned(),
+        UpdateMode::Auto { install_window } => format!(
+            "install between {:02}:{:02} and {:02}:{:02}",
+            install_window.start_hour,
+            install_window.start_minute,
+            install_window.end_hour,
+            install_window.end_minute
+        ),
+    }
+}
+
+fn show_proxy(proxy: &ProxyMode) -> String {
+    let ProxyMode::Custom(config) = proxy else {
+        return "system".to_owned();
+    };
+    let kind = match (config.kind, config.socks_version) {
+        (ProxyKind::Http, _) => "HTTP",
+        (ProxyKind::Socks, SocksVersion::V5) => "SOCKS5",
+        (ProxyKind::Socks, SocksVersion::V4) => "SOCKS4",
+        (ProxyKind::Socks, SocksVersion::V4a) => "SOCKS4a",
+    };
+    let mut text = format!("{kind} {}:{}", config.host, config.port);
+    if let Some(user) = &config.username {
+        text.push_str(&format!(", user {user}"));
+    }
+    if config.credential.is_some() {
+        text.push_str(", with a stored login");
+    }
+    text
+}
+
+impl PortableSettings {
+    /// The `UserSettings` fields an export carries; the guard test keeps this and
+    /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
+    pub const INCLUDED: [&'static str; 10] = [
+        "theme",
+        "connect_bar_chord",
+        "tooltip_delay_ms",
+        "update_mode",
+        "update_checks",
+        "vault_idle_lock_minutes",
+        "session_log_retention_days",
+        "osc52_policy",
+        "proxy",
+        "ssh_host_key",
+    ];
+
+    /// The `UserSettings` fields an export never carries, and why: a local file name or folder
+    /// (`custom_theme`, `pkcs11_module_path`, `script_library_dir`), the window layout and look
+    /// (`window_mode`, `title_bar`), start-up behavior (`log_level`), a security switch
+    /// (`local_api_enabled`), the settings that moved into the protocol default profiles
+    /// (`session_logging_default`, `terminal_input`, `remote_action_bar`, `tab_title`) and the
+    /// file's own version (`schema_version`).
+    pub const EXCLUDED: [&'static str; 12] = [
+        "custom_theme",
+        "window_mode",
+        "title_bar",
+        "session_logging_default",
+        "local_api_enabled",
+        "log_level",
+        "pkcs11_module_path",
+        "script_library_dir",
+        "terminal_input",
+        "remote_action_bar",
+        "tab_title",
+        "schema_version",
+    ];
+
+    pub fn of(user: &UserSettings) -> Self {
+        Self {
+            theme: user.theme,
+            connect_bar_chord: user.connect_bar_chord,
+            tooltip_delay_ms: user.tooltip_delay_ms,
+            update_mode: user.update_mode.clone(),
+            update_checks: user.update_checks,
+            vault_idle_lock_minutes: user.vault_idle_lock_minutes,
+            session_log_retention_days: user.session_log_retention_days,
+            osc52_policy: user.osc52_policy,
+            proxy: user.proxy.clone(),
+            host_key_tofu: user.ssh_host_key.tofu,
+            host_key_strict_kex_required: user.ssh_host_key.strict_kex_required,
+            host_key_allow_legacy_algorithms: user.ssh_host_key.allow_legacy_hostkey_algos,
+        }
+    }
+
+    /// The proxy login the settings refer to.
+    pub fn credential(&self) -> Option<CredentialRef> {
+        match &self.proxy {
+            ProxyMode::Custom(config) => config.credential,
+            ProxyMode::System => None,
+        }
+    }
+
+    /// Drops the proxy login reference.
+    pub(crate) fn clear_credential(&mut self) {
+        if let ProxyMode::Custom(config) = &mut self.proxy {
+            config.credential = None;
+        }
+    }
+
+    /// Checks what a file can hold wrong: the proxy.
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.proxy
+            .validate()
+            .map_err(|err| ImportError::Invalid(format!("the proxy setting is not valid: {err}")))
+    }
+
+    /// Every setting that differs from `user`'s, each marked when an administrator manages it.
+    pub fn changes(&self, user: &UserSettings, locked: &LockedFields) -> Vec<SettingChange> {
+        let current = Self::of(user);
+        SettingKey::ALL
+            .into_iter()
+            .filter(|&key| !self.same(key, &current))
+            .map(|key| SettingChange {
+                key,
+                old: current.show(key),
+                new: self.show(key),
+                locked: key.is_locked(locked),
+            })
+            .collect()
+    }
+
+    /// Sets the settings that differ in `user`, except the locked ones, and lists both.
+    pub fn apply_to(&self, user: &mut UserSettings, locked: &LockedFields) -> SettingsApplied {
+        let mut result = SettingsApplied::default();
+        for change in self.changes(user, locked) {
+            if change.locked {
+                result.locked.push(change.key);
+            } else {
+                result.applied.push(change.key);
+            }
+        }
+        self.write_keys(&result.applied, user);
+        result
+    }
+
+    /// Sets `keys` of `user` to this value.
+    pub(crate) fn write_keys(&self, keys: &[SettingKey], user: &mut UserSettings) {
+        let mut portable = Self::of(user);
+        for &key in keys {
+            self.copy(key, &mut portable);
+        }
+        user.theme = portable.theme;
+        user.connect_bar_chord = portable.connect_bar_chord;
+        user.tooltip_delay_ms = portable.tooltip_delay_ms;
+        user.update_mode = portable.update_mode;
+        user.update_checks = portable.update_checks;
+        user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
+        user.session_log_retention_days = portable.session_log_retention_days;
+        user.osc52_policy = portable.osc52_policy;
+        user.proxy = portable.proxy;
+        user.ssh_host_key.tofu = portable.host_key_tofu;
+        user.ssh_host_key.strict_kex_required = portable.host_key_strict_kex_required;
+        user.ssh_host_key.allow_legacy_hostkey_algos = portable.host_key_allow_legacy_algorithms;
+    }
+}

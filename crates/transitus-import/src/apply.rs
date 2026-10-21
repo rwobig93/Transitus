@@ -7,28 +7,33 @@
 use std::collections::HashSet;
 
 use subtle::{Choice, ConstantTimeEq};
-use transitus_core::button_bar::{ButtonAction, ScriptHooks};
-use transitus_core::model::{CredentialRef, ProfileProtocol, ProtocolProfileId};
-use transitus_core::storage::LoadError;
+use transitus_core::button_bar::{BarAssignments, ButtonAction, ScriptHooks};
+use transitus_core::model::{CredentialRef, ProfileProtocol, ProtocolProfileId, SessionId};
+use transitus_core::storage::{LoadError, Loaded};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 use uuid::Uuid;
 
 use crate::bundle::{
     DefaultPointer, Entities, Entity, EntityVisitor, ImportBundle, ItemKind, ItemRef, Renames,
-    credential_label, credential_ref,
+    credential_label, credential_ref, merge_assignments,
 };
 use crate::error::{ImportError, Result};
 use crate::importer::{
     ConflictResolution, ImportPreview, ImportReport, ItemStatus, PreviewItem, Renamed, Resolutions,
 };
+use crate::settings::{
+    PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied,
+};
 use crate::stores::Stores;
 
 /// Where an import goes: the entity stores, the vault for credentials (required only when
-/// the bundle has any, and then it must be unlocked) and the registered script hooks.
+/// the bundle has any, and then it must be unlocked), the registered script hooks and, for a
+/// bundle that holds settings, the settings.
 pub struct ImportTarget<'a> {
     stores: &'a Stores,
     vault: Option<&'a mut Vault>,
     hooks: &'a dyn ScriptHooks,
+    settings: Option<&'a dyn SettingsAccess>,
 }
 
 impl<'a> ImportTarget<'a> {
@@ -37,6 +42,7 @@ impl<'a> ImportTarget<'a> {
             stores,
             vault: None,
             hooks,
+            settings: None,
         }
     }
 
@@ -46,8 +52,20 @@ impl<'a> ImportTarget<'a> {
         self
     }
 
-    /// Validates `bundle` and classifies each item, credentials first, then in write order.
-    pub(crate) fn classify(&self, bundle: &ImportBundle) -> Result<Vec<PreviewItem>> {
+    /// Where imported settings are read and applied; without it a bundle that holds settings
+    /// is refused.
+    #[must_use]
+    pub fn with_settings(mut self, settings: &'a dyn SettingsAccess) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Validates `bundle` and classifies each item, credentials first, then in write order,
+    /// then the bar assignments and the settings; also lists the settings that would change.
+    pub(crate) fn classify(
+        &self,
+        bundle: &ImportBundle,
+    ) -> Result<(Vec<PreviewItem>, Vec<SettingChange>)> {
         bundle.validate()?;
         // Same rule as 6-2's bar import: a hook nobody registered fails the import rather
         // than becoming a button that does nothing.
@@ -86,7 +104,38 @@ impl<'a> ImportTarget<'a> {
             items,
         };
         Entities::visit_kinds(&mut classifier)?;
-        Ok(classifier.items)
+        let mut items = classifier.items;
+        if let Some(incoming) = &bundle.entities.bar_assignments {
+            // Judged as if every session of the bundle were written; the apply step knows better.
+            let stored = self.stores.assignments()?;
+            let merged = merge_assignments(stored.as_ref(), incoming, |_| true);
+            let status = if stored.as_ref() == Some(&merged) {
+                ItemStatus::Identical
+            } else {
+                ItemStatus::New
+            };
+            items.push(PreviewItem {
+                item: ItemRef::singleton(ItemKind::BarAssignments),
+                name: ItemKind::BarAssignments.to_string(),
+                status,
+            });
+        }
+        let mut changes = Vec::new();
+        if let Some(incoming) = &bundle.entities.settings {
+            let access = self.settings.ok_or(ImportError::SettingsUnavailable)?;
+            changes = incoming.changes(&access.current()?, &access.locked()?);
+            let status = if changes.iter().any(|change| !change.locked) {
+                ItemStatus::New
+            } else {
+                ItemStatus::Identical
+            };
+            items.push(PreviewItem {
+                item: ItemRef::singleton(ItemKind::Settings),
+                name: ItemKind::Settings.to_string(),
+                status,
+            });
+        }
+        Ok((items, changes))
     }
 }
 
@@ -187,7 +236,8 @@ impl ImportPreview {
     ) -> Result<ImportReport> {
         let mut bundle = self.bundle;
         let make_defaults = self.make_defaults;
-        let items = target.classify(&bundle)?;
+        let apply_settings = self.apply_settings;
+        let (items, _) = target.classify(&bundle)?;
         let mut report = ImportReport {
             unmapped: std::mem::take(&mut bundle.unmapped),
             ..ImportReport::default()
@@ -197,6 +247,9 @@ impl ImportPreview {
         for preview in &items {
             let item = preview.item;
             match preview.status {
+                ItemStatus::New if item.kind == ItemKind::Settings && !apply_settings => {
+                    report.skipped.push(item);
+                }
                 ItemStatus::New => {
                     writes.insert(item);
                     report.added.push(item);
@@ -235,6 +288,10 @@ impl ImportPreview {
         let mut journal = Journal::default();
         match journal.write(&bundle, &writes, &defaults, target) {
             Ok(()) => {
+                if let Some(applied) = journal.settings.take() {
+                    report.settings_applied = applied.applied;
+                    report.settings_locked = applied.locked;
+                }
                 tracing::info!(
                     added = report.added.len(),
                     overwritten = report.overwritten.len(),
@@ -263,12 +320,21 @@ enum Undo {
         protocol: ProfileProtocol,
         previous: Option<ProtocolProfileId>,
     },
+    /// The bar assignments as they were; `None` when no file existed.
+    Assignments(Option<BarAssignments>),
+    /// The settings an import changed, as they were.
+    Settings {
+        previous: PortableSettings,
+        keys: Vec<SettingKey>,
+    },
 }
 
 /// Completed writes in order, each with its undo.
 #[derive(Default)]
 struct Journal {
     done: Vec<(ItemRef, Undo)>,
+    /// What the settings write did, once it has run.
+    settings: Option<SettingsApplied>,
 }
 
 impl Journal {
@@ -310,6 +376,7 @@ impl Journal {
             entities: &bundle.entities,
             writes,
         })?;
+        self.write_assignments(bundle, writes, target.stores)?;
         for &(protocol, id) in defaults {
             let previous = target.stores.default_profile(protocol)?;
             target.stores.set_default_profile(protocol, Some(id))?;
@@ -319,6 +386,73 @@ impl Journal {
             };
             self.done.push((item, Undo::Default { protocol, previous }));
         }
+        self.write_settings(bundle, writes, target)
+    }
+
+    /// Merges the imported bar assignments into the stored ones, under the store's lock.
+    fn write_assignments(
+        &mut self,
+        bundle: &ImportBundle,
+        writes: &HashSet<ItemRef>,
+        stores: &Stores,
+    ) -> Result<()> {
+        let item = ItemRef::singleton(ItemKind::BarAssignments);
+        let Some(incoming) = bundle
+            .entities
+            .bar_assignments
+            .as_ref()
+            .filter(|_| writes.contains(&item))
+        else {
+            return Ok(());
+        };
+        let written = |session: SessionId| {
+            writes.contains(&ItemRef {
+                kind: ItemKind::Session,
+                id: session.0,
+            })
+        };
+        let previous = stores
+            .bar_assignments
+            .update::<_, ImportError, _>(|stored| {
+                let stored = stored.map(Loaded::into_value);
+                Ok((
+                    merge_assignments(stored.as_ref(), incoming, written),
+                    stored,
+                ))
+            })?;
+        self.done.push((item, Undo::Assignments(previous)));
+        Ok(())
+    }
+
+    /// Applies the imported settings that no administrator manages, under the settings lock.
+    fn write_settings(
+        &mut self,
+        bundle: &ImportBundle,
+        writes: &HashSet<ItemRef>,
+        target: &ImportTarget<'_>,
+    ) -> Result<()> {
+        let item = ItemRef::singleton(ItemKind::Settings);
+        let Some(incoming) = bundle
+            .entities
+            .settings
+            .as_ref()
+            .filter(|_| writes.contains(&item))
+        else {
+            return Ok(());
+        };
+        let access = target.settings.ok_or(ImportError::SettingsUnavailable)?;
+        let locked = access.locked()?;
+        let mut previous = None;
+        let mut applied = SettingsApplied::default();
+        access.update(&mut |user| {
+            previous = Some(PortableSettings::of(user));
+            applied = incoming.apply_to(user, &locked);
+        })?;
+        if let Some(previous) = previous {
+            let keys = applied.applied.clone();
+            self.done.push((item, Undo::Settings { previous, keys }));
+        }
+        self.settings = Some(applied);
         Ok(())
     }
 
@@ -339,6 +473,15 @@ impl Journal {
                 Undo::Default { protocol, previous } => {
                     target.stores.set_default_profile(protocol, previous)
                 }
+                Undo::Assignments(previous) => target
+                    .stores
+                    .bar_assignments
+                    .save(&previous.unwrap_or_else(BarAssignments::new))
+                    .map_err(ImportError::from),
+                Undo::Settings { previous, keys } => match target.settings {
+                    Some(access) => access.update(&mut |user| previous.write_keys(&keys, user)),
+                    None => Err(ImportError::SettingsUnavailable),
+                },
             };
             if undone.is_err() {
                 remaining.push(item);

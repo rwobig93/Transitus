@@ -5,14 +5,14 @@ use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
-    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
-    ProtocolConfig, ProtocolProfileId, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, SshSessionConfig, TerminalSettings,
+    BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef,
+    Folder, FolderId, HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId,
+    ProfileProtocol, ProtocolConfig, ProtocolProfileId, Rgb, Session, SessionId, SshAuthMethod,
+    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_import::{
-    ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, ProfileRef, Selection,
+    ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, ProfileRef, Selection, SettingKey,
 };
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
@@ -265,6 +265,17 @@ fn counts(bundle: &ImportBundle) -> Vec<(ItemKind, usize)> {
             entities.protocol_profile_labels().len(),
         ),
         (ItemKind::ButtonBar, entities.button_bars.len()),
+        (ItemKind::BroadcastGroup, entities.broadcast_groups.len()),
+        (
+            ItemKind::BarAssignments,
+            entities.bar_assignments.as_ref().map_or(0, |assignments| {
+                usize::from(assignments.default_bar.is_some()) + assignments.overrides.len()
+            }),
+        ),
+        (
+            ItemKind::Settings,
+            entities.settings.iter().count() * SettingKey::ALL.len(),
+        ),
         (ItemKind::Credential, bundle.credentials.len()),
     ]
 }
@@ -297,6 +308,9 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
             })
             .collect(),
         button_bars: ids(1).into_iter().map(ButtonBarId).collect(),
+        broadcast_groups: ids(2).into_iter().map(BroadcastGroupId).collect(),
+        bar_assignments: true,
+        settings: true,
         include_credentials: false,
     };
     let sizes = |s: &Selection| {
@@ -309,9 +323,10 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
             s.ssh_config_profiles.len(),
             s.protocol_profiles.len(),
             s.button_bars.len(),
+            s.broadcast_groups.len(),
         ]
     };
-    let all = [2, 3, 1, 1, 1, 2, 2, 1];
+    let all = [2, 3, 1, 1, 1, 2, 2, 1, 2];
     let defaults = Categories::default();
     for category in Category::ALL {
         assert!(defaults.contains(category), "{category:?} starts ticked");
@@ -319,8 +334,15 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
     let full = defaults.selection(everything.clone(), true);
     assert_eq!(sizes(&full), all);
     assert!(full.include_credentials);
+    assert!(full.bar_assignments && full.settings);
+    let flags = |category: Category| {
+        let picked = without(&[category]).selection(everything.clone(), true);
+        (picked.bar_assignments, picked.settings)
+    };
+    assert_eq!(flags(Category::BarAssignments), (false, true));
+    assert_eq!(flags(Category::Settings), (true, false));
 
-    let emptied: [(Category, &[usize]); 7] = [
+    let emptied: [(Category, &[usize]); 8] = [
         (Category::FoldersAndSessions, &[0, 1]),
         (Category::ColorProfiles, &[2]),
         (Category::HighlightProfiles, &[3]),
@@ -328,6 +350,7 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
         (Category::SshConfigProfiles, &[5]),
         (Category::ProtocolProfiles, &[6]),
         (Category::ButtonBars, &[7]),
+        (Category::BroadcastGroups, &[8]),
     ];
     for (category, parts) in emptied {
         let picked = without(&[category]).selection(everything.clone(), true);
@@ -386,6 +409,9 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
             (ItemKind::SshConfigProfile, 2),
             (ItemKind::ProtocolProfile, 2),
             (ItemKind::ButtonBar, 0),
+            (ItemKind::BroadcastGroup, 0),
+            (ItemKind::BarAssignments, 0),
+            (ItemKind::Settings, 0),
             (ItemKind::Credential, 0),
         ]
     );
@@ -855,9 +881,9 @@ fn the_export_mode_draws_its_controls_for_every_vault_state() {
                 .any(|(id, _)| *id == named(export_view::FIRST_ID)),
             "{vault:?}: {focusables:?}"
         );
-        // Two mode tabs, seven checkboxes, two passphrase fields, Show, Close and Export, plus
+        // Two mode tabs, ten checkboxes, two passphrase fields, Show, Close and Export, plus
         // the credentials box when the vault is unlocked or Unlock when it is locked.
-        let expected = if vault == VaultState::Missing { 14 } else { 15 };
+        let expected = if vault == VaultState::Missing { 17 } else { 18 };
         assert_eq!(focusables.len(), expected, "{vault:?}: {focusables:?}");
     }
 }
@@ -901,3 +927,4 @@ fn asking_for_the_other_mode_switches_unless_the_current_one_is_busy() {
 }
 
 mod import_mode;
+mod portable;

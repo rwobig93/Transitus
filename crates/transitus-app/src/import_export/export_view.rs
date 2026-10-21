@@ -112,6 +112,8 @@ pub struct Env<'a> {
 pub enum Request {
     /// Show the vault unlock dialog.
     UnlockVault,
+    /// An import changed the settings file; read it again.
+    ReloadSettings,
 }
 
 /// The preview as far as it is known.

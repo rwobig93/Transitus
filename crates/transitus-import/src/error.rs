@@ -40,6 +40,8 @@ pub enum ImportError {
     },
     #[error("button bar `{bar}` runs the script hook `{hook}`, which is not registered")]
     UnknownHook { bar: String, hook: ScriptHookId },
+    #[error("the settings cannot be read or changed here: no settings folder is available")]
+    SettingsUnavailable,
     #[error("the import contains credentials, which need an unlocked vault")]
     VaultRequired,
     #[error("no resolution chosen for the conflicting {0}")]

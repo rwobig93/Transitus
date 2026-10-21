@@ -27,7 +27,8 @@ use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
     ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PreviewItem, PuttyDir,
     PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret, Resolutions,
-    SecureCrtImporter, Selection, SshConfigImporter, Stores, UnmappedField, format,
+    SecureCrtImporter, Selection, SettingChange, SettingKey, SettingsFolder, SshConfigImporter,
+    Stores, UnmappedField, format,
 };
 use transitus_script::host::{EngineRegistry, ScriptLibrary};
 use transitus_script::python::PythonRunner;
@@ -50,12 +51,15 @@ pub enum Category {
     SshConfigProfiles,
     ProtocolProfiles,
     ButtonBars,
+    BroadcastGroups,
+    BarAssignments,
+    Settings,
     Credentials,
 }
 
 impl Category {
     /// Every category in the order the window lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::FoldersAndSessions,
         Self::ColorProfiles,
         Self::HighlightProfiles,
@@ -63,6 +67,9 @@ impl Category {
         Self::SshConfigProfiles,
         Self::ProtocolProfiles,
         Self::ButtonBars,
+        Self::BroadcastGroups,
+        Self::BarAssignments,
+        Self::Settings,
         Self::Credentials,
     ];
 
@@ -76,6 +83,9 @@ impl Category {
             ItemKind::SshConfigProfile => Self::SshConfigProfiles,
             ItemKind::ProtocolProfile => Self::ProtocolProfiles,
             ItemKind::ButtonBar => Self::ButtonBars,
+            ItemKind::BroadcastGroup => Self::BroadcastGroups,
+            ItemKind::BarAssignments => Self::BarAssignments,
+            ItemKind::Settings => Self::Settings,
             ItemKind::Credential => Self::Credentials,
         }
     }
@@ -120,6 +130,9 @@ impl Categories {
                 .pick(Category::SshConfigProfiles, everything.ssh_config_profiles),
             protocol_profiles: self.pick(Category::ProtocolProfiles, everything.protocol_profiles),
             button_bars: self.pick(Category::ButtonBars, everything.button_bars),
+            broadcast_groups: self.pick(Category::BroadcastGroups, everything.broadcast_groups),
+            bar_assignments: self.contains(Category::BarAssignments),
+            settings: self.contains(Category::Settings),
             include_credentials: credentials_available && self.contains(Category::Credentials),
         }
     }
@@ -167,7 +180,7 @@ pub struct Preview {
 
 impl Preview {
     /// Kinds in the order the window lists them.
-    const KINDS: [ItemKind; 9] = [
+    const KINDS: [ItemKind; 12] = [
         ItemKind::Folder,
         ItemKind::Session,
         ItemKind::ColorProfile,
@@ -176,12 +189,49 @@ impl Preview {
         ItemKind::SshConfigProfile,
         ItemKind::ProtocolProfile,
         ItemKind::ButtonBar,
+        ItemKind::BroadcastGroup,
+        ItemKind::BarAssignments,
+        ItemKind::Settings,
         ItemKind::Credential,
     ];
+
+    /// One line per assignment: the default bar, then each session with its bar.
+    fn assignment_lines(bundle: &ImportBundle) -> Vec<String> {
+        let entities = &bundle.entities;
+        let Some(assignments) = &entities.bar_assignments else {
+            return Vec::new();
+        };
+        let bar = |id| {
+            entities
+                .button_bars
+                .iter()
+                .find(|bar| bar.id == id)
+                .map_or(strings::EXPORT_UNNAMED, |bar| bar.name.as_str())
+        };
+        let session = |id| {
+            entities
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .map_or(strings::EXPORT_UNNAMED, |session| session.name.as_str())
+        };
+        let default = assignments
+            .default_bar
+            .map(|id| strings::export_default_bar(bar(id)));
+        default
+            .into_iter()
+            .chain(
+                assignments.overrides.iter().map(|entry| {
+                    strings::export_session_bar(session(entry.session), bar(entry.bar))
+                }),
+            )
+            .collect()
+    }
 
     fn of(bundle: &ImportBundle, categories: Categories) -> Self {
         let entities = &bundle.entities;
         let protocol_profiles = entities.protocol_profile_labels();
+        let assignments = Self::assignment_lines(bundle);
         let names = |kind: ItemKind| -> Vec<&str> {
             match kind {
                 ItemKind::Folder => entities.folders.iter().map(|i| i.name.as_str()).collect(),
@@ -211,6 +261,18 @@ impl Preview {
                     .button_bars
                     .iter()
                     .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::BroadcastGroup => entities
+                    .broadcast_groups
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::BarAssignments => assignments.iter().map(String::as_str).collect(),
+                ItemKind::Settings => entities
+                    .settings
+                    .iter()
+                    .flat_map(|_| SettingKey::ALL)
+                    .map(strings::setting_label)
                     .collect(),
                 ItemKind::Credential => bundle
                     .credentials
@@ -329,6 +391,8 @@ pub struct ImportExport {
     data_dir: Option<PathBuf>,
     /// Where the script library is when it is not `<data dir>/scripts`.
     library_root: Option<PathBuf>,
+    /// The folder of `settings.toml`, which the settings export and import read and change.
+    config_dir: Option<PathBuf>,
     vault: Option<Arc<Mutex<Vault>>>,
 }
 
@@ -340,6 +404,15 @@ impl ImportExport {
     /// The script library folder imported button bars are checked against.
     pub fn set_library_root(&mut self, root: &Path) {
         self.library_root = Some(root.to_owned());
+    }
+
+    /// The config folder holding the settings file.
+    pub fn set_config_dir(&mut self, config_dir: &Path) {
+        self.config_dir = Some(config_dir.to_owned());
+    }
+
+    fn settings_folder(&self) -> Option<SettingsFolder> {
+        self.config_dir.as_deref().map(SettingsFolder::new)
     }
 
     fn library(&self) -> Result<ScriptLibrary, ImportError> {
@@ -375,15 +448,23 @@ impl ImportExport {
         work: impl FnOnce(&Exporter<'_>, &Selection) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
         let stores = self.stores()?;
-        let selection = plan
+        let folder = self.settings_folder();
+        let mut selection = plan
             .categories
             .selection(Selection::everything(&stores)?, plan.credentials_available);
+        // Without a settings folder there are no settings to read.
+        selection.settings &= folder.is_some();
+        let exporter = Exporter::new(&stores);
+        let exporter = match &folder {
+            Some(folder) => exporter.with_settings(folder),
+            None => exporter,
+        };
         if !selection.include_credentials {
-            return work(&Exporter::new(&stores), &selection);
+            return work(&exporter, &selection);
         }
         let vault = self.vault.as_deref().ok_or(ImportError::VaultRequired)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        work(&Exporter::new(&stores).with_vault(&vault), &selection)
+        work(&exporter.with_vault(&vault), &selection)
     }
 
     /// What an export of `plan` would hold now.
@@ -522,11 +603,12 @@ impl ImportExport {
     pub fn prepare(&self, loaded: Loaded) -> Result<Prepared, ImportFailure> {
         let stores = self.stores().map_err(ImportFailure::Check)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Check)?);
+        let settings = self.settings_folder();
         let Loaded { bundle, host_keys } = loaded;
         let mut vault = self.lock_vault();
         let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
         if bundle.credentials.is_empty() || unlocked {
-            let target = Self::target(&stores, &hooks, vault.as_deref_mut());
+            let target = Self::target(&stores, &hooks, vault.as_deref_mut(), settings.as_ref());
             let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
             return Ok(Prepared {
                 preview,
@@ -542,8 +624,11 @@ impl ImportExport {
         let left_out = bundle.credentials.iter().map(|entry| entry.id).collect();
         let cleared = rest.without_credential_refs(&left_out);
         rest.unmapped.extend(cleared);
-        let preview = ImportPreview::new(rest, &ImportTarget::new(&stores, &hooks))
-            .map_err(ImportFailure::Check)?;
+        let preview = ImportPreview::new(
+            rest,
+            &Self::target(&stores, &hooks, None, settings.as_ref()),
+        )
+        .map_err(ImportFailure::Check)?;
         Ok(Prepared {
             preview,
             waiting: Some(bundle),
@@ -559,8 +644,9 @@ impl ImportExport {
         }
         let stores = self.stores().map_err(ImportFailure::Apply)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Apply)?);
+        let settings = self.settings_folder();
         let mut vault = self.lock_vault();
-        let mut target = Self::target(&stores, &hooks, vault.as_deref_mut());
+        let mut target = Self::target(&stores, &hooks, vault.as_deref_mut(), settings.as_ref());
         job.preview
             .apply(&job.resolutions, &mut target)
             .map_err(ImportFailure::Apply)
@@ -577,10 +663,14 @@ impl ImportExport {
         stores: &'a Stores,
         hooks: &'a ImportHooks,
         vault: Option<&'a mut Vault>,
+        settings: Option<&'a SettingsFolder>,
     ) -> ImportTarget<'a> {
-        let target = ImportTarget::new(stores, hooks);
-        match vault {
-            Some(vault) => target.with_vault(vault),
+        let mut target = ImportTarget::new(stores, hooks);
+        if let Some(vault) = vault {
+            target = target.with_vault(vault);
+        }
+        match settings {
+            Some(settings) => target.with_settings(settings),
             None => target,
         }
     }
@@ -712,6 +802,16 @@ impl Prepared {
     /// user may adopt as the default here.
     pub fn has_default_profiles(&self) -> bool {
         self.preview.has_default_profiles()
+    }
+
+    /// Whether the source holds settings, which the user may apply here.
+    pub fn has_settings(&self) -> bool {
+        self.preview.has_settings()
+    }
+
+    /// The settings that differ from the ones here, each marked when an administrator manages it.
+    pub fn settings_changes(&self) -> &[SettingChange] {
+        self.preview.settings_changes()
     }
 
     /// The credentials waiting for an unlocked vault.

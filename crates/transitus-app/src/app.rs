@@ -387,6 +387,9 @@ impl App {
         app.import_export
             .service_mut()
             .set_library_root(&library_root);
+        app.import_export
+            .service_mut()
+            .set_config_dir(paths.config_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         // Copies of server files opened from a browser; a killed run left its folders behind.
         let file_cache = FileCache::new(paths.data_dir().join("file-cache"));
@@ -3167,6 +3170,11 @@ impl App {
                     .map(Message::VaultUnlock);
                 Task::batch([task, self.on_main_window(unlock)])
             }
+            // An import changed the settings file: the settings path reads it and applies it.
+            Some(import_export::Request::ReloadSettings) => Task::batch([
+                task,
+                self.route(Message::Settings(settings_screen::Message::Reload)),
+            ]),
             None => task,
         }
     }

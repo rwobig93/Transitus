@@ -36,8 +36,8 @@ fn fixture(path: &str) -> PathBuf {
 }
 
 /// A wizard over a data folder, with the effects' work run in place.
-struct Wizard {
-    wizard: ImportWizard,
+pub(super) struct Wizard {
+    pub(super) wizard: ImportWizard,
     service: ImportExport,
     /// The data folder's sessions.
     sessions: TypedStore<Session>,
@@ -53,7 +53,7 @@ impl Wizard {
         Self::over(service, &data, state)
     }
 
-    fn over(service: ImportExport, data: &Path, state: VaultState) -> Self {
+    pub(super) fn over(service: ImportExport, data: &Path, state: VaultState) -> Self {
         Self {
             wizard: ImportWizard::new(state, Locations::default()),
             service,
@@ -63,7 +63,7 @@ impl Wizard {
 
     /// Sends `message` and carries out the work its effects ask for, until an effect needs
     /// someone else (a dialog, a focus move, the vault) or none comes.
-    fn send(&mut self, message: Import) -> Option<Effect> {
+    pub(super) fn send(&mut self, message: Import) -> Option<Effect> {
         let effect = self.wizard.update(message);
         self.drive(effect)
     }
@@ -161,7 +161,7 @@ fn unlocked(dir: &Path) -> Wizard {
 }
 
 /// Writes an export of everything in `data`, credentials included when `credentials`.
-fn export_file(data: &Data, credentials: bool) -> PathBuf {
+pub(super) fn export_file(data: &Data, credentials: bool) -> PathBuf {
     let mut categories = Categories::default();
     categories.set(Category::Credentials, credentials);
     data.export(categories, credentials).1
@@ -180,7 +180,7 @@ fn change_sessions(data_dir: &Path) {
     }
 }
 
-fn import_native(wizard: &mut Wizard, path: &Path) {
+pub(super) fn import_native(wizard: &mut Wizard, path: &Path) {
     wizard.choose(SourceKind::Transitus, Origin::File, path);
     wizard.send(Import::Passphrase(PASSPHRASE.to_owned()));
     wizard.send(Import::Preview);
@@ -676,7 +676,11 @@ fn a_read_answer_nobody_waits_for_is_dropped() {
 // ---- The window in Import mode ----
 
 /// Opens the Import mode over `service`, reads `source` as the mode would and shows it.
-fn previewed(service: &ImportExport, path: &Path, source: ImportSource) -> ImportExportWindow {
+pub(super) fn previewed(
+    service: &ImportExport,
+    path: &Path,
+    source: ImportSource,
+) -> ImportExportWindow {
     let mut window = ImportExportWindow::with_picker(Arc::new(RecordingPicker::default()));
     *window.service_mut() = service.clone();
     assert!(window.show(Direction::Import).is_some());

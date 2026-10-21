@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::apply::ImportTarget;
 use crate::bundle::{ImportBundle, ItemRef};
 use crate::error::Result;
+use crate::settings::{SettingChange, SettingKey};
 
 /// A source format Transitus can import. Every importer turns untrusted source bytes into an
 /// [`ImportBundle`]; previewing, conflict resolution and the all-or-nothing write are shared
@@ -99,6 +100,10 @@ pub struct ImportReport {
     /// Identical items and conflicts resolved with [`ConflictResolution::Skip`].
     pub skipped: Vec<ItemRef>,
     pub unmapped: Vec<UnmappedField>,
+    /// The settings an import changed (see [`ImportPreview::apply_imported_settings`]).
+    pub settings_applied: Vec<SettingKey>,
+    /// The settings that differ but an administrator manages, so they were left as they are.
+    pub settings_locked: Vec<SettingKey>,
 }
 
 /// A dry run: the bundle checked against the target, listing what would be added, skipped
@@ -107,18 +112,22 @@ pub struct ImportReport {
 pub struct ImportPreview {
     pub(crate) bundle: ImportBundle,
     items: Vec<PreviewItem>,
+    settings: Vec<SettingChange>,
     pub(crate) make_defaults: bool,
+    pub(crate) apply_settings: bool,
 }
 
 impl ImportPreview {
     /// Validates the bundle (structure, script hooks, vault availability for credentials)
     /// and classifies every item against `target`.
     pub fn new(bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
-        let items = target.classify(&bundle)?;
+        let (items, settings) = target.classify(&bundle)?;
         Ok(Self {
             bundle,
             items,
+            settings,
             make_defaults: false,
+            apply_settings: false,
         })
     }
 
@@ -148,6 +157,24 @@ impl ImportPreview {
     /// they are.
     pub fn make_imported_defaults(&mut self, on: bool) -> &mut Self {
         self.make_defaults = on;
+        self
+    }
+
+    /// Every setting the source holds that differs from the one here now, with the old and the
+    /// new value; empty when the source has no settings or they all match.
+    pub fn settings_changes(&self) -> &[SettingChange] {
+        &self.settings
+    }
+
+    /// Whether the source holds settings at all.
+    pub fn has_settings(&self) -> bool {
+        self.bundle.entities.settings.is_some()
+    }
+
+    /// Whether [`Self::apply`] changes the settings listed by [`Self::settings_changes`], except
+    /// the ones an administrator manages. Off unless set: the settings stay as they are.
+    pub fn apply_imported_settings(&mut self, on: bool) -> &mut Self {
+        self.apply_settings = on;
         self
     }
 }

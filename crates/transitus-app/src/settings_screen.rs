@@ -884,6 +884,8 @@ pub enum Message {
     ProxyApplied,
     /// The info icon of a row was pressed; its description is the tip, so nothing changes.
     DescriptionPressed,
+    /// The settings file was changed from outside the screen (an import); read it again.
+    Reload,
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -2165,6 +2167,16 @@ impl SettingsModel {
                 Edit::Proxy(ProxyMode::Custom(config))
             }
             Message::DescriptionPressed => return,
+            Message::Reload => {
+                match self.reload() {
+                    Ok(()) => self.load_error = None,
+                    Err(err) => {
+                        tracing::error!(error = %err, "settings could not be loaded");
+                        self.load_error = Some(err.to_string());
+                    }
+                }
+                return;
+            }
         };
         self.apply(edit);
     }
@@ -2195,6 +2207,11 @@ impl SettingsModel {
             edit.apply_to(&mut user);
             Ok((user, ()))
         })?;
+        self.reload()
+    }
+
+    /// Reads the resolved settings again, so the screen and the app follow the file.
+    fn reload(&mut self) -> Result<(), SettingsError> {
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
@@ -3221,6 +3238,28 @@ mod tests {
         // A fresh load sees the same values, so they reached the disk.
         let reloaded = SettingsModel::load(dir.path());
         assert_eq!(reloaded.effective().theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn a_settings_file_changed_from_outside_is_read_again_on_reload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model = SettingsModel::load(dir.path());
+        assert_eq!(model.effective().theme, ThemeChoice::Dark);
+
+        settings::open_store(dir.path())
+            .expect("store")
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                tooltip_delay_ms: 400,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        assert_eq!(model.effective().theme, ThemeChoice::Dark, "not before");
+        model.update(Message::Reload);
+
+        assert_eq!(model.effective().theme, ThemeChoice::Light);
+        assert_eq!(model.effective().tooltip_delay_ms, 400);
+        assert!(model.load_error.is_none());
     }
 
     #[test]

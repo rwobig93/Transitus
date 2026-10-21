@@ -2,14 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use transitus_core::button_bar::ButtonAction;
+use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::model::{
-    AlgorithmChoice, ButtonBar, ColorProfile, ColorProfileId, CredentialChoice, CredentialRef,
-    Folder, FtpProtocolProfile, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
-    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    AlgorithmChoice, BroadcastGroup, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
+    CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, HighlightProfile,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
+    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
+    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{StoredEntity, TypedStore};
@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::error::{ImportError, Result};
 use crate::importer::UnmappedField;
 use crate::protocol::{ProfileLinks, clear_forward_credentials, protocol_kinds};
+use crate::settings::PortableSettings;
 use crate::stores::Stores;
 
 /// Upper bound on items of one kind in a bundle, checked before any storage access.
@@ -37,6 +38,11 @@ pub enum ItemKind {
     SshConfigProfile,
     ProtocolProfile,
     ButtonBar,
+    BroadcastGroup,
+    /// The per-session bar overrides and the default bar; one item, no id of its own.
+    BarAssignments,
+    /// The portable user settings; one item, no id of its own.
+    Settings,
     Credential,
 }
 
@@ -51,8 +57,18 @@ impl fmt::Display for ItemKind {
             Self::SshConfigProfile => "SSH config profile",
             Self::ProtocolProfile => "protocol profile",
             Self::ButtonBar => "button bar",
+            Self::BroadcastGroup => "broadcast group",
+            Self::BarAssignments => "button bar assignments",
+            Self::Settings => "settings",
             Self::Credential => "credential",
         })
+    }
+}
+
+impl ItemKind {
+    /// Whether the kind is one item without an id of its own (see [`ItemRef::singleton`]).
+    pub fn is_singleton(self) -> bool {
+        matches!(self, Self::BarAssignments | Self::Settings)
     }
 }
 
@@ -61,6 +77,16 @@ impl fmt::Display for ItemKind {
 pub struct ItemRef {
     pub kind: ItemKind,
     pub id: Uuid,
+}
+
+impl ItemRef {
+    /// The one item of a singleton kind, which has the nil id.
+    pub fn singleton(kind: ItemKind) -> Self {
+        Self {
+            kind,
+            id: Uuid::nil(),
+        }
+    }
 }
 
 impl fmt::Display for ItemRef {
@@ -104,6 +130,15 @@ pub struct Entities {
     /// only when the user asks ([`crate::ImportPreview::make_imported_defaults`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_defaults: Option<ProtocolDefaults>,
+    // Like the protocol profiles, written only when present so older bundles stay as they were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broadcast_groups: Vec<BroadcastGroup>,
+    /// The bar overrides and the default bar; only sessions and bars of the bundle appear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_assignments: Option<BarAssignments>,
+    /// Applied only when the user asks ([`crate::ImportPreview::apply_imported_settings`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<PortableSettings>,
 }
 
 /// Everything one import brings in, produced by an [`crate::Importer`] or an export without
@@ -144,6 +179,27 @@ impl ImportBundle {
                 profile.profile_name()
             )));
         }
+        for group in &self.entities.broadcast_groups {
+            if group.session_ids.len() > MAX_ITEMS_PER_KIND {
+                return Err(ImportError::TooMany(ItemKind::Session));
+            }
+        }
+        if let Some(assignments) = &self.entities.bar_assignments {
+            let item = ItemRef::singleton(ItemKind::BarAssignments);
+            if assignments.schema_version != BarAssignments::SCHEMA_VERSION {
+                return Err(ImportError::SchemaVersion {
+                    item,
+                    found: assignments.schema_version,
+                    expected: BarAssignments::SCHEMA_VERSION,
+                });
+            }
+            if assignments.overrides.len() > MAX_ITEMS_PER_KIND {
+                return Err(ImportError::TooMany(ItemKind::BarAssignments));
+            }
+        }
+        if let Some(settings) = &self.entities.settings {
+            settings.validate()?;
+        }
         if self.credentials.len() > MAX_ITEMS_PER_KIND {
             return Err(ImportError::TooMany(ItemKind::Credential));
         }
@@ -178,6 +234,12 @@ impl ImportBundle {
             let count = profile.clear_credentials(ids);
             let label = format!("{}: {}", profile.protocol().label(), profile.profile_name());
             cleared.extend((0..count).map(|_| credential_field(label.clone())));
+        }
+        if let Some(settings) = &mut self.entities.settings
+            && settings.credential().is_some_and(|id| ids.contains(&id))
+        {
+            settings.clear_credential();
+            cleared.push(credential_field("settings: proxy".to_owned()));
         }
         for bar in &self.entities.button_bars {
             for button in &bar.buttons {
@@ -293,6 +355,7 @@ impl_entity!(HighlightProfile, HighlightProfile, highlight_profiles);
 impl_entity!(KeepaliveProfile, KeepaliveProfile, keepalive_profiles);
 impl_entity!(SshConfigProfile, SshConfigProfile, ssh_config_profiles);
 impl_entity!(ButtonBar, ButtonBar, button_bars);
+impl_entity!(BroadcastGroup, BroadcastGroup, broadcast_groups);
 
 macro_rules! impl_protocol_entities {
     ($($field:ident: $ty:ident = $protocol:ident,)*) => {
@@ -331,7 +394,8 @@ impl Entities {
         protocol_kinds!(visit_protocol_kinds);
         visitor.visit::<Folder>()?;
         visitor.visit::<ButtonBar>()?;
-        visitor.visit::<Session>()
+        visitor.visit::<Session>()?;
+        visitor.visit::<BroadcastGroup>()
     }
 
     /// Every protocol profile of the bundle, of all eight kinds.
@@ -397,6 +461,7 @@ impl Entities {
         renames.rename_all(&mut self.keepalive_profiles);
         renames.rename_all(&mut self.ssh_config_profiles);
         renames.rename_all(&mut self.button_bars);
+        renames.rename_all(&mut self.broadcast_groups);
         macro_rules! rename_protocol_kinds {
             ($($field:ident: $ty:ident = $protocol:ident,)*) => {
                 $(renames.rename_all(&mut self.$field);)*
@@ -459,7 +524,40 @@ impl Entities {
                 }
             }
         }
+        for group in &mut self.broadcast_groups {
+            for SessionId(session) in &mut group.session_ids {
+                renames.remap(ItemKind::Session, session);
+            }
+        }
+        if let Some(assignments) = &mut self.bar_assignments {
+            if let Some(ButtonBarId(bar)) = &mut assignments.default_bar {
+                renames.remap(ItemKind::ButtonBar, bar);
+            }
+            for entry in &mut assignments.overrides {
+                renames.remap(ItemKind::Session, &mut entry.session.0);
+                renames.remap(ItemKind::ButtonBar, &mut entry.bar.0);
+            }
+        }
     }
+}
+
+/// The bar assignments an import leaves: `existing` plus the incoming ones. An incoming override
+/// replaces the stored one only for a session the import writes (`written`); for a session it
+/// leaves as it is, the stored override stays. The stored default bar stays when there is one.
+pub(crate) fn merge_assignments(
+    existing: Option<&BarAssignments>,
+    incoming: &BarAssignments,
+    written: impl Fn(SessionId) -> bool,
+) -> BarAssignments {
+    let mut merged = existing.cloned().unwrap_or_else(BarAssignments::new);
+    merged.default_bar = merged.default_bar.or(incoming.default_bar);
+    for entry in &incoming.overrides {
+        let stored = merged.overrides.contains(entry);
+        if !stored && (written(entry.session) || !merged.has_override(entry.session)) {
+            merged.set_override(entry.session, entry.bar);
+        }
+    }
+    merged
 }
 
 /// New ids for items imported under [`crate::ConflictResolution::Rename`].

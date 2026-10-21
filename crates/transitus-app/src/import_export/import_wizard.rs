@@ -45,6 +45,7 @@ pub(super) const PASSPHRASE_ID: &str = "import-passphrase";
 pub(super) const PREF_ID: &str = "import-pref";
 pub(super) const ALL_ID: &str = "import-all";
 pub(super) const DEFAULTS_ID: &str = "import-defaults";
+pub(super) const SETTINGS_ID: &str = "import-settings";
 pub(super) const IMPORT_ID: &str = "import-start";
 pub(super) const BACK_ID: &str = "import-back";
 pub(super) const CLOSE_ID: &str = "import-close";
@@ -267,6 +268,8 @@ pub enum Message {
     Usernames(bool),
     /// "Make the imported default profiles the defaults on this computer".
     MakeDefaults(bool),
+    /// "Apply imported settings".
+    ApplySettings(bool),
     Pref(String),
     /// Reads and checks the source.
     Preview,
@@ -302,6 +305,7 @@ impl fmt::Debug for Message {
             Self::Passwords(on) => write!(f, "Passwords({on})"),
             Self::Usernames(on) => write!(f, "Usernames({on})"),
             Self::MakeDefaults(on) => write!(f, "MakeDefaults({on})"),
+            Self::ApplySettings(on) => write!(f, "ApplySettings({on})"),
             Self::Pref(path) => write!(f, "Pref({path:?})"),
             Self::Preview => f.write_str("Preview"),
             Self::Prepared(generation, result) => write!(f, "Prepared({generation}, {result:?})"),
@@ -338,6 +342,9 @@ pub enum Effect {
     /// Write the import, answering with [`Message::Applied`].
     Apply(ApplyJob),
     Focus(&'static str),
+    /// The import changed the settings file: the app reads it again. Focuses Close like the
+    /// other endings of an import.
+    SettingsChanged,
     /// Show the vault unlock dialog.
     Unlock,
     /// A timer (the passphrase's Show).
@@ -352,6 +359,7 @@ impl fmt::Debug for Effect {
             Self::Prepare(generation, _) => write!(f, "Prepare({generation})"),
             Self::Apply(_) => f.write_str("Apply"),
             Self::Focus(id) => write!(f, "Focus({id})"),
+            Self::SettingsChanged => f.write_str("SettingsChanged"),
             Self::Unlock => f.write_str("Unlock"),
             Self::Task(_) => f.write_str("Task"),
         }
@@ -377,6 +385,10 @@ impl Effect {
                 .map(move |result| Message::Prepared(generation, result)),
             Some(Self::Apply(job)) => env.service.apply_task(job).map(Message::Applied),
             Some(Self::Focus(id)) => iced::widget::operation::focus(Id::new(id)),
+            Some(Self::SettingsChanged) => {
+                let focus = iced::widget::operation::focus(Id::new(CLOSE_ID));
+                return (focus, Some(Request::ReloadSettings));
+            }
             Some(Self::Unlock) => return (Task::none(), Some(Request::UnlockVault)),
             Some(Self::Task(task)) => task,
         };
@@ -407,6 +419,12 @@ pub(super) struct Review {
     pub has_defaults: bool,
     /// The imported default profiles become the defaults on this computer; off until ticked.
     pub make_defaults: bool,
+    /// What the source's settings would change, one line each; empty without settings.
+    pub settings: Vec<String>,
+    /// The source holds settings, which stay as they are unless the user opts in.
+    pub has_settings: bool,
+    /// Apply the imported settings (those no administrator manages); off until ticked.
+    pub apply_settings: bool,
 }
 
 impl Review {
@@ -440,9 +458,24 @@ impl Review {
                 ))
             })
             .collect();
+        let settings = prepared
+            .settings_changes()
+            .iter()
+            .map(|change| {
+                clean(&strings::import_setting_change(
+                    change.key,
+                    &change.old,
+                    &change.new,
+                    change.locked,
+                ))
+            })
+            .collect();
         Self {
             has_defaults: prepared.has_default_profiles(),
             make_defaults: false,
+            settings,
+            has_settings: prepared.has_settings(),
+            apply_settings: false,
             prepared,
             choices: HashMap::new(),
             all: None,
@@ -680,6 +713,13 @@ impl ImportWizard {
                     review.make_defaults = on;
                 }
             }
+            Message::ApplySettings(on) => {
+                if let Step::Preview(review) = &mut self.step
+                    && review.has_settings
+                {
+                    review.apply_settings = on;
+                }
+            }
             Message::Pref(path) if self.can_edit() => {
                 self.pref = path;
                 self.error = None;
@@ -735,11 +775,18 @@ impl ImportWizard {
             Message::Import => return self.apply(),
             Message::Applied(result) => {
                 if self.is_busy() {
+                    let changed_settings = result
+                        .as_ref()
+                        .is_ok_and(|report| !report.settings_applied.is_empty());
                     self.step = match result {
                         Ok(report) => Step::Done(report),
                         Err(error) => Step::Failed(error),
                     };
-                    return Some(Effect::Focus(CLOSE_ID));
+                    return Some(if changed_settings {
+                        Effect::SettingsChanged
+                    } else {
+                        Effect::Focus(CLOSE_ID)
+                    });
                 }
             }
             Message::Back => {
@@ -810,6 +857,7 @@ impl ImportWizard {
         let resolutions = review.resolutions();
         let mut preview = review.prepared.into_preview();
         preview.make_imported_defaults(review.make_defaults);
+        preview.apply_imported_settings(review.apply_settings);
         Some(Effect::Apply(ApplyJob {
             preview,
             resolutions,
@@ -917,6 +965,19 @@ impl ImportWizard {
     #[cfg(test)]
     pub fn offers_defaults(&self) -> bool {
         self.review().is_some_and(|review| review.has_defaults)
+    }
+
+    /// Whether the preview offers to apply the settings the source holds.
+    #[cfg(test)]
+    pub fn offers_settings(&self) -> bool {
+        self.review().is_some_and(|review| review.has_settings)
+    }
+
+    /// The lines of the preview's settings card.
+    #[cfg(test)]
+    pub fn settings_lines(&self) -> Vec<String> {
+        self.review()
+            .map_or_else(Vec::new, |review| review.settings.clone())
     }
 
     #[cfg(test)]

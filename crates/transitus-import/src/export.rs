@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-use transitus_core::button_bar::ButtonAction;
+use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::model::{
-    ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
-    KeepaliveProfileId, PortForwardSpec, ProfileProtocol, ProtocolProfileId, ProxyRef, Session,
-    SessionId, SshConfigProfileId,
+    BroadcastGroupId, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId,
+    HighlightProfileId, KeepaliveProfileId, PortForwardSpec, ProfileProtocol, ProtocolProfileId,
+    ProxyRef, Session, SessionId, SshConfigProfileId,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
@@ -15,6 +15,7 @@ use crate::bundle::{DefaultPointer, Entities, ImportBundle};
 use crate::error::{ImportError, Result};
 use crate::format::Passphrase;
 use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
+use crate::settings::{PortableSettings, SettingsAccess};
 use crate::stores::Stores;
 
 /// A stored protocol profile: its protocol picks the store, since the ids of the eight kinds
@@ -31,7 +32,11 @@ pub struct ProfileRef {
 /// same, its jump-host session (with that session's own closure) and its credential, so the set
 /// imports into an empty store intact. With any protocol profile selected, a session that
 /// names none brings the default profile of its protocol. References to items that no longer
-/// exist (and the built-in profiles, which every install has) are exported as they are.
+/// exist (and the built-in profiles, which every install has) are exported as they are. A
+/// broadcast group brings every session it lists, with that session's own closure. The bar
+/// assignments bring the default bar; an override whose session or bar is not in the export is
+/// left out, so the file never points at an item it does not hold. The settings (see
+/// [`PortableSettings`]) need [`Exporter::with_settings`].
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
     pub folders: Vec<FolderId>,
@@ -42,6 +47,9 @@ pub struct Selection {
     pub ssh_config_profiles: Vec<SshConfigProfileId>,
     pub protocol_profiles: Vec<ProfileRef>,
     pub button_bars: Vec<ButtonBarId>,
+    pub broadcast_groups: Vec<BroadcastGroupId>,
+    pub bar_assignments: bool,
+    pub settings: bool,
     /// Off unless explicitly requested: then every credential the exported sessions, protocol
     /// profiles, proxies and button strings refer to is included, still only inside the
     /// encrypted file.
@@ -49,7 +57,8 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Every stored item, without credentials: a full backup.
+    /// Every stored item, without credentials: a full backup. The settings live outside the
+    /// stores, so a caller that wants them sets [`Selection::settings`].
     pub fn everything(stores: &Stores) -> io::Result<Self> {
         let mut protocol_profiles = Vec::new();
         macro_rules! list {
@@ -72,6 +81,9 @@ impl Selection {
             ssh_config_profiles: stores.ssh_config_profiles.list()?,
             protocol_profiles,
             button_bars: stores.button_bars.list()?,
+            broadcast_groups: stores.broadcast_groups.list()?,
+            bar_assignments: true,
+            settings: false,
             include_credentials: false,
         })
     }
@@ -82,6 +94,7 @@ impl Selection {
 pub struct Exporter<'a> {
     stores: &'a Stores,
     vault: Option<&'a Vault>,
+    settings: Option<&'a dyn SettingsAccess>,
     pub(crate) kdf: KdfParams,
 }
 
@@ -90,8 +103,16 @@ impl<'a> Exporter<'a> {
         Self {
             stores,
             vault: None,
+            settings: None,
             kdf: KdfParams::RECOMMENDED,
         }
+    }
+
+    /// Where [`Selection::settings`] reads the user settings from.
+    #[must_use]
+    pub fn with_settings(mut self, settings: &'a dyn SettingsAccess) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// The unlocked vault credentials are read from; needed only with
@@ -125,9 +146,16 @@ impl<'a> Exporter<'a> {
         for id in tree.session_ids(&subtree, &selection.sessions)? {
             closure.add_session(id)?;
         }
+        let groups = load(&stores.broadcast_groups, &selection.broadcast_groups)?;
+        for id in groups.iter().flat_map(|group| group.session_ids.iter()) {
+            closure.add_session(*id)?;
+        }
         let (sessions, mut entities) = closure.finish()?;
         entities.folders = tree.folders(subtree, &sessions);
         entities.button_bars = load(&stores.button_bars, &selection.button_bars)?;
+        entities.broadcast_groups = groups;
+        entities.bar_assignments = self.assignments(selection, &sessions, &mut entities)?;
+        entities.settings = self.settings(selection)?;
 
         let refs: Vec<ProfileRefs> = sessions
             .iter()
@@ -171,6 +199,61 @@ impl<'a> Exporter<'a> {
             credentials,
             unmapped: Vec::new(),
         })
+    }
+
+    /// The stored bar assignments cut down to what the export holds. The default bar joins the
+    /// bars when it still exists; an override stays only when its session and its bar are in
+    /// the export.
+    fn assignments(
+        &self,
+        selection: &Selection,
+        sessions: &[Session],
+        entities: &mut Entities,
+    ) -> Result<Option<BarAssignments>> {
+        if !selection.bar_assignments {
+            return Ok(None);
+        }
+        let Some(stored) = self.stores.assignments()? else {
+            return Ok(None);
+        };
+        let mut default_bar = None;
+        if let Some(id) = stored.default_bar {
+            match self.stores.button_bars.load(id) {
+                Ok(bar) => {
+                    default_bar = Some(id);
+                    if entities.button_bars.iter().all(|held| held.id != id) {
+                        entities.button_bars.push(bar.into_value());
+                        entities.button_bars.sort_by_key(|bar| bar.id.0);
+                    }
+                }
+                Err(LoadError::NotFound(_)) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let held: HashSet<SessionId> = sessions.iter().map(|session| session.id).collect();
+        let bars: HashSet<ButtonBarId> = entities.button_bars.iter().map(|bar| bar.id).collect();
+        let mut overrides: Vec<_> = stored
+            .overrides
+            .into_iter()
+            .filter(|entry| held.contains(&entry.session) && bars.contains(&entry.bar))
+            .collect();
+        overrides.sort_by_key(|entry| entry.session.0);
+        Ok(
+            (default_bar.is_some() || !overrides.is_empty()).then_some(BarAssignments {
+                default_bar,
+                overrides,
+                schema_version: BarAssignments::SCHEMA_VERSION,
+            }),
+        )
+    }
+
+    /// The settings to export; the stored settings themselves, never the admin policy.
+    fn settings(&self, selection: &Selection) -> Result<Option<PortableSettings>> {
+        if !selection.settings {
+            return Ok(None);
+        }
+        let access = self.settings.ok_or(ImportError::SettingsUnavailable)?;
+        Ok(Some(PortableSettings::of(&access.current()?)))
     }
 
     /// The default profile of each protocol, for the protocols whose default is exported.
@@ -219,6 +302,12 @@ impl<'a> Exporter<'a> {
         for profile in entities.protocol_profiles() {
             refs.extend(profile.credentials());
         }
+        refs.extend(
+            entities
+                .settings
+                .iter()
+                .filter_map(PortableSettings::credential),
+        );
         for button in entities.button_bars.iter().flat_map(|bar| &bar.buttons) {
             if let ButtonAction::SendString(text) = &button.action {
                 refs.extend(text.credentials());

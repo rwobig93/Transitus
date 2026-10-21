@@ -362,8 +362,14 @@ fn valid_name(name: String) -> Result<String, ApiError> {
 }
 
 /// Refuses protocol settings the GUI editor would not save (an FTP user name with a line break
-/// would smuggle a second command into the sign-in).
+/// would smuggle a second command into the sign-in, a port knock over its limits fails every
+/// connect). The knock message names the step and never a port, like the profile write.
 fn valid_protocol(protocol: &ProtocolConfig) -> Result<(), ApiError> {
+    if let Some(knock) = protocol.ssh().and_then(|ssh| ssh.options.knock.as_ref()) {
+        knock
+            .validate()
+            .map_err(|err| ApiError::invalid(format!("port knock: {err}")))?;
+    }
     match protocol {
         ProtocolConfig::Ftp(ftp) => ftp
             .validate()

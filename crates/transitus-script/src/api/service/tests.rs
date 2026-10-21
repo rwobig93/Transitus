@@ -537,6 +537,105 @@ async fn ftp_settings_with_an_injected_user_name_are_refused_on_create_and_updat
     assert_eq!(stored.protocol, created_protocol(&created));
 }
 
+fn knock_protocol(steps: Value) -> Value {
+    let mut protocol = ssh_protocol();
+    protocol["options"] = json!({ "knock": steps });
+    protocol
+}
+
+#[tokio::test]
+async fn an_invalid_knock_sequence_is_refused_on_create_and_update_without_naming_a_port() {
+    let f = fixture();
+    let step =
+        |port: u32, delay_ms: u32| json!({ "port": port, "protocol": "tcp", "delay_ms": delay_ms });
+    let too_many: Vec<Value> = (0..17).map(|n| step(41_000 + n, 0)).collect();
+    let cases = [
+        ("too many steps", json!(too_many), "at most 16 steps"),
+        (
+            "a zero port",
+            json!([step(41_001, 0), step(0, 0)]),
+            "knock step 2",
+        ),
+        (
+            "a step delay over the limit",
+            json!([step(41_002, 10_001)]),
+            "knock step 1",
+        ),
+        (
+            "a total delay over the limit",
+            json!([
+                step(41_003, 10_000),
+                step(41_004, 10_000),
+                step(41_005, 10_000),
+                step(41_006, 10_000),
+                step(41_007, 10_000),
+                step(41_008, 10_000),
+                step(41_009, 1)
+            ]),
+            "add up to at most 60000 ms",
+        ),
+    ];
+    let valid = knock_protocol(json!([step(41_100, 500), step(41_101, 0)]));
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "k", "protocol": valid.clone() }),
+        )
+        .await
+        .expect("a valid sequence");
+    let before = f.api.store().sessions(None).expect("sessions");
+
+    for (what, steps, expected) in cases {
+        let refused = f
+            .call(
+                "sessions.create",
+                json!({ "name": "bad", "protocol": knock_protocol(steps.clone()) }),
+            )
+            .await
+            .expect_err(what);
+        assert_eq!(refused.kind, ErrorKind::InvalidRequest, "{what}");
+        assert!(refused.message.starts_with("port knock: "), "{what}");
+        assert!(refused.message.contains(expected), "{what}: {refused}");
+        assert!(!refused.message.contains("41"), "{what}: {refused}");
+
+        let mut bad = created.clone();
+        bad["protocol"] = knock_protocol(steps);
+        let refused = f
+            .call("sessions.update", json!({ "session": bad }))
+            .await
+            .expect_err(what);
+        assert_eq!(refused.kind, ErrorKind::InvalidRequest, "{what}");
+        assert!(refused.message.contains(expected), "{what}: {refused}");
+        assert!(!refused.message.contains("41"), "{what}: {refused}");
+    }
+    assert_eq!(f.api.store().sessions(None).expect("sessions"), before);
+}
+
+#[tokio::test]
+async fn a_valid_and_an_empty_knock_sequence_are_accepted_on_create_and_update() {
+    let f = fixture();
+    let valid = knock_protocol(json!([
+        { "port": 41_100, "protocol": "udp", "delay_ms": 10_000 }
+    ]));
+    let created = f
+        .call("sessions.create", json!({ "name": "k", "protocol": valid }))
+        .await
+        .expect("a valid sequence");
+    let mut empty = created.clone();
+    empty["protocol"] = knock_protocol(json!([]));
+    f.call("sessions.update", json!({ "session": empty }))
+        .await
+        .expect("an empty sequence means no knock");
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(id).expect("session");
+    let knock = stored
+        .protocol
+        .ssh()
+        .and_then(|ssh| ssh.options.knock.as_ref())
+        .expect("an explicit empty sequence is kept");
+    assert!(knock.is_empty());
+}
+
 fn created_protocol(created: &Value) -> domain::ProtocolConfig {
     serde_json::from_value(created["protocol"].clone()).expect("protocol")
 }

@@ -1310,3 +1310,326 @@ async fn a_hook_event_runs_the_script_with_the_arguments_of_the_button() {
     assert_eq!(hooked, ["quick|a=b"]);
     assert_eq!(listed, ["nil|nil"]);
 }
+
+// ---- Script dialogs ----
+
+/// Plays the UI thread while a script waits for dialogs: host events go to the automation, and
+/// each dialog that comes up is answered with the next list of messages once it has been on
+/// screen long enough. Returns the banner of each dialog it answered.
+async fn serve_dialogs(
+    h: &mut Harness,
+    rx: &mut mpsc::UnboundedReceiver<Event>,
+    automation: &mut Automation,
+    clock: &prompt::ManualClock,
+    mut answers: VecDeque<Vec<prompt::Message>>,
+    finished: impl Fn() -> bool,
+) -> Vec<String> {
+    let mut panels = Panels::default();
+    let mut rdp = RdpSessions::default();
+    let mut banners = Vec::new();
+    let mut step = |automation: &mut Automation, message: Message| {
+        let _ = automation.update(
+            message,
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+    };
+    let served = tokio::time::timeout(Duration::from_secs(20), async {
+        while !finished() {
+            while let Ok(event) = rx.try_recv() {
+                step(automation, Message::Event(event));
+            }
+            if automation.has_prompt()
+                && let Some(messages) = answers.pop_front()
+            {
+                banners.push(automation.prompts.front_banner().expect("a dialog"));
+                clock.advance(prompt::ARMING_DELAY);
+                for message in messages {
+                    step(automation, Message::Prompt(message));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    served.expect("the script finished");
+    while let Ok(event) = rx.try_recv() {
+        step(automation, Message::Event(event));
+    }
+    banners
+}
+
+/// An automation whose dialogs follow `clock`, a script host over an API that asks it, and the
+/// events the API's calls send.
+fn dialog_scripts(
+    h: &Harness,
+    clock: &Arc<prompt::ManualClock>,
+) -> (Automation, ScriptHost, mpsc::UnboundedReceiver<Event>) {
+    let (events, rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        h.dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events, VaultSlot::default())),
+    )
+    .expect("api");
+    let automation = Automation {
+        prompts: prompt::ScriptPrompts::with_clock(clock.clone()),
+        ..Automation::default()
+    };
+    (
+        automation,
+        ScriptHost::new(Arc::new(api), EngineRegistry::builtin()),
+        rx,
+    )
+}
+
+type RunThread = std::thread::JoinHandle<Result<(), transitus_script::api::ScriptError>>;
+
+fn run_script(scripts: ScriptHost, path: std::path::PathBuf, log: &Arc<MemoryLog>) -> RunThread {
+    let request = RunRequest {
+        path,
+        args: BTreeMap::new(),
+        cancel: CancelToken::new(),
+        log: log.clone(),
+        origin: RunOrigin::default(),
+    };
+    std::thread::spawn(move || scripts.run(request))
+}
+
+fn output(log: &MemoryLog) -> Vec<String> {
+    log.lines().into_iter().map(|(_, line)| line).collect()
+}
+
+/// End to end: a Lua script asks a confirmation and a selection, and gets what the user
+/// answered in the dialogs, each under a banner naming the script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lua_script_gets_its_answers_from_the_dialogs() {
+    let (mut h, _tab, _transport) = connected().await;
+    let clock = prompt::ManualClock::new();
+    let (mut automation, scripts, mut rx) = dialog_scripts(&h, &clock);
+    let script = h.dir.path().join("ask.lua");
+    std::fs::write(
+        &script,
+        r#"
+        -- transitus:capabilities
+        -- api = ["ui:prompt"]
+        local sure = transitus.ui.confirm{ title = "Go?" }
+        local where = transitus.ui.select{ options = { { value = "lab" }, { value = "prod" } } }
+        print(tostring(sure.confirmed) .. " " .. where.value)
+        "#,
+    )
+    .expect("script");
+    let log = Arc::new(MemoryLog::default());
+    let run = run_script(scripts, script, &log);
+
+    let answers = VecDeque::from([
+        vec![prompt::Message::Yes],
+        vec![
+            prompt::Message::Pick("prod".into()),
+            prompt::Message::Submit,
+        ],
+    ]);
+    let banners = serve_dialogs(&mut h, &mut rx, &mut automation, &clock, answers, || {
+        run.is_finished()
+    })
+    .await;
+
+    run.join().expect("run thread").expect("script ran");
+    assert_eq!(output(&log), ["true prod"]);
+    assert_eq!(banners, ["Script ask.lua asks", "Script ask.lua asks"]);
+    assert!(!automation.has_prompt());
+}
+
+/// End to end: a JavaScript script submits a form and gets each value in its own type.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_javascript_script_gets_its_form_from_the_dialog() {
+    let (mut h, _tab, _transport) = connected().await;
+    let clock = prompt::ManualClock::new();
+    let (mut automation, scripts, mut rx) = dialog_scripts(&h, &clock);
+    let script = h.dir.path().join("form.js");
+    std::fs::write(
+        &script,
+        r#"
+        // transitus:capabilities
+        // api = ["ui:prompt"]
+        const answer = await transitus.ui.form({
+            title: "Jump host",
+            fields: [
+                { name: "port", type: "integer", min: 1 },
+                { name: "mode", type: "choice", choices: [{ value: "a" }, { value: "b" }] },
+            ],
+        });
+        console.log(answer.submitted, typeof answer.values.port, answer.values.port, answer.values.mode);
+        "#,
+    )
+    .expect("script");
+    let log = Arc::new(MemoryLog::default());
+    let run = run_script(scripts, script, &log);
+
+    let answers = VecDeque::from([vec![
+        prompt::Message::Edit(0, prompt::Edit::Text("22".into())),
+        prompt::Message::Edit(1, prompt::Edit::Pick("b".into())),
+        prompt::Message::Submit,
+    ]]);
+    let banners = serve_dialogs(&mut h, &mut rx, &mut automation, &clock, answers, || {
+        run.is_finished()
+    })
+    .await;
+
+    run.join().expect("run thread").expect("script ran");
+    assert_eq!(output(&log), ["true number 22 b"]);
+    assert_eq!(banners, ["Script form.js asks"]);
+}
+
+/// End to end: a JSON-RPC client, which is what the Python package is, asks for a checklist
+/// through the local server and gets the checked values; its token names no script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_api_client_gets_its_checklist_from_the_dialog() {
+    use transitus_script::rpc::RpcClient;
+
+    use super::local_api::test_support::{TestEndpoint, client_token};
+
+    let (mut h, _tab, _transport) = connected().await;
+    let clock = prompt::ManualClock::new();
+    let mut automation = Automation::default();
+    let (events, mut rx) = mpsc::unbounded_channel();
+    automation.events = events;
+    let mut panels = Panels::default();
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    automation.prompts = prompt::ScriptPrompts::with_clock(clock.clone());
+    let fixture = TestEndpoint::new();
+    automation.set_local_api(fixture.local_api());
+    assert_eq!(automation.sync_local_api(&h.effective, &h.locked), None);
+    let token = client_token(&automation.authenticator().expect("authenticator"));
+    let endpoint = fixture.endpoint.clone();
+    let client = tokio::spawn(async move {
+        let mut client = RpcClient::connect(&endpoint, &token).await.expect("client");
+        client
+            .call(
+                "ui.checklist",
+                serde_json::json!({
+                    "options": [{ "value": "a" }, { "value": "b" }, { "value": "c" }],
+                    "min": 1,
+                }),
+            )
+            .await
+    });
+
+    let answers = VecDeque::from([vec![
+        prompt::Message::Toggle(2, true),
+        prompt::Message::Toggle(0, true),
+        prompt::Message::Submit,
+    ]]);
+    let banners = serve_dialogs(&mut h, &mut rx, &mut automation, &clock, answers, || {
+        client.is_finished()
+    })
+    .await;
+
+    let checked = client.await.expect("client task").expect("answered");
+    assert_eq!(
+        checked,
+        serde_json::json!({ "submitted": true, "values": ["a", "c"] })
+    );
+    assert_eq!(banners, ["A script asks"]);
+}
+
+/// A call that times out takes its dialog with it: dropping the host future is all it takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialog_goes_when_its_call_times_out() {
+    let (mut h, _tab, _transport) = connected().await;
+    let clock = prompt::ManualClock::new();
+    let (mut automation, scripts, mut rx) = dialog_scripts(&h, &clock);
+    let script = h.dir.path().join("late.lua");
+    std::fs::write(
+        &script,
+        r#"
+        -- transitus:capabilities
+        -- api = ["ui:prompt"]
+        local ok = pcall(transitus.ui.confirm, { timeout_ms = 150 })
+        print(tostring(ok))
+        "#,
+    )
+    .expect("script");
+    let log = Arc::new(MemoryLog::default());
+    let run = run_script(scripts, script, &log);
+
+    // Nobody answers: the dialog is seen, then stays until the call gives up.
+    let banners = serve_dialogs(
+        &mut h,
+        &mut rx,
+        &mut automation,
+        &clock,
+        VecDeque::from([vec![]]),
+        || run.is_finished(),
+    )
+    .await;
+
+    run.join().expect("run thread").expect("script ran");
+    assert_eq!(output(&log), ["false"]);
+    assert_eq!(
+        banners,
+        ["Script late.lua asks"],
+        "the dialog was on screen"
+    );
+    assert!(!automation.has_prompt(), "the dialog went with its call");
+}
+
+/// A request's tab picks the dialog's window; a tab that is not open, or none, leaves it to the
+/// window used last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialog_belongs_to_the_tab_its_request_names() {
+    use transitus_script::api::{ConfirmRequest, UiPrompt};
+
+    use crate::dialogs::home::DialogOwner;
+
+    let (mut h, tab, _transport) = connected().await;
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let mut rdp = RdpSessions::default();
+    let mut held = Vec::new();
+    let cases = [
+        (Some(api::TabId(tab.get())), DialogOwner::Tab(tab)),
+        (Some(api::TabId(u64::MAX)), DialogOwner::Recent),
+        (None, DialogOwner::Recent),
+    ];
+
+    for (id, (named, owner)) in (1..).zip(cases) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        held.push(rx);
+        let call = HostCall::Ui(Box::new(UiCall {
+            id,
+            origin: api::CallOrigin::anonymous(),
+            prompt: UiPrompt::Confirm(ConfirmRequest {
+                tab: named,
+                ..ConfirmRequest::default()
+            }),
+            reply: crate::vnc::Reply::new(tx),
+        }));
+        let _ = automation.update(
+            Message::Event(Event::Host(call)),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+
+        assert_eq!(automation.dialog_owner(), Some(owner), "{named:?}");
+        let _ = automation.update(
+            Message::Prompt(prompt::Message::Cancel),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        assert!(!automation.has_prompt());
+    }
+}

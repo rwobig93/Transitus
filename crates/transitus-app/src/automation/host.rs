@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
@@ -16,14 +17,15 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, ButtonAnswers, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText,
-    TabInfo, TabKind, TabState, WaitMatch, WaitPattern,
+    self, ApiError, ButtonAnswers, CallOrigin, ErrorKind, Host, HostFuture, ProfileValidators,
+    ScreenText, TabInfo, TabKind, TabState, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
+use super::prompt::PromptId;
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::command_panel::OpenTabs;
@@ -75,6 +77,19 @@ pub enum HostCall {
     Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
     /// Answered by the automation update, which holds the button bar panel.
     InvokeButton(api::TabId, ButtonBarId, u32, ButtonAnswers, Answer<()>),
+    /// A script's question, answered by the user in a dialog the automation update queues.
+    Ui(Box<UiCall>),
+    /// The question `id` stopped waiting (cancelled, timed out, caller gone): its dialog goes.
+    UiWithdrawn(PromptId),
+}
+
+/// A script's question and where its answer goes.
+#[derive(Clone, Debug)]
+pub struct UiCall {
+    pub id: PromptId,
+    pub origin: CallOrigin,
+    pub prompt: UiPrompt,
+    pub reply: Answer<UiAnswer>,
 }
 
 /// The UI state a [`HostCall`] is answered from, borrowed from the app for one call.
@@ -104,6 +119,13 @@ impl HostCall {
                     "button bars are handled by the app",
                 )));
             }
+            Self::Ui(call) => {
+                call.reply.send(Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "dialogs are handled by the app",
+                )));
+            }
+            Self::UiWithdrawn(_) => {}
             Self::Disconnect(tab, reply) => {
                 reply.send(live.disconnect(tab));
             }
@@ -252,6 +274,11 @@ impl Live<'_> {
         Ok(())
     }
 
+    /// The tab with the API's id `tab` as the windows know it, if it is open.
+    pub fn open_tab(&self, tab: api::TabId) -> Option<TabId> {
+        self.find(tab).ok().map(|(id, _)| id)
+    }
+
     /// A tab that takes sent text, with what it takes: a terminal tab, or a VNC tab (the RDP
     /// and file-manager kinds and missing tabs keep their errors).
     pub fn send_target(&self, tab: api::TabId) -> Result<(TabId, SendKind), ApiError> {
@@ -393,11 +420,28 @@ impl Live<'_> {
 pub struct GuiHost {
     calls: mpsc::UnboundedSender<Event>,
     vault: VaultSlot,
+    next_prompt: AtomicU64,
+}
+
+/// Tells the UI thread a question stopped waiting when the future that asked it is dropped.
+struct Withdraw<'a> {
+    calls: &'a mpsc::UnboundedSender<Event>,
+    id: PromptId,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        let _ = self.calls.send(Event::Host(HostCall::UiWithdrawn(self.id)));
+    }
 }
 
 impl GuiHost {
     pub fn new(calls: mpsc::UnboundedSender<Event>, vault: VaultSlot) -> Self {
-        Self { calls, vault }
+        Self {
+            calls,
+            vault,
+            next_prompt: AtomicU64::new(1),
+        }
     }
 
     /// Sends a call to the UI thread when polled and waits for its answer.
@@ -524,6 +568,28 @@ impl Host for GuiHost {
         answers: ButtonAnswers,
     ) -> HostFuture<'_, ()> {
         self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, answers, reply))
+    }
+
+    fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        let id = self.next_prompt.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            let call = HostCall::Ui(Box::new(UiCall {
+                id,
+                origin,
+                prompt,
+                reply: Reply::new(tx),
+            }));
+            if self.calls.send(Event::Host(call)).is_err() {
+                return Err(gui_gone());
+            }
+            // Dropping this future while it waits (cancel, timeout) takes the dialog away.
+            let _withdraw = Withdraw {
+                calls: &self.calls,
+                id,
+            };
+            rx.await.unwrap_or_else(|_| Err(gui_gone()))
+        })
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {

@@ -2144,12 +2144,19 @@ impl App {
         }
     }
 
-    /// The session, RDP and VNC prompt dialogs over `base`, when their owner is in `window`.
+    /// The script, session, RDP and VNC prompt dialogs over `base`, when their owner is in
+    /// `window`.
     fn prompt_overlays<'a>(
         &'a self,
         window: window::Id,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
+        let base = match self.automation.dialog_owner() {
+            Some(owner) if self.windows.window_for(owner) == window => {
+                self.automation.overlay(base, Message::Automation)
+            }
+            _ => base,
+        };
         let base = match self.rdp.dialog_owner() {
             Some(owner) if self.windows.window_for(owner) == window => {
                 self.rdp.overlay(base, Message::Rdp)
@@ -2442,6 +2449,7 @@ impl App {
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
             || self.vnc.has_prompt()
+            || self.automation.has_prompt()
     }
 
     /// Whether a dialog that always stays in the main window is open.
@@ -2459,6 +2467,7 @@ impl App {
             self.sessions.dialog_owner(),
             self.rdp.dialog_owner(),
             self.vnc.dialog_owner(),
+            self.automation.dialog_owner(),
             self.session_lock.unlock_owner(),
         ];
         (window == self.windows.main_window() && self.main_modal_open())
@@ -3828,6 +3837,64 @@ mod tests {
         for window in [main, alpha, bravo] {
             assert!(!shows_dialog(&app, window, &PROMPT_IDS));
             assert!(!app.modal_in(window));
+        }
+    }
+
+    /// A script's question is a dialog in the window of the tab it names, modal like the connect
+    /// questions: the terminal behind it gets no keys, and answering it closes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_question_is_a_dialog_in_the_window_of_its_tab_and_takes_the_keyboard() {
+        use transitus_script::api::{CallOrigin, ConfirmRequest, UiAnswer, UiPrompt};
+
+        const SCRIPT_IDS: [&str; 1] = [crate::automation::prompt::FOCUS_ID];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(_, alpha), (bravo_tab, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+        let _ = app.update(Message::SystemThemeMode(Mode::None));
+        assert!(!app.modal_open());
+        assert!(!app.modal_in(bravo));
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let call = automation::HostCall::Ui(Box::new(automation::UiCall {
+            id: 1,
+            origin: CallOrigin::new("deploy.lua", true),
+            prompt: UiPrompt::Confirm(ConfirmRequest {
+                tab: Some(transitus_script::api::TabId(bravo_tab.get())),
+                ..ConfirmRequest::default()
+            }),
+            reply: crate::vnc::Reply::new(tx),
+        }));
+        let _ = app.update(Message::Automation(automation::Message::Event(
+            automation::Event::Host(call),
+        )));
+
+        assert!(app.modal_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
+        assert!(app.modal_in(bravo), "the window of the tab it names");
+        assert!(shows_dialog(&app, bravo, &SCRIPT_IDS));
+        for other in [main, alpha] {
+            assert!(!app.modal_in(other));
+            assert!(!shows_dialog(&app, other, &SCRIPT_IDS));
+        }
+        assert!(
+            app.windows
+                .workspace(bravo)
+                .is_some_and(|workspace| !workspace.has_keyboard_focus()),
+            "the terminal behind the dialog gets no keys"
+        );
+
+        let _ = app.update(Message::Automation(automation::Message::Prompt(
+            crate::automation::prompt::Message::Cancel,
+        )));
+        assert_eq!(
+            rx.try_recv().expect("answered").expect("an answer"),
+            UiAnswer::Dismissed
+        );
+        assert!(!app.modal_open());
+        for window in [main, alpha, bravo] {
+            assert!(!app.modal_in(window));
+            assert!(!shows_dialog(&app, window, &SCRIPT_IDS));
         }
     }
 

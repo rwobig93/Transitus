@@ -7,6 +7,7 @@
 //!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - [`prompt`] is the modal dialogs of the scripts' `ui.*` questions;
 //! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
 //! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
@@ -35,6 +36,7 @@ pub mod caps;
 pub mod host;
 pub mod local_api;
 pub mod panel;
+pub mod prompt;
 pub mod python;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,10 +56,12 @@ use transitus_script::host::{
 };
 use transitus_script::python::PythonRunner;
 
-pub use self::host::{GuiHost, HostCall, Live};
+pub use self::host::{GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
+use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi};
+use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
@@ -96,6 +100,8 @@ pub enum Message {
     Panel(panel::Message),
     /// The rest of a button an API call started, after a delay in its string.
     Bars(button_bar_panel::Message),
+    /// The dialog of a script's `ui.*` question.
+    Prompt(prompt::Message),
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -135,6 +141,8 @@ pub struct Automation {
     grants: Option<ScriptGrants>,
     data_dir: Option<PathBuf>,
     next_run: u64,
+    /// The dialogs of the scripts' `ui.*` questions.
+    prompts: ScriptPrompts,
 }
 
 impl Default for Automation {
@@ -152,6 +160,7 @@ impl Default for Automation {
             grants: None,
             data_dir: None,
             next_run: 1,
+            prompts: ScriptPrompts::default(),
         }
     }
 }
@@ -332,6 +341,39 @@ impl Automation {
                     }
                 };
             }
+            Message::Event(Event::Host(HostCall::Ui(call))) => {
+                let UiCall {
+                    id,
+                    origin,
+                    prompt,
+                    reply,
+                } = *call;
+                // A request's tab picks the window; one that is not open leaves it to the
+                // window used last.
+                let owner = prompt
+                    .tab()
+                    .and_then(|tab| self.live(sessions, rdp, windows).open_tab(tab))
+                    .map_or(DialogOwner::Recent, DialogOwner::Tab);
+                let outcome = self.prompts.push(id, origin, owner, prompt, reply);
+                return Outcome {
+                    task: self.prompt_task(outcome, windows),
+                    connect: None,
+                };
+            }
+            Message::Event(Event::Host(HostCall::UiWithdrawn(id))) => {
+                let outcome = self.prompts.withdraw(id);
+                return Outcome {
+                    task: self.prompt_task(outcome, windows),
+                    connect: None,
+                };
+            }
+            Message::Prompt(message) => {
+                let outcome = self.prompts.update(message);
+                return Outcome {
+                    task: self.prompt_task(outcome, windows),
+                    connect: None,
+                };
+            }
             Message::Event(Event::Host(call)) => {
                 call.answer(&mut self.live(sessions, rdp, windows))
             }
@@ -378,6 +420,47 @@ impl Automation {
             task: Task::none(),
             connect: None,
         }
+    }
+
+    /// Whether a script's dialog is open.
+    pub fn has_prompt(&self) -> bool {
+        self.prompts.has_prompt()
+    }
+
+    /// Who the script dialog on screen is for.
+    pub fn dialog_owner(&self) -> Option<DialogOwner> {
+        self.prompts.dialog_owner()
+    }
+
+    /// Draws the script dialog on screen over `base`; the caller picks the window
+    /// ([`Self::dialog_owner`]).
+    pub fn overlay<'a, M: 'a>(
+        &'a self,
+        base: iced::Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> iced::Element<'a, M> {
+        self.prompts
+            .overlay(base, move |message| wrap(Message::Prompt(message)))
+    }
+
+    /// What a new dialog on screen needs: focus on its first control, and a request for the
+    /// user's attention when its window is not the one in use.
+    fn prompt_task(&self, outcome: prompt::Outcome, windows: &WindowModes) -> Task<Message> {
+        let (prompt::Outcome::Focus, Some(owner)) = (outcome, self.prompts.dialog_owner()) else {
+            return Task::none();
+        };
+        let window = windows.window_for(owner);
+        let focus = iced::widget::operation::focus(prompt::FOCUS_ID);
+        if windows.registry().focused() == Some(window) {
+            return focus;
+        }
+        Task::batch([
+            focus,
+            iced::window::request_user_attention(
+                window,
+                Some(iced::window::UserAttention::Informational),
+            ),
+        ])
     }
 
     /// Answers a `sessions.connect` after the app opened (or tried to open) the session.

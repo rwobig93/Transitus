@@ -4611,6 +4611,48 @@ pub fn scripts_grants_notice(problem: &str) -> String {
     format!("The grants file script-grants.toml is invalid and grants nothing: {problem}")
 }
 
+// Script prompt dialogs (`ui.*`)
+
+/// The banner when the asking script has no name.
+pub const SCRIPT_PROMPT_UNNAMED: &str = "A script asks";
+pub const SCRIPT_PROMPT_YES: &str = "Yes";
+pub const SCRIPT_PROMPT_NO: &str = "No";
+pub const SCRIPT_PROMPT_OK: &str = "OK";
+pub const SCRIPT_PROMPT_CANCEL: &str = "Cancel";
+pub const SCRIPT_PROMPT_SELECT_ALL: &str = "Select all";
+pub const SCRIPT_PROMPT_SELECT_NONE: &str = "Select none";
+pub const SCRIPT_PROMPT_FILTER: &str = "Filter";
+pub const SCRIPT_PROMPT_NO_MATCHES: &str = "Nothing matches the filter";
+pub const SCRIPT_PROMPT_NOT_A_WHOLE_NUMBER: &str = "Enter a whole number";
+pub const SCRIPT_PROMPT_NOT_A_NUMBER: &str = "Enter a number";
+pub const SCRIPT_PROMPT_TOO_MANY: &str = "too many open script prompts";
+
+/// The banner of a script's dialog; `label` is the name the run's trusted side gave the script,
+/// never text from the request.
+pub fn script_prompt_banner(label: &str) -> String {
+    format!("Script {label} asks")
+}
+
+/// A form field's label, marked when it needs a value.
+pub fn script_prompt_field(label: &str, required: bool) -> String {
+    if required {
+        format!("{label} *")
+    } else {
+        label.to_owned()
+    }
+}
+
+/// How many entries are checked and how many the checklist allows.
+pub fn script_prompt_checked(count: usize, min: Option<u32>, max: Option<u32>) -> String {
+    let allowed = match (min, max) {
+        (Some(min), Some(max)) => format!("choose {min} to {max}"),
+        (Some(min), None) => format!("choose at least {min}"),
+        (None, Some(max)) => format!("choose at most {max}"),
+        (None, None) => return format!("{count} checked"),
+    };
+    format!("{count} checked, {allowed}")
+}
+
 // Local automation API (8-3)
 pub const SECTION_AUTOMATION: &str = "Automation";
 pub const LABEL_LOCAL_API: &str = "Automation API";

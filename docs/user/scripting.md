@@ -80,7 +80,7 @@ Profile writes made through the API send `profile_changed` (for a create, an upd
 
 ### Ask the user
 
-The `transitus.ui` calls ask the user a question and return the answer. They need the `ui:prompt` scope, which reaches nothing else. Transitus does not draw these dialogs yet: until it does, every `ui` call fails with `unavailable` (`no window to ask in`), except where `default` answers it as described below
+The `transitus.ui` calls ask the user a question and return the answer. They need the `ui:prompt` scope, which reaches nothing else
 
 | Call | Takes | Returns |
 | --- | --- | --- |
@@ -98,6 +98,18 @@ Every call also takes `title` (at most 120 characters), `message` (at most 4000)
 - An invalid question fails with `invalid_request` before anything is shown: no options, a value used twice, a `default` that is not one of the enabled options, `min` above `max`, or `min` or `max` above the number of options
 - When nobody can answer, Transitus does not show the dialog and uses the defaults instead: `default` for `confirm`, `select`, `choose` and `input`, the `checked` options for `checklist` and each field's `default` for `form`. Without one the call fails with `unavailable` and a message saying the run is unattended
 - A JavaScript script's `ui` calls run one at a time in the order it made them, even under `Promise.all`, and wait for the API calls it started before them
+
+#### What the dialogs look like
+
+Each question is one modal dialog in one window: the window that shows the request's `tab`, or the window you used last when there is none or the tab is not open. The rest of that window is dimmed and cannot be used until you answer. If the window is not the one in use, Transitus asks the system to flag it
+
+- The top of every dialog is a banner reading "Script <name> asks", with the name of the script that is running, or "A script asks" for a caller that has no name (a command-line tool or a Python client). The name comes from Transitus, never from the request, and no dialog of Transitus itself, such as the host key or vault dialogs, has this banner. A `title` or `message` that claims to be something else stays below it
+- All text from the script is plain text. Control characters and text direction marks are removed, and nothing is interpreted as markup
+- `confirm` has Yes and No; with `danger` Yes is red and No has the focus. `select` is a list you move through with the arrow keys, with a filter box when `filter` is set or there are more than 12 options, and OK. `choose` is a row of buttons and Cancel. `checklist` has a box per option, Select all and Select none, and a count that says how many are allowed; OK stays off until the count fits `min` and `max`. `input` and `form` check what you type against `pattern`, `max_length`, `min`, `max` and `required` as you type and keep OK off until every field is valid
+- Escape and Cancel answer `submitted: false` (No and Escape on `confirm` answer `confirmed: false`)
+- Enter presses only the button that has the focus, and never accepts on its own, not even in a text field; use Tab to reach OK. Choosing and accepting are ignored for the first 400 ms after a dialog appears, so a key you were pressing elsewhere cannot answer it
+- While a dialog is open, keys do not reach the terminals behind it and timed button sends wait
+- A run may have 4 dialogs open and Transitus 16 in all; a call beyond that fails with `unavailable`. Dialogs wait their turn and show how many are behind the one on screen
 
 Lua:
 

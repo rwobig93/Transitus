@@ -4021,6 +4021,8 @@ pub const BAR_PLACEHOLDER_ARG_VALUE: &str = "Value, read as transitus.args";
 pub const BAR_ARG_EQUALS: &str = "=";
 pub const BAR_ARG_ADD: &str = "Add argument";
 pub const BAR_ARG_REMOVE: &str = "Remove argument";
+pub const BAR_ASK: &str = "Ask for values when pressed";
+pub const BAR_ASK_TIP: &str = "Pressing the button shows the script's declared parameters in a form, pre-filled with the arguments above, and runs the script when the form is submitted";
 pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
 pub const BAR_SCRIPTS_UNAVAILABLE: &str =
     "The script library cannot be read, so scripts cannot be listed";
@@ -4797,6 +4799,9 @@ pub fn scripts_not_started(script: &str, reason: &str) -> String {
 pub fn scripts_parameter_missing(name: &str) -> String {
     format!("it needs a value for `{name}`; Run... asks for it")
 }
+
+/// A button set to ask for values, for a script that declares no parameters to ask for.
+pub const SCRIPTS_NOTHING_TO_ASK: &str = "it declares no parameters, so there is nothing to ask for; clear \"Ask for values when pressed\" on the button";
 
 pub fn scripts_manifest_error(message: &str) -> String {
     format!("Manifest error: {message}")

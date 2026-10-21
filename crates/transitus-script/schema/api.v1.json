@@ -189,6 +189,10 @@
           },
           "type": "array"
         },
+        "hook_ask": {
+          "description": "A `RunScriptHook` button shows the script's parameter form when pressed, with `hook_args`\nfilled in, instead of running at once. Refused on a `SendString` button.",
+          "type": "boolean"
+        },
         "label": {
           "type": "string"
         }

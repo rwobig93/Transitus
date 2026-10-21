@@ -17,7 +17,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length};
 use transitus_core::button_bar::{
     ButtonAction, EscapedString, HookArg, HookArgError, HookArgs, Positioned, ScriptHookId, Segment,
@@ -32,7 +32,9 @@ use crate::strings;
 use crate::style;
 use crate::theme::{MONO_FONT, secondary_text};
 use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::{tip, tip_element};
 
 /// The most buttons a bar holds.
 pub const MAX_BUTTONS: usize = 64;
@@ -141,6 +143,8 @@ pub enum Edit {
     RemoveArg(usize, usize),
     ArgName(usize, usize, String),
     ArgValue(usize, usize, String),
+    /// Whether the script button asks for values when pressed.
+    Ask(usize, bool),
     /// The credential the row's insert buttons act on (not part of the bar).
     PickCredential(usize, CredentialRef),
     /// Appends the picked credential's password token to the text.
@@ -165,6 +169,7 @@ enum Part {
     InsertUsername,
     PasswordEnter,
     AddArg,
+    Ask,
 }
 
 impl Part {
@@ -181,6 +186,7 @@ impl Part {
             Self::InsertUsername => "insert-username",
             Self::PasswordEnter => "password-enter",
             Self::AddArg => "add-arg",
+            Self::Ask => "ask",
         }
     }
 }
@@ -206,6 +212,8 @@ struct ButtonDraft {
     hook: Option<String>,
     /// The arguments of a script button; empty for a send button.
     args: Vec<ArgDraft>,
+    /// A script button shows the script's parameter form when pressed; false for a send button.
+    ask: bool,
     /// The credential picked for the insert buttons: a helper of the editor, never saved.
     pick: Option<CredentialRef>,
 }
@@ -220,6 +228,7 @@ impl ButtonDraft {
             parsed: EscapedString::parse_positioned(""),
             hook: None,
             args: Vec::new(),
+            ask: false,
             pick: None,
         }
     }
@@ -260,6 +269,7 @@ impl ButtonDraft {
                         value: arg.value().to_owned(),
                     })
                     .collect();
+                draft.ask = button.hook_ask;
             }
         }
         draft
@@ -295,7 +305,9 @@ impl ButtonDraft {
             && self.kind == other.kind
             && match self.kind {
                 Kind::Send => self.text == other.text,
-                Kind::Script => self.hook == other.hook && self.args == other.args,
+                Kind::Script => {
+                    self.hook == other.hook && self.args == other.args && self.ask == other.ask
+                }
             }
     }
 
@@ -350,20 +362,23 @@ impl ButtonDraft {
 
     /// The button, when the draft describes one (see [`Self::problems`] for what is missing).
     fn button(&self) -> Option<Button> {
-        let (action, hook_args) = match self.kind {
+        let (action, hook_args, hook_ask) = match self.kind {
             Kind::Send => (
                 ButtonAction::SendString(self.parsed.clone().ok()?),
                 HookArgs::default(),
+                false,
             ),
             Kind::Script => (
                 ButtonAction::RunScriptHook(ScriptHookId(self.hook.clone()?)),
                 self.parsed_args().ok()?,
+                self.ask,
             ),
         };
         Some(Button {
             label: self.label.clone(),
             action,
             hook_args,
+            hook_ask,
         })
     }
 
@@ -558,6 +573,7 @@ impl ProfileEditor for ButtonBarEditor {
                     draft.kind = kind;
                     if kind == Kind::Send {
                         draft.args.clear();
+                        draft.ask = false;
                     }
                 }
             }
@@ -596,6 +612,11 @@ impl ProfileEditor for ButtonBarEditor {
             Edit::ArgValue(index, arg, value) => {
                 if let Some(slot) = self.arg_mut(index, arg) {
                     slot.value = value;
+                }
+            }
+            Edit::Ask(index, ask) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.ask = ask;
                 }
             }
             Edit::PickCredential(index, id) => {
@@ -840,6 +861,14 @@ impl ButtonBarEditor {
                 cell = cell.push(text(hint).size(12).style(secondary_text));
             }
             cell = cell.push(Self::args_view(index, draft));
+            cell = cell.push(tip(
+                key_check(draft.ask)
+                    .label(strings::BAR_ASK)
+                    .id(draft.id(Part::Ask))
+                    .on_toggle(move |ask| Edit::Ask(index, ask)),
+                tip_element(strings::BAR_ASK_TIP),
+                tooltip::Position::Top,
+            ));
         }
         for problem in draft.problems(self.script_names()) {
             let line = text(strings::bar_button_problem(&problem)).size(12);
@@ -927,11 +956,13 @@ mod tests {
                     EscapedString::parse("show version\\r").expect("parse"),
                 ),
                 hook_args: Default::default(),
+                hook_ask: false,
             },
             Button {
                 label: "Backup".to_owned(),
                 action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
                 hook_args: Default::default(),
+                hook_ask: false,
             },
         ];
         bar
@@ -1182,6 +1213,45 @@ mod tests {
         assert!(saved_args(&editor, 0).is_empty());
         editor.edit(Edit::Kind(0, Kind::Send));
         assert!(saved_args(&editor, 0).is_empty());
+    }
+
+    #[test]
+    fn the_ask_checkbox_is_saved_with_a_script_button_and_switching_to_send_clears_it() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Backup", "backup.lua");
+        let blank = ButtonBar::blank("Base".to_owned());
+        assert!(!editor.build(&blank).expect("builds").buttons[0].hook_ask);
+
+        editor.edit(Edit::Ask(0, true));
+        let saved = editor.build(&blank).expect("builds");
+        assert!(saved.buttons[0].hook_ask);
+        drop(editor.view());
+
+        let reopened = editor_over(&saved, &LIBRARY);
+        assert!(reopened.buttons[0].ask, "the stored flag is shown");
+        assert!(!reopened.is_dirty());
+
+        editor.edit(Edit::Kind(0, Kind::Send));
+        editor.edit(Edit::Text(0, "echo\r".to_owned()));
+        assert!(!editor.buttons[0].ask);
+        assert!(!editor.build(&blank).expect("builds").buttons[0].hook_ask);
+        editor.edit(Edit::Kind(0, Kind::Script));
+        assert!(
+            !editor.build(&blank).expect("builds").buttons[0].hook_ask,
+            "the flag does not come back"
+        );
+    }
+
+    #[test]
+    fn changing_only_the_ask_checkbox_makes_the_bar_dirty() {
+        let bar = sample();
+        let mut editor = editor_over(&bar, &LIBRARY);
+        assert!(!editor.is_dirty());
+
+        editor.edit(Edit::Ask(1, true));
+        assert!(editor.is_dirty());
+        editor.edit(Edit::Ask(1, false));
+        assert!(!editor.is_dirty());
     }
 
     #[test]
@@ -1590,6 +1660,7 @@ mod tests {
                 id(2, "up"),
                 id(2, "remove"),
                 id(2, "add-arg"),
+                id(2, "ask"),
                 format!("{:?}", Id::new(ADD_ID)),
             ]
             .into();
@@ -1610,8 +1681,9 @@ mod tests {
                 id("arg-0-value"),
                 id("arg-0-remove"),
                 id("add-arg"),
+                id("ask"),
             ];
-            assert_eq!(order[order.len() - 5..order.len() - 1], tail);
+            assert_eq!(order[order.len() - 6..order.len() - 1], tail);
         }
 
         #[test]
@@ -1880,7 +1952,13 @@ mod tests {
                 self.0.contains(&hook.0.as_str())
             }
 
-            fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
+            fn run(
+                &self,
+                _hook: &ScriptHookId,
+                _args: &HookArgs,
+                _ask: bool,
+                _tab: Option<transitus_core::button_bar::HookTab>,
+            ) -> Result<(), HookError> {
                 Ok(())
             }
         }
@@ -1904,11 +1982,13 @@ mod tests {
                             EscapedString::parse("show version\\r").expect("parse"),
                         ),
                         hook_args: Default::default(),
+                        hook_ask: false,
                     },
                     Button {
                         label: "Backup".to_owned(),
                         action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
                         hook_args: Default::default(),
+                        hook_ask: false,
                     },
                 ]
             );

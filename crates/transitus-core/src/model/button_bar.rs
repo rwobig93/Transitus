@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::button_bar::{ButtonAction, HookArgs};
 use crate::model::id_type;
@@ -7,7 +8,7 @@ id_type!(ButtonBarId, "Unique id of a [`ButtonBar`].");
 
 /// A single button: a label and what clicking it does (6-2). Strings are parsed when the bar
 /// is saved or loaded, see [`crate::button_bar`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct Button {
     pub label: String,
@@ -20,6 +21,55 @@ pub struct Button {
     #[serde(default, skip_serializing_if = "HookArgs::is_empty")]
     #[cfg_attr(feature = "jsonschema", schemars(with = "Vec<String>"))]
     pub hook_args: HookArgs,
+    /// A `RunScriptHook` button shows the script's parameter form when pressed, with `hook_args`
+    /// filled in, instead of running at once. Refused on a `SendString` button.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hook_ask: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Button {
+    /// Whether the fields fit together: only a script button can ask for values.
+    pub fn check(&self) -> Result<(), &'static str> {
+        match (&self.action, self.hook_ask) {
+            (ButtonAction::SendString(_), true) => {
+                Err("hook_ask is only for a button that runs a script")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Button {
+    /// Reads the fields, then refuses a button whose fields do not fit together.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            label: String,
+            action: ButtonAction,
+            #[serde(default)]
+            hook_args: HookArgs,
+            #[serde(default)]
+            hook_ask: bool,
+        }
+        let Fields {
+            label,
+            action,
+            hook_args,
+            hook_ask,
+        } = Fields::deserialize(deserializer)?;
+        let button = Self {
+            label,
+            action,
+            hook_args,
+            hook_ask,
+        };
+        button.check().map_err(D::Error::custom)?;
+        Ok(button)
+    }
 }
 
 /// `ButtonAction` as the JSON schema subset the API typings support: a one-entry object.
@@ -67,11 +117,13 @@ mod tests {
                     label: "Ping".into(),
                     action: send("ping {host}\\r"),
                     hook_args: Default::default(),
+                    hook_ask: false,
                 },
                 Button {
                     label: "Show version".into(),
                     action: send("show version\\r"),
                     hook_args: Default::default(),
+                    hook_ask: false,
                 },
             ],
             schema_version: ButtonBar::SCHEMA_VERSION,

@@ -109,7 +109,7 @@ The keyboard reaches every control with Tab, in reading order. After **Up** or *
 
 ## Script arguments
 
-A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none. When the script declares [parameters](scripting.md#script-parameters), the button's arguments are checked against them and the defaults fill in the rest; a button never opens the parameter form, so a required value without a default must be one of its arguments, or the script does not start and the Scripts panel says which one is missing
+A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none. When the script declares [parameters](scripting.md#script-parameters), the button's arguments are checked against them and the defaults fill in the rest. A button that does not [ask for values](#ask-for-values-when-pressed) never opens the parameter form, so a required value without a default must be one of its arguments, or the script does not start and the bar says which one is missing
 
 - A button has at most 8 arguments and each name is used once
 - A name has 1 to 64 letters, digits, `_` or `-`
@@ -117,6 +117,16 @@ A **Run script** row lists its arguments below the script choice. **Add argument
 - A name that looks like a credential (for example `password`, `token`, `secret`, `passphrase`, `api_key` or `pin`) is refused. Keep secrets in the [vault](vault.md) and have the script read them from there
 
 The rules are checked while you type and again when a bar is loaded or imported. A bar that breaks one is refused as a whole, like a bad string. Switching a row to **Send text** drops its arguments. An older Transitus version that reads a bar with arguments ignores them
+
+## Ask for values when pressed
+
+Tick **Ask for values when pressed** on a **Run script** row to have the button open the script's parameter form instead of starting it at once. The form is the one of **Run...** in the [Scripts panel](scripting.md#script-parameters) and shows every parameter the script declares. The button's arguments fill in the matching fields as their defaults, so you can change them before you press **Run**; arguments the script does not declare are passed on unchanged. **Cancel**, Esc or closing the window starts nothing. Hover the box for a short reminder; the keyboard reaches it with Tab and Space ticks it
+
+- A script without a `transitus:parameters` block has nothing to ask for: pressing the button starts nothing and the bar says so. Clear the box for such a script
+- An argument that does not fit its declaration (a number that is not a number, a value that is not one of the `choices`) is refused when you press the button, with a notice in the bar naming the parameter, before any form opens
+- A `secret` parameter is typed into the form and never comes from an argument
+- Whether or not it asks, the script runs bound to the tab the button was pressed in, also when another tab is active, see [Tab binding](scripting.md#tab-binding)
+- Switching a row to **Send text** clears the box. The flag is stored as `hook_ask = true` next to the action; a bar without it has no such line, and a bar that sets it on a **Send text** button is refused as a whole, like a bad string. An older Transitus version ignores it and runs the script at once
 
 ## What a button string can contain
 
@@ -134,7 +144,7 @@ The rules are checked while you type and again when a bar is loaded or imported.
 
 Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported or saved, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
 
-A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A script button can also carry fixed arguments, stored as `hook_args = ['mode=quick']` next to the action; a button without arguments has no such line. A bar whose script hook names no library script is refused as a whole on import
+A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A script button can also carry fixed arguments, stored as `hook_args = ['mode=quick']` next to the action, and ask for values when pressed, stored as `hook_ask = true`; a button without arguments or the flag has no such line. A bar whose script hook names no library script is refused as a whole on import
 
 ## Passwords and secrets
 

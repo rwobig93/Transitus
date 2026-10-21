@@ -73,8 +73,8 @@ use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
-    BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
-    Segment,
+    BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, HookTab, NoScriptEngine,
+    ScriptHooks, Segment,
 };
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -919,6 +919,17 @@ impl ButtonBarPanel {
         }
     }
 
+    /// Shows `notice` as the answer to a press that the app, not the panel, found it could not
+    /// carry out.
+    pub fn set_notice(&mut self, notice: String) {
+        self.notice = Some(notice);
+    }
+
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
         match message {
             Message::Tick => self.reload_external(),
@@ -1015,7 +1026,12 @@ impl ButtonBarPanel {
         self.notice = None;
         match button.action {
             ButtonAction::RunScriptHook(hook) => {
-                if let Err(err) = self.hooks.run(&hook, &button.hook_args) {
+                // The run is bound to the tab the bar acts on, the one a text would go to.
+                let tab = self.active.as_ref().map(|active| HookTab(active.tab.get()));
+                if let Err(err) = self
+                    .hooks
+                    .run(&hook, &button.hook_args, button.hook_ask, tab)
+                {
                     self.notice = Some(strings::button_bars_hook_error(&err));
                 }
                 Task::none()
@@ -1110,7 +1126,12 @@ impl ButtonBarPanel {
                     return Err(InvokeError::UnknownAnswer(label.to_owned()));
                 }
                 self.hooks
-                    .run(&hook, &button.hook_args)
+                    .run(
+                        &hook,
+                        &button.hook_args,
+                        button.hook_ask,
+                        Some(HookTab(tab.get())),
+                    )
                     .map(|()| Task::none())
                     .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err)))
             }
@@ -1833,6 +1854,7 @@ mod tests {
                     label: (*label).into(),
                     action: action.clone(),
                     hook_args: Default::default(),
+                    hook_ask: false,
                 })
                 .collect(),
             schema_version: ButtonBar::SCHEMA_VERSION,
@@ -3373,10 +3395,12 @@ mod tests {
     }
 
     type Ran = std::rc::Rc<RefCell<Vec<(String, BTreeMap<String, String>)>>>;
+    /// What each press asked for: whether to ask for values and the tab it was pressed in.
+    type Presses = std::rc::Rc<RefCell<Vec<(bool, Option<HookTab>)>>>;
 
     /// A script engine that records the hooks it is asked to run with their arguments.
     #[derive(Clone, Default)]
-    struct RecordingHooks(Ran);
+    struct RecordingHooks(Ran, Presses);
 
     impl ScriptHooks for RecordingHooks {
         fn is_registered(&self, _hook: &ScriptHookId) -> bool {
@@ -3387,7 +3411,10 @@ mod tests {
             &self,
             hook: &ScriptHookId,
             args: &HookArgs,
+            ask: bool,
+            tab: Option<HookTab>,
         ) -> Result<(), transitus_core::button_bar::HookError> {
+            self.1.borrow_mut().push((ask, tab));
             self.0.borrow_mut().push((hook.0.clone(), args.to_map()));
             Ok(())
         }
@@ -3453,6 +3480,49 @@ mod tests {
         assert_eq!(
             *hooks.0.borrow(),
             [("backup.lua".to_owned(), expected_args())]
+        );
+    }
+
+    #[test]
+    fn pressing_a_script_button_hands_over_the_ask_flag_and_the_tab_the_bar_acts_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ops = bar_with_hook_args("Ops", quick_args());
+        ops.buttons[0].hook_ask = true;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::default();
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let mut shown = active(None);
+        shown.tab = TabId::test(7);
+        panel.set_active(Some(shown));
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            *hooks.1.borrow(),
+            [(true, None), (true, Some(HookTab(TabId::test(7).get())))]
+        );
+    }
+
+    #[test]
+    fn invoke_hands_over_the_buttons_flag_and_the_invoked_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar_with_hook_args("Ops", quick_args());
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel
+            .invoke(TabId::test(1), ops_id, 0, None, &sink)
+            .expect("hook runs");
+
+        assert_eq!(
+            *hooks.1.borrow(),
+            [(false, None), (false, Some(HookTab(TabId::test(1).get())))]
         );
     }
 

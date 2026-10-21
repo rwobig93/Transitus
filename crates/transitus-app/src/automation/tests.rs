@@ -299,6 +299,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
         label: label.into(),
         action: ButtonAction::SendString(EscapedString::parse(text).expect("parses")),
         hook_args: Default::default(),
+        hook_ask: false,
     };
     let bar = ButtonBar {
         id: ButtonBarId::random(),
@@ -565,6 +566,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
                 label: "Ls".into(),
                 action: ButtonAction::SendString(EscapedString::parse("ls\\r").expect("parses")),
                 hook_args: Default::default(),
+                hook_ask: false,
             },
             Button {
                 label: "Ask".into(),
@@ -572,6 +574,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
                     EscapedString::parse("{prompt:Key}").expect("parses"),
                 ),
                 hook_args: Default::default(),
+                hook_ask: false,
             },
         ],
         schema_version: ButtonBar::SCHEMA_VERSION,
@@ -744,18 +747,24 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
     assert!(hooks.is_registered(&hook("backup.lua")));
     assert!(!hooks.is_registered(&hook("../outside.lua")));
     assert_eq!(
-        hooks.run(&hook("missing.lua"), &HookArgs::default()),
+        hooks.run(&hook("missing.lua"), &HookArgs::default(), false, None),
         Err(HookError::NotRegistered(hook("missing.lua")))
     );
     hooks
-        .run(&hook("backup.lua"), &HookArgs::default())
+        .run(&hook("backup.lua"), &HookArgs::default(), false, None)
         .expect("started");
-    assert!(
-        matches!(rx.try_recv(), Ok(Event::Hook(name, args)) if name == "backup.lua" && args.is_empty())
-    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Hook(name, args, false, None)) if name == "backup.lua" && args.is_empty()
+    ));
     let args = HookArgs::new(vec![HookArg::parse("mode=quick").expect("arg")]).expect("args");
-    hooks.run(&hook("backup.lua"), &args).expect("started");
-    assert!(matches!(rx.try_recv(), Ok(Event::Hook(_, sent)) if sent == args));
+    hooks
+        .run(&hook("backup.lua"), &args, true, Some(HookTab(7)))
+        .expect("started");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Hook(_, sent, true, Some(HookTab(7)))) if sent == args
+    ));
 }
 
 #[test]
@@ -860,7 +869,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
     assert!(!hooks.is_registered(&hook("default.lua")));
     assert!(!hooks.is_registered(&hook("../outside.lua")));
     assert_eq!(
-        hooks.run(&hook("../outside.lua"), &HookArgs::default()),
+        hooks.run(&hook("../outside.lua"), &HookArgs::default(), false, None),
         Err(HookError::NotRegistered(hook("../outside.lua")))
     );
 }
@@ -1301,7 +1310,7 @@ async fn a_hook_event_runs_the_script_with_the_arguments_of_the_button() {
     };
 
     let hooked = lines_of(
-        Message::Event(Event::Hook("args.lua".to_owned(), args)),
+        Message::Event(Event::Hook("args.lua".to_owned(), args, false, None)),
         &mut automation,
     )
     .await;

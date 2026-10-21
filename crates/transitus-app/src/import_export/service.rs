@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::Task;
-use transitus_core::button_bar::{HookArgs, HookError, ScriptHookId, ScriptHooks};
+use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
@@ -828,7 +828,13 @@ impl ScriptHooks for ImportHooks {
         })
     }
 
-    fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
+    fn run(
+        &self,
+        _hook: &ScriptHookId,
+        _args: &HookArgs,
+        _ask: bool,
+        _tab: Option<HookTab>,
+    ) -> Result<(), HookError> {
         Err(HookError::EngineUnavailable)
     }
 }

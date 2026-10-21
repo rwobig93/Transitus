@@ -40,6 +40,9 @@ pub enum Asking {
     Always,
     /// The arguments given are all there is (a button hook).
     Never,
+    /// The form opens with the arguments given as its defaults, to be changed (a button marked
+    /// to ask); a script without parameters has nothing to ask for.
+    Prefilled,
 }
 
 /// A run somebody asked for, before its values are known.
@@ -112,13 +115,16 @@ impl Declared {
 
     /// Whether to run now, ask first or refuse; the checks are the command line's.
     pub fn decide(&self, provided: &BTreeMap<String, String>, asking: Asking) -> Decision {
+        if asking == Asking::Prefilled {
+            return self.prefilled(provided);
+        }
         if self.parameters.is_empty() {
             return Decision::Run(provided.clone());
         }
         let ask = match asking {
             Asking::Always => true,
             Asking::ByScript => self.parameters.needs_form(provided),
-            Asking::Never => false,
+            Asking::Never | Asking::Prefilled => false,
         };
         if ask {
             let mut fields = self.parameters.fields();
@@ -136,8 +142,25 @@ impl Declared {
         }
     }
 
-    /// The form for `fields` of the script `name`, started with `provided`.
+    /// The form of a button marked to ask: every declared field, a value given for it as its
+    /// default. Given values the script does not declare are not asked for and pass through.
+    fn prefilled(&self, given: &BTreeMap<String, String>) -> Decision {
+        if self.parameters.is_empty() {
+            return Decision::Refuse(strings::SCRIPTS_NOTHING_TO_ASK.to_owned());
+        }
+        match self.parameters.fields_with(given) {
+            Ok(fields) => Decision::Ask(fields),
+            Err(err) => Decision::Refuse(reason(err)),
+        }
+    }
+
+    /// The form for `fields` of the script `name`. The values of `launch` stay given, except
+    /// for a prefilled form, whose declared ones are its defaults and so are answered.
     pub fn form(&self, launch: &Launch, fields: Vec<FormField>, api: Arc<Api>) -> FormRun {
+        let mut provided = launch.provided.clone();
+        if launch.asking == Asking::Prefilled {
+            provided.retain(|name, _| !self.parameters.names().any(|declared| declared == name));
+        }
         FormRun {
             script: launch.name.clone(),
             tab: launch.tab,
@@ -151,7 +174,7 @@ impl Declared {
                 submit_label: Some(strings::SCRIPTS_RUN.to_owned()),
             }),
             declared: self.parameters.clone(),
-            provided: launch.provided.clone(),
+            provided,
             api,
         }
     }
@@ -368,6 +391,49 @@ mod tests {
         assert!(
             reason.contains("`password`") && !reason.contains("hunter2"),
             "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_prefilled_form_shows_every_field_with_the_given_values_as_defaults() {
+        let script = declared("never", &format!("{REQUIRED}{DEFAULTED}"));
+
+        let Decision::Ask(fields) = script.decide(&given(&[("folder", "/srv")]), Asking::Prefilled)
+        else {
+            panic!("a button that asks always opens the form");
+        };
+
+        assert_eq!(
+            fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>(),
+            ["folder", "mode"]
+        );
+        assert_eq!(
+            fields[0].default,
+            Some(transitus_script::api::FormValue::Text("/srv".to_owned()))
+        );
+        assert_eq!(
+            fields[1].default,
+            Some(transitus_script::api::FormValue::Text("safe".to_owned())),
+            "a field without a given value keeps its own default"
+        );
+    }
+
+    #[test]
+    fn a_prefilled_form_refuses_a_value_that_does_not_fit_and_a_script_without_parameters() {
+        let script = declared("missing", DEFAULTED);
+
+        let Decision::Refuse(reason) =
+            script.decide(&given(&[("mode", "slow")]), Asking::Prefilled)
+        else {
+            panic!("a wrong value is refused");
+        };
+        assert!(reason.contains("`mode`"), "{reason}");
+        assert_eq!(
+            Declared::default().decide(&given(&[("x", "1")]), Asking::Prefilled),
+            Decision::Refuse(strings::SCRIPTS_NOTHING_TO_ASK.to_owned())
         );
     }
 }

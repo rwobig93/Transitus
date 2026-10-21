@@ -44,6 +44,11 @@ impl Rig {
         panels
             .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
             .expect("register");
+        panels
+            .register(ButtonBarPanel::default(), crate::panels::Slot::Bottom)
+            .expect("register");
+        // The test plays the UI thread: it reads the events the host and the runs send.
+        let rx = automation.events_rx.take().expect("events");
         let _ = automation.open(
             h.dir.path(),
             h.dir.path(),
@@ -54,8 +59,6 @@ impl Rig {
         );
         let clock = ManualClock::new();
         automation.prompts = prompt::ScriptPrompts::with_clock(clock.clone());
-        let (events, rx) = mpsc::unbounded_channel();
-        automation.events = events;
         Self {
             h,
             automation,
@@ -101,6 +104,15 @@ impl Rig {
         self.panel().notice().map(str::to_owned)
     }
 
+    /// The notice of the button bar, where a press that does not start is answered.
+    fn bar_notice(&mut self) -> Option<String> {
+        self.panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .expect("button bar panel")
+            .notice()
+            .map(str::to_owned)
+    }
+
     /// Answers the dialog on screen once it has been there long enough.
     fn answer(&mut self, messages: impl IntoIterator<Item = prompt::Message>) {
         self.clock.advance(prompt::ARMING_DELAY);
@@ -130,6 +142,10 @@ impl Rig {
             {
                 Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
                 Event::Run(_, RunEvent::Finished { succeeded }) => return (succeeded, lines),
+                // The UI thread answers what the script asks the app.
+                event @ Event::Host(_) => {
+                    let _ = self.update(Message::Event(event));
+                }
                 _ => {}
             }
         }
@@ -320,44 +336,213 @@ async fn with_no_tab_open_the_run_starts_unbound_and_the_hint_shows_once() {
     assert_eq!(rig.notice(), None, "the hint is shown once");
 }
 
+fn hook_args(pairs: &[&str]) -> HookArgs {
+    HookArgs::new(
+        pairs
+            .iter()
+            .map(|pair| HookArg::parse(pair).expect("arg"))
+            .collect(),
+    )
+    .expect("args")
+}
+
+/// A button press as the bar reports it: `ask` is the button's flag, `tab` the pressing tab.
+fn pressed(name: &str, args: &[&str], ask: bool, tab: Option<TabId>) -> Message {
+    Message::Event(Event::Hook(
+        name.to_owned(),
+        hook_args(args),
+        ask,
+        tab.map(|tab| HookTab(tab.get())),
+    ))
+}
+
+const HOOKED: &str = "print(transitus.args.folder, transitus.args.mode)";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_button_hook_gets_its_values_checked_but_never_a_form() {
     let mut rig = Rig::new(no_tab());
-    rig.write(
-        "hooked.lua",
-        &lua(
-            "",
-            &format!("{FOLDER}{MODE}"),
-            "print(transitus.args.folder, transitus.args.mode)",
-        ),
-    );
-    let args = |pairs: &[&str]| {
-        HookArgs::new(
-            pairs
-                .iter()
-                .map(|pair| HookArg::parse(pair).expect("arg"))
-                .collect(),
-        )
-        .expect("args")
-    };
+    rig.write("hooked.lua", &lua("", &format!("{FOLDER}{MODE}"), HOOKED));
 
-    let missing = rig.update(Message::Event(Event::Hook(
-        "hooked.lua".to_owned(),
-        args(&[]),
-    )));
+    let missing = rig.update(pressed("hooked.lua", &[], false, None));
     assert_eq!(missing.units(), 0);
     assert!(!rig.automation.has_prompt(), "a hook does not ask");
-    let notice = rig.notice().expect("a notice");
+    let notice = rig.bar_notice().expect("a notice in the bar");
     assert!(notice.contains("`folder`"), "{notice}");
+    assert_eq!(rig.notice(), None, "the Scripts panel stays quiet");
     assert!(rig.nothing_started());
 
-    let _ = rig.update(Message::Event(Event::Hook(
-        "hooked.lua".to_owned(),
-        args(&["folder=/srv"]),
-    )));
+    let _ = rig.update(pressed("hooked.lua", &["folder=/srv"], false, None));
     let (succeeded, lines) = rig.finished().await;
     assert!(succeeded, "{lines:?}");
     assert_eq!(lines, ["/srv\tsafe"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_button_opens_the_form_with_its_arguments_filled_in_and_the_answer_runs_the_script()
+{
+    let mut rig = Rig::new(no_tab());
+    rig.write("hooked.lua", &lua("", &format!("{FOLDER}{MODE}"), HOOKED));
+
+    let task = rig.update(pressed("hooked.lua", &["folder=/srv"], true, None));
+
+    assert!(rig.automation.has_prompt(), "pressing opens the form");
+    assert!(rig.nothing_started(), "nothing runs before it is answered");
+    // The folder field is left as it came, so the run only has /srv if the form held it.
+    rig.answer([
+        prompt::Message::Edit(1, Edit::Pick("fast".into())),
+        prompt::Message::Submit,
+    ]);
+    rig.deliver(task);
+    let (succeeded, lines) = rig.finished().await;
+    assert!(succeeded, "{lines:?}");
+    assert_eq!(lines, ["/srv\tfast"]);
+    assert_eq!(rig.bar_notice(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_the_form_of_an_ask_button_runs_nothing() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("hooked.lua", &lua("", &format!("{FOLDER}{MODE}"), HOOKED));
+
+    let task = rig.update(pressed("hooked.lua", &["folder=/srv"], true, None));
+    rig.answer([prompt::Message::Cancel]);
+    rig.deliver(task);
+
+    assert!(!rig.automation.has_prompt());
+    assert!(rig.nothing_started());
+    assert_eq!(rig.bar_notice(), None, "cancelling is not an error");
+    assert_eq!(rig.notice(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_button_with_an_argument_that_breaks_a_declared_type_starts_nothing() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("hooked.lua", &lua("", &format!("{FOLDER}{MODE}"), HOOKED));
+
+    let _ = rig.update(pressed("hooked.lua", &["mode=slow"], true, None));
+
+    assert!(!rig.automation.has_prompt(), "no form for a wrong value");
+    let notice = rig.bar_notice().expect("a notice in the bar");
+    assert!(
+        notice.contains("hooked.lua") && notice.contains("`mode`"),
+        "{notice}"
+    );
+    assert!(rig.nothing_started());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_button_for_a_script_without_parameters_says_so_and_starts_nothing() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("plain.lua", "print('x')\n");
+
+    let _ = rig.update(pressed("plain.lua", &["x=1"], true, None));
+
+    assert!(!rig.automation.has_prompt());
+    let notice = rig.bar_notice().expect("a notice in the bar");
+    assert!(notice.contains("no parameters"), "{notice}");
+    assert!(rig.nothing_started());
+}
+
+/// Two session tabs; the second one opened is the active one.
+async fn two_tabs() -> (Harness, TabId, TabId) {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::from([
+        RecordingTransport::new(),
+        RecordingTransport::new(),
+    ]))));
+    let open = |h: &mut Harness, host: &str| {
+        let spec = ConnectSpec::quick(
+            &QuickConnect {
+                protocol: QuickProtocol::Telnet,
+                username: None,
+                host: host.into(),
+                port: 23,
+                port_typed: true,
+            },
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .expect("spec");
+        let _ = h
+            .sessions
+            .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    };
+    open(&mut h, "core-sw1");
+    let first = h.sessions.tabs().next().expect("first tab");
+    h.pump_until(|h| h.sessions.is_connected(first)).await;
+    open(&mut h, "core-sw2");
+    let second = h
+        .sessions
+        .tabs()
+        .find(|tab| *tab != first)
+        .expect("second tab");
+    h.pump_until(|h| h.sessions.is_connected(second)).await;
+    (h, first, second)
+}
+
+/// A script that reads the screen of tab `target`.
+fn reads_screen_of(target: TabId) -> String {
+    lua(
+        "transitus:capabilities\napi = [\"tabs:read\"]\n",
+        FOLDER,
+        &format!(
+            "transitus.tabs.read_screen{{ tab = {} }}\nprint('read')",
+            target.get()
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_button_run_is_bound_to_the_tab_it_was_pressed_in_not_the_active_one() {
+    let (h, pressing, active) = two_tabs().await;
+    assert_eq!(
+        invoking_tab(&h.windows),
+        Some(api::TabId(active.get())),
+        "the other tab is the active one"
+    );
+    let mut rig = Rig::new(h);
+    rig.write("mine.lua", &reads_screen_of(pressing));
+    rig.write("theirs.lua", &reads_screen_of(active));
+
+    let _ = rig.update(pressed("mine.lua", &["folder=/srv"], false, Some(pressing)));
+    let (succeeded, lines) = rig.finished().await;
+    assert!(succeeded, "the pressing tab can be read: {lines:?}");
+    assert_eq!(lines, ["read"]);
+
+    let _ = rig.update(pressed(
+        "theirs.lua",
+        &["folder=/srv"],
+        false,
+        Some(pressing),
+    ));
+    let (succeeded, lines) = rig.finished().await;
+    assert!(!succeeded, "{lines:?}");
+    let error = lines.last().expect("an error line");
+    assert!(
+        error.contains(&format!("bound to tab {}", pressing.get())),
+        "{error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_form_of_an_ask_button_keeps_the_pressing_tab_for_the_run() {
+    let (h, pressing, active) = two_tabs().await;
+    let mut rig = Rig::new(h);
+    rig.write("theirs.lua", &reads_screen_of(active));
+
+    let task = rig.update(pressed("theirs.lua", &[], true, Some(pressing)));
+    rig.answer([
+        prompt::Message::Edit(0, Edit::Text("x".into())),
+        prompt::Message::Submit,
+    ]);
+    rig.deliver(task);
+    let (succeeded, lines) = rig.finished().await;
+
+    assert!(!succeeded, "{lines:?}");
+    let error = lines.last().expect("an error line");
+    assert!(
+        error.contains(&format!("bound to tab {}", pressing.get())),
+        "{error}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -53,6 +53,7 @@
 ---@class Button
 ---@field action table<string, string> # One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.
 ---@field hook_args? string[] # Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal.
+---@field hook_ask? boolean # A `RunScriptHook` button shows the script's parameter form when pressed, with `hook_args` filled in, instead of running at once. Refused on a `SendString` button.
 ---@field label string
 
 --- A named, ordered set of buttons.

@@ -210,6 +210,34 @@ impl Parameters {
         self.fields.clone()
     }
 
+    /// The declarations as form fields whose defaults are the values in `values` where there is
+    /// one (button arguments, as text). Each value is read and checked as [`Self::resolve`] does,
+    /// so one that does not fit its declaration, or is given for a secret, is an error.
+    pub fn fields_with(
+        &self,
+        values: &BTreeMap<String, String>,
+    ) -> Result<Vec<FormField>, ParamError> {
+        self.fields
+            .iter()
+            .map(|field| {
+                let Some(text) = values.get(&field.name) else {
+                    return Ok(field.clone());
+                };
+                let value = Self::provided_value(field, text)?;
+                let default = field
+                    .check_answer(&value)
+                    .map_err(|err| ParamError::Invalid {
+                        name: field.name.clone(),
+                        message: err.message,
+                    })?;
+                Ok(FormField {
+                    default: Some(default),
+                    ..field.clone()
+                })
+            })
+            .collect()
+    }
+
     /// Whether an interactive run should show the form: always for `ask = "always"`, never for
     /// `ask = "never"`, else when a required parameter has neither a value in `provided` nor a
     /// default.
@@ -764,6 +792,38 @@ default = ["a", "c"]
                 message.contains(&format!("`{name}`")) && message.contains(detail),
                 "{message}"
             );
+        }
+    }
+
+    #[test]
+    fn given_values_become_the_defaults_of_the_form_fields() {
+        let parameters = params(
+            "[[parameter]]\nname = \"n\"\ntype = \"integer\"\ndefault = 1\nmax = 5\n\
+             [[parameter]]\nname = \"s\"\ntype = \"string\"\nrequired = true\n\
+             [[parameter]]\nname = \"pw\"\ntype = \"secret\"\n",
+        );
+
+        let fields = parameters
+            .fields_with(&map(&[("n", "4"), ("extra", "x")]))
+            .expect("fields");
+
+        assert_eq!(fields.len(), 3, "undeclared names are no fields");
+        assert_eq!(fields[0].default, Some(FormValue::Integer(4)));
+        assert_eq!(fields[1].default, None, "no value, no default");
+        for (name, value, detail) in [
+            ("n", "9", "out of range"),
+            ("n", "x", "whole number"),
+            ("pw", "hunter2", "secret"),
+        ] {
+            let message = parameters
+                .fields_with(&map(&[(name, value)]))
+                .expect_err(value)
+                .to_string();
+            assert!(
+                message.contains(&format!("`{name}`")) && message.contains(detail),
+                "{message}"
+            );
+            assert!(!message.contains("hunter2"), "{message}");
         }
     }
 

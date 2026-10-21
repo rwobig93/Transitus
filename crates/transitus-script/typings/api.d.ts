@@ -48,6 +48,8 @@ export interface Button {
 	action: Record<string, string>;
 	/** Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal. */
 	hook_args?: string[];
+	/** A `RunScriptHook` button shows the script's parameter form when pressed, with `hook_args` filled in, instead of running at once. Refused on a `SendString` button. */
+	hook_ask?: boolean;
 	label: string;
 }
 

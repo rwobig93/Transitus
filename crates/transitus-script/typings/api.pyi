@@ -71,6 +71,8 @@ class Button(TypedDict):
 	"""One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name."""
 	hook_args: NotRequired[list[str]]
 	"""Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal."""
+	hook_ask: NotRequired[bool]
+	"""A `RunScriptHook` button shows the script's parameter form when pressed, with `hook_args` filled in, instead of running at once. Refused on a `SendString` button."""
 	label: str
 
 class ButtonBar(TypedDict):

@@ -34,7 +34,8 @@
 //!
 //! Scripts get only what their manifest grants (`transitus_script::host`), or for a script
 //! without one, a hash-pinned grant in `script-grants.toml` in the config folder. A run is
-//! bound to the tab that was active when it started (the tab binding, `TabAccess`): its tab
+//! bound to the tab that was active when it started, or for a button of a bar the tab the
+//! button was pressed in (the tab binding, `TabAccess`): its tab
 //! calls reach only that tab unless the manifest holds `tabs:any`, and with no tab open it
 //! reaches none. Script output goes to the panel only, never to the application log, and
 //! secrets reach a script as opaque values that print as `<secret>`. A run's log is capped in
@@ -57,7 +58,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced::Task;
 use tokio::sync::mpsc;
-use transitus_core::button_bar::{HookArgs, HookError, ScriptHookId, ScriptHooks};
+use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host};
@@ -92,8 +93,9 @@ const MAX_LINE_CHARS: usize = 2_000;
 #[derive(Clone, Debug)]
 pub enum Event {
     Host(HostCall),
-    /// A button bar asked to run library script `name` with the button's arguments.
-    Hook(String, HookArgs),
+    /// A button bar asked to run library script `name` with the button's arguments: asking
+    /// for the values first (`true`), bound to the tab the button was pressed in.
+    Hook(String, HookArgs, bool, Option<HookTab>),
     Run(RunId, RunEvent),
 }
 
@@ -401,12 +403,33 @@ impl Automation {
                     };
                 }
             }
-            Message::Event(Event::Hook(name, args)) => {
+            Message::Event(Event::Hook(name, args, ask, tab)) => {
                 if let Some(panel) = panel {
-                    let launch = Launch::new(name, Asking::Never, invoking_tab(windows))
-                        .with_values(args.to_map());
+                    let asking = if ask {
+                        Asking::Prefilled
+                    } else {
+                        Asking::Never
+                    };
+                    // A button pressed with no session tab beside it runs as a press of the
+                    // panel does: bound to the tab active now.
+                    let tab = tab
+                        .map(|tab| api::TabId(tab.0))
+                        .or_else(|| invoking_tab(windows));
+                    let launch = Launch::new(name, asking, tab).with_values(args.to_map());
+                    let task = match self.launch(launch, windows, panel) {
+                        Ok(task) => task,
+                        Err(notice) => {
+                            // The press happened in the bar, so that is where it is answered.
+                            if let Some(bars) =
+                                panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                            {
+                                bars.set_notice(notice);
+                            }
+                            Task::none()
+                        }
+                    };
                     return Outcome {
-                        task: self.launch(launch, windows, panel),
+                        task,
                         connect: None,
                     };
                 }
@@ -457,6 +480,10 @@ impl Automation {
             Some(panel) => {
                 let launch = Launch::new(name, asking, invoking_tab(windows));
                 self.launch(launch, windows, panel)
+                    .unwrap_or_else(|notice| {
+                        panel.set_notice(notice);
+                        Task::none()
+                    })
             }
             None => Task::none(),
         };
@@ -590,40 +617,30 @@ impl Automation {
     }
 
     /// Settles the parameters of the script of `launch`: it starts now, or a form asks for its
-    /// values first (the returned task delivers the answer), or the notice says why it does not.
+    /// values first (the returned task delivers the answer), or the error says why it does not.
     fn launch(
         &mut self,
         launch: Launch,
         windows: &WindowModes,
         panel: &mut ScriptsPanel,
-    ) -> Task<Message> {
+    ) -> Result<Task<Message>, String> {
         let (Some(library), Some(scripts), Some(api), Some(host)) =
             (&self.library, &self.scripts, &self.api, &self.host)
         else {
-            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
-            return Task::none();
+            return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
         let declared = library
             .resolve(&launch.name)
             .map_err(|err| err.message)
-            .and_then(|path| Declared::read(scripts.registry(), &path));
-        let declared = match declared {
-            Ok(declared) => declared,
-            Err(reason) => {
-                panel.set_notice(strings::scripts_not_started(&launch.name, &reason));
-                return Task::none();
-            }
-        };
+            .and_then(|path| Declared::read(scripts.registry(), &path))
+            .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
         match declared.decide(&launch.provided, launch.asking) {
             Decision::Run(args) => {
                 let origin = RunOrigin::default().with_tab(launch.tab);
                 self.spawn(&launch.name, args, origin, panel);
-                Task::none()
+                Ok(Task::none())
             }
-            Decision::Refuse(reason) => {
-                panel.set_notice(strings::scripts_not_started(&launch.name, &reason));
-                Task::none()
-            }
+            Decision::Refuse(reason) => Err(strings::scripts_not_started(&launch.name, &reason)),
             Decision::Ask(fields) => {
                 let form = declared.form(&launch, fields, api.clone());
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -634,10 +651,10 @@ impl Automation {
                     form.prompt(),
                     crate::vnc::Reply::new(tx),
                 );
-                Task::batch([
+                Ok(Task::batch([
                     self.prompt_task(outcome, windows),
                     Task::future(form.answered(rx)).map(Message::Parameters),
-                ])
+                ]))
             }
         }
     }
@@ -791,12 +808,18 @@ impl ScriptHooks for LibraryHooks {
             .is_ok_and(|path| self.scripts.registry().resolve(&path).is_ok())
     }
 
-    fn run(&self, hook: &ScriptHookId, args: &HookArgs) -> Result<(), HookError> {
+    fn run(
+        &self,
+        hook: &ScriptHookId,
+        args: &HookArgs,
+        ask: bool,
+        tab: Option<HookTab>,
+    ) -> Result<(), HookError> {
         if !self.is_registered(hook) {
             return Err(HookError::NotRegistered(hook.clone()));
         }
         self.events
-            .send(Event::Hook(hook.0.clone(), args.clone()))
+            .send(Event::Hook(hook.0.clone(), args.clone(), ask, tab))
             .map_err(|_| HookError::EngineUnavailable)
     }
 }

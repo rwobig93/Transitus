@@ -331,7 +331,7 @@ A script that declares parameters shows its names under its name, and a **Run...
 - The form is named for the script, shows each parameter's `label` and `description`, marks required values with `*` and refuses a value that does not fit before it enables **Run**. **Cancel**, Esc or closing the window starts nothing and adds no row to the run list. Transitus does not remember answers between runs: the form starts from the defaults each time
 - A `secret` parameter is typed into a field that is always masked. The script gets a [secret handle](#scrollback-and-secrets) in `transitus.args`, never the text; the text is kept in memory for that run only
 - The run is bound to the tab that was active when you pressed the button, as for [Tab binding](#tab-binding). With no tab open the panel says so once and the script still starts, but its tab calls fail with `tab_not_bound`
-- A [button bar](button-bars.md#script-arguments) button never opens the form: its arguments are checked against the declarations, and a required value it does not give stops the run with a notice that names it
+- A [button bar](button-bars.md#script-arguments) button opens the form only when it is marked **Ask for values when pressed**, with its arguments filled in as the defaults to change; any other button never opens it: its arguments are checked against the declarations, and a required value it does not give stops the run with a notice in the bar that names it
 
 See [Script parameters](../cli-scheduling.md#script-parameters) for the exit codes and `--ask`. The scripts in [Script examples and the Python client](../scripting-examples.md) declare their parameters this way
 
@@ -369,7 +369,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 | How the run starts | The tab it is bound to |
 | --- | --- |
 | **Run** in the Scripts panel | The active tab of the window you used last |
-| A [button bar](button-bars.md) button that runs a script | The active tab of the window you used last when the script starts |
+| A [button bar](button-bars.md) button that runs a script | The tab the button was pressed in, also when it is not the active one |
 | `transitus-cli run-script --tab TAB` | The tab `TAB` names, see [Run scripts from the command line](cli-and-scheduler.md) |
 | `transitus-cli run-script` without `--tab`, or with no tab open | No tab |
 

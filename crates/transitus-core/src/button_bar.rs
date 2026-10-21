@@ -594,10 +594,22 @@ pub enum HookError {
     Failed(String),
 }
 
-/// The seam to the script engine (8-2): which hooks exist and running one.
+/// The tab a button was pressed in, by the id the automation API reports for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HookTab(pub u64);
+
+/// The seam to the script engine (8-2): which hooks exist and running one. `ask` shows the
+/// script's parameter form with `args` filled in instead of running at once; the run is bound to
+/// `tab` when there is one.
 pub trait ScriptHooks {
     fn is_registered(&self, hook: &ScriptHookId) -> bool;
-    fn run(&self, hook: &ScriptHookId, args: &HookArgs) -> Result<(), HookError>;
+    fn run(
+        &self,
+        hook: &ScriptHookId,
+        args: &HookArgs,
+        ask: bool,
+        tab: Option<HookTab>,
+    ) -> Result<(), HookError>;
 }
 
 /// The hooks until 8-2 lands: none exist, and running one fails visibly.
@@ -609,7 +621,13 @@ impl ScriptHooks for NoScriptEngine {
         false
     }
 
-    fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
+    fn run(
+        &self,
+        _hook: &ScriptHookId,
+        _args: &HookArgs,
+        _ask: bool,
+        _tab: Option<HookTab>,
+    ) -> Result<(), HookError> {
         Err(HookError::EngineUnavailable)
     }
 }
@@ -960,11 +978,13 @@ mod tests {
                             .expect("parses"),
                     ),
                     hook_args: Default::default(),
+                    hook_ask: false,
                 },
                 Button {
                     label: "Backup".into(),
                     action: ButtonAction::RunScriptHook(ScriptHookId("backup".into())),
                     hook_args: Default::default(),
+                    hook_ask: false,
                 },
             ],
             schema_version: ButtonBar::SCHEMA_VERSION,
@@ -978,7 +998,13 @@ mod tests {
             self.0.contains(&hook.0.as_str())
         }
 
-        fn run(&self, _hook: &ScriptHookId, _args: &HookArgs) -> Result<(), HookError> {
+        fn run(
+            &self,
+            _hook: &ScriptHookId,
+            _args: &HookArgs,
+            _ask: bool,
+            _tab: Option<HookTab>,
+        ) -> Result<(), HookError> {
             Ok(())
         }
     }
@@ -1036,7 +1062,12 @@ mod tests {
     #[test]
     fn running_a_hook_without_an_engine_reports_it_unavailable() {
         assert_eq!(
-            NoScriptEngine.run(&ScriptHookId("backup".into()), &HookArgs::default()),
+            NoScriptEngine.run(
+                &ScriptHookId("backup".into()),
+                &HookArgs::default(),
+                false,
+                None
+            ),
             Err(HookError::EngineUnavailable)
         );
     }
@@ -1225,6 +1256,62 @@ mod tests {
         let refused = export.replace("mode=quick", "token=x");
         assert!(matches!(
             BarExport::import(&refused, &hooks),
+            Err(ImportError::Format(_))
+        ));
+    }
+
+    #[test]
+    fn a_bar_without_the_ask_flag_is_written_as_before_and_one_with_it_round_trips() {
+        let plain = sample_bar(CredentialRef::random());
+        assert!(
+            !serde_json::to_string(&plain)
+                .expect("json")
+                .contains("hook_ask")
+        );
+        let before = toml::to_string(&plain).expect("toml");
+        assert!(!before.contains("hook_ask"), "{before}");
+        let reread: ButtonBar = toml::from_str(&before).expect("reads");
+        assert_eq!(toml::to_string(&reread).expect("toml"), before);
+        assert!(!reread.buttons[1].hook_ask);
+
+        let mut bar = plain.clone();
+        bar.buttons[1].hook_ask = true;
+        let toml = toml::to_string(&bar).expect("toml");
+        assert_eq!(toml.matches("hook_ask = true").count(), 1, "{toml}");
+        assert_eq!(toml::from_str::<ButtonBar>(&toml).expect("reads"), bar);
+        let json = serde_json::to_string(&bar).expect("json");
+        assert_eq!(
+            serde_json::from_str::<ButtonBar>(&json).expect("reads"),
+            bar
+        );
+    }
+
+    #[test]
+    fn asking_on_a_send_text_button_is_refused_when_read_or_imported() {
+        let mut bar = sample_bar(CredentialRef::random());
+        bar.buttons[1].hook_ask = true;
+        assert!(toml::from_str::<ButtonBar>(&toml::to_string(&bar).expect("toml")).is_ok());
+
+        let mut wrong = bar.clone();
+        wrong.buttons[0].hook_ask = true;
+        assert!(wrong.buttons[0].check().is_err());
+        let text = toml::to_string(&wrong).expect("toml");
+        let err = toml::from_str::<ButtonBar>(&text).expect_err("refused");
+        assert!(err.to_string().contains("hook_ask"), "{err}");
+        let json = serde_json::to_string(&wrong).expect("json");
+        assert!(serde_json::from_str::<ButtonBar>(&json).is_err());
+
+        let export = BarExport {
+            format: BarExport::FORMAT,
+            bars: vec![ExportedBar {
+                name: wrong.name.clone(),
+                buttons: wrong.buttons.clone(),
+            }],
+        }
+        .to_toml()
+        .expect("export");
+        assert!(matches!(
+            BarExport::import(&export, &Hooks(vec!["backup"])),
             Err(ImportError::Format(_))
         ));
     }

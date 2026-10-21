@@ -130,6 +130,7 @@ impl Data {
                         .expect("button string"),
                 ),
                 hook_args: Default::default(),
+                hook_ask: false,
             }],
             schema_version: ButtonBar::SCHEMA_VERSION,
         };

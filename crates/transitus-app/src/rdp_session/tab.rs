@@ -233,6 +233,11 @@ impl RdpTab {
         self.action_bar = action_bar;
     }
 
+    #[cfg(test)]
+    pub fn action_bar(&self) -> Option<bool> {
+        self.action_bar
+    }
+
     /// The snapshot `RdpSessions` writes into.
     pub fn shared(&self) -> SharedSnapshot {
         Arc::clone(&self.snapshot)

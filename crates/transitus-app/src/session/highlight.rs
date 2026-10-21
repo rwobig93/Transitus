@@ -4,8 +4,8 @@
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
 //! else the default highlight profile, see `spec`); a choice that no longer exists falls back to
 //! the default highlight profile, and without one the terminal highlights nothing. A profile
-//! saved later
-//! reaches the tabs opened afterwards and a tab when it reconnects, not a connected one. Rules
+//! saved later reaches the tabs opened afterwards, a tab when it reconnects, and the open tabs
+//! on a save in the profile editors (`Sessions::reapply_profiles`). Rules
 //! that do not compile are left out (and logged by position, never by pattern) and the others
 //! still apply.
 

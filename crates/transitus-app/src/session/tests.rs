@@ -58,6 +58,7 @@ mod knock;
 mod policy_refresh;
 mod prompt_origin;
 mod protocol_profiles;
+mod reapply_profiles;
 mod reconnect_properties;
 mod saved_reread;
 mod ssh_options;
@@ -1595,7 +1596,7 @@ impl Recolour {
         let (effective, locked, _) =
             transitus_core::settings::load_effective(self.dir.path()).expect("settings");
         self.sessions
-            .reapply_color_profiles(&effective, &locked, &mut self.windows);
+            .reapply_profiles(&effective, &locked, &mut self.windows);
     }
 
     /// The background the tab's terminal draws.

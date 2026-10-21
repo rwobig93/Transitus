@@ -62,7 +62,7 @@ Each rule uses one of 11 fixed colors. Severity never relies on color alone: eac
 - Rules look at one terminal line at a time and highlight whole matches only
 - Highlighting stays on in full-screen programs
 - Colors are cosmetic and forgeable. A remote host can print `Accepted publickey` or `[  OK  ]` itself, so do not treat a color as a security signal
-- Open tabs keep the profile they started with
+- Saving, deleting or changing the default of a highlight profile updates the rules of open tabs that use it at once
 
 ## Quickstart: build a rule set
 

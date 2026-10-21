@@ -1272,6 +1272,44 @@ impl RdpSessions {
         }
     }
 
+    /// Gives every open tab what its profiles hold now (a protocol profile was saved, deleted or
+    /// made the default): the remote action bar and the tab title. A saved session is read again
+    /// from the store, a quick tab resolves over the default profile; a tab whose saved session
+    /// is gone keeps what it has. Tabs that did not change are not touched and nothing
+    /// reconnects: connection units apply on the next connect.
+    pub fn reapply_profiles(&mut self, effective: &EffectiveSettings, windows: &mut WindowModes) {
+        let inputs = ProfileInputs::from_settings(effective);
+        let app_title = self.tab_title_default.get();
+        for (tab, entry) in &mut self.entries {
+            let saved = match entry.target.key {
+                RdpKey::Saved(id) => Some(id),
+                RdpKey::Quick { .. } => None,
+            };
+            let Some(look) = inputs.look(self.data_dir.as_deref(), saved, ProfileProtocol::Rdp)
+            else {
+                continue;
+            };
+            let target = &mut entry.target;
+            let bar_changed = target.action_bar != look.action_bar;
+            let title_changed = target.tab_title != look.tab_title;
+            target.action_bar = look.action_bar;
+            target.tab_title = look.tab_title;
+            if bar_changed {
+                if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(*tab) {
+                    chrome.set_action_bar(look.action_bar);
+                }
+                if let Some(group) = entry.group {
+                    windows.set_monitor_action_bar(group, look.action_bar);
+                }
+            }
+            if title_changed && let Some(user) = self.usernames.get(&target.key.to_string()) {
+                let rule =
+                    TitleRule::new(&target.tab_title, &app_title, target.title_context(user));
+                windows.set_tab_title_rule(*tab, rule);
+            }
+        }
+    }
+
     /// Asks for the account of tab `tab` again and connects it.
     fn reconnect(&mut self, tab: TabId) -> Effects {
         let Some(entry) = self.entries.get(&tab) else {

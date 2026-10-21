@@ -527,3 +527,61 @@ async fn the_identity_question_names_the_inherited_credential_it_will_sign_in_wi
         )]
     );
 }
+
+fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> Option<bool> {
+    let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    vnc.action_bar()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tabs_that_inherit_it()
+{
+    use transitus_core::model::RdpProtocolProfile;
+
+    let data = Data::new();
+    let (addr, _closed) = fake_vnc_server().await;
+    let session = vnc_session("desktop", addr.port(), Some(data.credential));
+    data.save(&session);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    assert_eq!(tab_action_bar(&mut windows, tab), None);
+    assert_eq!(label_of(&windows, tab).0, "desktop");
+
+    let mut other = RdpProtocolProfile::empty("Lab".into());
+    other.remote_desktop.action_bar = Some(false);
+    let mut rdp = Profiles::<RdpProtocolProfile>::open(data.dir.path()).expect("profiles");
+    rdp.store.save(&other).expect("save");
+    rdp.set_default(Some(other.id)).expect("default");
+    vnc.reapply_profiles(&env, &mut windows);
+    assert_eq!(
+        tab_action_bar(&mut windows, tab),
+        None,
+        "an RDP profile is not a VNC profile"
+    );
+
+    data.default_profile(|profile| {
+        profile.remote_desktop.action_bar = Some(false);
+        profile.tab_title.tab_title = TabTitle {
+            mode: TabTitleMode::Template,
+            template: "{protocol}://{host}".into(),
+        };
+    });
+    vnc.reapply_profiles(&env, &mut windows);
+    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+    assert_eq!(label_of(&windows, tab).0, "vnc://127.0.0.1");
+
+    Profiles::<VncProtocolProfile>::open(data.dir.path())
+        .expect("profiles")
+        .set_default(None)
+        .expect("no default");
+    vnc.reapply_profiles(&env, &mut windows);
+    assert_eq!(tab_action_bar(&mut windows, tab), None, "the built-in");
+    assert_eq!(label_of(&windows, tab).0, "desktop");
+}

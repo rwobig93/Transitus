@@ -2921,12 +2921,18 @@ impl App {
             .profile_editors
             .update(message)
             .map(Message::ProfileEditors);
-        if self.profile_editors.take_color_profiles_changed() {
-            self.sessions.reapply_color_profiles(
+        if !self.profile_editors.take_changes().is_empty() {
+            self.sessions.reapply_profiles(
                 self.settings.effective(),
                 self.settings.locked(),
                 &mut self.windows,
             );
+            self.rdp
+                .reapply_profiles(self.settings.effective(), &mut self.windows);
+            let sessions = &self.sessions;
+            let chains = |username: &str, tab| sessions.chain_connector(username, tab);
+            let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+            self.vnc.reapply_profiles(&env, &mut self.windows);
         }
         match (opening, window) {
             (false, _) => task,

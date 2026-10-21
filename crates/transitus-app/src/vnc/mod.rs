@@ -501,6 +501,44 @@ impl VncSessions {
         notice
     }
 
+    /// Gives every open VNC tab what its profiles hold now (a protocol profile was saved,
+    /// deleted or made the default): the remote action bar and the tab title. A saved session
+    /// is read again from the store, a quick tab resolves over the default profile; a tab whose
+    /// saved session is gone keeps what it has. Tabs that did not change are not touched and
+    /// nothing reconnects: connection units apply on the next connect.
+    pub fn reapply_profiles(&self, env: &ConnectEnv<'_>, windows: &mut WindowModes) {
+        let tabs: Vec<(TabId, VncKey)> = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| Some((tab.id(), tab.session()?.parse().ok()?)))
+            .collect();
+        for (tab, key) in tabs {
+            let saved = match key {
+                VncKey::Saved(id) => Some(id),
+                VncKey::Quick { .. } => None,
+            };
+            let Some(look) = env.profiles.look(env.data_dir, saved, ProfileProtocol::Vnc) else {
+                continue;
+            };
+            let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+                continue;
+            };
+            let change = vnc.set_look(look);
+            let rule = change
+                .title
+                .then(|| vnc.title_rule(env.vault.as_deref(), env.tab_title));
+            if change.action_bar {
+                let bar = vnc.action_bar();
+                if let Some(group) = self.monitors.group_of(tab) {
+                    windows.set_monitor_action_bar(group, bar);
+                }
+            }
+            if let Some(rule) = rule {
+                windows.set_tab_title_rule(tab, rule);
+            }
+        }
+    }
+
     /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it, or
     /// leaves it waiting for its first showing when `deferred`.
     fn start_tab(tab: TabId, vnc: VncTab, deferred: bool, windows: &mut WindowModes) {

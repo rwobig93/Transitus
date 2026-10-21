@@ -95,7 +95,8 @@ use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{
-    ConnectSpec, CredentialUsername, SavedSession, SessionKey, SharedTabTitle, SpecError, Target,
+    ConnectSpec, CredentialUsername, SavedSession, SessionKey, SharedTabTitle, SpecError, TabLook,
+    Target,
 };
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
@@ -977,23 +978,50 @@ impl Sessions {
         HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
     }
 
-    /// Gives every open terminal the colors its profile holds now (a profile was saved, deleted
-    /// or made the default): the color profile its session resolves to now, else (the saved
-    /// session is gone) the one it connected with. Nothing reconnects and tabs that are not
-    /// terminals are skipped.
-    pub fn reapply_color_profiles(
-        &self,
+    /// Gives every open terminal what its profiles hold now (a color, highlight or protocol
+    /// profile was saved, deleted or made the default): the colors and highlight rules of the
+    /// profiles its session resolves to, its own input options and its tab title. A saved
+    /// session is read again from the store, a quick connect resolves over its protocol's
+    /// default profile; a tab whose saved session is gone keeps what it has. Input options and
+    /// title are touched only when they changed. Nothing reconnects (connection units apply on
+    /// the next connect) and tabs that are not terminals are skipped.
+    pub fn reapply_profiles(
+        &mut self,
         effective: &EffectiveSettings,
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) {
-        let dir = self.data_dir.as_deref();
         let profiles = self.protocol_profiles(effective, locked);
-        let colors = ColorProfiles::new(dir);
-        for (tab, entry) in &self.entries {
-            if let Some(terminal) = windows.terminal_mut(*tab) {
-                let now = entry.spec.key.terminal(dir, &profiles);
-                colors.apply(terminal, now.as_ref().unwrap_or(&entry.spec.terminal));
+        let tabs: Vec<TabId> = self.entries.keys().copied().collect();
+        for tab in tabs {
+            let Some(entry) = self.entries.get_mut(&tab) else {
+                continue;
+            };
+            let spec = &mut entry.spec;
+            let look = spec
+                .key
+                .look(self.data_dir.as_deref(), &profiles)
+                .unwrap_or_else(|| TabLook {
+                    terminal: spec.terminal.clone(),
+                    input: spec.input,
+                });
+            let input_changed = spec.input != look.input;
+            let title_changed = spec.terminal.tab_title != look.terminal.tab_title;
+            spec.input = look.input;
+            spec.terminal = look.terminal;
+            let settings = spec.terminal.clone();
+            let Some(terminal) = windows.terminal_mut(tab) else {
+                continue;
+            };
+            self.apply_profiles(terminal, &settings);
+            if input_changed {
+                terminal.share_input_config(match look.input {
+                    Some(own) => SharedInputConfig::new(own),
+                    None => self.input_config.clone(),
+                });
+            }
+            if title_changed {
+                self.apply_title_rule(tab, windows);
             }
         }
     }

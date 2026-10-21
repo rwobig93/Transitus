@@ -32,6 +32,7 @@ New SSH and Telnet connections now send keepalive probes. Sessions already open 
 | Default | **Set as default** marks one profile of the kind. **Remove default** clears it. The default is listed as `name (default)`. The default is stored in `profiles/defaults.toml` |
 | Delete | **Delete**, then confirm. A profile that sessions still use cannot be deleted until you choose what they use instead (**Reassign and delete**) |
 | Unsaved changes | Closing or switching asks **Discard your changes?** |
+| Open tabs | Saving, deleting or changing the default of a color, highlight or protocol profile updates the colors, highlight rules, input options, remote action bar and tab titles of open tabs at once. Ports, credentials, connect through, forwards and keepalive apply the next time the session connects |
 
 Each profile is one TOML file in the data folder under `profiles/color`, `profiles/highlight`, `profiles/keepalive` or `profiles/ssh-config`, with the same atomic writes and backups as [sessions](folders.md#where-sessions-are-stored)
 

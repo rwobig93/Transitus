@@ -6,7 +6,7 @@
 //! default color profile, and without one the terminal keeps following the app theme. A choice
 //! of no profile follows the app theme whatever the default is. A profile saved later
 //! reaches the tabs opened afterwards and a tab when it reconnects; the profile editors also
-//! recolour the open tabs on a save (`Sessions::reapply_color_profiles`).
+//! recolour the open tabs on a save (`Sessions::reapply_profiles`).
 
 use std::path::Path;
 

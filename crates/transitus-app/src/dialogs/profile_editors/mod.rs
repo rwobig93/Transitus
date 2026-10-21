@@ -23,16 +23,16 @@
 //! on [`Message::Open`] or [`Message::Show`] and closes it once [`ProfileEditors::is_open`] is
 //! false; the window's close button sends [`Message::Close`], which asks first when the open
 //! profile has unsaved changes. Saving needs no message elsewhere: the stores are the hand-off,
-//! except that the app asks [`ProfileEditors::take_color_profiles_changed`] after each message to
-//! recolour the open terminals.
+//! except that the app asks [`ProfileEditors::take_changes`] after each message to apply the
+//! profiles again to the open tabs.
 //! Just before it sends `Message::Open`, the app gives the editors the names of the script
 //! library ([`ProfileEditors::refresh_scripts`]), which the button bar editor checks hooks
 //! against, and the vault's credential names ([`ProfileEditors::refresh_credentials`]) it offers
 //! in a picker; it repeats both while the editors are open (when their window gains focus, and
 //! on a vault state change for the credentials). With them it hands over the session fields the
 //! administrator locks ([`ProfileEditors::set_field_policy`]), which the protocol profile forms
-//! follow. [`ProfileEditors::take_protocol_changes`] reports which protocol profiles and defaults
-//! a save, delete or default change wrote, for the open tabs to apply them again.
+//! follow. [`ProfileEditors::take_changes`] reports that a color or highlight profile or a
+//! protocol profile or default was saved, deleted or made the default.
 //!
 //! # Keyboard
 //!
@@ -304,14 +304,29 @@ pub struct ProfileEditors {
     picker: Arc<dyn FilePicker>,
     /// The window the editors are drawn in, which owns those dialogs.
     window: Option<window::Id>,
-    /// A color profile was saved or deleted, or the default changed, since the last
-    /// [`Self::take_color_profiles_changed`].
-    color_profiles_changed: bool,
+    /// A color or highlight profile was saved or deleted, or its default changed, since the last
+    /// [`Self::take_changes`].
+    appearance_changed: bool,
     /// The session fields the administrator locks, for the protocol profile forms opened from
     /// now on.
     policy: FieldPolicy,
-    /// What the Protocols tab wrote since the last [`Self::take_protocol_changes`].
+    /// What the Protocols tab wrote since the last [`Self::take_changes`].
     protocol_changes: Vec<ProtocolChange>,
+}
+
+/// What the editors wrote that open tabs show: the app applies the profiles to them again.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ProfileChanges {
+    /// A color or highlight profile was saved or deleted, or its default changed.
+    pub appearance: bool,
+    /// The protocol profiles and defaults the Protocols tab wrote, oldest first.
+    pub protocols: Vec<ProtocolChange>,
+}
+
+impl ProfileChanges {
+    pub fn is_empty(&self) -> bool {
+        !self.appearance && self.protocols.is_empty()
+    }
 }
 
 impl Default for ProfileEditors {
@@ -329,7 +344,7 @@ impl ProfileEditors {
             dialog: None,
             picker,
             window: None,
-            color_profiles_changed: false,
+            appearance_changed: false,
             policy: FieldPolicy::default(),
             protocol_changes: Vec::new(),
         }
@@ -343,20 +358,22 @@ impl ProfileEditors {
 
     /// Which protocol profiles were saved or deleted and which protocol defaults changed since
     /// the last call, oldest first.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take_protocol_changes(&mut self) -> Vec<ProtocolChange> {
         std::mem::take(&mut self.protocol_changes)
+    }
+
+    /// What was saved, deleted or made the default since the last call; the app then applies
+    /// the profiles again to the open tabs.
+    pub fn take_changes(&mut self) -> ProfileChanges {
+        ProfileChanges {
+            appearance: std::mem::take(&mut self.appearance_changed),
+            protocols: self.take_protocol_changes(),
+        }
     }
 
     /// Tells the dialog which window it is drawn in, so file dialogs open in front of it.
     pub fn set_window(&mut self, window: Option<window::Id>) {
         self.window = window;
-    }
-
-    /// Whether the color profiles changed since the last call; the app then recolours the open
-    /// terminals.
-    pub fn take_color_profiles_changed(&mut self) -> bool {
-        std::mem::take(&mut self.color_profiles_changed)
     }
 
     /// Tells the dialog where the stores are; until then opening it shows an error.
@@ -556,8 +573,10 @@ impl ProfileEditors {
         }
         let switch_to = *pending_switch;
         let outcome = open.update(message);
-        if open.take_stored_change() && open.ty() == ProfileType::Color {
-            self.color_profiles_changed = true;
+        if open.take_stored_change()
+            && matches!(open.ty(), ProfileType::Color | ProfileType::Highlight)
+        {
+            self.appearance_changed = true;
         }
         if let Open::Protocols(pane) = open {
             self.protocol_changes.extend(pane.take_changes());
@@ -723,39 +742,37 @@ mod tests {
     }
 
     #[test]
-    fn only_color_profile_changes_are_reported_and_each_is_reported_once() {
+    fn only_color_and_highlight_profile_changes_are_reported_and_each_is_reported_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut editors = dialog(&dir);
 
-        let _ = editors.update(Message::Open(ProfileType::Highlight));
-        let _ = editors.update(Message::Highlight(ShellMessage::New));
-        let _ = editors.update(Message::Highlight(ShellMessage::Save));
-        let _ = editors.update(Message::Highlight(ShellMessage::ToggleDefault));
         let _ = editors.update(Message::Open(ProfileType::Keepalive));
         let _ = editors.update(Message::Keepalive(ShellMessage::New));
         let _ = editors.update(Message::Keepalive(ShellMessage::Save));
         let _ = editors.update(Message::Keepalive(ShellMessage::ToggleDefault));
-        assert!(!editors.take_color_profiles_changed());
+        assert!(editors.take_changes().is_empty(), "keepalive applies later");
+
+        let _ = editors.update(Message::Open(ProfileType::Highlight));
+        let _ = editors.update(Message::Highlight(ShellMessage::New));
+        assert!(editors.take_changes().is_empty(), "a draft is not stored");
+        let _ = editors.update(Message::Highlight(ShellMessage::Save));
+        assert!(editors.take_changes().appearance, "the highlight save");
+        let _ = editors.update(Message::Highlight(ShellMessage::ToggleDefault));
+        assert!(editors.take_changes().appearance, "the highlight default");
 
         let _ = editors.update(Message::Open(ProfileType::Color));
         send_color(&mut editors, ShellMessage::New);
-        assert!(
-            !editors.take_color_profiles_changed(),
-            "a draft is not stored"
-        );
+        assert!(editors.take_changes().is_empty(), "a draft is not stored");
         send_color(&mut editors, ShellMessage::Save);
-        assert!(editors.take_color_profiles_changed());
-        assert!(!editors.take_color_profiles_changed(), "reported once");
+        assert!(editors.take_changes().appearance);
+        assert!(editors.take_changes().is_empty(), "reported once");
 
         send_color(&mut editors, ShellMessage::ToggleDefault);
-        assert!(editors.take_color_profiles_changed(), "the default moved");
+        assert!(editors.take_changes().appearance, "the default moved");
         send_color(&mut editors, ShellMessage::Delete);
-        assert!(
-            !editors.take_color_profiles_changed(),
-            "asking changes nothing"
-        );
+        assert!(editors.take_changes().is_empty(), "asking changes nothing");
         send_color(&mut editors, ShellMessage::ConfirmDelete);
-        assert!(editors.take_color_profiles_changed(), "the delete");
+        assert!(editors.take_changes().appearance, "the delete");
     }
 
     #[test]

@@ -15,13 +15,14 @@
 //! owned by `VncSessions`; the tab is told whether one waits on it ([`VncTab::set_asking`]),
 //! which pauses its connect clock and marks the tab.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
+use transitus_core::tab_title::TabTitle;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
@@ -36,6 +37,7 @@ use transitus_rfb::security::{
 };
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
 use transitus_ssh::jump::ChainConnector;
+use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
 use super::connect::{Recipe, failure_report};
@@ -44,6 +46,7 @@ use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::prompt::Asked;
 use super::retry::Retargets;
 use super::{Hub, Message, Reply};
+use crate::remote_profiles::RemoteLook;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
@@ -52,7 +55,7 @@ use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
-use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal};
+use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal, TitleRule};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder until
 /// `VncSessions::restore` reconnects it in place.
@@ -101,6 +104,13 @@ pub enum TabState {
 struct Live {
     handle: SessionHandle,
     _task: ConnectionTask,
+}
+
+/// What [`VncTab::set_look`] changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookChange {
+    pub action_bar: bool,
+    pub title: bool,
 }
 
 /// One VNC tab. See the module docs.
@@ -547,6 +557,28 @@ impl VncTab {
             display.set_scale_mode(scale_mode(after.scale));
         }
         self.recipe = recipe;
+    }
+
+    /// Follows the action bar flag and the tab title a profile change gave the session; tells
+    /// what changed. Nothing about the connection changes.
+    pub fn set_look(&mut self, look: RemoteLook) -> LookChange {
+        let target = &self.recipe.target;
+        let change = LookChange {
+            action_bar: target.action_bar != look.action_bar,
+            title: target.tab_title != look.tab_title,
+        };
+        if change.action_bar || change.title {
+            let target = &mut Arc::make_mut(&mut self.recipe).target;
+            target.action_bar = look.action_bar;
+            target.tab_title = look.tab_title;
+        }
+        change
+    }
+
+    /// What the tab shows as its title, with the user the session or its credential signs in
+    /// with (`vault` reads the credential's); `app` is the app-wide choice.
+    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>, app: &TabTitle) -> TitleRule {
+        self.recipe.target.title_rule(vault, app)
     }
 
     /// Opens the recipe's jump chain through `chains` once the tab has its id and before it

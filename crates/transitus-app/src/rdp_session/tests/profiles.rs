@@ -618,3 +618,101 @@ fn a_profile_credential_is_used_and_named_and_a_session_set_one_is_not_marked() 
         "a quick connect never takes the profile's credential"
     );
 }
+
+/// The action bar flag the RDP tab `tab` is drawn with.
+fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> Option<bool> {
+    let (_, chrome) = windows.display_tab_mut::<RdpTab>(tab).expect("an RDP tab");
+    chrome.action_bar()
+}
+
+fn reapply(desk: &mut Desk, windows: &mut WindowModes) {
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &UserSettings::default());
+    desk.rdp.reapply_profiles(&effective, windows);
+}
+
+#[test]
+fn saving_the_rdp_default_updates_the_action_bar_and_title_of_the_open_tabs_that_inherit_it() {
+    use transitus_core::model::VncProtocolProfile;
+
+    let mut desk = Desk::new();
+    let inheriting = bare("win.example");
+    desk.save_bare(&inheriting);
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |rdp| rdp.action_bar = Some(true));
+    desk.save_bare(&own);
+    let mut windows = windows();
+    let target = desk.target(&inheriting);
+    let follower = connect(&mut desk.rdp, &mut windows, target);
+    let target = desk.target(&own);
+    let owner = connect(&mut desk.rdp, &mut windows, target);
+    let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
+    let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    let quick_tab = connect(&mut desk.rdp, &mut windows, quick);
+    let generation = desk.rdp.entries[&follower].generation;
+    assert_eq!(tab_action_bar(&mut windows, follower), None);
+    assert_eq!(label_of(&windows, follower).0, "win-desk");
+
+    let mut other = VncProtocolProfile::empty("Lab".into());
+    other.remote_desktop.action_bar = Some(false);
+    let mut vnc = Profiles::<VncProtocolProfile>::open(desk.dir.path()).expect("profiles");
+    vnc.store.save(&other).expect("save");
+    vnc.set_default(Some(other.id)).expect("default");
+    reapply(&mut desk, &mut windows);
+    assert_eq!(
+        tab_action_bar(&mut windows, follower),
+        None,
+        "a VNC profile is not an RDP profile"
+    );
+
+    desk.default_profile(|profile| {
+        profile.remote_desktop.action_bar = Some(false);
+        profile.tab_title.tab_title = TabTitle {
+            mode: TabTitleMode::Template,
+            template: "{protocol}://{host}".into(),
+        };
+    });
+    reapply(&mut desk, &mut windows);
+
+    assert_eq!(tab_action_bar(&mut windows, follower), Some(false));
+    assert_eq!(tab_action_bar(&mut windows, quick_tab), Some(false));
+    assert_eq!(tab_action_bar(&mut windows, owner), Some(true), "its own");
+    assert_eq!(label_of(&windows, follower).0, "rdp://win.example");
+    assert_eq!(label_of(&windows, owner).0, "rdp://own.example");
+    assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
+    assert_eq!(
+        desk.rdp.entries[&follower].generation, generation,
+        "nothing reconnected"
+    );
+
+    Profiles::<RdpProtocolProfile>::open(desk.dir.path())
+        .expect("profiles")
+        .set_default(None)
+        .expect("no default");
+    reapply(&mut desk, &mut windows);
+    assert_eq!(tab_action_bar(&mut windows, follower), None, "the built-in");
+    assert_eq!(label_of(&windows, follower).0, "win-desk");
+    assert_eq!(tab_action_bar(&mut windows, owner), Some(true));
+}
+
+#[test]
+fn a_tab_whose_saved_session_is_gone_keeps_its_action_bar_and_title() {
+    let mut desk = Desk::new();
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    desk.default_profile(|profile| profile.remote_desktop.action_bar = Some(false));
+    let mut windows = windows();
+    let target = desk.target(&session);
+    let tab = connect(&mut desk.rdp, &mut windows, target);
+    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+
+    desk.store.delete(session.id).expect("delete the session");
+    desk.default_profile(|profile| profile.remote_desktop.action_bar = Some(true));
+    reapply(&mut desk, &mut windows);
+
+    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+}

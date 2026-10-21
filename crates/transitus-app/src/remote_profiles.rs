@@ -6,7 +6,7 @@ use std::path::Path;
 
 use transitus_core::model::{
     CredentialRef, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, RemoteDesktopUiSources,
-    Session, Source, VncSettings,
+    Session, SessionId, Source, VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet};
@@ -16,6 +16,14 @@ use transitus_core::tab_title::TabTitle;
 
 use crate::credential_origin::InheritedLogin;
 use crate::session::spec::{ResolvingLookup, SavedSession};
+
+/// What a profile change reaches in an open RDP or VNC tab ([`ProfileInputs::look`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteLook {
+    /// The remote action bar flag the tab owns; `None` follows the Settings.
+    pub action_bar: Option<bool>,
+    pub tab_title: TabTitle,
+}
 
 /// What a protocol profile set is built from besides the profiles on disk. Cheap to keep and
 /// clone; [`load`](Self::load) reads the profiles anew, so an edit applies to the next connect.
@@ -66,6 +74,34 @@ impl ProfileInputs {
             inherited_login,
             profiles,
         }
+    }
+
+    /// What a profile change reaches in an open RDP or VNC tab of `protocol`: the saved session
+    /// `saved` as the store under `dir` holds it over the profiles as they are now, a quick
+    /// connect (`None`) over the protocol's default profile. `None` when the saved session is
+    /// gone or no longer of `protocol`: the tab keeps what it has.
+    pub fn look(
+        &self,
+        dir: Option<&Path>,
+        saved: Option<SessionId>,
+        protocol: ProfileProtocol,
+    ) -> Option<RemoteLook> {
+        let Some(id) = saved else {
+            let defaults = QuickProfile::new(&self.load(dir), protocol, true);
+            return Some(RemoteLook {
+                action_bar: defaults.action_bar(),
+                tab_title: defaults.tab_title(),
+            });
+        };
+        let found = SavedSession::found(dir?, id)?;
+        if ProfileProtocol::of(&found.session.protocol) != protocol {
+            return None;
+        }
+        let resolved = self.resolve(dir?, found);
+        Some(RemoteLook {
+            action_bar: resolved.action_bar,
+            tab_title: resolved.saved.session.terminal.tab_title,
+        })
     }
 }
 

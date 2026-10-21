@@ -1250,24 +1250,45 @@ impl FromStr for SessionKey {
     }
 }
 
+/// What a terminal tab takes from its session and protocol profile and keeps while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabLook {
+    pub terminal: TerminalSettings,
+    /// The tab's own input options ([`ConnectSpec::input`]).
+    pub input: Option<InputConfig>,
+}
+
 impl SessionKey {
-    /// The terminal settings the session behind this key resolves to over `profiles` now: a
-    /// saved session as the store under `dir` holds it (`None` once it is gone or unreadable),
-    /// a quick connect over its protocol's default profile.
+    /// What the session behind this key resolves to over `profiles` now: a saved session as the
+    /// store under `dir` holds it (`None` once it is gone or unreadable), a quick connect over
+    /// its protocol's default profile.
+    pub fn look(&self, dir: Option<&Path>, profiles: &ProtocolProfileSet) -> Option<TabLook> {
+        match self {
+            Self::Saved(id) => {
+                let saved = SavedSession::found(dir?, *id)?;
+                Some(TabLook {
+                    terminal: profiles.materialise(&saved.session).terminal,
+                    input: own_input(&profiles.resolve(&saved.session)),
+                })
+            }
+            Self::Quick(request) => {
+                let quick = quick_session(request, profiles).ok()?;
+                let protocol = ProfileProtocol::of(&quick.session.protocol);
+                Some(TabLook {
+                    terminal: quick.session.terminal,
+                    input: own_input(&profiles.resolve_new(protocol)),
+                })
+            }
+        }
+    }
+
+    /// The terminal settings of [`Self::look`].
     pub fn terminal(
         &self,
         dir: Option<&Path>,
         profiles: &ProtocolProfileSet,
     ) -> Option<TerminalSettings> {
-        match self {
-            Self::Saved(id) => {
-                let saved = SavedSession::found(dir?, *id)?;
-                Some(profiles.materialise(&saved.session).terminal)
-            }
-            Self::Quick(request) => quick_session(request, profiles)
-                .ok()
-                .map(|quick| quick.session.terminal),
-        }
+        self.look(dir, profiles).map(|look| look.terminal)
     }
 }
 

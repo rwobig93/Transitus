@@ -1,0 +1,8 @@
+command: docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Type}} {{.LogPath}}' a1b2c3d4e5f6 b2c3d4e5f607 c3d4e5f60718 d4e5f6071829
+exit: 0
+source: authored
+
+/web json-file /var/lib/docker/containers/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90-json.log
+/db local /var/lib/docker/containers/b2c3d4e5f6071829a3b4c5d6e7f8091ab2c3d4e5f6071829a3b4c5d6e7f8091a/local-logs/container.log
+/cache json-file /var/lib/docker/containers/c3d4e5f607182930b4c5d6e7f8091a2bc3d4e5f607182930b4c5d6e7f8091a2b/c3d4e5f607182930b4c5d6e7f8091a2bc3d4e5f607182930b4c5d6e7f8091a2b-json.log
+/jobs journald

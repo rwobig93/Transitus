@@ -1,0 +1,8 @@
+command: docker system df --format '{{json .}}'
+exit: 0
+source: authored
+
+{"Active":"3","RawReclaimable":"0","RawSize":"1000000000","Reclaimable":"0B (0%)","Size":"1GB","TotalCount":"3","Type":"Images"}
+{"Active":"2","RawReclaimable":"0","RawSize":"30000000","Reclaimable":"0B (0%)","Size":"30MB","TotalCount":"2","Type":"Containers"}
+{"Active":"1","RawReclaimable":"0","RawSize":"100000000","Reclaimable":"0B (0%)","Size":"100MB","TotalCount":"1","Type":"Local Volumes"}
+{"Active":"0","RawReclaimable":"0","RawSize":"0","Reclaimable":"0B","Size":"0B","TotalCount":"0","Type":"Build Cache"}

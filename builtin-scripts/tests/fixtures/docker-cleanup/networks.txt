@@ -1,0 +1,8 @@
+command: docker network ls --format '{{.ID}} {{.Name}}'
+exit: 0
+source: authored
+
+1a2b3c4d5e6f bridge
+2b3c4d5e6f70 host
+3c4d5e6f7081 none
+4d5e6f708192 appnet

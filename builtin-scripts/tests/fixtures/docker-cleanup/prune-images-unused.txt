@@ -1,0 +1,9 @@
+command: re:^docker image prune -f -a( |$)
+exit: 0
+source: authored
+
+Deleted Images:
+untagged: registry.example.com/team/legacy:1.4
+deleted: sha256:11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff
+
+Total reclaimed space: 1.5GiB

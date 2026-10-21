@@ -1,0 +1,6 @@
+command: re:^docker network prune -f( |$)
+exit: 0
+source: authored
+
+Deleted Networks:
+appnet

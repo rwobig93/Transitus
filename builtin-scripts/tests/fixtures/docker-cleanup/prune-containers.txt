@@ -1,0 +1,9 @@
+command: re:^docker container prune -f( |$)
+exit: 0
+source: authored
+
+Deleted Containers:
+7d1e0c9b4a21f5e6d7c8b9a00112233445566778899aabbccddeeff00112233
+5be3a1c0d9f4e6a7b8c9d0e1f20314253647586970819a0b1c2d3e4f50617283
+
+Total reclaimed space: 120.4MB

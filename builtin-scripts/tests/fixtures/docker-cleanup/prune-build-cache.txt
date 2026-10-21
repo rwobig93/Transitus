@@ -1,0 +1,8 @@
+command: re:^docker builder prune -f( |$)
+exit: 0
+source: authored
+
+ID                                          RECLAIMABLE    SIZE        LAST ACCESSED
+x4k9q0z7m2w1r8t5y3u6i0o9p    true           412.3MB     3 weeks ago
+b7n2v5c8x1z4a6s9d0f3g5h8j    true           487.7MB     5 weeks ago
+Total:	900MB

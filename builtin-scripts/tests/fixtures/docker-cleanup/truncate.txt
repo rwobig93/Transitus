@@ -1,0 +1,4 @@
+command: re:^truncate -s 0 /var/lib/docker/containers/
+exit: 0
+source: authored
+

@@ -1,0 +1,5 @@
+command: docker info --format '{{.DockerRootDir}}'
+exit: 0
+source: authored
+
+/var/lib/docker

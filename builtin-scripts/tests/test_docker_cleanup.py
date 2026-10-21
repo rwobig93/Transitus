@@ -1,0 +1,578 @@
+"""Tests of the built-in script `21-docker-cleanup.py`: previews are pure, nothing is pruned before the confirmation, named volumes need a typed
+confirmation, the commands carry the keep label, sudo and rootless hosts are told apart and the reclaimed sizes are read from each prune's output."""
+
+# region Imports
+
+# Python native packages
+import re
+import shutil
+import tempfile
+import unittest
+from collections.abc import Sequence
+from pathlib import Path
+from types import ModuleType
+from typing import Any, ClassVar
+
+# Local packages
+from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode
+from transitus_sysadmin.testing import CommandTable, Fixture, FixtureSet, Harness, InvalidAnswer, Invocation, Reply, ScriptLoader
+
+# endregion
+
+# region Globals
+
+SLUG = "docker-cleanup"
+FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / SLUG
+DF = "docker system df --format '{{json .}}'"
+VERSION = "docker version --format '{{.Server.Version}}'"
+ANONYMOUS_ONE = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+ANONYMOUS_TWO = "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9"
+WEB_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+DB_ID = "b2c3d4e5f6071829a3b4c5d6e7f8091ab2c3d4e5f6071829a3b4c5d6e7f8091a"
+WEB_LOG = f"/var/lib/docker/containers/{WEB_ID}/{WEB_ID}-json.log"
+DB_LOG = f"/var/lib/docker/containers/{DB_ID}/local-logs/container.log"
+PREVIEW = (
+	"engine-docker",
+	"version-docker",
+	"info-rootful",
+	"info-rootdir",
+	"ps-exited",
+	"images-dangling",
+	"volumes-dangling",
+	"networks",
+	"builder-du",
+	"ps-all",
+	"inspect-logs",
+	"stat-logs",
+)
+PRUNES = ("prune-containers", "prune-images-dangling", "prune-images-unused", "prune-build-cache", "prune-networks", "prune-volumes", "truncate")
+DEFAULT_AREAS = ["containers", "dangling_images", "build_cache", "networks"]
+KEEP = "'label!=transitus.keep'"
+
+# endregion
+
+
+# region Classes
+
+
+class Fixtures:
+	"""Reads `tests/fixtures/docker-cleanup/*.txt` (no distro level) through `FixtureSet`, which wants `<distro>/<slug>/`: the files are
+	copied once into a temporary folder of that shape and kept in memory, by file name without `.txt`."""
+
+	__loaded: ClassVar[dict[str, Fixture] | None] = None
+
+	@classmethod
+	def __all(cls) -> dict[str, Fixture]:
+		if cls.__loaded is None:
+			with tempfile.TemporaryDirectory(prefix="transitus-docker-fixtures-") as temp:
+				folder = Path(temp) / "rhel9" / SLUG
+				shutil.copytree(FIXTURE_ROOT, folder)
+				cls.__loaded = {fixture.path.stem: fixture for fixture in FixtureSet.load("rhel9", SLUG, Path(temp)).fixtures}
+		return cls.__loaded
+
+	def output(self, stem: str) -> str:
+		return self.__all()[stem].output
+
+	def install(self, table: CommandTable, stems: tuple[str, ...], *, engine: str = "docker", mutates: bool = False) -> CommandTable:
+		for stem in stems:
+			fixture = self.__all()[stem]
+			command = fixture.command.replace("docker", engine, 1) if engine != "docker" else fixture.command
+			pattern = re.compile(command) if fixture.is_regex else CommandTable.exact(command)
+			table.add(pattern, CommandResult(fixture.exit_code, fixture.output), mutates=mutates)
+		return table
+
+
+class DockerCase(unittest.TestCase):
+	script: ModuleType
+
+	@classmethod
+	def setUpClass(cls) -> None:
+		cls.script = ScriptLoader.load(SLUG)
+
+	def setUp(self) -> None:
+		self.fixtures = Fixtures()
+
+	def task(self) -> Any:
+		return self.script.DockerCleanupTask()
+
+	def host(self, *, uid: int = 1000, stems: tuple[str, ...] = PREVIEW, group_member: bool = True, rules: Sequence[tuple[re.Pattern[str], Reply]] = ()) -> Harness:
+		"""A rootful Docker host. `group_member` False models a user outside the docker group: docker answers `permission denied` unless it runs
+		through sudo."""
+		harness = Harness(uid=uid)
+		table = harness.table.with_sudo_cached()
+		# A table answers with the first rule that matches, so the overrides of a test go in before the fixtures.
+		for pattern, reply in rules:
+			table.add(pattern, reply, mutates=False)
+		before, after = self.fixtures.output("df-before"), self.fixtures.output("df-after")
+		remote = harness.remote
+		table.add_exact(DF, lambda _: CommandResult(0, after if any(call.mutates for call in remote.calls) else before), mutates=False)
+		if not group_member:
+			denied = self.fixtures.output("version-denied")
+			table.add_exact(VERSION, lambda invocation: CommandResult(1, denied) if invocation.mode in (None, PrivilegeMode.NONE) else CommandResult(0, "27.3.1\n"), mutates=False)
+		self.fixtures.install(table, stems)
+		self.fixtures.install(table, PRUNES, mutates=True)
+		return harness
+
+	def run_task(self, harness: Harness, *argv: str) -> ExitCode:
+		return harness.run(self.task(), list(argv))
+
+	@staticmethod
+	def mutating(harness: Harness) -> list[str]:
+		return [call.display for call in harness.remote.calls if call.mutates]
+
+	@staticmethod
+	def offered(harness: Harness) -> list[str]:
+		(prompt,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "checklist"]
+		return [option.value for option in prompt.options]
+
+	@staticmethod
+	def output(harness: Harness) -> str:
+		return "\n".join(harness.output)
+
+
+class AreaTests(DockerCase):
+	def test_the_default_areas_are_pruned_with_the_keep_label_and_no_all_flag(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", [*DEFAULT_AREAS, "volumes"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		applied = self.mutating(harness)
+		self.assertEqual(
+			applied,
+			[
+				f"docker volume prune -f --filter {KEEP}",
+				f"docker image prune -f --filter until=168h --filter {KEEP}",
+				f"docker network prune -f --filter {KEEP}",
+				"docker builder prune -f --filter until=168h",
+				f"docker container prune -f --filter until=168h --filter {KEEP}",
+			],
+		)
+		self.assertFalse(any("--all" in line for line in applied))
+		self.assertTrue(all(KEEP in line for line in applied if " builder " not in line))
+		self.assertFalse(any("transitus.keep" in line for line in applied if " builder " in line))
+		self.harness_clean(harness)
+
+	def test_the_checklist_offers_each_area_with_its_default(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", None)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		(prompt,) = harness.ui.prompts
+		defaults = {option.value: option.checked for option in prompt.options}
+		self.assertEqual(
+			defaults,
+			{"containers": True, "dangling_images": True, "unused_images": False, "build_cache": True, "networks": True, "volumes": False},
+		)
+		labels = {option.value: option.label or "" for option in prompt.options}
+		self.assertIn("3 found", labels["containers"])
+		self.assertIn("2 found", labels["dangling_images"])
+		self.assertEqual(labels["volumes"], "Unused volumes: 2 (anonymous unused volumes)")
+		self.assertEqual(self.mutating(harness), [])
+
+	def test_no_prune_names_a_container_image_or_volume(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", [*DEFAULT_AREAS, "unused_images", "volumes"]).answer("confirm", True)
+		self.run_task(harness)
+		joined = "\n".join(self.mutating(harness))
+		for name in ("7d1e0c9b4a21", "old_build_job", "4d5e6f708192", ANONYMOUS_ONE, ANONYMOUS_TWO, "pgdata", "appnet"):
+			self.assertNotIn(name, joined)
+		previews = [call.display for call in harness.remote.calls if not call.mutates and call.display.startswith("docker ps -a")]
+		self.assertEqual(len(previews), 1)
+		self.assertIn("status=exited", previews[0])
+		self.assertIn("status=created", previews[0])
+		self.assertNotIn("status=running", previews[0])
+
+	def test_unused_images_use_the_all_flag_and_the_age_filter(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["unused_images"]).answer("confirm", True)
+		self.run_task(harness)
+		self.assertEqual(self.mutating(harness), [f"docker image prune -f -a --filter until=168h --filter {KEEP}"])
+
+	def test_the_until_parameter_reaches_the_age_filters(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers", "build_cache"]).answer("confirm", True)
+		self.run_task(harness, "until=24h")
+		self.assertEqual(self.mutating(harness), ["docker builder prune -f --filter until=24h", f"docker container prune -f --filter until=24h --filter {KEEP}"])
+
+	def test_nothing_to_clean_asks_nothing_and_runs_nothing(self) -> None:
+		empty = '{"Active":"0","Reclaimable":"0B","Size":"0B","TotalCount":"0","Type":"Images"}'
+		quiet = (
+			"docker ps -a --filter status=exited --filter status=created --format '{{.ID}} {{.Names}} {{.Status}}'",
+			"docker images --filter dangling=true --format '{{.ID}} {{.Repository}} {{.Size}}'",
+			"docker volume ls --filter dangling=true --format '{{.Name}}'",
+			"docker builder du",
+		)
+		rules: list[tuple[re.Pattern[str], Reply]] = [(CommandTable.exact(display), CommandResult(0, "")) for display in quiet]
+		rules += [
+			(CommandTable.exact("docker network ls --format '{{.ID}} {{.Name}}'"), CommandResult(0, "1a2b3c4d5e6f bridge\n")),
+			(CommandTable.exact(DF), CommandResult(0, empty + "\n")),
+		]
+		harness = self.host(rules=rules)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(harness.ui.prompts, [])
+		self.assertIn("nothing to do", self.output(harness))
+
+	def harness_clean(self, harness: Harness) -> None:
+		harness.assert_no_secret_leaks()
+		harness.log.assert_pure_before_confirm()
+		harness.ui.assert_all_used()
+
+
+class SafetyTests(DockerCase):
+	def test_the_dry_run_is_pure_and_lists_what_it_found(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers", "dangling_images", "networks", "volumes"])
+		self.assertEqual(self.run_task(harness, "dry_run_only=true"), ExitCode.OK)
+		self.assertEqual(self.mutating(harness), [])
+		harness.log.assert_pure_before_confirm()
+		self.assertEqual(harness.ui.prompts[-1].dialog, "checklist")
+		text = self.output(harness)
+		self.assertIn("dry run only, nothing was changed", text)
+		for listed in ("old_build_job", "broken_web", "4d5e6f708192", ANONYMOUS_ONE, ANONYMOUS_TWO, "appnet"):
+			self.assertIn(listed, text)
+		self.assertTrue(all(event.mutates is False for event in harness.log.runs() if event.mutates is not None))
+
+	def test_a_declined_confirmation_applies_nothing(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", DEFAULT_AREAS).answer("confirm", False)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(self.mutating(harness), [])
+		harness.log.assert_nothing_applied_after_decline()
+		self.assertIn("declined", self.output(harness))
+
+	def test_the_confirmation_carries_the_danger_flag(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["networks"]).answer("confirm", False)
+		self.run_task(harness)
+		(confirm,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "confirm"]
+		self.assertTrue(confirm.danger)
+		self.assertIn("docker network prune -f", self.output(harness))
+
+	def test_the_plan_lists_every_command(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", [*DEFAULT_AREAS, "volumes"]).answer("confirm", False)
+		self.run_task(harness)
+		text = self.output(harness)
+		for command in ("docker container prune -f", "docker image prune -f", "docker builder prune -f", "docker network prune -f", "docker volume prune -f"):
+			self.assertIn(command, text)
+
+	def test_hostile_parameters_are_refused_before_any_docker_command(self) -> None:
+		for argument in (
+			"until=168h;reboot",
+			"until=1d",
+			"until=-5h",
+			"until=$(id)h",
+			"log_threshold=1G;reboot",
+			"log_threshold=$(id)",
+			"volumes_scope=everything",
+			"engine=rkt",
+			"until=1234567h",
+		):
+			with self.subTest(argument=argument):
+				harness = self.host()
+				self.assertEqual(self.run_task(harness, argument), ExitCode.REFUSED)
+				self.assertEqual(self.mutating(harness), [])
+				self.assertFalse(any(call.display.startswith(("docker", "sh -c 'command -v")) for call in harness.remote.calls))
+				self.assertEqual(harness.ui.prompts, [])
+
+	def test_the_age_value_is_the_only_text_in_a_filter(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", DEFAULT_AREAS).answer("confirm", True)
+		self.run_task(harness, "until=48h")
+		for line in self.mutating(harness):
+			self.assertRegex(line, r"^docker [a-z]+ prune -f( --filter (until=48h|'label!=transitus\.keep'))+$")
+
+
+class VolumeTests(DockerCase):
+	def named_run(self, *answers: str | None) -> Harness:
+		harness = self.host()
+		harness.ui.answer("checklist", ["volumes"]).answer("confirm", True)
+		for answer in answers:
+			harness.ui.answer("text", answer)
+		self.run_task(harness, "volumes_scope=all_unused")
+		return harness
+
+	def test_all_unused_needs_the_exact_typed_confirmation(self) -> None:
+		harness = self.named_run("DELETE 4 VOLUMES")
+		self.assertEqual(self.mutating(harness), [f"docker volume prune -f --all --filter {KEEP}"])
+		(typed,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]
+		self.assertEqual(typed.pattern, "^DELETE 4 VOLUMES$")
+		self.assertEqual(sum(line.count("--all") for line in self.mutating(harness)), 1)
+		self.assertIn("Total reclaimed: 700.0 MB", self.output(harness))
+
+	def test_a_dismissed_typed_confirmation_applies_nothing(self) -> None:
+		harness = self.named_run(None)
+		self.assertEqual(self.mutating(harness), [])
+		harness.log.assert_nothing_applied_after_decline()
+		self.assertIn("declined", self.output(harness))
+
+	def test_a_wrong_phrase_is_not_accepted_by_the_dialog(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["volumes"]).answer("confirm", True).answer("text", "DELETE 2 VOLUMES")
+		with self.assertRaises(InvalidAnswer):
+			self.run_task(harness, "volumes_scope=all_unused")
+		self.assertEqual(self.mutating(harness), [])
+
+	def test_the_plan_names_every_volume_that_would_go(self) -> None:
+		harness = self.named_run(None)
+		(confirm,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "confirm"]
+		for name in (ANONYMOUS_ONE, "pgdata", "grafana-storage"):
+			self.assertIn(name, confirm.text)
+			self.assertIn(name, self.output(harness))
+		self.assertTrue(confirm.danger)
+		self.assertIn("NAMED", self.output(harness))
+		self.assertEqual(self.script.ANONYMOUS_VOLUME.fullmatch("pgdata"), None)
+
+	def test_the_default_scope_never_lists_or_prunes_named_volumes(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["volumes"]).answer("confirm", True)
+		self.run_task(harness)
+		self.assertEqual(self.mutating(harness), [f"docker volume prune -f --filter {KEEP}"])
+		self.assertEqual(harness.ui.prompts[-1].dialog, "confirm")
+		self.assertNotIn("pgdata", harness.ui.prompts[-1].text)
+		self.assertEqual([prompt for prompt in harness.ui.prompts if prompt.dialog == "text"], [])
+
+	def test_a_volume_that_appeared_after_the_preview_stops_the_prune(self) -> None:
+		first = self.fixtures.output("volumes-dangling")
+		listings: list[str] = []
+
+		def listing(_: Invocation) -> CommandResult:
+			listings.append("seen")
+			return CommandResult(0, first if len(listings) == 1 else first + "a-new-volume\n")
+
+		harness = self.host(rules=[(CommandTable.exact("docker volume ls --filter dangling=true --format '{{.Name}}'"), listing)])
+		harness.ui.answer("checklist", ["volumes"]).answer("confirm", True).answer("text", "DELETE 4 VOLUMES")
+		self.assertEqual(self.run_task(harness, "volumes_scope=all_unused"), ExitCode.FAILED)
+		self.assertEqual(self.mutating(harness), [])
+		self.assertIn("appeared since the preview", self.output(harness))
+
+	def test_docker_before_23_hides_the_volume_area(self) -> None:
+		harness = self.host(stems=tuple("version-old-docker" if stem == "version-docker" else stem for stem in PREVIEW))
+		harness.ui.answer("checklist", None)
+		self.run_task(harness)
+		self.assertNotIn("volumes", self.offered(harness))
+		self.assertFalse(any("volume ls" in call.display for call in harness.remote.calls))
+		self.assertIn("Unused volumes are hidden", self.output(harness))
+
+
+class LogTests(DockerCase):
+	def test_only_json_file_and_local_logs_over_the_threshold_are_truncated(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertEqual(self.mutating(harness), [f"truncate -s 0 {WEB_LOG}", f"truncate -s 0 {DB_LOG}"])
+		truncates = [call.line for call in harness.remote.calls if call.mutates]
+		self.assertTrue(all(line.startswith("command sudo -n env ") for line in truncates))
+		self.assertEqual(self.offered(harness), ["containers", "dangling_images", "unused_images", "build_cache", "networks", "volumes", "logs"])
+		harness.assert_no_secret_leaks()
+
+	def test_a_higher_threshold_leaves_the_smaller_log_alone(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
+		self.run_task(harness, "truncate_logs=true", "log_threshold=1G")
+		self.assertEqual(self.mutating(harness), [f"truncate -s 0 {WEB_LOG}"])
+
+	def test_without_truncate_logs_no_log_command_runs(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers"]).answer("confirm", True)
+		self.run_task(harness)
+		self.assertNotIn("logs", self.offered(harness))
+		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate", "docker ps -aq")) for call in harness.remote.calls))
+
+	def test_a_log_path_outside_the_docker_root_is_skipped(self) -> None:
+		outside = f"/web json-file /srv/data/containers/{WEB_ID}/{WEB_ID}-json.log\n/db local /var/lib/docker/containers/{DB_ID}/../../../etc/shadow\n"
+		harness = self.host(rules=[(re.compile(r"^docker inspect --format"), CommandResult(0, outside))])
+		harness.ui.answer("checklist", None)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertNotIn("logs", self.offered(harness))
+		self.assertFalse(any(call.display.startswith(("stat ", "truncate")) for call in harness.remote.calls))
+		self.assertIn("skipped", self.output(harness))
+
+	def test_a_log_path_of_another_container_is_skipped(self) -> None:
+		other = "c" * 64
+		forged = f"/web json-file /var/lib/docker/containers/{other}/{other}-json.log\n/db json-file /var/lib/docker/containers/{WEB_ID}/{DB_ID}-json.log\n"
+		harness = self.host(rules=[(re.compile(r"^docker inspect --format"), CommandResult(0, forged))])
+		harness.ui.answer("checklist", None)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertNotIn("logs", self.offered(harness))
+		self.assertFalse(any(call.display.startswith("truncate") for call in harness.remote.calls))
+
+	def test_the_daemon_json_is_only_printed_never_written(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertFalse(any("daemon.json" in call.line for call in harness.remote.calls))
+		text = self.output(harness)
+		self.assertIn("/etc/docker/daemon.json", text)
+		self.assertIn('"log-driver": "json-file"', text)
+		self.assertIn('"max-size": "10m"', text)
+		self.assertIn('"max-file": "3"', text)
+
+	def test_the_plan_names_every_log_file(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", False)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertIn(WEB_LOG, self.output(harness))
+		self.assertIn(DB_LOG, self.output(harness))
+
+	def test_a_log_that_grows_the_stat_batch_is_split(self) -> None:
+		ids = [f"{number:012x}" for number in range(1, 13)]
+		full = [ids[number - 1] + "f" * 52 for number in range(1, 13)]
+		lines = "".join(f"/c{index} json-file /var/lib/docker/containers/{value}/{value}-json.log\n" for index, value in enumerate(full))
+		stats: list[str] = []
+
+		def stat(invocation: Invocation) -> CommandResult:
+			stats.append(invocation.display)
+			return CommandResult(0, "".join(f"{2 * 1024**3} {word}\n" for word in invocation.words[3:]))
+
+		harness = self.host(
+			rules=[
+				(re.compile(r"^docker ps -aq"), CommandResult(0, "\n".join(ids) + "\n")),
+				(re.compile(r"^docker inspect --format"), CommandResult(0, lines)),
+				(re.compile(r"^stat -c"), stat),
+			]
+		)
+		harness.ui.answer("checklist", None)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertGreater(len(stats), 1)
+		self.assertTrue(all(len(line) < 1500 for line in stats))
+		prompt = next(prompt for prompt in harness.ui.prompts if prompt.dialog == "checklist")
+		self.assertIn("12 over the threshold", next(option.label or "" for option in prompt.options if option.value == "logs"))
+
+
+class PrivilegeTests(DockerCase):
+	def test_a_rootless_engine_never_uses_sudo_and_offers_no_log_area(self) -> None:
+		stems = tuple("info-rootless" if stem == "info-rootful" else stem for stem in PREVIEW)
+		harness = self.host(stems=stems)
+		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertNotIn("logs", self.offered(harness))
+		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
+		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate")) for call in harness.remote.calls))
+		self.assertIn("rootless", self.output(harness))
+		self.assertEqual(len(self.mutating(harness)), 2)
+
+	def test_a_user_outside_the_docker_group_runs_docker_through_sudo(self) -> None:
+		harness = self.host(group_member=False)
+		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		docker_calls = [call for call in harness.remote.calls if call.display.startswith("docker ") and not call.display.startswith("docker version")]
+		self.assertTrue(docker_calls)
+		self.assertTrue(all(call.line.startswith("command sudo -n env ") for call in docker_calls), [call.line for call in docker_calls])
+		first = next(call for call in harness.remote.calls if call.display == VERSION)
+		self.assertFalse(first.line.startswith("command sudo"))
+		self.assertIn("through sudo", self.output(harness))
+
+	def test_a_user_in_the_docker_group_uses_no_sudo_for_pruning(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
+		self.run_task(harness)
+		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls if call.display.startswith("docker ")))
+
+	def test_root_runs_docker_without_a_sudo_prefix(self) -> None:
+		harness = self.host(uid=0)
+		harness.ui.answer("checklist", ["containers", "logs"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
+		self.assertEqual(len(self.mutating(harness)), 3)
+
+	def test_a_stopped_daemon_is_refused_without_asking_for_sudo(self) -> None:
+		stopped = CommandResult(1, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+		harness = self.host(rules=[(CommandTable.exact(VERSION), stopped)])
+		self.assertEqual(self.run_task(harness), ExitCode.REFUSED)
+		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
+		self.assertIn("not reachable", self.output(harness))
+
+	def test_no_engine_is_refused(self) -> None:
+		harness = Harness()
+		harness.table.add(r"^sh -c 'command -v", CommandResult(1, ""), mutates=False)
+		self.assertEqual(self.run_task(harness), ExitCode.REFUSED)
+		self.assertIn("is not installed", self.output(harness))
+		self.assertEqual(harness.ui.prompts, [])
+
+
+class PodmanTests(DockerCase):
+	def podman(self, help_text: str) -> Harness:
+		harness = Harness()
+		table = harness.table
+		table.add_exact("sh -c 'command -v \"$1\"' transitus-sh docker", CommandResult(1, ""), mutates=False)
+		table.add_exact("sh -c 'command -v \"$1\"' transitus-sh podman", CommandResult(0, "/usr/bin/podman\n"), mutates=False)
+		table.add_exact("podman info --format '{{.Host.Security.Rootless}}'", CommandResult(0, "true\n"), mutates=False)
+		table.add(r"^podman (container|image|network|volume) prune --help$", CommandResult(0, help_text), mutates=False)
+		self.fixtures.install(table, ("df-before", "ps-exited", "images-dangling", "networks"), engine="podman")
+		table.add(r"^podman [a-z]+ prune -f", CommandResult(0, "Total reclaimed space: 1.5GiB\n"), mutates=True)
+		return harness
+
+	def test_podman_hides_what_its_help_does_not_confirm(self) -> None:
+		harness = self.podman("Usage: podman prune\n  --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')\n")
+		harness.ui.answer("checklist", ["networks"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.OK)
+		self.assertEqual(self.offered(harness), ["networks"])
+		self.assertEqual(self.mutating(harness), [f"podman network prune -f --filter {KEEP}"])
+		text = self.output(harness)
+		self.assertIn("Stopped containers is hidden", text)
+		self.assertIn("Build cache is hidden", text)
+		self.assertIn("Unused volumes are hidden", text)
+		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
+
+	def test_podman_offers_containers_when_the_help_confirms_the_age_filter(self) -> None:
+		harness = self.podman("Usage: podman prune\n  --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>', 'until=<timestamp>')\n")
+		harness.ui.answer("checklist", ["containers", "dangling_images"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(
+			self.mutating(harness),
+			[f"podman image prune -f --filter until=168h --filter {KEEP}", f"podman container prune -f --filter until=168h --filter {KEEP}"],
+		)
+		self.assertIn("Total reclaimed: 3.2 GB", self.output(harness))
+
+	def test_the_engine_parameter_picks_podman_over_docker(self) -> None:
+		harness = self.host(rules=[(CommandTable.exact("sh -c 'command -v \"$1\"' transitus-sh podman"), CommandResult(1, ""))])
+		self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.REFUSED)
+		self.assertFalse(any(call.display.startswith("docker ") for call in harness.remote.calls))
+
+
+class ReclaimedTests(DockerCase):
+	def test_reclaimed_space_is_read_in_decimal_and_binary_units(self) -> None:
+		parser = self.script.ReclaimedParser
+		self.assertEqual(parser.parse("Deleted Containers:\nabc\n\nTotal reclaimed space: 1.2GB\n"), 1_200_000_000)
+		self.assertEqual(parser.parse("Total reclaimed space: 1.5GiB"), 1_610_612_736)
+		self.assertEqual(parser.parse("Total reclaimed space: 120.4MB"), 120_400_000)
+		self.assertEqual(parser.parse("Total reclaimed space: 0B"), 0)
+		self.assertEqual(parser.parse("Total reclaimed space: 12.29kB\r\n"), 12_290)
+		self.assertEqual(parser.parse("ID  RECLAIMABLE\nTotal:\t900MB\n"), 900_000_000)
+		self.assertIsNone(parser.parse("Deleted Networks:\nappnet\n"))
+		self.assertIsNone(parser.parse("Total reclaimed space: lots"))
+
+	def test_df_sizes_with_a_percentage_are_read(self) -> None:
+		snapshot = self.script.DfSnapshot.parse(self.fixtures.output("df-before"))
+		images = snapshot.row("Images")
+		self.assertEqual((images.total, images.active, images.size, images.reclaimable), (9, 3, 2_600_000_000, 1_200_000_000))
+		self.assertEqual(snapshot.reclaimable("Build Cache"), 900_000_000)
+		self.assertEqual(snapshot.reclaimable("Nothing"), 0)
+
+	def test_an_unreadable_df_fails_the_preview(self) -> None:
+		harness = self.host(rules=[(CommandTable.exact(DF), CommandResult(0, "not json\n"))])
+		self.assertEqual(self.run_task(harness), ExitCode.FAILED)
+		self.assertEqual(self.mutating(harness), [])
+
+	def test_the_summary_adds_up_each_prune_and_compares_df(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", [*DEFAULT_AREAS, "unused_images", "volumes"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		text = self.output(harness)
+		# 120.4 MB + 1.5 GB + 1.5 GiB + 900 MB + 700 MB = 4,831,012,736 bytes
+		self.assertIn("Total reclaimed: 4.8 GB", text)
+		self.assertRegex(text, r"containers\s+120\.4 MB\s+from the prune output")
+		self.assertRegex(text, r"unused_images\s+1\.6 GB")
+		self.assertRegex(text, r"networks\s+not reported")
+		self.assertRegex(text, r"Images\s+2\.6 GB\s+1\.0 GB\s+1\.2 GB\s+0 B")
+		self.assertIn("run the cleanup again", text)
+		after = [call for call in harness.remote.calls if call.display == DF]
+		self.assertEqual(len(after), 2)
+
+	def test_log_truncation_reports_the_size_found_at_preview(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
+		self.run_task(harness, "truncate_logs=true")
+		self.assertRegex(self.output(harness), r"logs\s+2\.8 GB\s+estimated from the log size at preview")
+
+
+# endregion

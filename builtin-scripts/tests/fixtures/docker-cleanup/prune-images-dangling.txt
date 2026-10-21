@@ -1,0 +1,9 @@
+command: re:^docker image prune -f --filter
+exit: 0
+source: authored
+
+Deleted Images:
+deleted: sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c
+deleted: sha256:8a9b0c1d2e3f4a5b6c7d8e9f001122334455667788990a1b2c3d4e5f60718293
+
+Total reclaimed space: 1.5GB

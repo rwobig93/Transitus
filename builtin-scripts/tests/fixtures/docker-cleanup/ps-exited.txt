@@ -1,0 +1,7 @@
+command: docker ps -a --filter status=exited --filter status=created --format '{{.ID}} {{.Names}} {{.Status}}'
+exit: 0
+source: authored
+
+7d1e0c9b4a21 old_build_job Exited (0) 9 days ago
+5be3a1c0d9f4 broken_web Exited (137) 2 weeks ago
+2c4f6a8b0d1e staged_db Created

@@ -280,6 +280,24 @@ export interface KeepaliveProfile {
 	tcp_keepalive?: Duration | null;
 }
 
+/** How one knock reaches the server. */
+export type KnockProtocol =
+	/** A connection attempt, abandoned after [`KNOCK_TCP_WAIT`]. */
+	| "tcp"
+	/** One empty datagram. */
+	| "udp";
+
+/** The ordered knocks of one connection; empty sends none. */
+export type KnockSequence = KnockStep[];
+
+/** One knock: a port, how to reach it and the pause before the next step. */
+export interface KnockStep {
+	/** The pause after this step, in milliseconds. */
+	delay_ms?: number;
+	port: number;
+	protocol?: KnockProtocol;
+}
+
 /** The line terminator a broadcast line ends with. */
 export type LineEnding = "cr" | "lf" | "crlf";
 
@@ -630,6 +648,8 @@ export interface SshSessionOptions {
 	delegate_credentials?: boolean | null;
 	/** The port forwards, one unit: a list set here (an empty one is "explicitly no forwards") replaces the inherited list entirely, an absent one takes the inherited whole list. There is no merge and no per-forward inheritance. */
 	forwards?: PortForwardSpec[] | null;
+	/** The port knock sent before the server is dialled; an empty one is "explicitly no knock". */
+	knock?: KnockSequence | null;
 	/** Which smart card key to sign with. */
 	smartcard_key?: SmartCardKey | null;
 	x11?: X11Settings | null;

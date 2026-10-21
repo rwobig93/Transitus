@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::credential_ref::CredentialRef;
 use super::inherit::v1_wire;
-use super::{SmartCardKey, SshConnectionSettings, SshExtrasSettings};
+use super::{KnockSequence, SmartCardKey, SshConnectionSettings, SshExtrasSettings};
 
 /// Longest host name a forward endpoint may carry.
 const MAX_HOST_LEN: usize = 255;
@@ -45,6 +45,10 @@ pub struct SshSessionOptions {
     /// Which smart card key to sign with.
     #[serde(default, serialize_with = "v1_wire::smartcard_key")]
     pub smartcard_key: Option<SmartCardKey>,
+    /// The port knock sent before the server is dialled; an empty one is "explicitly no
+    /// knock".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knock: Option<KnockSequence>,
 }
 
 impl SshSessionOptions {
@@ -73,6 +77,7 @@ impl SshSessionOptions {
                 .unwrap_or(connection.smartcard_key)
                 .choice()
                 .cloned(),
+            knock: self.knock.clone().unwrap_or(connection.knock),
         }
     }
 }
@@ -86,6 +91,7 @@ pub struct SshOptionSettings {
     pub algorithm_override: Option<InlineAlgorithms>,
     pub delegate_credentials: bool,
     pub smartcard_key: Option<SmartCardKeyChoice>,
+    pub knock: KnockSequence,
 }
 
 /// A stored port forward, mirroring the engine's forward kinds with string addresses.

@@ -1274,3 +1274,56 @@ fn a_session_may_name_a_built_in_profile_without_a_data_directory() {
         );
     }
 }
+
+#[test]
+fn the_knock_sequence_resolves_as_one_unit_on_the_ssh_family() {
+    use crate::model::{KnockProtocol, KnockSequence, KnockStep};
+
+    let steps = KnockSequence(vec![KnockStep {
+        port: 7000,
+        protocol: KnockProtocol::Udp,
+        delay_ms: 20,
+    }]);
+    let knock_of = |effective: &Effective<'_>| {
+        let ssh = effective.ssh.as_ref().expect("ssh group");
+        (ssh.settings.knock.clone(), ssh.sources.knock)
+    };
+    for protocol in [Ssh, Sftp, Scp] {
+        let mut layer = Layer::default();
+        layer.ssh.knock = Some(steps.clone());
+        let mut set = set_without_profiles();
+        let profile = profile_of(protocol, "Knock", &layer);
+        set.set_default(protocol, Some(profile.id()));
+        set.insert(profile);
+
+        let mut session = blank(protocol);
+        assert_eq!(
+            knock_of(&set.resolve(&session)),
+            (steps.clone(), Source::DefaultProfile),
+            "{protocol:?}: unset takes the profile list"
+        );
+        assert_eq!(
+            set.materialise(&session)
+                .protocol
+                .ssh()
+                .expect("ssh")
+                .options
+                .knock,
+            Some(steps.clone())
+        );
+
+        session.protocol.ssh_mut().expect("ssh").options.knock = Some(KnockSequence::default());
+        assert_eq!(
+            knock_of(&set.resolve(&session)),
+            (KnockSequence::default(), Source::Session),
+            "{protocol:?}: an empty list is an explicit no knock"
+        );
+
+        assert_eq!(
+            knock_of(&set_without_profiles().resolve(&blank(protocol))),
+            (KnockSequence::default(), Source::BuiltIn),
+            "{protocol:?}: the baseline is empty"
+        );
+    }
+    assert!(set_without_profiles().resolve(&blank(Telnet)).ssh.is_none());
+}

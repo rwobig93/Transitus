@@ -9,8 +9,8 @@
 use crate::model::inheritable;
 use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
-    FtpSecurity, HighlightProfileId, KeepaliveProfileId, Parity, PortForwardSpec, ProfileChoice,
-    ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDriveShare,
+    FtpSecurity, HighlightProfileId, KeepaliveProfileId, KnockSequence, Parity, PortForwardSpec,
+    ProfileChoice, ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDriveShare,
     RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging,
     SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard,
     VncScaleMode, VncSecurityPreference, X11Settings,
@@ -25,6 +25,8 @@ inheritable! {
         /// Delegate the Kerberos credential to the server (GSSAPI delegation).
         delegate_credentials: plain bool,
         smartcard_key: plain SmartCardKey,
+        /// Sent before the server is dialled; an empty sequence is "explicitly no knock".
+        knock: plain KnockSequence,
     }
 }
 
@@ -35,6 +37,7 @@ impl SshConnectionSettings {
             algorithms: None,
             delegate_credentials: false,
             smartcard_key: SmartCardKey::Auto,
+            knock: KnockSequence::default(),
         }
     }
 }
@@ -391,8 +394,8 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        CredentialRef, InlineAlgorithms, ProxyRef, SessionId, SmartCardKeyChoice, Source,
-        TabTitleMode, X11Mode,
+        CredentialRef, InlineAlgorithms, KnockProtocol, KnockStep, ProxyRef, SessionId,
+        SmartCardKeyChoice, Source, TabTitleMode, X11Mode,
     };
 
     // The groups are embedded with `#[serde(flatten)]` inside an enum tagged like
@@ -572,6 +575,11 @@ mod tests {
                 key_id: Some("a1".into()),
                 ..SmartCardKeyChoice::default()
             }),
+            knock: KnockSequence(vec![KnockStep {
+                port: 7000,
+                protocol: KnockProtocol::Udp,
+                delay_ms: 50,
+            }]),
         }
     }
 
@@ -1150,6 +1158,7 @@ mod tests {
                 algorithms: None,
                 delegate_credentials: false,
                 smartcard_key: SmartCardKey::Auto,
+                knock: KnockSequence::default(),
             }
         );
         assert_eq!(

@@ -302,6 +302,20 @@ class KeepaliveProfile(TypedDict):
 	schema_version: int
 	tcp_keepalive: NotRequired[Duration | None]
 
+# How one knock reaches the server.
+KnockProtocol: TypeAlias = Literal["tcp", "udp"]
+
+# The ordered knocks of one connection; empty sends none.
+KnockSequence: TypeAlias = list[KnockStep]
+
+class KnockStep(TypedDict):
+	"""One knock: a port, how to reach it and the pause before the next step."""
+
+	delay_ms: NotRequired[int]
+	"""The pause after this step, in milliseconds."""
+	port: int
+	protocol: NotRequired[KnockProtocol]
+
 # The line terminator a broadcast line ends with.
 LineEnding: TypeAlias = Literal["cr", "lf", "crlf"]
 
@@ -877,6 +891,8 @@ class SshSessionOptions(TypedDict):
 	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
 	forwards: NotRequired[list[PortForwardSpec] | None]
 	"""The port forwards, one unit: a list set here (an empty one is "explicitly no forwards") replaces the inherited list entirely, an absent one takes the inherited whole list. There is no merge and no per-forward inheritance."""
+	knock: NotRequired[KnockSequence | None]
+	"""The port knock sent before the server is dialled; an empty one is "explicitly no knock"."""
 	smartcard_key: NotRequired[SmartCardKey | None]
 	"""Which smart card key to sign with."""
 	x11: NotRequired[X11Settings | None]

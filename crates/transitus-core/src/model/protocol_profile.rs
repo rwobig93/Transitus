@@ -11,12 +11,12 @@ use uuid::Uuid;
 use crate::model::{
     CleartextOverrides, CleartextSettings, ConnectThroughOverrides, ConnectThroughSettings,
     CredentialChoice, CredentialRef, EndpointOverrides, EndpointSettings, FtpOverrides,
-    FtpSettings, KeepaliveOverrides, KeepaliveSettings, LoginOverrides, LoginSettings,
-    PortForwardSpec, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale, RdpSettings,
-    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
-    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
-    TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
-    TerminalOverrides, VncOverrides, VncSettings, id_type,
+    FtpSettings, KeepaliveOverrides, KeepaliveSettings, KnockSequence, LoginOverrides,
+    LoginSettings, PortForwardSpec, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale,
+    RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
+    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
+    SshExtrasSettings, TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings,
+    TerminalGroupSettings, TerminalOverrides, VncOverrides, VncSettings, id_type,
 };
 
 id_type!(
@@ -261,6 +261,14 @@ impl OverlayCheck for ConnectThroughOverrides {
     }
 }
 
+impl OverlayCheck for SshConnectionOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        if let Some(Err(err)) = self.knock.as_ref().map(KnockSequence::validate) {
+            problems.push(format!("port knock: {err}"));
+        }
+    }
+}
+
 impl OverlayCheck for SshExtrasOverrides {
     fn check(&self, problems: &mut Vec<String>) {
         for (index, forward) in self.forwards.iter().flatten().enumerate() {
@@ -354,7 +362,6 @@ macro_rules! no_checks {
 
 no_checks!(
     CleartextOverrides,
-    SshConnectionOverrides,
     KeepaliveOverrides,
     TerminalOverrides,
     TabTitleOverrides,

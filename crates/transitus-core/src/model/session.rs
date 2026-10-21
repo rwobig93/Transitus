@@ -474,6 +474,7 @@ impl SshSessionConfig {
             algorithms: self.algorithms(),
             delegate_credentials: self.options.delegate_credentials,
             smartcard_key: self.options.smartcard_key.clone(),
+            knock: self.options.knock.clone(),
         }
     }
 
@@ -1463,6 +1464,11 @@ mod tests {
                 }
                 .into(),
             ),
+            knock: Some(crate::model::KnockSequence(vec![crate::model::KnockStep {
+                port: 7000,
+                protocol: crate::model::KnockProtocol::Udp,
+                delay_ms: 50,
+            }])),
         };
 
         let text = toml::to_string(&original).expect("serialize");

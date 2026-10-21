@@ -267,6 +267,20 @@
 ---@field schema_version integer
 ---@field tcp_keepalive? Duration
 
+--- How one knock reaches the server.
+---@alias KnockProtocol
+---| "tcp" # A connection attempt, abandoned after [`KNOCK_TCP_WAIT`].
+---| "udp" # One empty datagram.
+
+--- The ordered knocks of one connection; empty sends none.
+---@alias KnockSequence KnockStep[]
+
+--- One knock: a port, how to reach it and the pause before the next step.
+---@class KnockStep
+---@field delay_ms? integer # The pause after this step, in milliseconds.
+---@field port integer
+---@field protocol? KnockProtocol
+
 --- The line terminator a broadcast line ends with.
 ---@alias LineEnding "cr"|"lf"|"crlf"
 
@@ -721,6 +735,7 @@
 ---@field algorithm_override? InlineAlgorithms # Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored.
 ---@field delegate_credentials? boolean # Delegate the Kerberos credential to the server (GSSAPI delegation).
 ---@field forwards? PortForwardSpec[] # The port forwards, one unit: a list set here (an empty one is "explicitly no forwards") replaces the inherited list entirely, an absent one takes the inherited whole list. There is no merge and no per-forward inheritance.
+---@field knock? KnockSequence # The port knock sent before the server is dialled; an empty one is "explicitly no knock".
 ---@field smartcard_key? SmartCardKey # Which smart card key to sign with.
 ---@field x11? X11Settings
 

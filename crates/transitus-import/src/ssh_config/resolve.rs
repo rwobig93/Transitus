@@ -347,6 +347,7 @@ impl<'a> Pending<'a> {
                 algorithm_override: self.algorithms.inline(self.compression),
                 delegate_credentials: self.delegate,
                 smartcard_key: None,
+                knock: None,
             },
             unmapped: self.unmapped,
             skip: self.skip,

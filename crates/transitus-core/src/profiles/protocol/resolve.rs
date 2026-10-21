@@ -273,6 +273,7 @@ impl Layer {
                 let options = &mut c.options;
                 set(&mut options.delegate_credentials, &ssh.delegate_credentials);
                 set(&mut options.smartcard_key, &ssh.smartcard_key);
+                set(&mut options.knock, &ssh.knock);
                 let extras = &self.ssh_extras;
                 set(&mut c.transfer_mode, &extras.transfer_mode);
                 set(&mut options.agent_forwarding, &extras.agent_forwarding);

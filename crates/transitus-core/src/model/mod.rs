@@ -11,6 +11,7 @@ mod credential_ref;
 mod highlight_profile;
 mod inherit;
 mod keepalive_profile;
+mod port_knock;
 mod protocol_profile;
 mod protocol_settings;
 mod proxy_ref;
@@ -33,6 +34,10 @@ pub use inherit::{
 };
 pub use keepalive_profile::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
+};
+pub use port_knock::{
+    KNOCK_TCP_WAIT, KnockError, KnockProtocol, KnockSequence, KnockStep, MAX_KNOCK_DELAY_MS,
+    MAX_KNOCK_STEPS, MAX_KNOCK_TOTAL_DELAY_MS,
 };
 pub use protocol_profile::{
     BuiltinOverlay, FtpProtocolProfile, OverlayCheck, ProfileProtocol, ProtocolProfile,

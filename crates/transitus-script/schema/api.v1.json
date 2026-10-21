@@ -1159,6 +1159,54 @@
       ],
       "type": "object"
     },
+    "KnockProtocol": {
+      "description": "How one knock reaches the server.",
+      "oneOf": [
+        {
+          "const": "tcp",
+          "description": "A connection attempt, abandoned after [`KNOCK_TCP_WAIT`].",
+          "type": "string"
+        },
+        {
+          "const": "udp",
+          "description": "One empty datagram.",
+          "type": "string"
+        }
+      ]
+    },
+    "KnockSequence": {
+      "description": "The ordered knocks of one connection; empty sends none.",
+      "items": {
+        "$ref": "#/$defs/KnockStep"
+      },
+      "type": "array"
+    },
+    "KnockStep": {
+      "description": "One knock: a port, how to reach it and the pause before the next step.",
+      "properties": {
+        "delay_ms": {
+          "default": 0,
+          "description": "The pause after this step, in milliseconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "$ref": "#/$defs/KnockProtocol",
+          "default": "tcp"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "LineEnding": {
       "description": "The line terminator a broadcast line ends with.",
       "enum": [
@@ -2855,6 +2903,17 @@
             "array",
             "null"
           ]
+        },
+        "knock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnockSequence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The port knock sent before the server is dialled; an empty one is \"explicitly no\nknock\"."
         },
         "smartcard_key": {
           "anyOf": [

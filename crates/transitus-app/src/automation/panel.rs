@@ -34,8 +34,10 @@ pub struct RunId(pub u64);
 #[derive(Clone, Debug)]
 pub enum Message {
     Refresh,
-    /// Run library script `name`.
+    /// Run library script `name`; its parameter form opens when it needs values.
     Run(String),
+    /// Run library script `name`, always opening its parameter form first.
+    RunAsk(String),
     Cancel(RunId),
     Select(RunId),
     DismissNotice,
@@ -65,6 +67,8 @@ pub struct ScriptsPanel {
     runs: Vec<Run>,
     selected: Option<RunId>,
     notice: Option<String>,
+    /// The hint that no tab is open was shown.
+    hinted_no_tab: bool,
 }
 
 impl ScriptsPanel {
@@ -92,6 +96,18 @@ impl ScriptsPanel {
         read
     }
 
+    /// The notice on show.
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// How many runs the list holds, finished or not.
+    #[cfg(test)]
+    pub fn run_count(&self) -> usize {
+        self.runs.len()
+    }
+
     /// The first line under each script's name.
     #[cfg(test)]
     pub fn first_lines(&self) -> Vec<String> {
@@ -103,6 +119,13 @@ impl ScriptsPanel {
 
     pub fn set_notice(&mut self, notice: String) {
         self.notice = Some(notice);
+    }
+
+    /// A run started bound to no tab: says so once, as the notice.
+    pub fn hint_no_tab(&mut self) {
+        if !std::mem::replace(&mut self.hinted_no_tab, true) {
+            self.set_notice(strings::SCRIPTS_NO_TAB_HINT.to_owned());
+        }
     }
 
     /// A run started; it is selected so its log shows.
@@ -164,7 +187,7 @@ impl ScriptsPanel {
             }
             Message::CapsLoaded { .. } => {}
             // The app runs and refreshes; see `Automation::update`.
-            Message::Refresh | Message::Run(_) => {}
+            Message::Refresh | Message::Run(_) | Message::RunAsk(_) => {}
         }
     }
 
@@ -216,16 +239,24 @@ impl ScriptsPanel {
                     .into_iter()
                     .map(|line| text(line).size(TEXT_SIZE - 1.0).into()),
             );
+            let mut buttons = row![small_button(
+                strings::SCRIPTS_RUN,
+                Some(Message::Run(script.name.clone()))
+            )]
+            .spacing(GAP);
+            if caps.has_parameters() {
+                buttons = buttons.push(small_button(
+                    strings::SCRIPTS_RUN_ASK,
+                    Some(Message::RunAsk(script.name.clone())),
+                ));
+            }
             row![
                 column![
                     text(script.name.as_str()).size(TEXT_SIZE),
                     declared.spacing(1.0)
                 ]
                 .width(Length::Fill),
-                small_button(
-                    strings::SCRIPTS_RUN,
-                    Some(Message::Run(script.name.clone()))
-                ),
+                buttons,
             ]
             .spacing(GAP)
             .align_y(Alignment::Center)
@@ -394,6 +425,41 @@ mod tests {
         assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
         panel.update(read.load());
         assert_eq!(panel.first_lines(), ["Asks for: sessions:read"]);
+    }
+
+    #[test]
+    fn only_a_script_with_parameters_offers_run_with_a_form() {
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let scripts = vec![
+            library_script(dir.path(), "plain.lua", "print('x')\n"),
+            library_script(
+                dir.path(),
+                "asks.lua",
+                "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
+                 -- type = \"string\"\nprint('x')\n",
+            ),
+        ];
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(dir.path(), scripts);
+        panel.update(read.load());
+
+        let pressed: Vec<String> = Probe::new(panel.content())
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+
+        assert_eq!(
+            pressed,
+            [
+                "[Refresh]",
+                "[Run(\"plain.lua\")]",
+                "[Run(\"asks.lua\")]",
+                "[RunAsk(\"asks.lua\")]"
+            ]
+        );
     }
 
     #[test]

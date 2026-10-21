@@ -57,7 +57,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
-`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments. Arguments come from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). Neither accepts a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
+`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. Arguments come from the [parameter form](#script-parameters) of the Scripts panel, from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). `--arg` and a button refuse a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs
 
@@ -267,7 +267,7 @@ When `sudo` still has cached credentials it does not ask, the prompt never appea
 
 ### Script parameters
 
-A script can declare the values it takes in a `transitus:parameters` block at the top, next to its [manifest](#capabilities-what-a-script-may-touch). Transitus checks the values before the script starts, fills in the defaults and, with `transitus-cli run-script --ask`, shows the ones that are missing as a form. The Scripts panel lists the declared names under the script. The block is TOML in comment lines, started by a `transitus:parameters` line, with one `[[parameter]]` table per value:
+A script can declare the values it takes in a `transitus:parameters` block at the top, next to its [manifest](#capabilities-what-a-script-may-touch). Transitus checks the values before the script starts, fills in the defaults and asks for the ones that are missing in a form: in the Scripts panel, or on the command line with `transitus-cli run-script --ask`. The Scripts panel lists the declared names under the script. The block is TOML in comment lines, started by a `transitus:parameters` line, with one `[[parameter]]` table per value:
 
 ```lua
 -- transitus:capabilities
@@ -293,13 +293,45 @@ A script can declare the values it takes in a `transitus:parameters` block at th
 print(transitus.args.folder, transitus.args.mode, transitus.args.retries)
 ```
 
+The same block in a Python script uses `#`, and the values arrive as `name=value` entries of `sys.argv`:
+
+```python
+# transitus:capabilities
+# api = ["sessions:read"]
+# transitus:parameters
+# [[parameter]]
+# name = "folder"
+# type = "string"
+# required = true
+# [[parameter]]
+# name = "dry_run"
+# type = "boolean"
+# default = false
+
+import sys
+
+args = dict(arg.split("=", 1) for arg in sys.argv[1:])
+print(args["folder"], args["dry_run"])
+```
+
 - The comment prefix is `--` in Lua, `//` in JavaScript and `#` in Python, as for the manifest. The block ends at the first line that is not a comment, which includes a blank line, or where the manifest starts. The manifest and the parameters can come in either order, each once, and both must stand before any code. `/* */` comments are not read
 - `name` is required: 1 to 64 letters, digits, `_` or `-`, starting with a letter or `_`. `type` is required: `string`, `integer`, `number`, `boolean`, `choice`, `multichoice` or `secret`
 - The other keys are `label` and `description` (shown in the form), `default`, `required`, `choices` (texts, or tables with `value` and `label`), `min`, `max`, `pattern` (a regular expression a text value must match), `max_length` and `multiline`. They mean what they mean in a [`ui.form` field](#ask-the-user). A secret takes only `label`, `description`, `required` and `max_length`
-- An `ask = "..."` line before the first `[[parameter]]` says when `--ask` shows the form: `"missing"` (the default: when a required value has neither a value nor a default), `"always"` or `"never"`. With `"never"` a required value that is missing fails the run
-- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` wins over the form's answer, which wins over the `default`. An argument the script does not declare passes through unchanged
+- An `ask = "..."` line before the first `[[parameter]]` says when the form opens for **Run** in the Scripts panel and for `--ask`: `"missing"` (the default) when a required value has neither a value nor a default, `"always"` on every run, with the defaults filled in, or `"never"`, never. With `"missing"` and every value defaulted, **Run** starts the script at once. With `"never"` a required value that is missing fails the run; in the Scripts panel nothing starts and the notice names the parameter
+- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over the `default`. An argument the script does not declare passes through unchanged
 - A value that does not fit its declaration (not a number, not one of the `choices`, too long, not matching `pattern`) ends a `transitus-cli` run with exit code 2 and names the parameter, before the script starts. A mistake in the block itself, such as an unknown `type` or key, does the same
 - A name that looks like a credential (`password`, `token`, `pin` and so on) is refused for every type but `secret`. A `secret` parameter is typed into the form and reaches the script as a [secret handle](#scrollback-and-secrets), never as text, and is never given with `--arg`
+
+#### In the Scripts panel
+
+A script that declares parameters shows its names under its name, and a **Run...** button next to **Run**:
+
+- **Run** opens the form when the script needs values (see `ask` above), and starts the script at once when it does not. A script without a `transitus:parameters` block starts at once, as before
+- **Run...** always opens the form, with the defaults filled in, even when every value has one. Scripts with `ask = "never"` open it only this way
+- The form is named for the script, shows each parameter's `label` and `description`, marks required values with `*` and refuses a value that does not fit before it enables **Run**. **Cancel**, Esc or closing the window starts nothing and adds no row to the run list. Transitus does not remember answers between runs: the form starts from the defaults each time
+- A `secret` parameter is typed into a field that is always masked. The script gets a [secret handle](#scrollback-and-secrets) in `transitus.args`, never the text; the text is kept in memory for that run only
+- The run is bound to the tab that was active when you pressed the button, as for [Tab binding](#tab-binding). With no tab open the panel says so once and the script still starts, but its tab calls fail with `tab_not_bound`
+- A [button bar](button-bars.md#script-arguments) button never opens the form: its arguments are checked against the declarations, and a required value it does not give stops the run with a notice that names it
 
 See [Script parameters](../cli-scheduling.md#script-parameters) for the exit codes and `--ask`. The scripts in [Script examples and the Python client](../scripting-examples.md) declare their parameters this way
 

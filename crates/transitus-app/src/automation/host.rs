@@ -522,6 +522,11 @@ impl GuiHost {
         }
     }
 
+    /// A number for a dialog that no host call asks for, unique among the ones calls ask for.
+    pub fn next_prompt_id(&self) -> PromptId {
+        self.next_prompt.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Sends a call to the UI thread when polled and waits for its answer.
     fn ask<T: Send + 'static>(
         &self,
@@ -659,7 +664,7 @@ impl Host for GuiHost {
     }
 
     fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
-        let id = self.next_prompt.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_prompt_id();
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
             let call = HostCall::Ui(Box::new(UiCall {

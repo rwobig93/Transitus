@@ -150,6 +150,11 @@ impl ScriptCaps {
         }
     }
 
+    /// Whether the script declares parameters, so its row offers the form.
+    pub fn has_parameters(&self) -> bool {
+        !self.parameters.is_empty()
+    }
+
     /// The lines under the script's name: what it asks for, or the manifest error.
     pub fn lines(&self) -> Vec<String> {
         if self.pending {

@@ -4785,6 +4785,24 @@ pub fn scripts_prompts_for(names: &[String]) -> String {
     format!("Prompts for: {}", names.join(", "))
 }
 
+// Scripts panel parameters
+
+/// Opens the parameter form whatever the script's `ask` mode says.
+pub const SCRIPTS_RUN_ASK: &str = "Run...";
+/// Shown once when a run starts with no tab open.
+pub const SCRIPTS_NO_TAB_HINT: &str =
+    "No tab is open: calls that act on a tab will fail with tab_not_bound";
+
+/// Why a run did not start, with the script it was for.
+pub fn scripts_not_started(script: &str, reason: &str) -> String {
+    format!("{script} was not started: {reason}")
+}
+
+/// A required parameter without a value that the script does not ask for by itself.
+pub fn scripts_parameter_missing(name: &str) -> String {
+    format!("it needs a value for `{name}`; Run... asks for it")
+}
+
 pub fn scripts_manifest_error(message: &str) -> String {
     format!("Manifest error: {message}")
 }

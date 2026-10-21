@@ -10,6 +10,8 @@
 //! - [`prompt`] is the modal dialogs of the scripts' `ui.*` questions;
 //! - [`command`] is `tabs.run_command`: exec on an SSH tab's own channel, or typed into the
 //!   tab and captured from its output (shell mode), with a secret typed only when asked;
+//! - [`parameters`] decides what a run does with the parameters its script declares: run at
+//!   once, ask in a form (a prompt dialog of [`prompt`]) or refuse;
 //! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
 //! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
@@ -21,8 +23,9 @@
 //!
 //! # Lifecycle of a run
 //!
-//! Run button (panel) or a script button of a bar ([`LibraryHooks`]) -> [`Automation::start`]
-//! spawns a thread that calls `ScriptHost::run` -> each API call the script makes arrives here
+//! Run button (panel) or a script button of a bar ([`LibraryHooks`]) -> [`Automation::launch`]
+//! settles the script's parameters (a form first when it needs values) and spawns a thread
+//! that calls `ScriptHost::run` -> each API call the script makes arrives here
 //! as a [`HostCall`] and is answered on the UI thread -> print lines and the outcome arrive as
 //! [`RunEvent`]s for the panel. Cancel fires the run's cancel token; the run stops at its next
 //! interrupt check or blocking call without touching the GUI.
@@ -43,6 +46,7 @@ pub mod command;
 pub mod host;
 pub mod local_api;
 pub mod panel;
+pub mod parameters;
 pub mod prompt;
 pub mod python;
 
@@ -66,6 +70,7 @@ use transitus_script::python::PythonRunner;
 pub use self::host::{GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
+use self::parameters::{Answered, Asking, Decision, Declared, Launch};
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi};
 use crate::dialogs::home::DialogOwner;
@@ -109,6 +114,8 @@ pub enum Message {
     Bars(button_bar_panel::Message),
     /// The dialog of a script's `ui.*` question.
     Prompt(prompt::Message),
+    /// A parameter form was answered or cancelled.
+    Parameters(parameters::Answered),
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -396,7 +403,12 @@ impl Automation {
             }
             Message::Event(Event::Hook(name, args)) => {
                 if let Some(panel) = panel {
-                    self.start(&name, args.to_map(), invoking_tab(windows), panel);
+                    let launch = Launch::new(name, Asking::Never, invoking_tab(windows))
+                        .with_values(args.to_map());
+                    return Outcome {
+                        task: self.launch(launch, windows, panel),
+                        connect: None,
+                    };
                 }
             }
             Message::Event(Event::Run(id, event)) => {
@@ -405,9 +417,13 @@ impl Automation {
                 }
             }
             Message::Panel(panel::Message::Run(name)) => {
-                if let Some(panel) = panel {
-                    self.start(&name, BTreeMap::new(), invoking_tab(windows), panel);
-                }
+                return self.pressed(name, Asking::ByScript, windows, panel);
+            }
+            Message::Panel(panel::Message::RunAsk(name)) => {
+                return self.pressed(name, Asking::Always, windows, panel);
+            }
+            Message::Parameters(answered) => {
+                self.parameters_answered(answered, panel);
             }
             Message::Panel(panel::Message::Refresh) => {
                 if let Some(panel) = panel {
@@ -425,6 +441,27 @@ impl Automation {
         }
         Outcome {
             task: Task::none(),
+            connect: None,
+        }
+    }
+
+    /// A Run or Run... press of the panel, bound to the tab active now.
+    fn pressed(
+        &mut self,
+        name: String,
+        asking: Asking,
+        windows: &WindowModes,
+        panel: Option<&mut ScriptsPanel>,
+    ) -> Outcome {
+        let task = match panel {
+            Some(panel) => {
+                let launch = Launch::new(name, asking, invoking_tab(windows));
+                self.launch(launch, windows, panel)
+            }
+            None => Task::none(),
+        };
+        Outcome {
+            task,
             connect: None,
         }
     }
@@ -552,26 +589,125 @@ impl Automation {
         }
     }
 
-    /// Starts library script `name` with `args` on a thread of its own, bound to `tab` (to no
-    /// tab for `None`) unless its manifest holds `tabs:any`.
-    fn start(
+    /// Settles the parameters of the script of `launch`: it starts now, or a form asks for its
+    /// values first (the returned task delivers the answer), or the notice says why it does not.
+    fn launch(
+        &mut self,
+        launch: Launch,
+        windows: &WindowModes,
+        panel: &mut ScriptsPanel,
+    ) -> Task<Message> {
+        let (Some(library), Some(scripts), Some(api), Some(host)) =
+            (&self.library, &self.scripts, &self.api, &self.host)
+        else {
+            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+            return Task::none();
+        };
+        let declared = library
+            .resolve(&launch.name)
+            .map_err(|err| err.message)
+            .and_then(|path| Declared::read(scripts.registry(), &path));
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(reason) => {
+                panel.set_notice(strings::scripts_not_started(&launch.name, &reason));
+                return Task::none();
+            }
+        };
+        match declared.decide(&launch.provided, launch.asking) {
+            Decision::Run(args) => {
+                let origin = RunOrigin::default().with_tab(launch.tab);
+                self.spawn(&launch.name, args, origin, panel);
+                Task::none()
+            }
+            Decision::Refuse(reason) => {
+                panel.set_notice(strings::scripts_not_started(&launch.name, &reason));
+                Task::none()
+            }
+            Decision::Ask(fields) => {
+                let form = declared.form(&launch, fields, api.clone());
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let outcome = self.prompts.push(
+                    host.next_prompt_id(),
+                    form.origin(),
+                    DialogOwner::Recent,
+                    form.prompt(),
+                    crate::vnc::Reply::new(tx),
+                );
+                Task::batch([
+                    self.prompt_task(outcome, windows),
+                    Task::future(form.answered(rx)).map(Message::Parameters),
+                ])
+            }
+        }
+    }
+
+    /// A parameter form was answered: the run starts as the key its secrets were kept under.
+    fn parameters_answered(&mut self, answered: Answered, panel: Option<&mut ScriptsPanel>) {
+        let Answered {
+            script,
+            tab,
+            run,
+            result,
+        } = answered;
+        let origin = RunOrigin {
+            run,
+            ..RunOrigin::default()
+        }
+        .with_tab(tab);
+        match (result, panel) {
+            (Ok(Some(args)), Some(panel)) => self.spawn(&script, args, origin, panel),
+            (Err(reason), Some(panel)) => {
+                self.forget(&origin.run);
+                panel.set_notice(strings::scripts_not_started(&script, &reason));
+            }
+            (_, _) => self.forget(&origin.run),
+        }
+    }
+
+    /// Drops what was kept for `run` before it started, when it will not start.
+    fn forget(&self, run: &api::RunKey) {
+        if let Some(api) = &self.api {
+            api.secrets().forget_run(run);
+        }
+    }
+
+    /// Starts library script `name` with `args` on a thread of its own, bound to the tab of
+    /// `origin` (to no tab for `None`) unless its manifest holds `tabs:any`. A run that cannot
+    /// start leaves the notice and forgets the secrets kept for it.
+    fn spawn(
         &mut self,
         name: &str,
         args: BTreeMap<String, String>,
-        tab: Option<api::TabId>,
+        origin: RunOrigin,
         panel: &mut ScriptsPanel,
     ) {
-        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
-            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
-            return;
-        };
-        let path = match library.resolve(name) {
-            Ok(path) => path,
-            Err(err) => {
-                panel.set_notice(err.message);
-                return;
+        let run = origin.run.clone();
+        let unbound = origin.tab.is_none();
+        match self.try_spawn(name, args, origin) {
+            Ok((id, cancel)) => {
+                panel.started(id, name.to_owned(), cancel);
+                if unbound {
+                    panel.hint_no_tab();
+                }
             }
+            Err(notice) => {
+                self.forget(&run);
+                panel.set_notice(notice);
+            }
+        }
+    }
+
+    fn try_spawn(
+        &mut self,
+        name: &str,
+        args: BTreeMap<String, String>,
+        origin: RunOrigin,
+    ) -> Result<(RunId, CancelToken), String> {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
+        let path = library.resolve(name).map_err(|err| err.message)?;
         let id = RunId(self.next_run);
         self.next_run += 1;
         let cancel = CancelToken::new();
@@ -584,20 +720,18 @@ impl Automation {
                 events: self.events.clone(),
                 lines: AtomicUsize::new(0),
             }),
-            origin: RunOrigin::default().with_tab(tab),
+            origin,
         };
         let scripts = scripts.clone();
         let events = self.events.clone();
-        let spawned = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("script-run".into())
             .spawn(move || {
                 let succeeded = scripts.run(request).is_ok();
                 let _ = events.send(Event::Run(id, RunEvent::Finished { succeeded }));
-            });
-        match spawned {
-            Ok(_) => panel.started(id, name.to_owned(), cancel),
-            Err(err) => panel.set_notice(strings::scripts_start_error(&err)),
-        }
+            })
+            .map_err(|err| strings::scripts_start_error(&err))?;
+        Ok((id, cancel))
     }
 }
 

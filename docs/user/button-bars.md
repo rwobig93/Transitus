@@ -109,7 +109,7 @@ The keyboard reaches every control with Tab, in reading order. After **Up** or *
 
 ## Script arguments
 
-A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none, as does a script started from the Scripts panel
+A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none. When the script declares [parameters](scripting.md#script-parameters), the button's arguments are checked against them and the defaults fill in the rest; a button never opens the parameter form, so a required value without a default must be one of its arguments, or the script does not start and the Scripts panel says which one is missing
 
 - A button has at most 8 arguments and each name is used once
 - A name has 1 to 64 letters, digits, `_` or `-`

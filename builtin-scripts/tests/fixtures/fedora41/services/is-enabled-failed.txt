@@ -1,0 +1,5 @@
+command: systemctl is-enabled nginx.service
+exit: 0
+source: authored
+
+enabled

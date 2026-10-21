@@ -1,0 +1,9 @@
+command: journalctl -u postgresql@15-main.service -n 30 --no-pager
+exit: 0
+source: authored
+
+Oct 21 08:41:27 debian12-app systemd[1]: Starting PostgreSQL Cluster 15-main...
+Oct 21 08:41:27 debian12-app postgresql[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 08:41:27 debian12-app systemd[1]: postgresql@15-main.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 08:41:27 debian12-app systemd[1]: postgresql@15-main.service: Failed with result 'exit-code'.
+Oct 21 08:41:27 debian12-app systemd[1]: Failed to start PostgreSQL Cluster 15-main.

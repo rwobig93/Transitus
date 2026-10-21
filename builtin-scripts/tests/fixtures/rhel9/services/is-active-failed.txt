@@ -1,0 +1,5 @@
+command: systemctl is-active httpd.service
+exit: 3
+source: authored
+
+failed

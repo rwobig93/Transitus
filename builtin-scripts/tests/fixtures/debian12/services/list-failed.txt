@@ -1,0 +1,5 @@
+command: systemctl list-units --type=service --state=failed --no-legend --plain --no-pager
+exit: 0
+source: authored
+
+postgresql@15-main.service loaded failed failed PostgreSQL Cluster 15-main

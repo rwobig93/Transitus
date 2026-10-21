@@ -1,0 +1,9 @@
+command: systemctl show ssh.service --no-pager --property=Names,ActiveState,SubState,CanReload,UnitFileState
+exit: 0
+source: authored
+
+Names=ssh.service
+ActiveState=active
+SubState=running
+CanReload=yes
+UnitFileState=enabled

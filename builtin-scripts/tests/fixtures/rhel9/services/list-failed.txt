@@ -1,0 +1,5 @@
+command: systemctl list-units --type=service --state=failed --no-legend --plain --no-pager
+exit: 0
+source: authored
+
+httpd.service loaded failed failed The Apache HTTP Server

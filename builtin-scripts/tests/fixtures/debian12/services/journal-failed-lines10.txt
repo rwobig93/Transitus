@@ -1,0 +1,6 @@
+command: journalctl -u postgresql@15-main.service -n 10 --no-pager
+exit: 0
+source: authored
+
+Oct 21 08:41:27 debian12-app systemd[1]: postgresql@15-main.service: Failed with result 'exit-code'.
+Oct 21 08:41:27 debian12-app systemd[1]: Failed to start PostgreSQL Cluster 15-main.

@@ -1,0 +1,6 @@
+command: journalctl -u nginx.service -n 10 --no-pager
+exit: 0
+source: authored
+
+Oct 21 07:15:44 ubuntu2404-db systemd[1]: nginx.service: Failed with result 'exit-code'.
+Oct 21 07:15:44 ubuntu2404-db systemd[1]: Failed to start A high performance web server and a reverse proxy server.

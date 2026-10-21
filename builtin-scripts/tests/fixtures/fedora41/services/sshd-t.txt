@@ -1,0 +1,4 @@
+command: sshd -t
+exit: 0
+source: authored
+

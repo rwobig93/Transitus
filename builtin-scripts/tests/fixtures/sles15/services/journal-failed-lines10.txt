@@ -1,0 +1,6 @@
+command: journalctl -u postfix.service -n 10 --no-pager
+exit: 0
+source: authored
+
+Oct 21 11:20:09 sles15-sap systemd[1]: postfix.service: Failed with result 'exit-code'.
+Oct 21 11:20:09 sles15-sap systemd[1]: Failed to start Postfix Mail Transport Agent.

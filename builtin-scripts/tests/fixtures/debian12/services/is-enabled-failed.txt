@@ -1,0 +1,5 @@
+command: systemctl is-enabled postgresql@15-main.service
+exit: 0
+source: authored
+
+enabled

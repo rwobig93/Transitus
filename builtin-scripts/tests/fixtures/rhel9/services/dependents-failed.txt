@@ -1,0 +1,8 @@
+command: systemctl list-dependencies --reverse --no-pager httpd.service
+exit: 0
+source: authored
+
+httpd.service
+● ├─httpd-watch.service
+● └─multi-user.target
+●   └─graphical.target

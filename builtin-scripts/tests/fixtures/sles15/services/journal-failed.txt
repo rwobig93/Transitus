@@ -1,0 +1,9 @@
+command: journalctl -u postfix.service -n 30 --no-pager
+exit: 0
+source: authored
+
+Oct 21 11:20:09 sles15-sap systemd[1]: Starting Postfix Mail Transport Agent...
+Oct 21 11:20:09 sles15-sap postfix[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 11:20:09 sles15-sap systemd[1]: postfix.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 11:20:09 sles15-sap systemd[1]: postfix.service: Failed with result 'exit-code'.
+Oct 21 11:20:09 sles15-sap systemd[1]: Failed to start Postfix Mail Transport Agent.

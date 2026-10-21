@@ -1,0 +1,5 @@
+command: systemctl list-units --type=service --state=failed --no-legend --plain --no-pager
+exit: 0
+source: authored
+
+● nginx.service loaded failed failed A high performance web server and a reverse proxy server

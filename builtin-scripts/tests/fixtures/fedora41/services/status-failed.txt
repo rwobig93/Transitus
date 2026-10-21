@@ -1,0 +1,16 @@
+command: systemctl status nginx.service --no-pager -n 20
+exit: 3
+source: authored
+
+× nginx.service - A high performance web server and a reverse proxy server
+     Loaded: loaded (/usr/lib/systemd/system/nginx.service; enabled; preset: disabled)
+     Active: failed (Result: exit-code) since Tue 2025-10-21 10:02:11 UTC; 14min ago
+    Process: 4312 ExecStart=/usr/sbin/nginx -DFOREGROUND (code=exited, status=1/FAILURE)
+   Main PID: 4312 (code=exited, status=1/FAILURE)
+        CPU: 41ms
+
+Oct 21 10:02:11 fedora41-dev systemd[1]: Starting A high performance web server and a reverse proxy server...
+Oct 21 10:02:11 fedora41-dev nginx[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 10:02:11 fedora41-dev systemd[1]: nginx.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 10:02:11 fedora41-dev systemd[1]: nginx.service: Failed with result 'exit-code'.
+Oct 21 10:02:11 fedora41-dev systemd[1]: Failed to start A high performance web server and a reverse proxy server.

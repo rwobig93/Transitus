@@ -1,0 +1,16 @@
+command: systemctl status postgresql@15-main.service --no-pager -n 20
+exit: 3
+source: authored
+
+× postgresql@15-main.service - PostgreSQL Cluster 15-main
+     Loaded: loaded (/usr/lib/systemd/system/postgresql@15-main.service; enabled; preset: enabled)
+     Active: failed (Result: exit-code) since Tue 2025-10-21 08:41:27 UTC; 14min ago
+    Process: 4312 ExecStart=/usr/sbin/postgresql -DFOREGROUND (code=exited, status=1/FAILURE)
+   Main PID: 4312 (code=exited, status=1/FAILURE)
+        CPU: 41ms
+
+Oct 21 08:41:27 debian12-app systemd[1]: Starting PostgreSQL Cluster 15-main...
+Oct 21 08:41:27 debian12-app postgresql[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 08:41:27 debian12-app systemd[1]: postgresql@15-main.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 08:41:27 debian12-app systemd[1]: postgresql@15-main.service: Failed with result 'exit-code'.
+Oct 21 08:41:27 debian12-app systemd[1]: Failed to start PostgreSQL Cluster 15-main.

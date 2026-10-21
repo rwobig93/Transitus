@@ -1,0 +1,9 @@
+command: journalctl -u nginx.service -n 30 --no-pager
+exit: 0
+source: authored
+
+Oct 21 10:02:11 fedora41-dev systemd[1]: Starting A high performance web server and a reverse proxy server...
+Oct 21 10:02:11 fedora41-dev nginx[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 10:02:11 fedora41-dev systemd[1]: nginx.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 10:02:11 fedora41-dev systemd[1]: nginx.service: Failed with result 'exit-code'.
+Oct 21 10:02:11 fedora41-dev systemd[1]: Failed to start A high performance web server and a reverse proxy server.

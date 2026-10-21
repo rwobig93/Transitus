@@ -1,0 +1,16 @@
+command: systemctl status httpd.service --no-pager -n 20
+exit: 3
+source: authored
+
+× httpd.service - The Apache HTTP Server
+     Loaded: loaded (/usr/lib/systemd/system/httpd.service; enabled; preset: disabled)
+     Active: failed (Result: exit-code) since Tue 2025-10-21 09:58:03 UTC; 14min ago
+    Process: 4312 ExecStart=/usr/sbin/httpd -DFOREGROUND (code=exited, status=1/FAILURE)
+   Main PID: 4312 (code=exited, status=1/FAILURE)
+        CPU: 41ms
+
+Oct 21 09:58:03 rocky9-web01 systemd[1]: Starting The Apache HTTP Server...
+Oct 21 09:58:03 rocky9-web01 httpd[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 09:58:03 rocky9-web01 systemd[1]: httpd.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 09:58:03 rocky9-web01 systemd[1]: httpd.service: Failed with result 'exit-code'.
+Oct 21 09:58:03 rocky9-web01 systemd[1]: Failed to start The Apache HTTP Server.

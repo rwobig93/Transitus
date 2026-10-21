@@ -1,0 +1,16 @@
+command: systemctl status postfix.service --no-pager -n 20
+exit: 3
+source: authored
+
+× postfix.service - Postfix Mail Transport Agent
+     Loaded: loaded (/usr/lib/systemd/system/postfix.service; disabled; preset: disabled)
+     Active: failed (Result: exit-code) since Tue 2025-10-21 11:20:09 UTC; 14min ago
+    Process: 4312 ExecStart=/usr/sbin/postfix -DFOREGROUND (code=exited, status=1/FAILURE)
+   Main PID: 4312 (code=exited, status=1/FAILURE)
+        CPU: 41ms
+
+Oct 21 11:20:09 sles15-sap systemd[1]: Starting Postfix Mail Transport Agent...
+Oct 21 11:20:09 sles15-sap postfix[4312]: configuration check failed: cannot bind 0.0.0.0:80: Address already in use
+Oct 21 11:20:09 sles15-sap systemd[1]: postfix.service: Main process exited, code=exited, status=1/FAILURE
+Oct 21 11:20:09 sles15-sap systemd[1]: postfix.service: Failed with result 'exit-code'.
+Oct 21 11:20:09 sles15-sap systemd[1]: Failed to start Postfix Mail Transport Agent.

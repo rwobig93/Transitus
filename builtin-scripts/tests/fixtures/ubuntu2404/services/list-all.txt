@@ -1,0 +1,15 @@
+command: systemctl list-units --type=service --all --no-legend --plain --no-pager
+exit: 0
+source: authored
+
+ssh.service loaded active running OpenBSD Secure Shell server
+chronyd.service loaded active running NTP client/server
+crond.service loaded active running Command Scheduler
+dbus-broker.service loaded active running D-Bus System Message Bus
+NetworkManager.service loaded active running Network Manager
+rsyslog.service loaded active running System Logging Service
+systemd-journald.service loaded active running Journal Service
+systemd-logind.service loaded active running User Login Management
+nginx.service loaded failed failed A high performance web server and a reverse proxy server
+rc-local.service loaded inactive dead /etc/rc.d/rc.local Compatibility
+systemd-fsck-root.service not-found inactive dead systemd-fsck-root.service

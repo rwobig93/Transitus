@@ -1,0 +1,5 @@
+command: systemctl is-active postfix.service
+exit: 3
+source: authored
+
+failed

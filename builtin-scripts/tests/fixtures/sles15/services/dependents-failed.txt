@@ -1,0 +1,8 @@
+command: systemctl list-dependencies --reverse --no-pager postfix.service
+exit: 0
+source: authored
+
+postfix.service
+● ├─postfix-watch.service
+● └─multi-user.target
+●   └─graphical.target

@@ -1,0 +1,5 @@
+command: systemctl is-enabled postfix.service
+exit: 1
+source: authored
+
+disabled

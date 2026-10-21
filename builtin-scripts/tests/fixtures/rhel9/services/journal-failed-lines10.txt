@@ -1,0 +1,6 @@
+command: journalctl -u httpd.service -n 10 --no-pager
+exit: 0
+source: authored
+
+Oct 21 09:58:03 rocky9-web01 systemd[1]: httpd.service: Failed with result 'exit-code'.
+Oct 21 09:58:03 rocky9-web01 systemd[1]: Failed to start The Apache HTTP Server.

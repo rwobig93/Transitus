@@ -1,0 +1,9 @@
+command: systemctl show postgresql@15-main.service --no-pager --property=Names,ActiveState,SubState,CanReload,UnitFileState
+exit: 0
+source: authored
+
+Names=postgresql@15-main.service
+ActiveState=failed
+SubState=failed
+CanReload=yes
+UnitFileState=enabled

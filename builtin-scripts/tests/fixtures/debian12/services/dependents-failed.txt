@@ -1,0 +1,8 @@
+command: systemctl list-dependencies --reverse --no-pager postgresql@15-main.service
+exit: 0
+source: authored
+
+postgresql@15-main.service
+● ├─postgresql-watch.service
+● └─multi-user.target
+●   └─graphical.target

@@ -1,0 +1,5 @@
+command: systemctl is-active sshd.service
+exit: 0
+source: authored
+
+active

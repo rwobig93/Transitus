@@ -139,7 +139,8 @@ impl FrameTiming {
 
 /// Redraws requested while waiting for the renderer to report its scale factor.
 const SCALE_PROBES: u8 = 3;
-/// Cursor used when the host has not set one (DECSCUSR 0).
+/// Cursor a terminal starts with and the host returns to (DECSCUSR 0); a session sets the
+/// blink ([`Terminal::set_default_cursor_blink`]).
 const DEFAULT_CURSOR: CursorStyle = CursorStyle {
     shape: CursorShape::Block,
     blinking: false,
@@ -431,6 +432,8 @@ pub struct Terminal {
     /// The colors of this terminal's color profile; they win over the app theme.
     theme_override: Option<TerminalTheme>,
     focused: bool,
+    /// The cursor shown while the host has set none.
+    default_cursor: CursorStyle,
     /// Absolute history row at the top of a scrolled-back viewport; `None` follows output.
     scroll_anchor: Option<u64>,
     hovered: Option<Hyperlink>,
@@ -517,6 +520,7 @@ impl Terminal {
             theme: None,
             theme_override: None,
             focused: true,
+            default_cursor: DEFAULT_CURSOR,
             scroll_anchor: None,
             hovered: None,
             generation: 0,
@@ -962,7 +966,10 @@ impl Terminal {
     }
 
     fn cursor_style(&self) -> CursorStyle {
-        self.parser.modes().cursor_style.unwrap_or(DEFAULT_CURSOR)
+        self.parser
+            .modes()
+            .cursor_style
+            .unwrap_or(self.default_cursor)
     }
 
     fn cursor_blinks(&self) -> bool {
@@ -1385,6 +1392,11 @@ impl Terminal {
     /// selection goes, as its rows may have been history.
     fn clear_scrollback(&mut self) {
         self.parser.scrollback_mut().clear();
+        self.drop_history_views();
+    }
+
+    /// Forgets what pointed into history rows after they were removed or renumbered.
+    fn drop_history_views(&mut self) {
         self.highlight
             .get_mut()
             .invalidate_layout(self.parser.scrollback());
@@ -1394,6 +1406,43 @@ impl Terminal {
         self.block = None;
         self.parser.grid_mut().set_selection(None);
         self.changed();
+    }
+
+    /// Whether the cursor blinks while the host has set no shape of its own; a program's
+    /// DECSCUSR wins while it is active.
+    pub fn set_default_cursor_blink(&mut self, blinking: bool) {
+        if self.default_cursor.blinking != blinking {
+            self.default_cursor.blinking = blinking;
+            self.changed();
+        }
+    }
+
+    /// Sets the history limits. A smaller limit evicts the oldest history at once, which
+    /// renumbers rows, so the view follows the output again and the selection goes.
+    pub fn set_scrollback(&mut self, config: ScrollbackConfig) {
+        if self.parser.scrollback().config() == config {
+            return;
+        }
+        self.parser.scrollback_mut().set_config(config);
+        self.drop_history_views();
+    }
+
+    /// Whether the cursor blinks while the host has set no shape of its own.
+    #[cfg(test)]
+    pub(crate) fn default_cursor_blink(&self) -> bool {
+        self.default_cursor.blinking
+    }
+
+    /// Logical lines of history kept.
+    #[cfg(test)]
+    pub(crate) fn history_lines(&self) -> usize {
+        self.parser.scrollback().line_count()
+    }
+
+    /// The history limits in force.
+    #[cfg(test)]
+    pub(crate) fn scrollback_config(&self) -> ScrollbackConfig {
+        self.parser.scrollback().config()
     }
 
     /// The link at visible cell (`row`, `col`) as (absolute row, column).
@@ -3573,6 +3622,79 @@ mod tests {
             terminal.selection_text().as_deref(),
             Some("three\nfour\nfive"),
             "history gone, abs rows still consistent"
+        );
+    }
+
+    #[test]
+    fn a_default_blink_makes_the_focused_cursor_blink_until_the_host_sets_a_shape() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        assert!(!terminal.cursor_blinks(), "a plain terminal stays steady");
+
+        terminal.set_default_cursor_blink(true);
+        assert!(terminal.cursor_blinks());
+        terminal.set_focused(false);
+        assert!(
+            !terminal.cursor_blinks(),
+            "only the focused terminal blinks"
+        );
+        terminal.set_focused(true);
+
+        terminal.feed(b"\x1b[2 q");
+        assert!(!terminal.cursor_blinks(), "a program's steady shape wins");
+        terminal.feed(b"\x1b[5 q");
+        assert!(terminal.cursor_blinks());
+        terminal.feed(b"\x1b[2 q");
+
+        terminal.feed(b"\x1b[0 q");
+        assert!(
+            terminal.parser.modes().cursor_style.is_none(),
+            "DECRQSS reports 0"
+        );
+        assert!(terminal.cursor_blinks(), "back to the setting");
+        terminal.set_default_cursor_blink(false);
+        assert!(!terminal.cursor_blinks());
+    }
+
+    #[test]
+    fn a_scrollback_limit_caps_the_history_and_a_smaller_one_evicts_at_once() {
+        let (mut terminal, _) = wired(3, 20, Box::new(EscapePolicy::default()));
+        terminal.set_scrollback(ScrollbackConfig::for_lines(50));
+        let lines: String = (0..500).map(|n| format!("line {n}\r\n")).collect();
+        terminal.feed(lines.as_bytes());
+        assert_eq!(terminal.parser.scrollback().line_count(), 50);
+
+        terminal.scroll_display(-10);
+        send(&mut terminal, Kind::SelectAll);
+        terminal.set_scrollback(ScrollbackConfig::for_lines(20));
+
+        assert_eq!(terminal.parser.scrollback().line_count(), 20);
+        assert_eq!(
+            terminal.top_abs(),
+            terminal.live_abs(),
+            "follows the output"
+        );
+        assert_eq!(terminal.selection_text(), None);
+        let first = terminal.parser.scrollback().first_abs();
+        assert!(terminal.top_abs() >= first);
+        let screen: Vec<String> = terminal
+            .parser
+            .grid()
+            .visible_rows()
+            .map(|row| row.text().trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            screen,
+            ["line 498", "line 499", ""],
+            "the screen is untouched"
+        );
+        terminal.feed(b"more\r\n");
+        assert_eq!(terminal.parser.scrollback().line_count(), 20);
+
+        terminal.set_scrollback(ScrollbackConfig::for_lines(200));
+        assert_eq!(
+            terminal.parser.scrollback().line_count(),
+            20,
+            "growing keeps it"
         );
     }
 

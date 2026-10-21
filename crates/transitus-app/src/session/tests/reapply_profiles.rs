@@ -11,6 +11,7 @@ use transitus_core::model::{
 use transitus_core::profiles::{ProfileKind, Profiles};
 use transitus_core::tab_title::{TabTitle, TabTitleMode};
 use transitus_term::osc::Rgb;
+use transitus_term::scrollback::ScrollbackConfig;
 
 use super::protocol_profiles::{bare_ssh, bare_telnet, quick_in, store_profile};
 use super::{QuickProtocol, Recolour, TabId, saved, telnet_config};
@@ -227,4 +228,115 @@ fn a_tab_whose_saved_session_is_gone_keeps_what_it_has() {
     f.reapply();
 
     assert_eq!(f.background(tab), shade(10));
+}
+
+fn units_of(f: &mut Recolour, tab: TabId) -> (bool, ScrollbackConfig) {
+    let terminal = f.windows.terminal_mut(tab).expect("terminal");
+    (
+        terminal.default_cursor_blink(),
+        terminal.scrollback_config(),
+    )
+}
+
+#[test]
+fn a_tab_opens_with_the_cursor_blink_and_scrollback_its_session_resolves_to() {
+    let mut f = Recolour::new();
+    let builtin = f.open_saved(&ssh_session("router"));
+    assert_eq!(
+        units_of(&mut f, builtin),
+        (true, ScrollbackConfig::default())
+    );
+
+    let mut own = ssh_session("own");
+    own.terminal.cursor_blink = Some(false);
+    own.terminal.scrollback_lines = Some(100);
+    let own = f.open_saved(&own);
+    assert_eq!(
+        units_of(&mut f, own),
+        (false, ScrollbackConfig::for_lines(100))
+    );
+
+    let mut huge = ssh_session("huge");
+    huge.terminal.scrollback_lines = Some(u32::MAX);
+    let huge = f.open_saved(&huge);
+    assert_eq!(
+        units_of(&mut f, huge).1,
+        ScrollbackConfig::for_lines(100_000),
+        "a value above the maximum is clamped"
+    );
+
+    let mut zero = ssh_session("zero");
+    zero.terminal.scrollback_lines = Some(0);
+    let zero = f.open_saved(&zero);
+    assert_eq!(units_of(&mut f, zero).1, ScrollbackConfig::for_lines(0));
+}
+
+#[test]
+fn the_cursor_blink_and_scrollback_of_the_default_profile_reach_new_and_open_tabs() {
+    let mut f = Recolour::new();
+    let mut own = ssh_session("own");
+    own.terminal.scrollback_lines = Some(100);
+    let inheriting = f.open_saved(&ssh_session("router"));
+    let owner = f.open_saved(&own);
+    let telnet = f.open_saved(&telnet_session("switch"));
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.cursor_blink = Some(false);
+    profile.terminal.scrollback_lines = Some(2000);
+    store_profile(f.dir.path(), &profile, true);
+    let new = f.open_saved(&ssh_session("new"));
+    assert_eq!(
+        units_of(&mut f, new),
+        (false, ScrollbackConfig::for_lines(2000))
+    );
+    assert_eq!(
+        units_of(&mut f, inheriting),
+        (true, ScrollbackConfig::default()),
+        "nothing until it is asked"
+    );
+
+    f.reapply();
+    assert_eq!(
+        units_of(&mut f, inheriting),
+        (false, ScrollbackConfig::for_lines(2000))
+    );
+    assert_eq!(
+        units_of(&mut f, owner),
+        (false, ScrollbackConfig::for_lines(100)),
+        "its own scrollback stays"
+    );
+    assert_eq!(
+        units_of(&mut f, telnet),
+        (true, ScrollbackConfig::default())
+    );
+
+    clear_default::<SshProtocolProfile>(f.dir.path());
+    f.reapply();
+    assert_eq!(
+        units_of(&mut f, inheriting),
+        (true, ScrollbackConfig::default())
+    );
+}
+
+#[test]
+fn shrinking_the_scrollback_of_an_open_tab_evicts_history_and_keeps_the_screen() {
+    let mut f = Recolour::new();
+    let tab = f.open_saved(&ssh_session("router"));
+    let lines: String = (0..300).map(|n| format!("line {n}\r\n")).collect();
+    f.windows
+        .terminal_mut(tab)
+        .expect("terminal")
+        .feed(lines.as_bytes());
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.scrollback_lines = Some(10);
+    store_profile(f.dir.path(), &profile, true);
+    f.reapply();
+
+    let terminal = f.windows.terminal_mut(tab).expect("terminal");
+    assert_eq!(
+        terminal.scrollback_config(),
+        ScrollbackConfig::for_lines(10)
+    );
+    assert_eq!(terminal.history_lines(), 10);
 }

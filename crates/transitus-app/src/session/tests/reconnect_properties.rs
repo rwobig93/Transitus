@@ -11,6 +11,8 @@ use super::{
     Session, TabId, TypedStore, bar, connect, is_connected, quick, saved, states_until,
     telnet_config,
 };
+use transitus_term::scrollback::ScrollbackConfig;
+
 use crate::widgets::terminal::TerminalTheme;
 
 fn color_profile(background: u8) -> ColorProfile {
@@ -249,5 +251,36 @@ async fn a_host_key_override_keeps_the_spec_of_a_deleted_session_and_says_so() {
         h.sessions.spec(tab).and_then(ConnectSpec::host_port),
         Some(("old.lan", 23))
     );
+    states_until(&mut h, tab, is_connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_reads_the_cursor_blink_and_scrollback_again() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let mut session = saved("switch", telnet_config("old.lan", 23));
+    session.terminal.cursor_blink = Some(false);
+    session.terminal.scrollback_lines = Some(100);
+    let tab = connect_saved(&mut h, &session).await;
+    let units = |h: &mut Harness| {
+        let terminal = h.windows.terminal_mut(tab).expect("terminal");
+        (
+            terminal.default_cursor_blink(),
+            terminal.scrollback_config(),
+        )
+    };
+    assert_eq!(units(&mut h), (false, ScrollbackConfig::for_lines(100)));
+
+    session.terminal.cursor_blink = Some(true);
+    session.terminal.scrollback_lines = Some(5000);
+    save_session(&h, &session);
+    assert_eq!(
+        units(&mut h),
+        (false, ScrollbackConfig::for_lines(100)),
+        "a connected tab keeps what it has"
+    );
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert_eq!(units(&mut h), (true, ScrollbackConfig::for_lines(5000)));
     states_until(&mut h, tab, is_connected).await;
 }

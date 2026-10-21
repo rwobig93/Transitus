@@ -67,7 +67,7 @@ use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{SessionId, SessionLogging, TerminalSettings};
+use transitus_core::model::{SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings};
 use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_serial::SerialControl;
@@ -81,6 +81,7 @@ use transitus_ssh::profile::AlgorithmPolicy;
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use transitus_term::parser::TermEvent;
+use transitus_term::scrollback::ScrollbackConfig;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
     LogRetention, SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata, SweepReport,
@@ -972,10 +973,30 @@ impl Sessions {
         terminal
     }
 
-    /// Reads the color and highlight profiles `settings` choose and gives them to `terminal`.
+    /// Reads the color and highlight profiles `settings` choose and gives them to `terminal`,
+    /// with its cursor blink and scrollback limit.
     fn apply_profiles(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
         ColorProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
         HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
+        Self::apply_terminal_units(terminal, settings);
+    }
+
+    /// Gives `terminal` the cursor blink and the history limit `settings` resolve to (a unit
+    /// the settings leave unset is the built-in value). Only a changed value touches the
+    /// terminal; a smaller history limit evicts the oldest history at once.
+    fn apply_terminal_units(terminal: &mut Terminal, settings: &TerminalSettings) {
+        let builtin = TerminalGroupSettings::builtin();
+        let units = TerminalGroupSettings {
+            cursor_blink: settings.cursor_blink.unwrap_or(builtin.cursor_blink),
+            scrollback_lines: settings
+                .scrollback_lines
+                .unwrap_or(builtin.scrollback_lines),
+            ..builtin
+        };
+        terminal.set_default_cursor_blink(units.cursor_blink);
+        terminal.set_scrollback(ScrollbackConfig::for_lines(
+            units.scrollback_limit() as usize
+        ));
     }
 
     /// Gives every open terminal what its profiles hold now (a color, highlight or protocol

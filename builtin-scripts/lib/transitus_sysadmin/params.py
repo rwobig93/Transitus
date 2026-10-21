@@ -1,0 +1,208 @@
+"""Script parameters: the `key=value` words the Python runner passes as `sys.argv[1:]`, checked against the task's spec."""
+
+# region Imports
+
+# Python native packages
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import Enum
+
+# Local packages
+from .errors import ValidationError
+from .validators import TerminalText, ValidatorKind, Validators
+
+# endregion
+
+# region Globals
+
+DRY_RUN_ONLY = "dry_run_only"
+MAX_VALUE_CHARS = 4096
+
+# endregion
+
+
+# region Enums
+
+
+class ParamType(Enum):
+	"""The parameter types of a `transitus:parameters` block that built-in scripts use (never `secret`)."""
+
+	STRING = "string"
+	INTEGER = "integer"
+	NUMBER = "number"
+	BOOLEAN = "boolean"
+	CHOICE = "choice"
+	MULTICHOICE = "multichoice"
+
+	@classmethod
+	def _missing_(cls, value: object) -> "ParamType | None":
+		if isinstance(value, str):
+			for kind in cls:
+				if kind.value == value.strip().lower():
+					return kind
+		return None
+
+	def __str__(self) -> str:
+		return self.value
+
+
+# endregion
+
+
+# region Classes
+
+ParamValue = str | int | float | bool | tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+	"""One parameter. `default` is the text form (as the runner would pass it); `kind` checks a string with `Validators`."""
+
+	name: str
+	type: ParamType = ParamType.STRING
+	required: bool = False
+	default: str | None = None
+	choices: tuple[str, ...] = ()
+	kind: ValidatorKind | None = None
+	minimum: float | None = None
+	maximum: float | None = None
+
+
+class Params:
+	"""The checked parameter values; a missing optional value reads as None (or False, or an empty tuple)."""
+
+	def __init__(self, values: dict[str, ParamValue]) -> None:
+		self.__values = dict(values)
+
+	def __contains__(self, name: object) -> bool:
+		return name in self.__values
+
+	def raw(self, name: str) -> ParamValue | None:
+		return self.__values.get(name)
+
+	def text(self, name: str) -> str | None:
+		value = self.__values.get(name)
+		if value is not None and not isinstance(value, str):
+			raise TypeError(f"parameter {name} is not text")
+		return value
+
+	def require_text(self, name: str) -> str:
+		value = self.text(name)
+		if value is None:
+			raise ValidationError(f"parameter `{name}` is required")
+		return value
+
+	def integer(self, name: str) -> int | None:
+		value = self.__values.get(name)
+		if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+			raise TypeError(f"parameter {name} is not an integer")
+		return value
+
+	def number(self, name: str) -> float | None:
+		value = self.__values.get(name)
+		if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)):
+			raise TypeError(f"parameter {name} is not a number")
+		return None if value is None else float(value)
+
+	def flag(self, name: str) -> bool:
+		value = self.__values.get(name, False)
+		if not isinstance(value, bool):
+			raise TypeError(f"parameter {name} is not a boolean")
+		return value
+
+	def items(self, name: str) -> tuple[str, ...]:
+		value = self.__values.get(name, ())
+		if not isinstance(value, tuple):
+			raise TypeError(f"parameter {name} is not a multichoice")
+		return value
+
+	@property
+	def dry_run_only(self) -> bool:
+		return self.flag(DRY_RUN_ONLY)
+
+
+class ParamSet:
+	"""Parses `key=value` words against the specs plus the built-in `dry_run_only` boolean. Unknown names, malformed words,
+	duplicates and values that fail their type, range, choice or `kind` are refused with `ValidationError`."""
+
+	def __init__(self, specs: Sequence[ParamSpec]) -> None:
+		named = {spec.name: spec for spec in specs}
+		if len(named) != len(specs):
+			raise ValueError("parameter names must be unique")
+		named.setdefault(DRY_RUN_ONLY, ParamSpec(DRY_RUN_ONLY, ParamType.BOOLEAN, default="false"))
+		self.__specs = named
+
+	@property
+	def specs(self) -> tuple[ParamSpec, ...]:
+		return tuple(self.__specs.values())
+
+	def parse(self, argv: Sequence[str]) -> Params:
+		given: dict[str, str] = {}
+		for word in argv:
+			name, sep, value = word.partition("=")
+			if not sep or not name:
+				raise ValidationError(f"argument `{TerminalText.preview(word)}` is not name=value")
+			if name not in self.__specs:
+				raise ValidationError(f"unknown parameter `{TerminalText.preview(name)}`; known: {', '.join(sorted(self.__specs))}")
+			if name in given:
+				raise ValidationError(f"parameter `{name}` is given twice")
+			given[name] = value
+		values: dict[str, ParamValue] = {}
+		for name, spec in self.__specs.items():
+			text = given.get(name)
+			if text is None or (text == "" and spec.type is not ParamType.MULTICHOICE):
+				text = spec.default
+			if text is None:
+				if spec.required:
+					raise ValidationError(f"parameter `{name}` is required")
+				continue
+			values[name] = self.__convert(spec, text)
+		return Params(values)
+
+	@staticmethod
+	def __convert(spec: ParamSpec, text: str) -> ParamValue:
+		def wrong(expected: str) -> ValidationError:
+			return ValidationError(f"parameter `{spec.name}`: expected {expected}, got `{TerminalText.preview(text)}`")
+
+		if len(text) > MAX_VALUE_CHARS or TerminalText.unsafe_char(text) is not None:
+			raise wrong("one line of plain text")
+		match spec.type:
+			case ParamType.STRING:
+				if spec.kind is not None:
+					try:
+						Validators.check(spec.kind, text)
+					except ValidationError as error:
+						raise ValidationError(f"parameter `{spec.name}`: {error}") from error
+				return text
+			case ParamType.INTEGER:
+				if re.fullmatch(r"-?[0-9]{1,18}", text) is None:
+					raise wrong("a whole number")
+				number: int | float = int(text)
+			case ParamType.NUMBER:
+				if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?", text) is None:
+					raise wrong("a number")
+				number = float(text)
+				if not math.isfinite(number):
+					raise wrong("a finite number")
+			case ParamType.BOOLEAN:
+				if text not in ("true", "false"):
+					raise wrong("true or false")
+				return text == "true"
+			case ParamType.CHOICE:
+				if text not in spec.choices:
+					raise wrong("one of " + ", ".join(spec.choices))
+				return text
+			case ParamType.MULTICHOICE:
+				items = tuple(text.split(",")) if text else ()
+				unknown = [item for item in items if item not in spec.choices]
+				if unknown or len(set(items)) != len(items):
+					raise wrong("distinct entries of " + ", ".join(spec.choices))
+				return items
+		if (spec.minimum is not None and number < spec.minimum) or (spec.maximum is not None and number > spec.maximum):
+			raise wrong(f"a value from {spec.minimum if spec.minimum is not None else '-inf'} to {spec.maximum if spec.maximum is not None else 'inf'}")
+		return number
+
+
+# endregion

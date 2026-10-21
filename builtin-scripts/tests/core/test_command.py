@@ -1,0 +1,209 @@
+# region Imports
+
+# Python native packages
+import os
+import shlex
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+# Local packages
+from transitus_sysadmin import Command, PrivilegeMode, ValidationError
+from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES
+
+# endregion
+
+# region Globals
+
+HOSTILE_ARGS = [
+	"; touch PWNED",
+	"$(touch PWNED)",
+	"`touch PWNED`",
+	"' ; touch PWNED ; '",
+	'" ; touch PWNED ; "',
+	"a b  c",
+	"*",
+	"!!",
+	"!-1",
+	"#comment",
+	"a#b",
+	"&& touch PWNED",
+	"| touch PWNED",
+	"\\",
+	"trailing\\",
+	"$HOME",
+	"${IFS}",
+	"~root",
+	"-n",
+	"",
+	"caf\xe9 \N{CHECK MARK}",
+]
+SHELLS = [name for name in ("sh", "bash", "dash", "zsh") if shutil.which(name)]
+
+# endregion
+
+
+# region Classes
+
+
+class MarkerRule:
+	"""The check Transitus makes before appending its marker to a shell-mode command (api/request.rs marker_can_follow):
+	no `#` comment at a word start outside quotes, no open quote or escape, no trailing `&`, `|` or `;`."""
+
+	@staticmethod
+	def allows(command: str) -> bool:
+		quote: str | None = None
+		escaped = False
+		word_start = True
+		for char in command:
+			if escaped:
+				escaped = False
+				word_start = False
+				continue
+			if quote == char and char in "'\"":
+				quote = None
+			elif char == "\\" and quote in (None, '"'):
+				escaped = True
+			elif quote is None and char in "'\"":
+				quote = char
+			elif quote is None and char == "#" and word_start:
+				return False
+			word_start = quote is None and (char.isspace() or char in ";&|()")
+		return quote is None and not escaped and not command.rstrip().endswith(("&", "|", ";"))
+
+
+class CommandTests(unittest.TestCase):
+	def test_argv_keeps_each_metacharacter_value_one_argument(self) -> None:
+		command = Command.argv("printf", "%s\\n", *HOSTILE_ARGS, mutates=False)
+		self.assertEqual(shlex.split(command.display()), ["printf", "%s\\n", *HOSTILE_ARGS])
+		self.assertEqual(shlex.split(command.render(PrivilegeMode.NONE)), ["command", *ENV_PREFIX, "printf", "%s\\n", *HOSTILE_ARGS])
+
+	def test_every_rendered_line_passes_the_marker_rule(self) -> None:
+		commands = [
+			Command.argv("printf", "%s\\n", *HOSTILE_ARGS, mutates=False),
+			Command.sh('printf "%s\\n" "$@" | sort; echo "#done"', *HOSTILE_ARGS, mutates=False),
+			Command.write_file("/etc/motd", ["# managed", "it's ok; $(not run)"], "0644"),
+		]
+		for command in commands:
+			for mode in PrivilegeMode:
+				with self.subTest(command=command.head, mode=mode):
+					self.assertTrue(MarkerRule.allows(command.render(mode)))
+
+	def test_sudo_is_added_only_for_root_commands_of_a_non_root_run(self) -> None:
+		root = Command.argv("systemctl", "restart", "nginx.service", mutates=True, needs_root=True)
+		plain = Command.argv("systemctl", "status", "nginx.service", mutates=False)
+		self.assertEqual(root.render(PrivilegeMode.SUDO_PASSWORD).split()[:3], ["command", "sudo", "-n"])
+		self.assertEqual(root.render(PrivilegeMode.SUDO_CACHED).split()[:3], ["command", "sudo", "-n"])
+		self.assertNotIn("sudo", root.render(PrivilegeMode.ROOT))
+		self.assertNotIn("sudo", plain.render(PrivilegeMode.SUDO_PASSWORD))
+		self.assertEqual(root.display(), "systemctl restart nginx.service")
+
+	def test_the_environment_prefix_is_fixed(self) -> None:
+		line = Command.argv("dnf", "check-update", mutates=False, refresh=True).render(PrivilegeMode.ROOT)
+		self.assertTrue(line.startswith("command env LC_ALL=C PAGER=cat SYSTEMD_PAGER= DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a dnf "))
+
+	def test_lines_over_two_kib_are_refused(self) -> None:
+		Command.argv("echo", "x" * 1800, mutates=False)
+		with self.assertRaises(ValidationError):
+			Command.argv("echo", "x" * MAX_LINE_BYTES, mutates=False)
+
+	def test_write_file_over_two_kib_is_refused(self) -> None:
+		with self.assertRaises(ValidationError):
+			Command.write_file("/etc/x.conf", ["y" * 100] * 21, "0644")
+
+	def test_write_file_checks_path_mode_and_lines(self) -> None:
+		for path, lines, mode in (
+			("relative.conf", ["a"], "0644"),
+			("/etc/../x", ["a"], "0644"),
+			("/etc/", ["a"], "0644"),
+			("/etc/x", ["a"], "644; reboot"),
+			("/etc/x", ["a\nb"], "0644"),
+			("/etc/x", ["a\x1bb"], "0644"),
+			("/etc/x", [], "0644"),
+		):
+			with self.subTest(path=path, lines=lines, mode=mode), self.assertRaises(ValidationError):
+				Command.write_file(path, lines, mode)
+		command = Command.write_file("/etc/x.conf", ["a = 1"], "0600")
+		self.assertTrue(command.mutates)
+		self.assertTrue(command.needs_root)
+
+	def test_control_characters_are_refused_in_any_word(self) -> None:
+		for word in ("a\nb", "a\rb", "a\tb", "\x03", "\x1b[A", "\x7f", "\x85", "\N{RIGHT-TO-LEFT OVERRIDE}", "\N{LINE SEPARATOR}"):
+			with self.subTest(word=repr(word)), self.assertRaises(ValidationError):
+				Command.argv("echo", word, mutates=False)
+		with self.assertRaises(ValidationError):
+			Command.sh("echo a\necho b", mutates=False)
+
+	def test_refresh_cannot_mutate(self) -> None:
+		with self.assertRaises(ValidationError):
+			Command.argv("apt-get", "update", mutates=True, refresh=True)
+		self.assertTrue(Command.argv("apt-get", "update", mutates=False, refresh=True, needs_root=True).refresh)
+
+	def test_timeouts_and_output_caps_are_bounded(self) -> None:
+		for timeout_s, max_output_bytes in ((0, 1), (3601, 1), (1, 0), (1, 8 * 1024 * 1024 + 1)):
+			with self.subTest(timeout_s=timeout_s, max_output_bytes=max_output_bytes), self.assertRaises(ValidationError):
+				Command.argv("true", mutates=False, timeout_s=timeout_s, max_output_bytes=max_output_bytes)
+
+	def test_head_names_the_program_only(self) -> None:
+		self.assertEqual(Command.argv("/usr/sbin/lvextend", "-r", "secretish", mutates=True).head, "lvextend")
+		self.assertEqual(Command.sh('df -B1 "$1" | tail -n 1', "/", mutates=False).head, "df")
+
+	def test_sh_passes_values_only_as_positional_arguments(self) -> None:
+		command = Command.sh('test -d "$1"', "$(reboot)", mutates=False)
+		self.assertEqual(command.words, ("sh", "-c", 'test -d "$1"', "transitus-sh", "$(reboot)"))
+
+
+@unittest.skipUnless(SHELLS, "no POSIX shell on this machine")
+class RealShellTests(unittest.TestCase):
+	"""The rendered lines run in real shells: every value comes back unchanged and nothing it holds runs."""
+
+	def setUp(self) -> None:
+		self.work = Path(tempfile.mkdtemp(prefix="transitus-sysadmin-"))
+
+	def tearDown(self) -> None:
+		shutil.rmtree(self.work)
+
+	def run_line(self, shell: str, line: str) -> str:
+		done = subprocess.run([shell, "-c", line], cwd=self.work, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False)
+		self.assertEqual(done.returncode, 0, done.stderr)
+		return done.stdout
+
+	def test_argv_values_arrive_unchanged(self) -> None:
+		command = Command.argv("printf", "<%s>\\n", *HOSTILE_ARGS, mutates=False)
+		for shell in SHELLS:
+			with self.subTest(shell=shell):
+				output = self.run_line(shell, command.render(PrivilegeMode.ROOT))
+				self.assertEqual(output, "".join(f"<{arg}>\n" for arg in HOSTILE_ARGS))
+				self.assertFalse((self.work / "PWNED").exists())
+
+	def test_sh_script_receives_hostile_values_as_data(self) -> None:
+		command = Command.sh('for a in "$@"; do printf "<%s>\\n" "$a"; done', *HOSTILE_ARGS, mutates=False)
+		for shell in SHELLS:
+			with self.subTest(shell=shell):
+				self.assertEqual(self.run_line(shell, command.render(PrivilegeMode.ROOT)), "".join(f"<{arg}>\n" for arg in HOSTILE_ARGS))
+				self.assertFalse((self.work / "PWNED").exists())
+
+	def test_write_file_writes_atomically_with_the_mode(self) -> None:
+		target = self.work / "app.conf"
+		target.write_text("old\n")
+		lines = ["# managed by transitus", "value = $(touch PWNED)", "quote = 'a' \"b\"", ""]
+		command = Command.write_file(str(target), lines, "0640", needs_root=False)
+		for shell in SHELLS:
+			with self.subTest(shell=shell):
+				self.run_line(shell, command.render(PrivilegeMode.NONE))
+				self.assertEqual(target.read_text(), "".join(f"{line}\n" for line in lines))
+				self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+				self.assertEqual(sorted(os.listdir(self.work)), ["app.conf"])
+				self.assertFalse((self.work / "PWNED").exists())
+
+	def test_write_file_into_a_missing_folder_fails_and_leaves_nothing(self) -> None:
+		command = Command.write_file(str(self.work / "missing" / "x.conf"), ["a"], "0644", needs_root=False)
+		done = subprocess.run([SHELLS[0], "-c", command.render(PrivilegeMode.NONE)], cwd=self.work, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False)
+		self.assertNotEqual(done.returncode, 0)
+		self.assertEqual(os.listdir(self.work), [])
+
+
+# endregion

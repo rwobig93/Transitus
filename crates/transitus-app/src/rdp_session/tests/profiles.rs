@@ -371,6 +371,9 @@ async fn the_port_of_the_profile_is_dialled_and_the_port_of_the_session_wins() {
 #[test]
 fn a_manual_reconnect_picks_up_an_edited_profile_and_the_monitor_picker_starts_from_it() {
     let mut desk = Desk::new();
+    // The picker drops `on_monitors` when the host lists no monitors (a headless Linux run), so
+    // the test lists its own instead of reading the platform's.
+    desk.rdp.monitor_source = two_monitors;
     desk.default_profile(|profile| profile.endpoint.port = Some(3391));
     let session = bare("win.example");
     desk.save_bare(&session);

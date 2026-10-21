@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, Session as StoredSession
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, Host, HostFuture, Request,
-    ScreenText, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, FormRequest, FormValue, Host,
+    HostFuture, Request, ScreenText, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
 use transitus_script::rpc::{
@@ -40,6 +40,21 @@ struct GuiTabs {
     sent: Mutex<Vec<(u64, String)>>,
     /// The origin of every prompt that reached the stand-in GUI; each is confirmed.
     prompts: Mutex<Vec<CallOrigin>>,
+    /// The forms that reached the stand-in GUI.
+    forms: Mutex<Vec<FormRequest>>,
+    /// How the stand-in answers a form: `None` leaves it open until the caller gives up.
+    form_answer: Mutex<Option<UiAnswer>>,
+    /// Forms the caller gave up on while they were open.
+    withdrawn: Arc<AtomicUsize>,
+}
+
+/// Counts a form that stopped being shown without an answer.
+struct Withdrawal(Arc<AtomicUsize>);
+
+impl Drop for Withdrawal {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Host for GuiTabs {
@@ -96,9 +111,23 @@ impl Host for GuiTabs {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }
 
-    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+    fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
         self.prompts.lock().expect("lock").push(origin);
-        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
+        let UiPrompt::Form(form) = prompt else {
+            return Box::pin(async { Ok(UiAnswer::Confirm(true)) });
+        };
+        self.forms.lock().expect("lock").push(form);
+        let answer = self.form_answer.lock().expect("lock").clone();
+        let withdrawn = self.withdrawn.clone();
+        Box::pin(async move {
+            match answer {
+                Some(answer) => Ok(answer),
+                None => {
+                    let _open = Withdrawal(withdrawn);
+                    std::future::pending().await
+                }
+            }
+        })
     }
 }
 
@@ -906,4 +935,272 @@ fn only_a_run_from_a_terminal_against_a_running_gui_may_ask_the_user() {
     assert_eq!(prompts[0].label(), "ask.lua");
     assert!(prompts[0].attended());
     assert!(prompts[0].run().is_some());
+}
+
+// ---- parameters and --ask ----------------------------------------------------------------
+
+const PARAMETER_BLOCK: &str = "{c} transitus:parameters\n\
+{c} [[parameter]]\n{c} name = \"retries\"\n{c} type = \"integer\"\n{c} default = 2\n\
+{c} [[parameter]]\n{c} name = \"folder\"\n{c} type = \"string\"\n{c} required = true\n";
+
+fn lua_parameters() -> String {
+    format!(
+        "{}print(transitus.args.retries, transitus.args.folder)\n",
+        PARAMETER_BLOCK.replace("{c}", "--")
+    )
+}
+
+impl Gui {
+    fn answer_forms_with(&self, answer: UiAnswer) {
+        *self.tabs.form_answer.lock().expect("lock") = Some(answer);
+    }
+
+    fn forms(&self) -> Vec<FormRequest> {
+        self.tabs.forms.lock().expect("lock").clone()
+    }
+}
+
+fn typed_folder(name: &str) -> UiAnswer {
+    UiAnswer::Form([("folder".to_owned(), FormValue::Text(name.to_owned()))].into())
+}
+
+#[test]
+fn a_value_that_does_not_fit_a_declared_parameter_stops_the_run_before_the_engine() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    let script = script.to_string_lossy();
+
+    let (bad, bad_log) = lab.run(&[&script, "--arg", "folder=Lab", "--arg", "retries=abc"]);
+    let (fits, fits_log) = lab.run(&[&script, "--arg", "folder=Lab", "--arg", "retries=3"]);
+
+    assert_eq!(bad, Exit::Usage, "{bad_log}");
+    assert!(bad_log.contains("`retries`"), "{bad_log}");
+    assert!(
+        !bad_log.contains("headless on"),
+        "the engine never started: {bad_log}"
+    );
+    assert_eq!(fits, Exit::Success, "{fits_log}");
+    assert_eq!(output_lines(&fits_log), ["3\tLab"]);
+}
+
+#[test]
+fn a_declared_default_applies_and_an_explicit_argument_beats_it() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    let script = script.to_string_lossy();
+
+    let (defaulted, defaulted_log) = lab.run(&[&script, "--arg", "folder=Lab"]);
+    let (explicit, explicit_log) = lab.run(&[&script, "--arg", "folder=Lab", "--arg", "retries=9"]);
+
+    assert_eq!(defaulted, Exit::Success, "{defaulted_log}");
+    assert_eq!(output_lines(&defaulted_log), ["2\tLab"]);
+    assert_eq!(explicit, Exit::Success, "{explicit_log}");
+    assert_eq!(output_lines(&explicit_log), ["9\tLab"]);
+}
+
+#[test]
+fn a_missing_required_parameter_is_a_usage_error_that_never_prompts() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("params.lua", &lua_parameters());
+    let script = script.to_string_lossy();
+
+    let (cron, cron_log) = lab.run_from(&[&script], false);
+    let (typed, typed_log) = lab.run_from(&[&script], true);
+    let (flagged, _) = lab.run_from(&[&script, "--non-interactive"], true);
+
+    for (exit, log) in [(cron, cron_log), (typed, typed_log)] {
+        assert_eq!(exit, Exit::Usage, "{log}");
+        assert!(
+            log.contains("`folder`") && log.contains("--arg folder=value"),
+            "{log}"
+        );
+        assert!(!log.contains("against the running Transitus"), "{log}");
+    }
+    assert_eq!(flagged, Exit::Usage);
+    assert!(gui.forms().is_empty(), "no form without --ask");
+}
+
+#[test]
+fn ask_shows_the_declared_fields_the_command_line_did_not_give_and_runs_with_the_answers() {
+    let gui = Gui::start();
+    gui.answer_forms_with(typed_folder("Typed"));
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("params.lua", &lua_parameters());
+    let script = script.to_string_lossy();
+
+    let (asked, asked_log) = lab.run_from(&[&script, "--ask"], true);
+    let (partly, partly_log) = lab.run_from(&[&script, "--ask", "--arg", "retries=7"], true);
+    let (nothing_left, nothing_log) = lab.run_from(
+        &[
+            &script,
+            "--ask",
+            "--arg",
+            "retries=1",
+            "--arg",
+            "folder=Given",
+        ],
+        true,
+    );
+
+    assert_eq!(asked, Exit::Success, "{asked_log}");
+    assert_eq!(output_lines(&asked_log), ["2\tTyped"]);
+    assert_eq!(partly, Exit::Success, "{partly_log}");
+    assert_eq!(output_lines(&partly_log), ["7\tTyped"]);
+    assert_eq!(nothing_left, Exit::Success, "{nothing_log}");
+    assert_eq!(output_lines(&nothing_log), ["1\tGiven"]);
+    let forms = gui.forms();
+    assert_eq!(forms.len(), 2, "nothing is asked when every value is given");
+    let names = |form: &FormRequest| -> Vec<String> {
+        form.fields.iter().map(|field| field.name.clone()).collect()
+    };
+    assert_eq!(names(&forms[0]), ["retries", "folder"]);
+    assert_eq!(names(&forms[1]), ["folder"]);
+    assert_eq!(forms[0].title.as_deref(), Some("params.lua"));
+    let prompts = gui.tabs.prompts.lock().expect("lock").clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.iter().all(|origin| {
+        origin.label() == "params.lua" && origin.attended() && origin.run().is_some()
+    }));
+}
+
+#[test]
+fn a_dismissed_parameter_form_ends_the_run_as_interrupted() {
+    let gui = Gui::start();
+    gui.answer_forms_with(UiAnswer::Dismissed);
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("params.lua", &lua_parameters());
+
+    let (exit, log) = lab.run_from(&[&script.to_string_lossy(), "--ask"], true);
+
+    assert_eq!(exit, Exit::Interrupted, "{log}");
+    assert!(log.contains("the parameter form was cancelled"), "{log}");
+    assert!(
+        output_lines(&log)
+            .iter()
+            .all(|line| line.contains("cancelled"))
+    );
+}
+
+#[test]
+fn ask_without_a_running_transitus_says_to_pass_the_values_instead() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    let script = script.to_string_lossy();
+    let advice = "--ask needs a running Transitus window; pass the values with --arg instead";
+
+    let (absent, absent_log) = lab.run_from(&[&script, "--ask"], true);
+    let store = open_store(&lab.data().join("config")).expect("settings");
+    store
+        .save(&UserSettings {
+            local_api_enabled: false,
+            ..UserSettings::default()
+        })
+        .expect("save");
+    let (refused, refused_log) = lab.run_from(&[&script, "--ask"], true);
+
+    assert_eq!(absent, Exit::Connection, "{absent_log}");
+    assert!(absent_log.contains(advice), "{absent_log}");
+    assert_eq!(refused, Exit::Refused, "{refused_log}");
+    assert!(
+        refused_log.contains("turned off in the settings"),
+        "{refused_log}"
+    );
+    assert!(refused_log.contains(advice), "{refused_log}");
+}
+
+#[test]
+fn ask_does_not_prompt_a_run_without_a_terminal() {
+    let gui = Gui::start();
+    gui.answer_forms_with(typed_folder("Typed"));
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("params.lua", &lua_parameters());
+
+    let (exit, log) = lab.run_from(&[&script.to_string_lossy(), "--ask"], false);
+
+    assert_eq!(exit, Exit::Usage, "{log}");
+    assert!(log.contains("needs a terminal"), "{log}");
+    assert!(gui.forms().is_empty(), "the GUI was never asked");
+}
+
+#[test]
+fn ctrl_c_withdraws_a_parameter_form_that_is_still_open() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("params.lua", &lua_parameters());
+    let args = parse(&[&script.to_string_lossy(), "--ask"]);
+    let env = lab.environment();
+    let runtime = transitus_cli::runtime().expect("runtime");
+    let cancel = CancelToken::new();
+    let ctrl_c = std::thread::spawn({
+        let (cancel, tabs) = (cancel.clone(), gui.tabs.clone());
+        move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while tabs.forms.lock().expect("lock").is_empty() {
+                assert!(Instant::now() < deadline, "the form never reached the GUI");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+        }
+    });
+
+    let exit = ScriptRun::new(&args, &env, Arc::new(Output::console()), &runtime, cancel)
+        .with_terminal(true)
+        .execute();
+    ctrl_c.join().expect("interrupt");
+
+    assert_eq!(exit, Exit::Interrupted);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while gui.tabs.withdrawn.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the GUI kept the form open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn python_parameters(body: &str) -> String {
+    format!(
+        "{}# transitus:capabilities\n# api = [\"sessions:read\"]\nimport sys\n{body}\n",
+        PARAMETER_BLOCK.replace("{c}", "#")
+    )
+}
+
+#[test]
+fn a_python_script_with_the_same_block_is_checked_the_same_way() {
+    let lab = Lab::new();
+    let script = lab.script("params.py", &python_parameters("print('never runs')"));
+    let script = script.to_string_lossy();
+
+    let (bad, bad_log) = lab.run(&[&script, "--arg", "folder=Lab", "--arg", "retries=abc"]);
+    let (missing, missing_log) = lab.run(&[&script]);
+
+    assert_eq!(bad, Exit::Usage, "{bad_log}");
+    assert!(bad_log.contains("`retries`"), "{bad_log}");
+    assert_eq!(missing, Exit::Usage, "{missing_log}");
+    assert!(missing_log.contains("--arg folder=value"), "{missing_log}");
+    assert!(!bad_log.contains("never runs") && !missing_log.contains("never runs"));
+}
+
+#[test]
+fn a_python_script_gets_the_declared_defaults() {
+    let Some(python) = test_python("a_python_script_gets_the_declared_defaults") else {
+        return;
+    };
+    let mut lab = Lab::new();
+    with_python(&mut lab, python);
+    let script = lab.script(
+        "params.py",
+        &python_parameters("print(' '.join(sorted(sys.argv[1:])))"),
+    );
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[
+        &script.to_string_lossy(),
+        "--data-dir",
+        &data,
+        "--arg",
+        "folder=Lab",
+    ]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["folder=Lab retries=2"]);
 }

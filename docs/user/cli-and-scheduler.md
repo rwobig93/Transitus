@@ -39,11 +39,22 @@ Headless runs apply the same administrator policy as the window, and take a lock
 
 A script can ask you something with `transitus.ui`. The question appears in the running Transitus window when you started the run from a terminal. A scheduled run, a run with `--non-interactive` or `--detach`, and every headless run never shows a question: the script gets the question's `default`, or fails with `unavailable` when it has none. Give every question of a scheduled script a default. See [When a run asks questions](../cli-scheduling.md#when-a-run-asks-questions)
 
+## Script parameters
+
+When a script declares its parameters, `--arg` values are checked before it starts: a value that does not fit ends the run with code 2 and names the parameter, declared defaults are filled in, and a missing required value is reported with the `--arg name=value` that gives it. `--ask` shows the parameters you did not pass as a form in the running Transitus window
+
+```bash
+transitus-cli run-script backup.lua --ask --arg retries=5
+```
+
+It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](../cli-scheduling.md#script-parameters)
+
 ## Options and exit codes
 
 | Option | What it does |
 | --- | --- |
 | `--arg KEY=VALUE` | Passes an argument to the script (`transitus.args.KEY`). Names that look like credentials are refused |
+| `--ask` | Ask for the declared parameters `--arg` did not give, in a form in the running Transitus window |
 | `--headless`, `--data-dir DIR` | Run headless, optionally on another store |
 | `--timeout SECONDS` | Stop the run after this long. Default 3600, at most 86400 |
 | `--lock-wait SECONDS` | Wait for another headless run to finish with the store |

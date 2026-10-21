@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use transitus_core::build_info::RELEASE_VERSION_TEXT;
+use transitus_core::button_bar::HookArg;
 use transitus_ssh::known_hosts::KnownHostsStore;
 
 /// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
@@ -80,6 +82,11 @@ pub struct RunScriptArgs {
     /// has none. Implied by --detach and when standard input is not a terminal
     #[arg(long)]
     pub non_interactive: bool,
+
+    /// Show the script's declared parameters as a form in the running Transitus window and use
+    /// the answers for the values --arg did not give. Needs a terminal and a running Transitus
+    #[arg(long, conflicts_with_all = ["detach", "headless", "data_dir", "non_interactive"])]
+    pub ask: bool,
 }
 
 impl RunScriptArgs {
@@ -103,6 +110,14 @@ impl RunScriptArgs {
     /// it is unattended however it was started.
     pub fn attended(&self, terminal: bool, window: bool) -> bool {
         !self.non_interactive && !self.detach && terminal && window
+    }
+
+    /// The `--arg` values by name; a name given twice keeps the last value.
+    pub fn provided(&self) -> BTreeMap<String, String> {
+        self.args
+            .iter()
+            .map(|arg| (arg.key.clone(), arg.value.clone()))
+            .collect()
     }
 
     /// The arguments of the same run without `--detach`, logging to `log`, with paths made
@@ -144,19 +159,6 @@ pub struct ScriptArg {
 }
 
 impl ScriptArg {
-    /// Parts of argument names that mark a credential; such arguments are refused.
-    const CREDENTIAL_WORDS: [&'static str; 9] = [
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "token",
-        "apikey",
-        "api_key",
-        "api-key",
-        "credential",
-    ];
-
     pub fn parse(text: &str) -> Result<Self, String> {
         let (key, value) = text
             .split_once('=')
@@ -165,7 +167,7 @@ impl ScriptArg {
         if key.is_empty() {
             return Err("the argument name is empty".into());
         }
-        if Self::looks_like_credential(key) {
+        if HookArg::looks_like_credential(key) {
             return Err(format!(
                 "`{key}` looks like a credential; command lines are visible to other local \
                  users, so secrets are never passed as arguments - store it in the vault and \
@@ -176,15 +178,6 @@ impl ScriptArg {
             key: key.to_owned(),
             value: value.to_owned(),
         })
-    }
-
-    fn looks_like_credential(key: &str) -> bool {
-        let key = key.to_ascii_lowercase();
-        Self::CREDENTIAL_WORDS.iter().any(|word| key.contains(word))
-            || ["pin", "pwd", "pass"].contains(&key.as_str())
-            || ["_pin", "-pin", "_pwd", "-pwd"]
-                .iter()
-                .any(|suffix| key.ends_with(suffix))
     }
 }
 
@@ -424,6 +417,34 @@ mod tests {
         assert!(!flagged.attended(true, true));
         assert!(!detached.attended(true, true));
         assert!(!flagged.is_headless() && flagged.non_interactive);
+    }
+
+    #[test]
+    fn ask_is_refused_with_every_option_that_leaves_no_window_to_ask_in() {
+        assert!(parse(&["job.lua", "--ask"]).expect("ok").ask);
+        for flag in [
+            &["--detach"][..],
+            &["--headless"],
+            &["--data-dir", "d"],
+            &["--non-interactive"],
+        ] {
+            let mut line = vec!["job.lua", "--ask"];
+            line.extend_from_slice(flag);
+
+            let err = parse(&line).expect_err(&format!("{flag:?}"));
+
+            assert_eq!(err.exit_code(), 2, "{flag:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_given_twice_keeps_its_last_value() {
+        let args = parse(&["job.lua", "--arg", "a=1", "--arg", "b=2", "--arg", "a=3"]).expect("ok");
+
+        assert_eq!(
+            args.provided(),
+            BTreeMap::from([("a".into(), "3".into()), ("b".into(), "2".into())])
+        );
     }
 
     #[test]

@@ -19,6 +19,10 @@
 //! forwarded call and in the Python token ([`remote`]), so no path reports an unattended run as
 //! attended.
 //!
+//! The `--arg` values are checked against the script's declared parameters before the engine
+//! starts ([`parameters`]); `--ask` puts the ones not given to the user as a form in the running
+//! Transitus, only from a terminal, never for an unattended run.
+//!
 //! [`ScriptRun`] does one run and maps its end to a stable [`Exit`] code; [`Cli`] is the entry
 //! of both the `transitus-cli` binary and the GUI binary's `transitus --run-script` shim.
 //!
@@ -38,6 +42,7 @@ mod exit;
 mod forget;
 mod headless;
 mod output;
+mod parameters;
 mod remote;
 mod run;
 

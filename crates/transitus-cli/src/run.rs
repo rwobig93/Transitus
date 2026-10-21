@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
-use transitus_script::api::{Api, CancelToken, RunKey, ScriptError};
+use transitus_script::api::{
+    Api, ApiError, CallOrigin, CancelToken, FormAnswer, RunKey, ScriptError,
+};
 use transitus_script::host::{
-    EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants, ScriptHost,
+    Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants, ScriptHost,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
@@ -18,7 +20,14 @@ use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::output::Output;
+use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
+
+/// What starts a line comment in a Python script.
+const PYTHON_COMMENT: &str = "#";
+
+/// The API method that shows a form.
+const UI_FORM: &str = "ui.form";
 
 /// Slack the engines' own wall clock gets past `--timeout`, so the CLI's timer stops the run
 /// first and the run is reported as timed out, not as a failed script.
@@ -97,12 +106,26 @@ impl<'a> ScriptRun<'a> {
     fn run(&self) -> Result<Exit, Failure> {
         let script = Script::load(&self.args.script).map_err(|err| Failure::usage(err.message))?;
         let python = script.extension().as_deref() == Some(PythonRunner::EXTENSION);
-        if !python {
-            EngineRegistry::builtin()
+        let comment = if python {
+            PYTHON_COMMENT
+        } else {
+            match EngineRegistry::builtin()
                 .resolve(script.path())
-                .map_err(|err| Failure::usage(err.message))?;
+                .map_err(|err| Failure::usage(err.message))?
+            {
+                Dispatch::InProcess(engine) => engine.comment_prefix(),
+                Dispatch::External(_) => PYTHON_COMMENT,
+            }
+        };
+        let parameters = RunParameters::read(&script, comment, self.args.provided())?;
+        if !self.args.ask {
+            parameters.require_values()?;
         }
-        let prepared = match self.find_gui()? {
+        let gui = self.find_gui()?;
+        if self.args.ask {
+            self.check_can_ask(gui.is_some())?;
+        }
+        let prepared = match gui {
             Some(gui) => self.live(gui),
             None => self.headless(python)?,
         };
@@ -111,7 +134,11 @@ impl<'a> ScriptRun<'a> {
             attended: self.args.attended(self.terminal, prepared.gui.is_some()),
             run: RunKey::generate(),
         };
-        let supervised = self.supervise(&prepared.host, origin);
+        let args = match prepared.gui.as_ref().filter(|_| self.args.ask) {
+            Some(gui) => self.ask(gui, &script, parameters, &origin)?,
+            None => parameters.args()?,
+        };
+        let supervised = self.supervise(&prepared.host, args, origin);
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
@@ -134,6 +161,65 @@ impl<'a> ScriptRun<'a> {
             _ => {}
         }
         Ok(exit)
+    }
+
+    /// `--ask` needs a running Transitus to show the form in and a person to answer it.
+    fn check_can_ask(&self, window: bool) -> Result<(), Failure> {
+        const ADVICE: &str = "--ask needs a running Transitus window; pass the values with --arg \
+                              instead";
+        if !window {
+            let paths = self.env.paths_for(None);
+            let refusal = settings::load_effective(&paths.config)
+                .ok()
+                .map(|(effective, locked, _)| LocalApiState::resolve(&effective, &locked))
+                .filter(|state| !state.is_enabled());
+            return Err(match refusal {
+                Some(state) => Failure::new(Exit::Refused, format!("{state}; {ADVICE}")),
+                None => Failure::connection(ADVICE),
+            });
+        }
+        if !self.args.attended(self.terminal, true) {
+            return Err(Failure::usage(
+                "--ask needs a terminal to be answered from; pass the values with --arg instead",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Shows the parameters the command line did not give as a form in the running Transitus,
+    /// as the run itself, and returns the run's `args` with the answers. Nothing is asked when
+    /// every parameter has a value; Ctrl-C withdraws the form.
+    fn ask(
+        &self,
+        gui: &Arc<GuiConnection>,
+        script: &Script,
+        parameters: RunParameters,
+        origin: &RunOrigin,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        let Some(form) = parameters.form(&script.name()) else {
+            return parameters.args();
+        };
+        let asker = CallOrigin::new(script.name(), origin.attended).with_run(origin.run.clone());
+        let answer = gui
+            .ask_blocking(UI_FORM, form, asker, &self.cancel)
+            .map_err(|err| self.ask_failure(gui, &err))?;
+        let answer: FormAnswer = serde_json::from_value(answer).map_err(|err| {
+            Failure::connection(format!("the parameter form's answer is malformed: {err}"))
+        })?;
+        parameters.answered(answer)
+    }
+
+    fn ask_failure(&self, gui: &GuiConnection, err: &ApiError) -> Failure {
+        if self.cancel.is_cancelled() {
+            Failure::new(Exit::Interrupted, "the run was interrupted")
+        } else if gui.was_lost() {
+            Failure::connection(err.message.clone())
+        } else {
+            Failure::new(
+                Exit::ScriptFailed,
+                format!("the parameter form could not be shown: {}", err.message),
+            )
+        }
     }
 
     /// The running Transitus to forward to, unless the run is headless.
@@ -219,7 +305,12 @@ impl<'a> ScriptRun<'a> {
     }
 
     /// Runs the script on this thread with a timer that cancels it at `--timeout`.
-    fn supervise(&self, host: &ScriptHost, origin: RunOrigin) -> Supervised {
+    fn supervise(
+        &self,
+        host: &ScriptHost,
+        args: BTreeMap<String, String>,
+        origin: RunOrigin,
+    ) -> Supervised {
         let cancel = self.cancel.child();
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = self.runtime.spawn({
@@ -231,12 +322,6 @@ impl<'a> ScriptRun<'a> {
                 cancel.cancel();
             }
         });
-        let args: BTreeMap<String, String> = self
-            .args
-            .args
-            .iter()
-            .map(|arg| (arg.key.clone(), arg.value.clone()))
-            .collect();
         let started = Instant::now();
         let result = host.run(RunRequest {
             path: self.args.script.clone(),

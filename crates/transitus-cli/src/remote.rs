@@ -182,6 +182,39 @@ impl GuiConnection {
         )
     }
 
+    /// `method` as `origin` until the answer comes or `cancel` fires. A call given up on is
+    /// aborted, which drops its connection, so the server withdraws what it was showing.
+    async fn call_until_cancelled(
+        self: &Arc<Self>,
+        method: &'static str,
+        params: Value,
+        origin: CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
+        let call = Abandoning(
+            self.runtime
+                .spawn(self.clone().call(method, params, origin)),
+        );
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(ApiError::new(ErrorKind::Cancelled, "cancelled")),
+            result = call => result,
+        }
+    }
+
+    /// [`GuiConnection::call_until_cancelled`] for a plain (non-async) thread: how a question
+    /// is put to the user before the script starts.
+    pub fn ask_blocking(
+        self: &Arc<Self>,
+        method: &'static str,
+        params: Value,
+        origin: CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
+        self.runtime
+            .block_on(self.call_until_cancelled(method, params, origin, cancel))
+    }
+
     /// Runs `call` on the runtime and waits for it from a plain (non-async) thread.
     fn call_blocking(
         self: &Arc<Self>,
@@ -218,16 +251,9 @@ impl ApiBackend for RemoteApi {
         Box::pin(async move {
             let method = request.method();
             let params = params_of(request)?;
-            let call = Abandoning(self.0.runtime.spawn(self.0.clone().call(
-                method,
-                params,
-                origin.clone(),
-            )));
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err(ApiError::new(ErrorKind::Cancelled, "cancelled")),
-                result = call => result,
-            }
+            self.0
+                .call_until_cancelled(method, params, origin.clone(), cancel)
+                .await
         })
     }
 

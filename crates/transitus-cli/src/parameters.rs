@@ -1,0 +1,256 @@
+//! A run's script parameters: what the script declares in its `transitus:parameters` block
+//! checked against the `--arg` values, and the form `--ask` shows for the rest.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use transitus_script::api::{FormAnswer, FormField, FormValue};
+use transitus_script::host::{ParamError, Parameters, Resolved, Script};
+
+use crate::exit::{Exit, Failure};
+
+/// The declared parameters of one script and the values the command line gave for them.
+pub struct RunParameters {
+    declared: Parameters,
+    provided: BTreeMap<String, String>,
+    resolved: Resolved,
+}
+
+impl RunParameters {
+    /// Reads the declarations of `script` (`comment` starts its line comments) and checks every
+    /// provided value against them; a parameter that is declared wrongly or given a value that
+    /// does not fit is a usage error naming it. Arguments that are not parameters pass through.
+    pub fn read(
+        script: &Script,
+        comment: &str,
+        provided: BTreeMap<String, String>,
+    ) -> Result<Self, Failure> {
+        let declared = Parameters::parse(script.source(), comment)
+            .map_err(|err| Failure::usage(err.message))?;
+        let resolved = declared
+            .resolve(&provided, None)
+            .map_err(|err| Failure::usage(err.to_string()))?;
+        Ok(Self {
+            declared,
+            provided,
+            resolved,
+        })
+    }
+
+    /// The fields of the form `--ask` shows: every declared parameter the command line did not
+    /// give, in declaration order.
+    pub fn form_fields(&self) -> Vec<FormField> {
+        let mut fields = self.declared.fields();
+        fields.retain(|field| !self.provided.contains_key(&field.name));
+        fields
+    }
+
+    /// The `ui.form` call for [`RunParameters::form_fields`], none when there is nothing to ask.
+    pub fn form(&self, title: &str) -> Option<Value> {
+        let fields = self.form_fields();
+        (!fields.is_empty()).then(|| json!({ "title": title, "fields": fields }))
+    }
+
+    /// Fails on the first required parameter without a value or default, which a run that
+    /// asks nothing cannot go on without.
+    pub fn require_values(&self) -> Result<(), Failure> {
+        match self.resolved.missing.first() {
+            Some(name) => Err(Self::missing(name)),
+            None => Ok(()),
+        }
+    }
+
+    /// The `args` of a run that asks nothing.
+    pub fn args(self) -> Result<BTreeMap<String, String>, Failure> {
+        Self::complete(self.resolved)
+    }
+
+    /// The `args` of a run whose form got `answer`. A dismissed form is an interrupted run, and
+    /// the values the user typed are checked again, so the form cannot supply what the script
+    /// does not accept.
+    pub fn answered(self, answer: FormAnswer) -> Result<BTreeMap<String, String>, Failure> {
+        if !answer.submitted {
+            return Err(Failure::new(
+                Exit::Interrupted,
+                "the parameter form was cancelled",
+            ));
+        }
+        let values: BTreeMap<String, FormValue> = answer.values.unwrap_or_default();
+        let resolved = self
+            .declared
+            .resolve(&self.provided, Some(&values))
+            .map_err(|err| Failure::usage(err.to_string()))?;
+        Self::complete(resolved)
+    }
+
+    fn complete(resolved: Resolved) -> Result<BTreeMap<String, String>, Failure> {
+        match resolved.missing.first() {
+            Some(name) => Err(Self::missing(name)),
+            None => Ok(resolved.args),
+        }
+    }
+
+    fn missing(name: &str) -> Failure {
+        Failure::usage(
+            ParamError::Missing {
+                name: name.to_owned(),
+            }
+            .to_string(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn script(declarations: &str) -> Script {
+        let body: String = declarations
+            .lines()
+            .map(|line| format!("-- {line}\n"))
+            .collect();
+        Script::new(
+            Path::new("job.lua"),
+            format!("-- transitus:parameters\n{body}print('x')\n"),
+        )
+    }
+
+    const BLOCK: &str = "[[parameter]]\nname = \"retries\"\ntype = \"integer\"\ndefault = 2\n\
+                         [[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n\
+                         [[parameter]]\nname = \"mode\"\ntype = \"choice\"\nchoices = [\"fast\", \"safe\"]\n";
+
+    fn given(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn read(pairs: &[(&str, &str)]) -> Result<RunParameters, Failure> {
+        RunParameters::read(&script(BLOCK), "--", given(pairs))
+    }
+
+    #[test]
+    fn a_value_that_does_not_fit_is_a_usage_error_naming_the_parameter() {
+        for (arg, detail) in [("retries=abc", "`retries`"), ("mode=slow", "`mode`")] {
+            let (key, value) = arg.split_once('=').expect("pair");
+            let failure = read(&[(key, value)]).err().expect(arg);
+
+            assert_eq!(failure.exit, Exit::Usage, "{arg}");
+            assert!(failure.message.contains(detail), "{}", failure.message);
+        }
+    }
+
+    #[test]
+    fn a_wrongly_declared_block_is_a_usage_error() {
+        let broken = script("[[parameter]]\nname = \"a\"\ntype = \"date\"\n");
+
+        let failure = RunParameters::read(&broken, "--", BTreeMap::new())
+            .err()
+            .expect("unknown type");
+
+        assert_eq!(failure.exit, Exit::Usage);
+        assert!(
+            failure.message.contains("unknown type"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn defaults_fill_in_and_an_explicit_value_wins() {
+        let defaulted = read(&[("folder", "Lab")])
+            .expect("read")
+            .args()
+            .expect("args");
+        let explicit = read(&[("folder", "Lab"), ("retries", "5")])
+            .expect("read")
+            .args()
+            .expect("args");
+
+        assert_eq!(defaulted, given(&[("folder", "Lab"), ("retries", "2")]));
+        assert_eq!(explicit, given(&[("folder", "Lab"), ("retries", "5")]));
+    }
+
+    #[test]
+    fn undeclared_arguments_pass_through() {
+        let args = read(&[("folder", "Lab"), ("other", " 007 ")])
+            .expect("read")
+            .args()
+            .expect("args");
+
+        assert_eq!(args["other"], " 007 ");
+    }
+
+    #[test]
+    fn a_missing_required_value_names_the_parameter_and_the_argument_that_gives_it() {
+        let failure = read(&[]).expect("read").args().expect_err("missing");
+
+        assert_eq!(failure.exit, Exit::Usage);
+        assert!(
+            failure.message.contains("`folder`") && failure.message.contains("--arg folder=value"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn the_form_asks_for_the_declared_fields_the_command_line_did_not_give() {
+        let parameters = read(&[("retries", "5")]).expect("read");
+
+        let form = parameters.form("job.lua").expect("form");
+
+        assert_eq!(form["title"], "job.lua");
+        let names: Vec<_> = form["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .map(|field| field["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, ["folder", "mode"]);
+        assert!(
+            read(&[("retries", "5"), ("folder", "x"), ("mode", "fast")])
+                .expect("read")
+                .form("job.lua")
+                .is_none(),
+            "nothing is left to ask"
+        );
+    }
+
+    #[test]
+    fn answers_complete_the_arguments_and_are_checked_again() {
+        let answers = |folder: FormValue| FormAnswer {
+            submitted: true,
+            values: Some(BTreeMap::from([("folder".to_owned(), folder)])),
+        };
+
+        let args = read(&[])
+            .expect("read")
+            .answered(answers(FormValue::Text("Lab".into())))
+            .expect("answered");
+        let wrong = read(&[])
+            .expect("read")
+            .answered(answers(FormValue::Integer(3)))
+            .expect_err("wrong type");
+
+        assert_eq!(args, given(&[("folder", "Lab"), ("retries", "2")]));
+        assert_eq!(wrong.exit, Exit::Usage);
+        assert!(wrong.message.contains("`folder`"), "{}", wrong.message);
+    }
+
+    #[test]
+    fn a_dismissed_form_interrupts_the_run() {
+        let failure = read(&[])
+            .expect("read")
+            .answered(FormAnswer {
+                submitted: false,
+                values: None,
+            })
+            .expect_err("dismissed");
+
+        assert_eq!(failure.exit, Exit::Interrupted);
+        assert!(failure.message.contains("form was cancelled"));
+    }
+}

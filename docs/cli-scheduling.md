@@ -68,11 +68,47 @@ Scripts can ask you questions with `transitus.ui` (the `ui:prompt` scope). A que
 
 The CLI never asks on its own terminal. A scheduled script that has to ask something should give every question a `default`. Python scripts follow the same rule: the token the run gets carries whether it is attended, and the script cannot change it
 
+## Script parameters
+
+A script can declare the values it takes in a `transitus:parameters` comment block next to its capability manifest. The comment starts with `--` in Lua, `//` in JavaScript and `#` in Python
+
+```lua
+-- transitus:parameters
+-- [[parameter]]
+-- name = "retries"
+-- type = "integer"
+-- default = 2
+-- [[parameter]]
+-- name = "folder"
+-- type = "string"
+-- required = true
+```
+
+Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it
+
+A required parameter with neither a value nor a default ends the run with exit code 2, naming the parameter and the `--arg name=value` that supplies it. The CLI never asks for it on its own terminal, and a run without `--ask`, with `--non-interactive` or without a terminal fails the same way
+
+Parameters cannot hold credentials: a parameter whose name looks like one (`password`, `token`, `pin` and so on) is refused when the script is read, so no secret is ever shown in a form, echoed or logged. Store secrets in the vault
+
+### Ask for the values
+
+`--ask` shows the declared parameters that `--arg` did not give as one form in the running Transitus window, named after the script, and runs the script with the answers
+
+```bash
+transitus-cli run-script backup.lua --ask --arg retries=5
+```
+
+- It needs a running Transitus and a terminal, like any question. Without a running Transitus the run ends with exit code 5 (exit code 6 when the local API is turned off) and the message "--ask needs a running Transitus window; pass the values with --arg instead". Without a terminal it ends with exit code 2
+- It cannot be combined with `--detach`, `--headless`, `--data-dir` or `--non-interactive`
+- Closing the form ends the run with exit code 130 and the note "the parameter form was cancelled". Ctrl-C while the form is open closes it
+- When `--arg` gives every parameter, no form is shown
+- A script that declares `ask = "never"` cannot be asked: its missing required parameters fail the run
+
 ## Options
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `sys.argv` in Python). Repeat it for more arguments |
+| `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `sys.argv` in Python). Repeat it for more arguments. Checked against the script's [declared parameters](#script-parameters) |
 | `--headless` | off | Runs headless even when Transitus is running |
 | `--data-dir DIR` | your Transitus folders | Runs headless on `DIR` instead, with settings in `DIR/config` and logs in `DIR/logs`, laid out like a portable install. For tests and separate stores |
 | `--timeout SECONDS` | `3600` | Stops the run after this long, waits included; at most `86400` (one day) |
@@ -80,6 +116,7 @@ The CLI never asks on its own terminal. A scheduled script that has to ask somet
 | `--log FILE` | none | Also appends the output to `FILE`, with a timestamped line where each run starts and ends; the folder is created when missing |
 | `--detach` | off | Starts the run in the background and returns at once; see [Run in the background](#run-in-the-background) |
 | `--non-interactive` | off | Never asks the user: a script question gets its default answer, or the call fails when it has none; see [When a run asks questions](#when-a-run-asks-questions). Implied by `--detach` |
+| `--ask` | off | Shows the declared parameters that `--arg` did not give as a form in the running Transitus window; see [Ask for the values](#ask-for-the-values). Cannot be combined with `--detach`, `--headless`, `--data-dir` or `--non-interactive` |
 
 Run `transitus-cli run-script --help` for the same list
 
@@ -89,7 +126,7 @@ Run `transitus-cli run-script --help` for the same list
 | --- | --- | --- |
 | `0` | Success | |
 | `1` | The script failed | An uncaught error, an API error the script did not handle, a memory or instruction limit |
-| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential |
+| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value |
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |

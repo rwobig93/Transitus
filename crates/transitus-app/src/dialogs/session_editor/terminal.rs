@@ -39,6 +39,7 @@ pub enum TerminalEdit {
     ConfirmMultilinePaste(Option<bool>),
     AlternateScroll(Option<bool>),
     CursorBlink(Option<bool>),
+    TextBlink(Option<bool>),
     /// The scrollback lines as typed; kept even while it is not a number.
     Scrollback(String),
 }
@@ -54,6 +55,7 @@ impl TerminalEdit {
             Self::ConfirmMultilinePaste(_) => FieldId::TerminalConfirmPaste,
             Self::AlternateScroll(_) => FieldId::TerminalAlternateScroll,
             Self::CursorBlink(_) => FieldId::TerminalCursorBlink,
+            Self::TextBlink(_) => FieldId::TerminalTextBlink,
             Self::Scrollback(_) => FieldId::TerminalScrollback,
         }
     }
@@ -128,6 +130,7 @@ impl TerminalForm {
             TerminalEdit::ConfirmMultilinePaste(on) => self.settings.confirm_multiline_paste = on,
             TerminalEdit::AlternateScroll(on) => self.settings.alternate_scroll = on,
             TerminalEdit::CursorBlink(on) => self.settings.cursor_blink = on,
+            TerminalEdit::TextBlink(on) => self.settings.text_blink = on,
             TerminalEdit::Scrollback(text) => self.scrollback = Some(text),
         }
     }
@@ -144,6 +147,7 @@ impl TerminalForm {
             FieldId::TerminalConfirmPaste => TerminalEdit::ConfirmMultilinePaste(None),
             FieldId::TerminalAlternateScroll => TerminalEdit::AlternateScroll(None),
             FieldId::TerminalCursorBlink => TerminalEdit::CursorBlink(None),
+            FieldId::TerminalTextBlink => TerminalEdit::TextBlink(None),
             FieldId::TerminalScrollback => {
                 self.scrollback = None;
                 return;
@@ -198,6 +202,9 @@ impl TerminalForm {
         }
         if policy.allows(FieldId::TerminalCursorBlink) {
             stored.cursor_blink = self.settings.cursor_blink;
+        }
+        if policy.allows(FieldId::TerminalTextBlink) {
+            stored.text_blink = self.settings.text_blink;
         }
         // A text that is no number is skipped, as validation reports it.
         if policy.allows(FieldId::TerminalScrollback)
@@ -285,6 +292,20 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
                 |s| &s.scrollback_lines,
                 |r| r.scrollback_lines,
             ),
+        ),
+        input_row(
+            fields,
+            FieldId::TerminalTextBlink,
+            strings::EDITOR_LABEL_TEXT_BLINK,
+            &[strings::EDITOR_NOTE_TEXT_BLINK],
+            settings.text_blink,
+            units.inherited(
+                group,
+                TerminalGroupSettings::builtin,
+                |s| &s.text_blink,
+                |r| r.text_blink,
+            ),
+            TerminalEdit::TextBlink,
         ),
         input_row(
             fields,
@@ -1094,6 +1115,114 @@ mod tests {
         );
         assert_eq!(stored.terminal.scrollback_lines, Some(7));
         assert!(!scrollback_flagged(&form));
+    }
+
+    #[test]
+    fn the_text_blink_toggle_stores_a_value_and_its_reset_clears_only_that_unit() {
+        for protocol in terminal_protocols() {
+            let untouched = session(protocol, TerminalSettings::default());
+            let mut form = SessionForm::from_session(&untouched, FieldPolicy::default());
+            let mut saved = untouched.clone();
+
+            form.edit(Edit::Terminal(TerminalEdit::TextBlink(Some(false))))
+                .expect("text blink");
+            apply(&form, &mut saved);
+            assert_eq!(saved.terminal.text_blink, Some(false));
+            assert_eq!(saved.terminal.cursor_blink, None, "a separate unit");
+            assert!(form.is_dirty());
+
+            form.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(true))))
+                .expect("cursor blink");
+            form.edit(Edit::Inherit(FieldId::TerminalTextBlink))
+                .expect("reset text blink");
+            apply(&form, &mut saved);
+            assert_eq!(saved.terminal.text_blink, None);
+            assert_eq!(saved.terminal.cursor_blink, Some(true), "left alone");
+
+            form.edit(Edit::Inherit(FieldId::TerminalCursorBlink))
+                .expect("reset cursor blink");
+            apply(&form, &mut saved);
+            assert_eq!(saved, untouched, "{:?}", untouched.protocol);
+            assert!(!form.is_dirty());
+        }
+    }
+
+    #[test]
+    fn the_text_blink_row_is_shown_with_its_note_for_terminal_protocols_only() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+            ProtocolKind::Rdp,
+            ProtocolKind::Vnc,
+            ProtocolKind::Ftp,
+            ProtocolKind::Sftp,
+            ProtocolKind::Scp,
+        ] {
+            let mut stored = blank_session(kind);
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            let shown = general_texts(&form, &context());
+            let has_row = TerminalForm::applies_to(kind);
+            for line in [
+                strings::EDITOR_LABEL_TEXT_BLINK,
+                strings::EDITOR_NOTE_TEXT_BLINK,
+            ] {
+                assert_eq!(shown.contains(&line.to_owned()), has_row, "{kind:?} {line}");
+            }
+
+            form.edit(Edit::Terminal(TerminalEdit::TextBlink(Some(false))))
+                .expect("the form takes the edit");
+            apply(&form, &mut stored);
+            assert_eq!(
+                stored.terminal.text_blink,
+                has_row.then_some(false),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_text_blink_row_names_the_tier_and_the_keyboard_toggles_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let profile = SshProtocolProfile {
+            terminal: TerminalOverrides {
+                text_blink: Some(false),
+                ..TerminalOverrides::default()
+            },
+            ..SshProtocolProfile::empty("Quiet".to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        let context = context_in(dir.path());
+        let mut form =
+            SessionForm::from_session(&blank_session(ProtocolKind::Ssh), FieldPolicy::default());
+
+        let plain = general_texts(&form, &context);
+        assert!(
+            plain.contains(&"Inherited: On (from Built-in)".to_owned()),
+            "{plain:?}"
+        );
+
+        form.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        form.set_parents(context.parents.clone());
+        let named = general_texts(&form, &context);
+        assert!(
+            named.contains(&"Inherited: Off (from Quiet)".to_owned()),
+            "{named:?}"
+        );
+
+        let taps = Probe::new(view(&FieldView::new(&form, &[]), &context))
+            .activate_each(iced::keyboard::key::Named::Space);
+        let toggled = taps.iter().flatten().any(|message| {
+            matches!(
+                message,
+                Message::Edit(Edit::Terminal(TerminalEdit::TextBlink(Some(true))))
+            )
+        });
+        assert!(toggled, "Space on the box turns the inherited off into on");
     }
 
     /// Saves an SSH profile with the given blink and scrollback units.

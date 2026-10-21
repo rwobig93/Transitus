@@ -186,6 +186,7 @@ impl BulkForm {
                 | FieldId::SessionLogging
                 | FieldId::TerminalCursorBlink
                 | FieldId::TerminalScrollback
+                | FieldId::TerminalTextBlink
                 | FieldId::TabTitle
                 | FieldId::Forwarding
                 | FieldId::X11
@@ -230,7 +231,8 @@ impl BulkForm {
             | FieldId::TerminalKeepalive
             | FieldId::SessionLogging
             | FieldId::TerminalCursorBlink
-            | FieldId::TerminalScrollback => every(TerminalForm::applies_to),
+            | FieldId::TerminalScrollback
+            | FieldId::TerminalTextBlink => every(TerminalForm::applies_to),
             FieldId::SshUsername
             | FieldId::SshAuthMethod
             | FieldId::SshProfile
@@ -474,6 +476,9 @@ impl BulkForm {
                     .terminal
                     .edit(TerminalEdit::CursorBlink(terminal.cursor_blink)),
                 FieldId::TerminalScrollback => general.terminal.copy_scrollback(&from.terminal),
+                FieldId::TerminalTextBlink => general
+                    .terminal
+                    .edit(TerminalEdit::TextBlink(terminal.text_blink)),
                 FieldId::TabTitle => general.tab_title.edit(TabTitleEdit::Mode(tab_title.mode)),
                 FieldId::TabTitleTemplate => general
                     .tab_title
@@ -1390,7 +1395,11 @@ mod tests {
         tel.terminal.cursor_blink = Some(true);
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), tel.clone()]);
         let mut bulk = form(&[ssh.clone(), tel.clone()]);
-        for field in [FieldId::TerminalCursorBlink, FieldId::TerminalScrollback] {
+        for field in [
+            FieldId::TerminalCursorBlink,
+            FieldId::TerminalScrollback,
+            FieldId::TerminalTextBlink,
+        ] {
             assert!(
                 bulk.applies_to_all(field) && bulk.offers_inherit(field),
                 "{field:?}"
@@ -1408,6 +1417,43 @@ mod tests {
             let mut expected = before.clone();
             expected.terminal.cursor_blink = Some(false);
             assert_eq!(stored(dir.path(), before.id), expected);
+        }
+    }
+
+    #[test]
+    fn touching_only_the_text_blink_changes_only_the_text_blink_and_its_reset_clears_only_it() {
+        let lab = folder("Lab", None);
+        let mut ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        ssh.terminal.cursor_blink = Some(false);
+        let mut tel = telnet("tel", lab.id, "10.0.0.2");
+        tel.terminal.scrollback_lines = Some(500);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), tel.clone()]);
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+        assert!(bulk.applies_to_all(FieldId::TerminalTextBlink));
+        assert!(bulk.offers_inherit(FieldId::TerminalTextBlink));
+
+        bulk.edit(Edit::Terminal(TerminalEdit::TextBlink(Some(false))))
+            .expect("text blink");
+        assert!(bulk.is_set(FieldId::TerminalTextBlink));
+        for other in [FieldId::TerminalCursorBlink, FieldId::TerminalScrollback] {
+            assert!(!bulk.is_touched(other), "{other:?}");
+        }
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [ssh.id, tel.id]);
+        for before in [&ssh, &tel] {
+            let mut expected = before.clone();
+            expected.terminal.text_blink = Some(false);
+            assert_eq!(&stored(dir.path(), before.id), &expected);
+        }
+
+        bulk.edit(reset(FieldId::TerminalTextBlink))
+            .expect("text blink");
+        assert!(bulk.inherits(FieldId::TerminalTextBlink));
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [&ssh, &tel] {
+            assert_eq!(&stored(dir.path(), before.id), before, "only the unit goes");
         }
     }
 
@@ -1453,7 +1499,11 @@ mod tests {
         let with = |kind| form(&[of_kind(ProtocolKind::Ssh, lab.id), of_kind(kind, lab.id)]);
         for kind in [ProtocolKind::Rdp, ProtocolKind::Vnc, ProtocolKind::Ftp] {
             let mixed = with(kind);
-            for field in [FieldId::TerminalCursorBlink, FieldId::TerminalScrollback] {
+            for field in [
+                FieldId::TerminalCursorBlink,
+                FieldId::TerminalScrollback,
+                FieldId::TerminalTextBlink,
+            ] {
                 assert!(!mixed.applies_to_all(field), "{kind:?} {field:?}");
             }
         }
@@ -1461,6 +1511,10 @@ mod tests {
         assert_eq!(
             rdp.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(true)))),
             Err(Rejected(FieldId::TerminalCursorBlink))
+        );
+        assert_eq!(
+            rdp.edit(Edit::Terminal(TerminalEdit::TextBlink(Some(true)))),
+            Err(Rejected(FieldId::TerminalTextBlink))
         );
         assert!(with(ProtocolKind::Serial).applies_to_all(FieldId::TerminalScrollback));
     }

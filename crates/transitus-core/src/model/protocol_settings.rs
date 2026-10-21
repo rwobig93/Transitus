@@ -173,6 +173,8 @@ inheritable! {
         alternate_scroll: plain bool,
         /// The cursor blinks while it is a blinking shape.
         cursor_blink: plain bool,
+        /// Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
+        text_blink: plain bool,
         /// Lines of history kept above the screen; 0 keeps none. Used clamped to
         /// [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
         scrollback_lines: plain u32,
@@ -194,6 +196,7 @@ impl TerminalGroupSettings {
             confirm_multiline_paste: true,
             alternate_scroll: true,
             cursor_blink: true,
+            text_blink: true,
             scrollback_lines: SCROLLBACK_DEFAULT_LINES,
         }
     }
@@ -661,6 +664,7 @@ mod tests {
             confirm_multiline_paste: false,
             alternate_scroll: false,
             cursor_blink: false,
+            text_blink: false,
             scrollback_lines: 3000,
         }
     }
@@ -967,6 +971,7 @@ mod tests {
                 confirm_multiline_paste: false,
                 alternate_scroll: true,
                 cursor_blink: true,
+                text_blink: true,
                 scrollback_lines: SCROLLBACK_DEFAULT_LINES,
             }
         );
@@ -980,6 +985,7 @@ mod tests {
                 confirm_multiline_paste: Source::Policy,
                 alternate_scroll: Source::BuiltIn,
                 cursor_blink: Source::BuiltIn,
+                text_blink: Source::BuiltIn,
                 scrollback_lines: Source::BuiltIn,
             }
         );
@@ -989,6 +995,7 @@ mod tests {
     fn blink_and_scrollback_fold_session_over_profile_over_the_baseline() {
         let profile = TerminalOverrides {
             cursor_blink: Some(false),
+            text_blink: Some(false),
             scrollback_lines: Some(50_000),
             ..TerminalOverrides::default()
         };
@@ -1004,6 +1011,8 @@ mod tests {
         );
         assert!(!settings.cursor_blink && settings.scrollback_lines == 3000);
         assert_eq!(sources.cursor_blink, Source::Profile);
+        assert!(!settings.text_blink);
+        assert_eq!(sources.text_blink, Source::Profile);
         assert_eq!(sources.scrollback_lines, Source::Session);
 
         let (settings, sources) = TerminalOverrides::fold(
@@ -1011,8 +1020,34 @@ mod tests {
             &builtin,
         );
         assert!(settings.cursor_blink && settings.scrollback_lines == 10_000);
+        assert!(settings.text_blink);
+        assert_eq!(sources.text_blink, Source::BuiltIn);
         assert_eq!(sources.cursor_blink, Source::BuiltIn);
         assert_eq!(sources.scrollback_lines, Source::BuiltIn);
+    }
+
+    #[test]
+    fn text_blink_and_cursor_blink_resolve_independently() {
+        let builtin = TerminalGroupSettings::builtin();
+        let fold = |overrides: TerminalOverrides| {
+            TerminalOverrides::fold(&[(Source::Session, &overrides)], &builtin)
+        };
+
+        let (settings, sources) = fold(TerminalOverrides {
+            text_blink: Some(false),
+            ..TerminalOverrides::default()
+        });
+        assert!(!settings.text_blink && settings.cursor_blink);
+        assert_eq!(sources.text_blink, Source::Session);
+        assert_eq!(sources.cursor_blink, Source::BuiltIn);
+
+        let (settings, sources) = fold(TerminalOverrides {
+            cursor_blink: Some(false),
+            ..TerminalOverrides::default()
+        });
+        assert!(settings.text_blink && !settings.cursor_blink);
+        assert_eq!(sources.text_blink, Source::BuiltIn);
+        assert_eq!(sources.cursor_blink, Source::Session);
     }
 
     #[test]
@@ -1036,18 +1071,23 @@ mod tests {
         let unset = TerminalOverrides::default();
         let text = toml::to_string(&unset).expect("toml");
         assert!(
-            !text.contains("cursor_blink") && !text.contains("scrollback_lines"),
+            !text.contains("cursor_blink")
+                && !text.contains("text_blink")
+                && !text.contains("scrollback_lines"),
             "{text}"
         );
 
         let set = TerminalOverrides {
             cursor_blink: Some(false),
+            text_blink: Some(false),
             scrollback_lines: Some(3000),
             ..TerminalOverrides::default()
         };
         let text = toml::to_string(&set).expect("toml");
         assert!(
-            text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+            text.contains("cursor_blink = false")
+                && text.contains("text_blink = false")
+                && text.contains("scrollback_lines = 3000"),
             "{text}"
         );
         assert_eq!(
@@ -1306,6 +1346,7 @@ mod tests {
                 confirm_multiline_paste: true,
                 alternate_scroll: true,
                 cursor_blink: true,
+                text_blink: true,
                 scrollback_lines: 10_000,
             }
         );

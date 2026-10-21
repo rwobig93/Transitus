@@ -1248,6 +1248,7 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
             confirm_multiline_paste: terminal.confirm_multiline_paste.unwrap_or(false),
             alternate_scroll: terminal.alternate_scroll.unwrap_or(false),
             cursor_blink: terminal.cursor_blink.unwrap_or(true),
+            text_blink: terminal.text_blink.unwrap_or(true),
             scrollback_lines: terminal.scrollback_lines.unwrap_or(10_000),
         };
         assert_eq!(

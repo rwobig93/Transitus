@@ -439,6 +439,7 @@ mod tests {
             confirm_multiline_paste: Some(false),
             alternate_scroll: Some(false),
             cursor_blink: Some(false),
+            text_blink: Some(false),
             scrollback_lines: Some(3000),
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
@@ -596,6 +597,7 @@ mod tests {
             TerminalEdit::ConfirmMultilinePaste(Some(true)),
             TerminalEdit::AlternateScroll(Some(true)),
             TerminalEdit::CursorBlink(Some(true)),
+            TerminalEdit::TextBlink(Some(true)),
             TerminalEdit::Scrollback("1000".to_owned()),
         ] {
             form.edit(Edit::Terminal(edit)).expect("edit");
@@ -614,7 +616,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 13, "one per unit");
+        assert_eq!(resets, 14, "one per unit");
     }
 
     #[test]

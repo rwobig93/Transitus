@@ -1490,6 +1490,8 @@ export interface TerminalGroupSettings {
 	logging: SessionLogging;
 	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
 	scrollback_lines: number;
+	/** Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`. */
+	text_blink: boolean;
 }
 
 /** How an SSH, Telnet or serial terminal looks, logs and takes input. */
@@ -1504,6 +1506,8 @@ export interface TerminalOverrides {
 	logging?: SessionLogging;
 	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
 	scrollback_lines?: number | null;
+	/** Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`. */
+	text_blink?: boolean | null;
 }
 
 /** One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter. */

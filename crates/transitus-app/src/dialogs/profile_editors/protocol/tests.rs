@@ -920,19 +920,22 @@ fn inputs<M>(view: Element<'_, M>) -> Vec<String> {
     inputs.0
 }
 
-const TERMINAL_ROWS: [&str; 2] = [
+const TERMINAL_ROWS: [&str; 3] = [
     strings::EDITOR_LABEL_CURSOR_BLINK,
+    strings::EDITOR_LABEL_TEXT_BLINK,
     strings::EDITOR_LABEL_SCROLLBACK,
 ];
 
-/// Opens a profile of `K` that sets the blink and scrollback units, resets the scrollback unit
-/// and saves: the rows show the stored values and the reset reaches the stored profile.
+/// Opens a profile of `K` that sets the cursor blink, text blink and scrollback units, resets
+/// the scrollback unit and saves: the rows show the stored values and the reset reaches the
+/// stored profile.
 fn blink_and_scrollback_round_trip<K: Kind>() {
     let mut f = fixture();
     let id = f.create::<K>("Quiet");
     let mut profile = f.stored::<K>(id);
     let units = profile.terminal_mut().expect("a terminal protocol");
     units.cursor_blink = Some(false);
+    units.text_blink = Some(false);
     units.scrollback_lines = Some(500);
     save_profile(&f.dir, &profile);
     let mut f = fixture_in(f.dir, FieldPolicy::default());
@@ -956,7 +959,7 @@ fn blink_and_scrollback_round_trip<K: Kind>() {
         .iter()
         .filter(|text| *text == strings::EDITOR_RESET_INHERITED)
         .count();
-    assert!(resets >= 2, "{:?}: a reset per set unit", K::PROTOCOL);
+    assert!(resets >= 3, "{:?}: a reset per set unit", K::PROTOCOL);
 
     f.edit::<K>(Edit::Inherit(FieldId::TerminalScrollback));
     f.to::<K>(ShellMessage::Save);
@@ -971,6 +974,12 @@ fn blink_and_scrollback_round_trip<K: Kind>() {
     assert_eq!(units.scrollback_lines, None, "{:?}", K::PROTOCOL);
     assert_eq!(
         units.cursor_blink,
+        Some(false),
+        "{:?}: untouched",
+        K::PROTOCOL
+    );
+    assert_eq!(
+        units.text_blink,
         Some(false),
         "{:?}: untouched",
         K::PROTOCOL

@@ -1850,6 +1850,8 @@ class TerminalGroupSettings(TypedDict):
 	logging: SessionLogging
 	scrollback_lines: int
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
+	text_blink: bool
+	"""Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`."""
 
 class TerminalOverrides(TypedDict):
 	"""How an SSH, Telnet or serial terminal looks, logs and takes input."""
@@ -1864,6 +1866,8 @@ class TerminalOverrides(TypedDict):
 	logging: NotRequired[SessionLogging]
 	scrollback_lines: NotRequired[int | None]
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
+	text_blink: NotRequired[bool | None]
+	"""Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`."""
 
 class TextPage(TypedDict):
 	"""One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter."""

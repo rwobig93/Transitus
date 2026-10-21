@@ -6225,6 +6225,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "text_blink": {
+          "description": "Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -6235,6 +6239,7 @@
         "confirm_multiline_paste",
         "alternate_scroll",
         "cursor_blink",
+        "text_blink",
         "scrollback_lines"
       ],
       "type": "object"
@@ -6297,6 +6302,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "text_blink": {
+          "description": "Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.",
+          "type": [
+            "boolean",
             "null"
           ]
         }

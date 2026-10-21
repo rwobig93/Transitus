@@ -47,6 +47,10 @@ pub struct TerminalSettings {
     /// Whether the cursor blinks; unset follows the protocol profile, then on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_blink: Option<bool>,
+    /// Whether text a program marks as blinking is drawn blinking; unset follows the protocol
+    /// profile, then on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_blink: Option<bool>,
     /// Lines of scrollback history; unset follows the protocol profile, then 10,000. A value
     /// above the maximum is kept as written and clamped when used.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1547,6 +1547,7 @@
 ---@field highlight_profile HighlightProfileChoice
 ---@field logging SessionLogging
 ---@field scrollback_lines integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
+---@field text_blink boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
 
 --- How an SSH, Telnet or serial terminal looks, logs and takes input.
 ---@class TerminalOverrides
@@ -1558,6 +1559,7 @@
 ---@field highlight_profile? HighlightProfileChoice
 ---@field logging? SessionLogging
 ---@field scrollback_lines? integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
+---@field text_blink? boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
 
 --- One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter.
 ---@class TextPage

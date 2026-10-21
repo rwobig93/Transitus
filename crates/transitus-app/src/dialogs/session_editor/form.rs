@@ -66,6 +66,7 @@ pub enum FieldId {
     TerminalAlternateScroll,
     TerminalCursorBlink,
     TerminalScrollback,
+    TerminalTextBlink,
     TabTitle,
     TabTitleTemplate,
     // SSH tab
@@ -153,6 +154,7 @@ impl FieldId {
                 | Self::TerminalAlternateScroll
                 | Self::TerminalCursorBlink
                 | Self::TerminalScrollback
+                | Self::TerminalTextBlink
                 | Self::TabTitle
                 | Self::TabTitleTemplate
         )

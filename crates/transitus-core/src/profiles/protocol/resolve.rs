@@ -108,6 +108,7 @@ impl Layer {
                 confirm_multiline_paste: terminal.confirm_multiline_paste,
                 alternate_scroll: terminal.alternate_scroll,
                 cursor_blink: terminal.cursor_blink,
+                text_blink: terminal.text_blink,
                 scrollback_lines: terminal.scrollback_lines,
             },
             keepalive: KeepaliveOverrides {
@@ -186,6 +187,7 @@ impl Layer {
         );
         set(&mut terminal.alternate_scroll, &units.alternate_scroll);
         set(&mut terminal.cursor_blink, &units.cursor_blink);
+        set(&mut terminal.text_blink, &units.text_blink);
         set(&mut terminal.scrollback_lines, &units.scrollback_lines);
         set(&mut terminal.keepalive_profile, &self.keepalive.keepalive);
         if !self.tab_title.tab_title.is_unset() {

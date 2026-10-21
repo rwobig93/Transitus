@@ -1580,8 +1580,8 @@ mod tests {
 
         assert_eq!(
             ssh,
-            rdp + 9,
-            "profiles x3, logging, the input options x3, the blink and the scrollback come after the connect-through choice"
+            rdp + 10,
+            "profiles x3, logging, the input options x3, the cursor blink, the text blink and the scrollback come after the connect-through choice"
         );
         assert_eq!(telnet, ssh);
         assert_eq!(

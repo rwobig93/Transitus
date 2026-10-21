@@ -342,6 +342,7 @@ impl SessionForm {
             terminal.confirm_multiline_paste = units.confirm_multiline_paste;
             terminal.alternate_scroll = units.alternate_scroll;
             terminal.cursor_blink = units.cursor_blink;
+            terminal.text_blink = units.text_blink;
             terminal.scrollback_lines = units.scrollback_lines;
         }
         if let Some(units) = profile.keepalive() {
@@ -380,6 +381,7 @@ impl SessionForm {
             }
             units.alternate_scroll = terminal.alternate_scroll;
             units.cursor_blink = terminal.cursor_blink;
+            units.text_blink = terminal.text_blink;
             units.scrollback_lines = terminal.scrollback_lines;
         }
         if let Some(units) = profile.keepalive_mut() {

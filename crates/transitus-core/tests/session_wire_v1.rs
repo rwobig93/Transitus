@@ -1162,21 +1162,27 @@ mod written {
             TerminalSettings::default(),
         ));
         assert!(
-            !text.contains("cursor_blink") && !text.contains("scrollback_lines"),
+            !text.contains("cursor_blink")
+                && !text.contains("text_blink")
+                && !text.contains("scrollback_lines"),
             "{text}"
         );
         assert_eq!(blank_back.terminal.cursor_blink, None);
+        assert_eq!(blank_back.terminal.text_blink, None);
         assert_eq!(blank_back.terminal.scrollback_lines, None);
 
         let terminal = TerminalSettings {
             cursor_blink: Some(false),
+            text_blink: Some(false),
             scrollback_lines: Some(3000),
             ..TerminalSettings::default()
         };
         for kind in ["ssh", "telnet", "serial"] {
             let (back, text) = through_store(&session(blank(kind), terminal.clone()));
             assert!(
-                text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+                text.contains("cursor_blink = false")
+                    && text.contains("text_blink = false")
+                    && text.contains("scrollback_lines = 3000"),
                 "{kind}: {text}"
             );
             assert_eq!(back.terminal, terminal, "{kind}");
@@ -1186,6 +1192,7 @@ mod written {
         assert!(with_unknown.contains("future_unit"), "{text}");
         let loaded = toml::from_str::<Session>(&with_unknown).expect("unknown key loads");
         assert_eq!(loaded.terminal.cursor_blink, None);
+        assert_eq!(loaded.terminal.text_blink, None);
     }
 
     /// A blank session stores only what is its own; the build before schema 2 wrote the
@@ -1325,6 +1332,7 @@ mod written {
             confirm_multiline_paste: Some(false),
             alternate_scroll: Some(false),
             cursor_blink: Some(false),
+            text_blink: Some(false),
             scrollback_lines: Some(3000),
             ..TerminalSettings::default()
         };

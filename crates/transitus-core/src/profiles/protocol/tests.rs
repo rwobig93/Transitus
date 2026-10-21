@@ -901,7 +901,9 @@ fn blink_and_scrollback_round_trip_on_the_ssh_telnet_and_serial_kinds() {
         assert_eq!(profiles.store.load(profile.id()).expect("load"), profile);
         let text = toml::to_string(&profile).expect("toml");
         assert!(
-            text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+            text.contains("cursor_blink = false")
+                && text.contains("text_blink = false")
+                && text.contains("scrollback_lines = 3000"),
             "{text}"
         );
         assert!(
@@ -909,13 +911,16 @@ fn blink_and_scrollback_round_trip_on_the_ssh_telnet_and_serial_kinds() {
                 .expect("built-in")
                 .terminal()
                 .is_some_and(|terminal| {
-                    terminal.cursor_blink == Some(true) && terminal.scrollback_lines == Some(10_000)
+                    terminal.cursor_blink == Some(true)
+                        && terminal.text_blink == Some(true)
+                        && terminal.scrollback_lines == Some(10_000)
                 }),
             "the built-in profile spells out the baseline"
         );
     }
     let set = |terminal: &mut TerminalOverrides| {
         terminal.cursor_blink = Some(false);
+        terminal.text_blink = Some(false);
         terminal.scrollback_lines = Some(3000);
     };
     let data = Data::new();

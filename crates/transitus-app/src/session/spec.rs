@@ -1645,6 +1645,7 @@ mod tests {
                 confirm_multiline_paste: Some(true),
                 alternate_scroll: Some(true),
                 cursor_blink: Some(true),
+                text_blink: Some(true),
                 scrollback_lines: Some(10_000),
                 tab_title: TabTitle::app_default(),
             },

@@ -610,7 +610,7 @@ mod tests {
     use crate::widgets::annotated::probe::collect;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 14] = [
+    const SSH_GENERAL: [FieldId; 15] = [
         FieldId::Description,
         FieldId::Folder,
         FieldId::ProtocolProfile,
@@ -624,6 +624,7 @@ mod tests {
         FieldId::SessionLogging,
         FieldId::TerminalCursorBlink,
         FieldId::TerminalScrollback,
+        FieldId::TerminalTextBlink,
         FieldId::TabTitle,
     ];
 
@@ -787,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn the_blink_and_scrollback_rows_are_touched_by_an_edit_and_reset_to_unchanged() {
+    fn the_blink_text_blink_and_scrollback_rows_are_touched_by_an_edit_and_reset_to_unchanged() {
         let (lab, sessions) = two_ssh();
         let (_dir, mut editors, window) = opened(&[lab], &sessions);
 
@@ -796,6 +797,7 @@ mod tests {
             window,
             vec![
                 Message::Edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false)))),
+                Message::Edit(Edit::Terminal(TerminalEdit::TextBlink(Some(false)))),
                 Message::Edit(Edit::Terminal(TerminalEdit::Scrollback("5k".to_owned()))),
             ],
         );
@@ -803,7 +805,12 @@ mod tests {
         let rest: Vec<FieldId> = SSH_GENERAL
             .into_iter()
             .filter(|field| {
-                ![FieldId::TerminalCursorBlink, FieldId::TerminalScrollback].contains(field)
+                ![
+                    FieldId::TerminalCursorBlink,
+                    FieldId::TerminalScrollback,
+                    FieldId::TerminalTextBlink,
+                ]
+                .contains(field)
             })
             .collect();
         assert_eq!(unchanged(&editors, window), rest);
@@ -842,6 +849,7 @@ mod tests {
                 FieldId::SessionLogging,
                 FieldId::TerminalCursorBlink,
                 FieldId::TerminalScrollback,
+                FieldId::TerminalTextBlink,
                 FieldId::TabTitle,
             ],
             "no host, port or jump host (a serial line has none), and no name, notes or protocol"

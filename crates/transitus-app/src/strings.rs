@@ -2625,6 +2625,9 @@ pub const EDITOR_NOTE_CURSOR_BLINK: &str = "A program in the terminal can still 
 pub const EDITOR_LABEL_SCROLLBACK: &str = "Scrollback lines";
 pub const EDITOR_NOTE_SCROLLBACK: &str = "0 keeps no history. Applies when the tab connects or reconnects. A smaller value removes the oldest history on Reconnect.";
 pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
+pub const EDITOR_LABEL_TEXT_BLINK: &str = "Blinking text";
+pub const EDITOR_NOTE_TEXT_BLINK: &str =
+    "Text a program marks as blinking. Also off when the system asks for reduced motion";
 
 pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
     use transitus_core::model::SessionLogging;

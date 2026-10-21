@@ -75,6 +75,10 @@ pub struct QuickConnect {
     /// The host name or address; an IPv6 address has no brackets.
     pub host: String,
     pub port: u16,
+    /// Whether the entry named the port. Without one, `port` is the protocol's standard port and
+    /// a terminal or file connect dials the port of the protocol's default profile instead; a
+    /// restored session key always names the port it connected to.
+    pub port_typed: bool,
 }
 
 impl QuickConnect {
@@ -156,6 +160,7 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
         username,
         host: host.to_owned(),
         port,
+        port_typed: port_text.is_some(),
     })
 }
 
@@ -235,6 +240,17 @@ mod tests {
         assert_eq!(ok(QuickProtocol::Vnc, "kvm"), ("kvm".into(), 5900));
         assert_eq!(ok(QuickProtocol::Sftp, "files"), ("files".into(), 22));
         assert_eq!(ok(QuickProtocol::Ftp, "files"), ("files".into(), 21));
+    }
+
+    #[test]
+    fn the_request_says_whether_the_port_was_typed() {
+        let typed = |input: &str| parse(QuickProtocol::Ssh, input).expect("valid").port_typed;
+        for input in ["host", "alice@host", "2001:db8::1", "[2001:db8::1]"] {
+            assert!(!typed(input), "{input}");
+        }
+        for input in ["host:22", "alice@host:2222", "[::1]:22"] {
+            assert!(typed(input), "{input}");
+        }
     }
 
     #[test]

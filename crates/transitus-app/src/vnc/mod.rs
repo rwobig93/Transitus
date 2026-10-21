@@ -511,6 +511,7 @@ impl VncSessions {
                         username,
                         host,
                         port,
+                        port_typed: true,
                     },
                     env.proxy,
                 ),

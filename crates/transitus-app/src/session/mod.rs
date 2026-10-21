@@ -68,6 +68,7 @@ use std::time::{Instant, SystemTime};
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::model::{SessionId, SessionLogging, TerminalSettings};
+use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
@@ -804,10 +805,34 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
-        match ConnectSpec::quick(request, &effective.proxy) {
+        match self.quick_spec(request, effective, locked) {
             Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
             Err(error) => self.refuse(&error),
         }
+    }
+
+    /// The protocol profiles as stored now, which every spec resolves its session over.
+    fn protocol_profiles(
+        &self,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> ProtocolProfileSet {
+        spec::protocol_profiles(
+            self.data_dir.as_deref(),
+            effective,
+            locked,
+            &self.tab_title_default.get(),
+        )
+    }
+
+    fn quick_spec(
+        &self,
+        request: &QuickConnect,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Result<ConnectSpec, SpecError> {
+        let profiles = self.protocol_profiles(effective, locked);
+        ConnectSpec::quick(request, &profiles, &effective.proxy)
     }
 
     fn saved_spec(
@@ -817,8 +842,10 @@ impl Sessions {
         locked: &LockedFields,
     ) -> Result<ConnectSpec, SpecError> {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
-        let SavedSession { store, session } = SavedSession::read(dir, id)?;
-        let mut spec = ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)?;
+        let profiles = self.protocol_profiles(effective, locked);
+        let SavedSession { store, session } = SavedSession::read(dir, id)?.resolved(&profiles);
+        let mut spec =
+            ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;
         spec.folder = spec::folder_for_title(dir, &session, &self.tab_title_default.get());
         Ok(spec)
     }
@@ -945,12 +972,22 @@ impl Sessions {
     }
 
     /// Gives every open terminal the colors its profile holds now (a profile was saved, deleted
-    /// or made the default); nothing reconnects and tabs that are not terminals are skipped.
-    pub fn reapply_color_profiles(&self, windows: &mut WindowModes) {
-        let colors = ColorProfiles::new(self.data_dir.as_deref());
+    /// or made the default): the color profile its session resolves to now, else (the saved
+    /// session is gone) the one it connected with. Nothing reconnects and tabs that are not
+    /// terminals are skipped.
+    pub fn reapply_color_profiles(
+        &self,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) {
+        let dir = self.data_dir.as_deref();
+        let profiles = self.protocol_profiles(effective, locked);
+        let colors = ColorProfiles::new(dir);
         for (tab, entry) in &self.entries {
             if let Some(terminal) = windows.terminal_mut(*tab) {
-                colors.apply(terminal, &entry.spec.terminal);
+                let now = entry.spec.key.terminal(dir, &profiles);
+                colors.apply(terminal, now.as_ref().unwrap_or(&entry.spec.terminal));
             }
         }
     }
@@ -1240,10 +1277,10 @@ impl Sessions {
     }
 
     /// The spec a reconnect of a tab that connected with `current` uses: a saved session as the
-    /// store holds it now, `current` itself for a quick tab or a deleted session (after a
-    /// notice). It never asks for a username again: the name `current` connected with stands
-    /// in for the prompt. `None` when the session cannot be connected any more, after a notice
-    /// says why.
+    /// store holds it now, `current` itself for a deleted session (after a notice), and for a
+    /// quick tab `current` with the terminal settings the protocol's default profile gives now.
+    /// It never asks for a username again: the name `current` connected with stands in for the
+    /// prompt. `None` when the session cannot be connected any more, after a notice says why.
     pub fn spec_again(
         &mut self,
         current: &ConnectSpec,
@@ -1251,7 +1288,12 @@ impl Sessions {
         locked: &LockedFields,
     ) -> Option<ConnectSpec> {
         let SessionKey::Saved(id) = current.key else {
-            return Some(current.clone());
+            let mut spec = current.clone();
+            let profiles = self.protocol_profiles(effective, locked);
+            if let Some(terminal) = current.key.terminal(None, &profiles) {
+                spec.terminal = terminal;
+            }
+            return Some(spec);
         };
         let spec = match self.saved_spec(id, effective, locked) {
             Ok(spec) => spec,
@@ -1660,7 +1702,7 @@ impl Sessions {
         for (tab, key) in tabs {
             let spec = match key.parse::<SessionKey>() {
                 Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective, locked),
-                Ok(SessionKey::Quick(quick)) => ConnectSpec::quick(&quick, &effective.proxy),
+                Ok(SessionKey::Quick(quick)) => self.quick_spec(&quick, effective, locked),
                 Err(()) => continue,
             };
             effects = effects.and(match spec {

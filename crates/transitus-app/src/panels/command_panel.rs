@@ -1143,7 +1143,9 @@ mod tests {
                     username: None,
                     host: format!("host{n}"),
                     port: 23,
+                    port_typed: true,
                 },
+                &crate::session::spec::no_profiles(),
                 &ProxyMode::System,
             )
             .expect("spec");

@@ -19,10 +19,12 @@ use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::{
     ConnectSpec, Harness, SSH_PASSWORD, SshServer, TabId, TelnetServer, connect, is_connected,
-    saved, screen, ssh_config, ssh_spec, states_until, system, telnet_spec, wait_for_screen,
+    quick_over, saved, screen, ssh_config, states_until, system, wait_for_screen,
 };
 use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
+use crate::panels::session_tree::QuickProtocol;
 use crate::session::prompt::PromptHub;
+use crate::session::spec::profiles_in;
 
 const QUICK: Duration = Duration::from_millis(100);
 const PATIENT: Duration = Duration::from_millis(600);
@@ -80,6 +82,26 @@ impl Profiles {
         connector.env.data_dir = Some(self.path().to_path_buf());
         Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
     }
+
+    /// A quick SSH connect to `server` as alice, resolved over the profiles stored here (the
+    /// default keepalive profile reaches it through the resolver).
+    fn ssh_spec(&self, server: &SshServer) -> ConnectSpec {
+        quick_over(
+            &profiles_in(self.path()),
+            QuickProtocol::Ssh,
+            server.addr.port(),
+        )
+        .with_username("alice")
+    }
+
+    /// A quick Telnet connect to `server`, resolved over the profiles stored here.
+    fn telnet_spec(&self, server: &TelnetServer) -> ConnectSpec {
+        quick_over(
+            &profiles_in(self.path()),
+            QuickProtocol::Telnet,
+            server.addr.port(),
+        )
+    }
 }
 
 fn literal(marker: &str) -> KeepaliveSequence {
@@ -122,7 +144,7 @@ async fn direct_ssh_sends_the_custom_payload_when_idle_and_not_while_typing() {
     profiles.make_default(&profiles.add(literal("SSHKA"), PATIENT));
     let mut h = profiles.harness(Some(&server));
 
-    let tab = connect(&mut h, ssh_spec(&server));
+    let tab = connect(&mut h, profiles.ssh_spec(&server));
 
     idle_only(&mut h, tab, "SSHKA").await;
 }
@@ -137,9 +159,15 @@ async fn ssh_through_a_jump_host_sends_the_custom_payload_when_idle_and_not_whil
     let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System, false)
-        .expect("chain")
-        .with_username("alice");
+    let spec = ConnectSpec::from_session(
+        &target,
+        &profiles_in(profiles.path()),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice");
     let mut h = profiles.harness(Some(&server));
 
     let tab = connect(&mut h, spec);
@@ -154,7 +182,7 @@ async fn telnet_sends_the_custom_payload_when_idle_and_not_while_typing() {
     profiles.make_default(&profiles.add(literal("TELNETKA"), PATIENT));
     let mut h = profiles.harness(None);
 
-    let tab = connect(&mut h, telnet_spec(&server));
+    let tab = connect(&mut h, profiles.telnet_spec(&server));
 
     idle_only(&mut h, tab, "TELNETKA").await;
 }
@@ -165,7 +193,7 @@ async fn the_sessions_keepalive_profile_is_used_instead_of_the_default() {
     let profiles = Profiles::new();
     profiles.make_default(&profiles.add(literal("DEFAULTKA"), QUICK));
     let chosen = profiles.add(literal("CHOSENKA"), QUICK);
-    let mut spec = telnet_spec(&server);
+    let mut spec = profiles.telnet_spec(&server);
     spec.terminal.keepalive_profile = Some(ProfileChoice::Use(chosen.id));
     let mut h = profiles.harness(None);
 
@@ -184,7 +212,7 @@ async fn an_unknown_key_name_sends_nothing_and_keeps_the_session_connected() {
     profiles.make_default(&profiles.add(KeepaliveSequence::Keys(vec!["Hyper".into()]), QUICK));
     let mut h = profiles.harness(None);
 
-    let tab = connect(&mut h, telnet_spec(&server));
+    let tab = connect(&mut h, profiles.telnet_spec(&server));
     states_until(&mut h, tab, is_connected).await;
     pump_for(&mut h, QUICK * 5).await;
 

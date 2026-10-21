@@ -1,6 +1,20 @@
 //! What to connect: a [`ConnectSpec`] resolved from a saved session or a quick connect, and
 //! the opaque key a session tab carries so a restored layout can connect it again.
 //!
+//! # Resolution
+//!
+//! A terminal or file connect resolves its session through the protocol profiles
+//! ([`protocol_profiles`], read again for every connect and reconnect): each unit is the
+//! session's own value, else its configured profile's (or the protocol default profile's), else
+//! the legacy tier (the default color, highlight, keepalive and algorithm profiles and the
+//! Settings values), else the admin policy baseline, else the built-in value. A spec holds
+//! resolved values only: port, credential, user name, auth method, algorithms, options and
+//! forwards, connect through and the terminal settings. Jump hosts resolve the same way
+//! ([`ResolvingLookup`]), so a hop's port, credential and user name come from its own profile,
+//! and the loop check and hop limit cover inherited jump hosts. The admin forwarding gate and
+//! the proxy lock apply to the resolved values. A quick connect resolves over the protocol's
+//! default profile and inherits no credential, jump host or forwards ([`ConnectSpec::quick`]).
+//!
 //! # Model gaps
 //!
 //! The model stores no Telnet or RDP username; SSH, SFTP, SCP, VNC and FTP sessions store one.
@@ -12,9 +26,10 @@
 //!
 //! The username a connect uses is the first of:
 //!
-//! 1. the session's own saved username, where the protocol model has one (SSH, SFTP, SCP, VNC,
-//!    FTP), or the `user@` typed into the connect bar for a quick connect (SSH, RDP and VNC;
-//!    quick keys carry it, so step 3 never crosses users of one host);
+//! 1. the session's resolved username (its own, else its profile's), where the protocol model
+//!    has one (SSH, SFTP, SCP, VNC, FTP), or the `user@` typed into the connect bar for a quick
+//!    connect (SSH, RDP and VNC; quick keys carry it, so step 3 never crosses users of one host),
+//!    else the default profile's;
 //! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
 //!    connect so an edit of the credential applies to the next one;
 //! 3. a name typed earlier this run for the same session key (in memory, never saved);
@@ -31,13 +46,18 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
-    CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSecurity, FtpSessionConfig,
-    ProtocolConfig, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
-    SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings, TelnetSessionConfig,
+    ColorProfile, CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig,
+    HighlightProfile, KeepaliveProfile, ProtocolConfig, ProxyChoice, RdpSessionConfig,
+    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+    SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
     TerminalSettings, TransferMode,
 };
-use transitus_core::profiles::ProtocolProfileSet;
-use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
+use transitus_core::profiles::{
+    DefaultProfiles, FileDefaults, LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet,
+};
+use transitus_core::settings::{
+    EffectiveSettings, LockedFields, ProxyConfig, ProxyMode, SystemProxy,
+};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_ssh::forward::ForwardPolicy;
@@ -66,7 +86,7 @@ pub struct SshTarget {
     /// Jump hosts and proxies before the destination; `None` connects directly.
     pub chain: Option<ProxyChain>,
     /// Forwards, agent and X11 forwarding, inline algorithms and Kerberos delegation, resolved;
-    /// all off for a quick connect.
+    /// a quick connect never has forwards.
     pub options: SshOptionSettings,
     /// What the policy allows the session's forwards: loopback binds only until the connect
     /// path sets the effective policy ([`ConnectSpec::with_forward_policy`]).
@@ -103,6 +123,41 @@ pub enum Target {
     Serial(SerialSessionConfig),
 }
 
+impl SshTarget {
+    /// The target of the resolved `ssh` ([`ProtocolProfileSet::materialise`]), signing in with
+    /// `credential` through `chain`; its forwards stay loopback-only until the connect path sets
+    /// the policy.
+    fn of(
+        ssh: &SshSessionConfig,
+        credential: Option<CredentialRef>,
+        chain: Option<ProxyChain>,
+    ) -> Self {
+        Self {
+            host: ssh.host.clone(),
+            port: ssh.dial_port(),
+            username: ssh.login_name().map(str::to_owned),
+            auth_method: ssh.connection_settings().auth_method,
+            credential,
+            algorithm_profile: ssh.algorithm_profile,
+            transfer_mode: ssh.extras_settings().transfer_mode,
+            chain,
+            options: ssh.options.effective(),
+            forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+            denied: Vec::new(),
+        }
+    }
+}
+
+impl FtpTarget {
+    /// `ftp` with every setting at its value; a user name left empty (explicitly none) is no
+    /// name, so the credential's or `anonymous` signs in.
+    fn config(ftp: &FtpSessionConfig) -> FtpSessionConfig {
+        let mut config = ftp.with_settings(ftp.settings());
+        config.username = config.username.filter(|name| !name.is_empty());
+        config
+    }
+}
+
 /// The file-manager tab a file session opens instead of a terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileProtocol {
@@ -121,7 +176,8 @@ pub struct ConnectSpec {
     pub key: SessionKey,
     pub title: String,
     pub target: Target,
-    /// The session's terminal profile and logging choices; the defaults for a quick connect.
+    /// The session's terminal profile and logging choices, resolved; a quick connect's come from
+    /// its protocol's default profile.
     pub terminal: TerminalSettings,
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
@@ -154,15 +210,21 @@ impl ConnectSpec {
         }
     }
 
-    /// A saved session. `lookup` resolves jump-host sessions; `proxy` is the app-wide proxy;
-    /// `locked_proxy` (the policy locks the proxy) ignores the session's own jump host.
+    /// A saved session, connected with its effective settings: each unit the session leaves
+    /// unset comes from its protocol profile ([`ProtocolProfileSet::materialise`]). `lookup`
+    /// finds jump-host sessions, which resolve the same way; `proxy` is the app-wide proxy;
+    /// `locked_proxy` (the policy locks the proxy) ignores the jump host the session sets or
+    /// inherits.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
+        profiles: &ProtocolProfileSet,
         lookup: &L,
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
-        let chain = || resolve_chain(session, lookup, proxy, locked_proxy);
+        let session = &profiles.materialise(session);
+        let lookup = ResolvingLookup::new(lookup, profiles);
+        let chain = || resolve_chain(session, &lookup, proxy, locked_proxy);
         let connection = session.protocol.effective_connection();
         let files = match &session.protocol {
             ProtocolConfig::Sftp(_) => Some(FileProtocol::Sftp),
@@ -172,19 +234,11 @@ impl ConnectSpec {
         };
         let target = match &session.protocol {
             ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
-                Target::Ssh(SshTarget {
-                    host: ssh.host.clone(),
-                    port: ssh.dial_port(),
-                    username: ssh.login_name().map(str::to_owned),
-                    auth_method: ssh.connection_settings().auth_method,
-                    credential: connection.login.credential.id(),
-                    algorithm_profile: ssh.algorithm_profile,
-                    transfer_mode: ssh.extras_settings().transfer_mode,
-                    chain: chain()?,
-                    options: ssh.options.effective(),
-                    forward_policy: ForwardPolicy::LOOPBACK_ONLY,
-                    denied: Vec::new(),
-                })
+                Target::Ssh(SshTarget::of(
+                    ssh,
+                    connection.login.credential.id(),
+                    chain()?,
+                ))
             }
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.with_settings(telnet.settings()),
@@ -193,7 +247,7 @@ impl ConnectSpec {
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
             ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget {
-                config: ftp.with_settings(ftp.settings()),
+                config: FtpTarget::config(ftp),
                 chain: chain()?,
             }),
             ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
@@ -211,67 +265,56 @@ impl ConnectSpec {
         })
     }
 
-    /// A quick connect: no saved session, so no credential, jump host or algorithm profile;
-    /// the app-wide proxy still applies. An SSH user typed with the host logs in without the
-    /// username prompt; a Telnet device asks for its login in the terminal, so the user only
-    /// names the tab. A quick FTP connect uses explicit FTPS (`AUTH TLS`), never plain FTP.
-    pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
-        let chain = quick_chain(&request.host, request.port, proxy)
-            .map_err(|err| SpecError::Chain(err.to_string()))?;
-        let files = match request.protocol {
-            QuickProtocol::Sftp => Some(FileProtocol::Sftp),
-            QuickProtocol::Ftp => Some(FileProtocol::Ftp),
-            QuickProtocol::Ssh
-            | QuickProtocol::Telnet
-            | QuickProtocol::Rdp
-            | QuickProtocol::Vnc => None,
+    /// A quick connect: no saved session, so it resolves over the protocol's default profile
+    /// ([`quick_session`]). The app-wide proxy still applies. An SSH user typed with the host
+    /// logs in without the username prompt; a Telnet device asks for its login in the terminal,
+    /// so the user only names the tab. A quick FTP connect uses explicit FTPS (`AUTH TLS`)
+    /// unless the default profile chooses another security. The key names the port dialled, so
+    /// a restored tab dials it again.
+    pub fn quick(
+        request: &QuickConnect,
+        profiles: &ProtocolProfileSet,
+        proxy: &ProxyMode,
+    ) -> Result<Self, SpecError> {
+        let session = quick_session(request, profiles)?;
+        let port = session
+            .protocol
+            .endpoint()
+            .map_or(request.port, |(_, port)| port);
+        let request = QuickConnect {
+            port,
+            port_typed: true,
+            ..request.clone()
         };
-        let target = match request.protocol {
-            QuickProtocol::Ssh | QuickProtocol::Sftp => Target::Ssh(SshTarget {
-                host: request.host.clone(),
-                port: request.port,
-                username: request.username.clone(),
-                auth_method: SshAuthMethod::PublicKey,
-                credential: None,
-                algorithm_profile: None,
-                transfer_mode: TransferMode::default(),
-                chain,
-                options: SshOptionSettings::default(),
-                forward_policy: ForwardPolicy::LOOPBACK_ONLY,
-                denied: Vec::new(),
-            }),
-            QuickProtocol::Telnet => Target::Telnet {
-                config: TelnetSessionConfig {
-                    host: request.host.clone(),
-                    port: Some(request.port),
-                    terminal_type: Some(
-                        transitus_telnet::negotiate::FALLBACK_TERMINAL_TYPE.to_owned(),
-                    ),
-                    credential: None,
-                    proxy: None,
-                    allow_cleartext_credential: None,
+        let chain = quick_chain(&request.host, port, proxy)
+            .map_err(|err| SpecError::Chain(err.to_string()))?;
+        let (target, files) = match &session.protocol {
+            ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) => (
+                Target::Ssh(SshTarget::of(ssh, None, chain)),
+                matches!(session.protocol, ProtocolConfig::Sftp(_)).then_some(FileProtocol::Sftp),
+            ),
+            ProtocolConfig::Telnet(telnet) => (
+                Target::Telnet {
+                    config: telnet.with_settings(telnet.settings()),
+                    chain,
+                    username: None,
                 },
-                chain,
-                username: None,
-            },
-            QuickProtocol::Ftp => Target::Ftp(FtpTarget {
-                config: FtpSessionConfig {
-                    host: request.host.clone(),
-                    port: Some(request.port),
-                    security: Some(FtpSecurity::ExplicitTls),
-                    username: request.username.clone(),
-                    ..FtpSessionConfig::default()
-                },
-                chain,
-            }),
-            QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
-            QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
+                None,
+            ),
+            ProtocolConfig::Ftp(ftp) => (
+                Target::Ftp(FtpTarget {
+                    config: FtpTarget::config(ftp),
+                    chain,
+                }),
+                Some(FileProtocol::Ftp),
+            ),
+            other => return Err(SpecError::Unsupported(other.kind_label())),
         };
         Ok(Self {
             key: SessionKey::Quick(request.clone()),
             title: request.title(),
             target,
-            terminal: TerminalSettings::default(),
+            terminal: session.terminal,
             unattended: false,
             folder: None,
             files,
@@ -482,7 +525,9 @@ fn resolve_chain<L: SessionLookup + ?Sized>(
 /// The chain of saved `session`: its own jump hosts and proxy, then the app-wide `proxy`. While
 /// the admin policy locks the proxy (`locked_proxy`) the session's own jump hosts are ignored
 /// and only the app-wide proxy applies, so a session file edited outside the app cannot route
-/// around the administrator's proxy. `None` is a direct connection.
+/// around the administrator's proxy. `None` is a direct connection. Inherited jump hosts count
+/// when `session` is resolved ([`ProtocolProfileSet::materialise`]) and `lookup` resolves the
+/// hops ([`ResolvingLookup`]).
 pub fn session_chain<L: SessionLookup + ?Sized>(
     session: &Session,
     lookup: &L,
@@ -559,6 +604,132 @@ pub fn quick_chain(
         .transpose()
 }
 
+/// The session a quick connect stands for: what was typed (host, the port when typed, `user@`)
+/// over the protocol's default profile, with every unit at its effective value. A quick connect
+/// takes the profile's behaviour, port and user name, never its jump host or proxy (the
+/// app-wide proxy applies, [`quick_chain`]) or its forwards. It takes the profile's credential
+/// only over Telnet or FTP and only when the profile allows sending it unencrypted
+/// (`allow_cleartext_credential`); an FTP connect takes the profile's user name only then too.
+/// RDP and VNC have their own quick connects.
+fn quick_session(
+    request: &QuickConnect,
+    profiles: &ProtocolProfileSet,
+) -> Result<Session, SpecError> {
+    let host = request.host.clone();
+    let port = request.port_typed.then_some(request.port);
+    let ssh = || SshSessionConfig {
+        host: host.clone(),
+        port,
+        auth_method: None,
+        algorithm_profile: None,
+        credential: None,
+        proxy: None,
+        username: request.username.clone(),
+        transfer_mode: None,
+        options: SshSessionOptions::default(),
+    };
+    let protocol = match request.protocol {
+        QuickProtocol::Ssh => ProtocolConfig::Ssh(ssh()),
+        QuickProtocol::Sftp => ProtocolConfig::Sftp(ssh()),
+        QuickProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            host,
+            port,
+            terminal_type: None,
+            credential: None,
+            proxy: None,
+            allow_cleartext_credential: None,
+        }),
+        QuickProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
+            host,
+            port,
+            security: None,
+            username: request.username.clone(),
+            credential: None,
+            passive: None,
+            proxy: None,
+            allow_cleartext_credential: None,
+        }),
+        QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
+        QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
+    };
+    let typed = Session {
+        id: SessionId::random(),
+        name: request.title(),
+        folder: None,
+        tags: Vec::new(),
+        protocol,
+        schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+    };
+    let cleartext = profiles
+        .resolve(&typed)
+        .cleartext
+        .is_some_and(|cleartext| cleartext.settings.allow_cleartext_credential);
+    let mut session = profiles.materialise(&typed);
+    if let Some(proxy) = session.protocol.proxy_mut() {
+        *proxy = Some(ProxyChoice::Direct);
+    }
+    match &mut session.protocol {
+        ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) => {
+            ssh.credential = Some(CredentialChoice::None);
+            ssh.options.forwards = Some(Vec::new());
+        }
+        ProtocolConfig::Telnet(telnet) if !cleartext => {
+            telnet.credential = Some(CredentialChoice::None);
+        }
+        ProtocolConfig::Ftp(ftp) if !cleartext => {
+            ftp.credential = Some(CredentialChoice::None);
+            ftp.username.clone_from(&request.username);
+        }
+        _ => {}
+    }
+    Ok(session)
+}
+
+/// The protocol profiles a connect resolves sessions over, read now: the profiles and default
+/// profiles stored under `data_dir` (none without one), the admin policy baseline and the legacy
+/// tier (the default color, highlight, keepalive and algorithm profiles and the Settings values
+/// protocol profiles take over, with `app_tab_title` as the app-wide tab title: the handle the
+/// registries share, [`SharedTabTitle`]). Read per connect, so a profile edit reaches the next
+/// connect and reconnect.
+pub fn protocol_profiles(
+    data_dir: Option<&Path>,
+    effective: &EffectiveSettings,
+    locked: &LockedFields,
+    app_tab_title: &TabTitle,
+) -> ProtocolProfileSet {
+    let policy = PolicyBaseline::from_settings(effective, locked);
+    let defaults = data_dir.map(kind_defaults).unwrap_or_default();
+    let mut legacy = LegacyTier::from_settings(effective, &defaults);
+    legacy.tab_title.clone_from(app_tab_title);
+    match data_dir {
+        Some(dir) => ProtocolProfileSet::load(dir, &policy, Some(&legacy)),
+        None => ProtocolProfileSet::new(&policy, Some(&legacy)),
+    }
+}
+
+/// The default color, highlight, keepalive and algorithm profiles under `dir`; none when they
+/// cannot be read (logged).
+fn kind_defaults(dir: &Path) -> ProfileDefaults {
+    match FileDefaults::open(dir) {
+        Ok(defaults) => ProfileDefaults {
+            color: defaults.default_id::<ColorProfile>(),
+            highlight: defaults.default_id::<HighlightProfile>(),
+            keepalive: defaults.default_id::<KeepaliveProfile>(),
+            ssh_config: defaults.default_id::<SshConfigProfile>(),
+            ..ProfileDefaults::default()
+        },
+        Err(err) => {
+            tracing::warn!(error = %err, "the default profiles could not be read");
+            ProfileDefaults::default()
+        }
+    }
+}
+
 /// The app-wide proxy for a connection that dials `host:port` first. `Custom` is that proxy for
 /// every target. `System` follows the operating system's proxy, read now so a change in the
 /// system settings applies to the next connection; its bypass list and loopback targets connect
@@ -607,6 +778,28 @@ pub(crate) mod test_proxy {
             INJECTED.with(|injected| *injected.borrow_mut() = SystemProxy::default());
         }
     }
+}
+
+/// The protocol profiles of a connect without a data directory under the default settings:
+/// no stored or default profile, so every unit a session leaves unset gets its built-in value.
+#[cfg(test)]
+pub(crate) fn no_profiles() -> ProtocolProfileSet {
+    test_profiles(None)
+}
+
+/// [`no_profiles`] over the profiles and default profiles stored under `dir`.
+#[cfg(test)]
+pub(crate) fn profiles_in(dir: &Path) -> ProtocolProfileSet {
+    test_profiles(Some(dir))
+}
+
+#[cfg(test)]
+fn test_profiles(dir: Option<&Path>) -> ProtocolProfileSet {
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    let (effective, locked) =
+        resolve_settings(&AdminPolicy::default(), None, &UserSettings::default());
+    protocol_profiles(dir, &effective, &locked, &effective.tab_title)
 }
 
 /// A credential's username as the vault holds it, read at connect time (see the module docs
@@ -728,19 +921,11 @@ impl<L: SessionLookup + ?Sized> SessionLookup for WithoutOwnProxy<'_, L> {
 /// A lookup that hands out every session with each unit at its effective value, so the chain
 /// resolution dials the jump host, port, credential and user name a session inherits from its
 /// protocol profile, and its loop check and hop limit cover what is inherited.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the connect path reads sessions through it next")
-)]
 pub struct ResolvingLookup<'a, L: ?Sized> {
     inner: &'a L,
     profiles: &'a ProtocolProfileSet,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the connect path reads sessions through it next")
-)]
 impl<'a, L: ?Sized> ResolvingLookup<'a, L> {
     pub fn new(inner: &'a L, profiles: &'a ProtocolProfileSet) -> Self {
         Self { inner, profiles }
@@ -958,7 +1143,29 @@ impl FromStr for SessionKey {
             username,
             host,
             port,
+            port_typed: true,
         }))
+    }
+}
+
+impl SessionKey {
+    /// The terminal settings the session behind this key resolves to over `profiles` now: a
+    /// saved session as the store under `dir` holds it (`None` once it is gone or unreadable),
+    /// a quick connect over its protocol's default profile.
+    pub fn terminal(
+        &self,
+        dir: Option<&Path>,
+        profiles: &ProtocolProfileSet,
+    ) -> Option<TerminalSettings> {
+        match self {
+            Self::Saved(id) => {
+                let saved = SavedSession::found(dir?, *id)?;
+                Some(profiles.materialise(&saved.session).terminal)
+            }
+            Self::Quick(request) => quick_session(request, profiles)
+                .ok()
+                .map(|session| session.terminal),
+        }
     }
 }
 
@@ -1036,6 +1243,15 @@ impl SavedSession {
         }
     }
 
+    /// This read with every unit of the session at its effective value over `profiles`
+    /// ([`ProtocolProfileSet::materialise`]).
+    pub fn resolved(self, profiles: &ProtocolProfileSet) -> Self {
+        Self {
+            session: profiles.materialise(&self.session),
+            store: self.store,
+        }
+    }
+
     /// The serial settings to connect with: the session must still be a serial session with
     /// a port.
     pub fn serial(&self) -> Result<&SerialSessionConfig, SavedStop> {
@@ -1094,8 +1310,8 @@ mod tests {
     use std::collections::HashMap;
 
     use transitus_core::model::{
-        DataBits, FlowControl, FolderId, Parity, ProfileChoice, ProxyRef, SocksVersion,
-        SshSessionConfig, SshSessionOptions, StopBits, TerminalSettings,
+        DataBits, FlowControl, FolderId, FtpSecurity, Parity, ProfileChoice, ProxyRef,
+        SocksVersion, SshSessionConfig, SshSessionOptions, StopBits, TerminalSettings,
     };
     use transitus_core::settings::{ProxyConfig, ProxyKind};
 
@@ -1177,6 +1393,7 @@ mod tests {
                 username: None,
                 host: "host".into(),
                 port: 22,
+                port_typed: true,
             })
             .to_string(),
             RdpKey::Quick {
@@ -1202,9 +1419,14 @@ mod tests {
     #[test]
     fn a_saved_ssh_session_needs_a_username_and_connects_directly() {
         let session = ssh_session("core", None);
-        let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                .unwrap();
+        let spec = ConnectSpec::from_session(
+            &session,
+            &crate::session::spec::no_profiles(),
+            &store(&[&session]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
         assert_eq!(spec.protocol(), Protocol::Ssh);
         assert!(spec.needs_username());
@@ -1233,9 +1455,14 @@ mod tests {
             let mut config = session.protocol.ssh().unwrap().clone();
             config.username = Some("  deploy ".into());
             session.protocol = wrap(config.clone());
-            let spec =
-                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                    .unwrap();
+            let spec = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[&session]),
+                &ProxyMode::System,
+                false,
+            )
+            .unwrap();
             assert!(!spec.needs_username());
             assert_eq!(spec.username(), Some("deploy"));
             assert_eq!(spec.endpoint(), "deploy@core.lan:22");
@@ -1245,6 +1472,7 @@ mod tests {
                 session.protocol = wrap(config.clone());
                 let spec = ConnectSpec::from_session(
                     &session,
+                    &crate::session::spec::no_profiles(),
                     &store(&[&session]),
                     &ProxyMode::System,
                     false,
@@ -1265,11 +1493,29 @@ mod tests {
             ..TerminalSettings::default()
         };
 
-        let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                .unwrap();
+        let spec = ConnectSpec::from_session(
+            &session,
+            &crate::session::spec::no_profiles(),
+            &store(&[&session]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
-        assert_eq!(spec.terminal, session.terminal);
+        assert_eq!(
+            spec.terminal,
+            TerminalSettings {
+                color_profile: session.terminal.color_profile,
+                highlight_profile: Some(ProfileChoice::Off),
+                keepalive_profile: Some(ProfileChoice::Off),
+                logging: transitus_core::model::SessionLogging::On,
+                copy_on_select: Some(false),
+                confirm_multiline_paste: Some(true),
+                alternate_scroll: Some(true),
+                tab_title: TabTitle::app_default(),
+            },
+            "the session's own choices, every other unit resolved (no default profiles here)"
+        );
     }
 
     fn ssh_target(spec: &ConnectSpec) -> &SshTarget {
@@ -1298,9 +1544,14 @@ mod tests {
             ssh.options = options.clone();
         }
 
-        let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                .unwrap();
+        let spec = ConnectSpec::from_session(
+            &session,
+            &crate::session::spec::no_profiles(),
+            &store(&[&session]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
         assert_eq!(ssh_target(&spec).options, options.effective());
         assert_eq!(
             ssh_target(&spec).forward_policy,
@@ -1316,7 +1567,9 @@ mod tests {
                 username: None,
                 host: "h".into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &ProxyMode::System,
         )
         .unwrap();
@@ -1341,9 +1594,14 @@ mod tests {
         if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
             ssh.options = options.clone();
         }
-        let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                .unwrap();
+        let spec = ConnectSpec::from_session(
+            &session,
+            &crate::session::spec::no_profiles(),
+            &store(&[&session]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
         let open = spec
             .clone()
@@ -1387,8 +1645,14 @@ mod tests {
     }
 
     fn v1_spec(stem: &str) -> ConnectSpec {
-        ConnectSpec::from_session(&v1_session(stem), &store(&[]), &ProxyMode::System, true)
-            .expect("a spec")
+        ConnectSpec::from_session(
+            &v1_session(stem),
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            true,
+        )
+        .expect("a spec")
     }
 
     fn fixture_id(n: u128) -> uuid::Uuid {
@@ -1411,7 +1675,9 @@ mod tests {
         assert_eq!(ssh.credential, Some(CredentialRef(fixture_id(106))));
         assert_eq!(
             ssh.algorithm_profile,
-            Some(SshConfigProfileId(fixture_id(105)))
+            None,
+            "the stored profile {:?} gives way to the custom set, the session's algorithms unit",
+            SshConfigProfileId(fixture_id(105))
         );
         assert_eq!(ssh.transfer_mode, TransferMode::SftpWithScpFallback);
         assert_eq!(ssh.options.forwards.len(), 3);
@@ -1469,8 +1735,16 @@ mod tests {
         assert_eq!(ssh.transfer_mode, TransferMode::Sftp);
         assert!(ssh.options.forwards.is_empty() && !ssh.options.agent_forwarding);
         assert!(!ssh.options.delegate_credentials && ssh.options.x11.mode == X11Mode::Off);
-        assert_eq!(minimal.terminal.logging, SessionLogging::Inherit);
-        assert_eq!(minimal.terminal.color_profile, None);
+        assert_eq!(
+            minimal.terminal.logging,
+            SessionLogging::Off,
+            "resolved from the default setting"
+        );
+        assert_eq!(
+            minimal.terminal.color_profile,
+            Some(ProfileChoice::Off),
+            "no default color profile"
+        );
 
         let agent = v1_spec("ssh-agent-only");
         let ssh = ssh_target(&agent);
@@ -1518,8 +1792,14 @@ mod tests {
             config.auth_method = None;
             config.transfer_mode = None;
         }
-        let spec =
-            ConnectSpec::from_session(&ssh, &store(&[]), &ProxyMode::System, false).expect("ssh");
+        let spec = ConnectSpec::from_session(
+            &ssh,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("ssh");
         assert_eq!(ssh_target(&spec).auth_method, SshAuthMethod::PublicKey);
         assert_eq!(ssh_target(&spec).transfer_mode, TransferMode::Sftp);
 
@@ -1534,8 +1814,14 @@ mod tests {
             }),
             ..ssh
         };
-        let spec = ConnectSpec::from_session(&telnet, &store(&[]), &ProxyMode::System, false)
-            .expect("telnet");
+        let spec = ConnectSpec::from_session(
+            &telnet,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("telnet");
         let Target::Telnet { config, .. } = &spec.target else {
             panic!("{spec:?}");
         };
@@ -1558,7 +1844,8 @@ mod tests {
         );
         assert_eq!(
             telnet.terminal.tab_title.mode,
-            transitus_core::tab_title::TabTitleMode::Inherit
+            transitus_core::tab_title::TabTitleMode::NameAndHost,
+            "the app setting, resolved"
         );
 
         let spec = v1_spec("serial");
@@ -1972,6 +2259,7 @@ mod tests {
 
         let spec = ConnectSpec::from_session(
             &target,
+            &crate::session::spec::no_profiles(),
             &store(&[&jump, &target]),
             &ProxyMode::System,
             false,
@@ -1992,10 +2280,22 @@ mod tests {
         let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
         let sessions = store(&[&jump, &target]);
 
-        let locked =
-            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, true).unwrap();
-        let open =
-            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false).unwrap();
+        let locked = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &ProxyMode::System,
+            true,
+        )
+        .unwrap();
+        let open = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
         assert_eq!(locked.route(), None);
         assert_eq!(open.route().as_deref(), Some("bastion -> inner"));
@@ -2015,8 +2315,22 @@ mod tests {
             socks_version: SocksVersion::V5,
         });
 
-        let locked = ConnectSpec::from_session(&target, &sessions, &app_proxy, true).unwrap();
-        let open = ConnectSpec::from_session(&target, &sessions, &app_proxy, false).unwrap();
+        let locked = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &app_proxy,
+            true,
+        )
+        .unwrap();
+        let open = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &app_proxy,
+            false,
+        )
+        .unwrap();
 
         let route = locked.route().expect("through the app proxy");
         assert!(
@@ -2082,10 +2396,22 @@ mod tests {
         });
         let sessions = store(&[&jump, &target]);
 
-        let locked =
-            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, true).unwrap();
-        let open =
-            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false).unwrap();
+        let locked = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &ProxyMode::System,
+            true,
+        )
+        .unwrap();
+        let open = ConnectSpec::from_session(
+            &target,
+            &crate::session::spec::no_profiles(),
+            &sessions,
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
         assert_eq!(locked.route(), None);
         assert!(open.route().is_some());
@@ -2104,8 +2430,14 @@ mod tests {
             ssh.proxy = Some(ProxyRef::Session(b.id).into());
         }
 
-        let error = ConnectSpec::from_session(&a, &store(&[&a, &b]), &ProxyMode::System, false)
-            .expect_err("cycle");
+        let error = ConnectSpec::from_session(
+            &a,
+            &crate::session::spec::no_profiles(),
+            &store(&[&a, &b]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect_err("cycle");
 
         assert!(matches!(error, SpecError::Chain(text) if text.contains("cycle")));
     }
@@ -2142,6 +2474,7 @@ mod tests {
             username: None,
             host: "switch".into(),
             port: 23,
+            port_typed: true,
         });
         let saved = SessionKey::Saved(SessionId::random()).to_string();
 
@@ -2253,8 +2586,14 @@ mod tests {
             flow_control: Some(FlowControl::None),
             credential: None,
         });
-        let spec =
-            ConnectSpec::from_session(&serial, &store(&[]), &ProxyMode::System, false).unwrap();
+        let spec = ConnectSpec::from_session(
+            &serial,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
         assert_eq!(spec.protocol(), Protocol::Serial);
         assert!(!spec.needs_username());
         assert_eq!(spec.endpoint(), "COM3");
@@ -2264,8 +2603,14 @@ mod tests {
             username: None,
             host: "2001:db8::1".into(),
             port: 23,
+            port_typed: true,
         };
-        let spec = ConnectSpec::quick(&quick, &ProxyMode::System).unwrap();
+        let spec = ConnectSpec::quick(
+            &quick,
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .unwrap();
         assert_eq!(spec.endpoint(), "[2001:db8::1]:23");
         assert!(!spec.needs_username());
 
@@ -2274,8 +2619,14 @@ mod tests {
             username: Some("alice".into()),
             host: "db.example".into(),
             port: 2222,
+            port_typed: true,
         };
-        let spec = ConnectSpec::quick(&ssh, &ProxyMode::System).unwrap();
+        let spec = ConnectSpec::quick(
+            &ssh,
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .unwrap();
         assert!(!spec.needs_username(), "the typed user logs in, no prompt");
         assert_eq!(spec.username(), Some("alice"));
         assert_eq!(spec.title, "alice@db.example:2222");
@@ -2284,6 +2635,7 @@ mod tests {
                 username: None,
                 ..ssh.clone()
             },
+            &crate::session::spec::no_profiles(),
             &ProxyMode::System,
         )
         .unwrap();
@@ -2299,7 +2651,11 @@ mod tests {
             ..quick
         };
         assert_eq!(
-            ConnectSpec::quick(&rdp, &ProxyMode::System),
+            ConnectSpec::quick(
+                &rdp,
+                &crate::session::spec::no_profiles(),
+                &ProxyMode::System
+            ),
             Err(SpecError::Unsupported("RDP"))
         );
     }
@@ -2324,14 +2680,26 @@ mod tests {
                 protocol,
                 ..ssh.clone()
             };
-            let spec = ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false)
-                .expect("a file session connects over SSH");
+            let spec = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[]),
+                &ProxyMode::System,
+                false,
+            )
+            .expect("a file session connects over SSH");
             assert_eq!(spec.files, Some(files));
             assert!(matches!(&spec.target, Target::Ssh(target) if target.host == config.host));
             assert_eq!(spec.title_context().protocol, title);
         }
-        let plain =
-            ConnectSpec::from_session(&ssh, &store(&[]), &ProxyMode::System, false).expect("ssh");
+        let plain = ConnectSpec::from_session(
+            &ssh,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("ssh");
         assert_eq!(plain.files, None, "an SSH session stays a terminal");
 
         let ftp = |security| {
@@ -2349,8 +2717,14 @@ mod tests {
                 protocol: ftp(security),
                 ..ssh.clone()
             };
-            let spec = ConnectSpec::from_session(&session, &store(&[]), &ProxyMode::System, false)
-                .expect("an FTP session opens files");
+            let spec = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[]),
+                &ProxyMode::System,
+                false,
+            )
+            .expect("an FTP session opens files");
             assert_eq!(spec.files, Some(FileProtocol::Ftp));
             assert!(
                 matches!(&spec.target, Target::Ftp(ftp) if ftp.config.settings().security == security && ftp.chain.is_none())
@@ -2365,16 +2739,28 @@ mod tests {
             username: Some("ops".into()),
             host: "files.example".into(),
             port: QuickProtocol::Sftp.default_port(),
+            port_typed: true,
         };
-        let spec = ConnectSpec::quick(&sftp, &ProxyMode::System).expect("quick sftp");
+        let spec = ConnectSpec::quick(
+            &sftp,
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .expect("quick sftp");
         assert_eq!(spec.files, Some(FileProtocol::Sftp));
         assert_eq!(spec.username(), Some("ops"));
         let ftp = QuickConnect {
             protocol: QuickProtocol::Ftp,
             port: QuickProtocol::Ftp.default_port(),
+            port_typed: true,
             ..sftp.clone()
         };
-        let spec = ConnectSpec::quick(&ftp, &ProxyMode::System).expect("quick ftp");
+        let spec = ConnectSpec::quick(
+            &ftp,
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .expect("quick ftp");
         assert_eq!(spec.files, Some(FileProtocol::Ftp));
         let Target::Ftp(target) = &spec.target else {
             panic!("an FTP target");
@@ -2406,6 +2792,7 @@ mod tests {
 
         let spec = ConnectSpec::from_session(
             &target,
+            &crate::session::spec::no_profiles(),
             &store(&[&jump, &target]),
             &ProxyMode::System,
             false,
@@ -2422,6 +2809,7 @@ mod tests {
             username: None,
             host: "h".into(),
             port: 22,
+            port_typed: true,
         };
         let proxy = ProxyMode::Custom(ProxyConfig {
             kind: ProxyKind::Socks,
@@ -2432,7 +2820,8 @@ mod tests {
             socks_version: SocksVersion::V5,
         });
 
-        let spec = ConnectSpec::quick(&quick, &proxy).unwrap();
+        let spec =
+            ConnectSpec::quick(&quick, &crate::session::spec::no_profiles(), &proxy).unwrap();
 
         assert!(
             spec.route()
@@ -2450,18 +2839,21 @@ mod tests {
                 username: None,
                 host: "fe80::1".into(),
                 port: 2222,
+                port_typed: true,
             }),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Telnet,
                 username: None,
                 host: "router".into(),
                 port: 23,
+                port_typed: true,
             }),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Ssh,
                 username: Some("alice".into()),
                 host: "fe80::1".into(),
                 port: 22,
+                port_typed: true,
             }),
         ] {
             assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
@@ -2472,6 +2864,7 @@ mod tests {
                 username: Some("alice".into()),
                 host: "db".into(),
                 port: 22,
+                port_typed: true,
             })
             .to_string(),
             "quick:ssh:alice@db:22"
@@ -2483,6 +2876,7 @@ mod tests {
                 username: None,
                 host: "db".into(),
                 port: 22,
+                port_typed: true,
             })),
             "a key saved before users were accepted"
         );
@@ -2524,6 +2918,7 @@ mod tests {
                 username: None,
                 host: host.into(),
                 port,
+                port_typed: true,
             }
         }
 
@@ -2567,9 +2962,13 @@ mod tests {
         }
 
         fn quick_route(protocol: QuickProtocol, host: &str, port: u16) -> Option<String> {
-            ConnectSpec::quick(&quick(protocol, host, port), &ProxyMode::System)
-                .unwrap()
-                .route()
+            ConnectSpec::quick(
+                &quick(protocol, host, port),
+                &crate::session::spec::no_profiles(),
+                &ProxyMode::System,
+            )
+            .unwrap()
+            .route()
         }
 
         /// The status bar line of a quick SSH connect to `db.example:22` under `mode`.
@@ -2577,8 +2976,12 @@ mod tests {
             use crate::session::connect::ConnectionState;
             use crate::session::status_bar::SessionStatus;
 
-            let spec =
-                ConnectSpec::quick(&quick(QuickProtocol::Ssh, "db.example", 22), mode).unwrap();
+            let spec = ConnectSpec::quick(
+                &quick(QuickProtocol::Ssh, "db.example", 22),
+                &crate::session::spec::no_profiles(),
+                mode,
+            )
+            .unwrap();
             let mut status = SessionStatus::new(Protocol::Ssh, spec.endpoint());
             status.set_route(spec.route());
             status.summary(&ConnectionState::Connected)
@@ -2663,9 +3066,14 @@ mod tests {
 
             assert_eq!(quick_route(QuickProtocol::Ssh, "db.example", 22), None);
             let session = ssh_session("core", None);
-            let spec =
-                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                    .unwrap();
+            let spec = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[&session]),
+                &ProxyMode::System,
+                false,
+            )
+            .unwrap();
             assert_eq!(spec.route(), None);
         }
 
@@ -2674,9 +3082,14 @@ mod tests {
             let _os = os(&[("http_proxy", "proxy.corp:8080")]);
             let session = ssh_session("core", None);
 
-            let spec =
-                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                    .unwrap();
+            let spec = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[&session]),
+                &ProxyMode::System,
+                false,
+            )
+            .unwrap();
 
             assert_eq!(
                 spec.route().as_deref(),
@@ -2691,10 +3104,16 @@ mod tests {
             let sessions = store(&[&jump, &target]);
             let route = |no_proxy: &str| {
                 let _os = os(&[("ALL_PROXY", "proxy.corp:3128"), ("NO_PROXY", no_proxy)]);
-                ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false)
-                    .unwrap()
-                    .route()
-                    .unwrap()
+                ConnectSpec::from_session(
+                    &target,
+                    &crate::session::spec::no_profiles(),
+                    &sessions,
+                    &ProxyMode::System,
+                    false,
+                )
+                .unwrap()
+                .route()
+                .unwrap()
             };
 
             assert!(
@@ -2721,11 +3140,16 @@ mod tests {
                 );
             }
 
-            let route =
-                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
-                    .unwrap()
-                    .route()
-                    .unwrap();
+            let route = ConnectSpec::from_session(
+                &session,
+                &crate::session::spec::no_profiles(),
+                &store(&[&session]),
+                &ProxyMode::System,
+                false,
+            )
+            .unwrap()
+            .route()
+            .unwrap();
 
             assert!(
                 route.starts_with("own.corp:8080") && !route.contains("proxy.corp"),
@@ -2746,8 +3170,12 @@ mod tests {
             });
 
             for host in ["db.example", "localhost"] {
-                let spec =
-                    ConnectSpec::quick(&quick(QuickProtocol::Ssh, host, 22), &custom).unwrap();
+                let spec = ConnectSpec::quick(
+                    &quick(QuickProtocol::Ssh, host, 22),
+                    &crate::session::spec::no_profiles(),
+                    &custom,
+                )
+                .unwrap();
                 let route = spec.route().unwrap();
                 assert!(
                     route.starts_with("proxy custom.corp:1080") && !route.contains("system.corp"),
@@ -2764,6 +3192,7 @@ mod tests {
 
             let locked = ConnectSpec::from_session(
                 &target,
+                &crate::session::spec::no_profiles(),
                 &store(&[&jump, &target]),
                 &ProxyMode::System,
                 true,

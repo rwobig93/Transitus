@@ -55,6 +55,7 @@ mod forward_policy;
 mod keepalive;
 mod policy_refresh;
 mod prompt_origin;
+mod protocol_profiles;
 mod reconnect_properties;
 mod saved_reread;
 mod ssh_options;
@@ -124,17 +125,42 @@ fn system_harness_x11_timeout(server: &SshServer, timeout: Duration) -> Harness 
     Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
 }
 
+/// A quick connect to `127.0.0.1:port` resolved without stored profiles under the default
+/// settings.
 fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
-    ConnectSpec::quick(
-        &QuickConnect {
-            protocol,
-            username: None,
-            host: "127.0.0.1".into(),
-            port,
-        },
-        &ProxyMode::System,
-    )
-    .expect("spec")
+    quick_over(&crate::session::spec::no_profiles(), protocol, port)
+}
+
+/// [`quick`] resolved over `profiles`.
+fn quick_over(
+    profiles: &transitus_core::profiles::ProtocolProfileSet,
+    protocol: QuickProtocol,
+    port: u16,
+) -> ConnectSpec {
+    ConnectSpec::quick(&quick_request(protocol, port), profiles, &ProxyMode::System).expect("spec")
+}
+
+fn quick_request(protocol: QuickProtocol, port: u16) -> QuickConnect {
+    QuickConnect {
+        protocol,
+        username: None,
+        host: "127.0.0.1".into(),
+        port,
+        port_typed: true,
+    }
+}
+
+/// Connects `request` in a new tab the way the connect bar does: the registry resolves it under
+/// the harness's settings.
+fn connect_quick(h: &mut Harness, request: &QuickConnect) -> TabId {
+    let before: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_quick(request, &h.effective, &h.locked, &mut h.windows);
+    h.sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened")
 }
 
 fn ssh_spec(server: &SshServer) -> ConnectSpec {
@@ -169,6 +195,7 @@ fn serial_spec() -> ConnectSpec {
     };
     ConnectSpec::from_session(
         &session,
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
@@ -438,9 +465,15 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System, false)
-        .expect("chain")
-        .with_username("alice");
+    let spec = ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice");
     let mut h = system_harness(Some(&server), FakeBackend::new());
 
     let tab = connect(&mut h, spec);
@@ -481,6 +514,7 @@ fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectS
     });
     ConnectSpec::from_session(
         &saved("router", config),
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
@@ -611,8 +645,14 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     );
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec =
-        ConnectSpec::from_session(&target, &store, &ProxyMode::System, false).expect("chain");
+    let spec = ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain");
     assert!(spec.needs_username(), "the jump host needs a login");
     let mut h = system_harness(Some(&ssh), FakeBackend::new());
 
@@ -1140,7 +1180,7 @@ async fn session_output_is_logged_when_the_settings_enable_it() {
     let dir = h.dir.path().to_owned();
     h.sessions.set_data_dir(&dir);
     h.effective.session_logging_default = true;
-    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    let tab = connect_quick(&mut h, &quick_request(QuickProtocol::Telnet, 23));
     states_until(&mut h, tab, is_connected).await;
 
     peer.send(b"show version\r\n").await;
@@ -1350,6 +1390,7 @@ async fn a_restored_layout_reconnects_its_session_tabs_in_place() {
         username: None,
         host: "switch".into(),
         port: 23,
+        port_typed: true,
     });
     let main = h.windows.main_window();
     let workspace = h.windows.workspace_mut(main).expect("central");
@@ -1534,8 +1575,25 @@ impl Recolour {
         self.sessions.tabs().last().expect("tab")
     }
 
+    /// Stores `session` and connects it from the store.
+    fn open_saved(&mut self, session: &Session) -> TabId {
+        TypedStore::<Session>::open(self.dir.path(), 5)
+            .expect("session store")
+            .save(session)
+            .expect("save");
+        let (effective, locked, _) =
+            transitus_core::settings::load_effective(self.dir.path()).expect("settings");
+        let _ = self
+            .sessions
+            .connect_saved(session.id, &effective, &locked, &mut self.windows);
+        self.sessions.tabs().last().expect("tab")
+    }
+
     fn reapply(&mut self) {
-        self.sessions.reapply_color_profiles(&mut self.windows);
+        let (effective, locked, _) =
+            transitus_core::settings::load_effective(self.dir.path()).expect("settings");
+        self.sessions
+            .reapply_color_profiles(&effective, &locked, &mut self.windows);
     }
 
     /// The background the tab's terminal draws.
@@ -1558,9 +1616,9 @@ impl Recolour {
 fn a_saved_color_profile_recolours_the_open_terminals_that_use_it_without_a_reconnect() {
     let mut f = Recolour::new();
     let profile = f.store(None, 10);
-    let mut spec = quick(QuickProtocol::Telnet, 23);
-    spec.terminal.color_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
-    let tab = f.open(spec);
+    let mut session = saved("switch", telnet_config("127.0.0.1", 23));
+    session.terminal.color_profile = Some(transitus_core::model::ProfileChoice::Use(profile.id));
+    let tab = f.open_saved(&session);
     let shade = |value: u8| transitus_term::osc::Rgb::new(value, value, value);
     assert_eq!(f.background(tab), shade(10));
 

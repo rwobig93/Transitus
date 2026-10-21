@@ -160,6 +160,7 @@ async fn a_serial_tab_without_a_saved_session_keeps_its_settings_and_reconnects(
         username: None,
         host: "console".into(),
         port: 23,
+        port_typed: true,
     });
     let tab = connect(&mut h, spec);
     states_until(&mut h, tab, is_connected).await;

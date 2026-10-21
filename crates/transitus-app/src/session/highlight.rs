@@ -1,8 +1,10 @@
 //! Which highlight profile a terminal session uses, read from the data directory when its tab
 //! opens and again when it reconnects.
 //!
-//! A session's own choice wins; a choice that no longer exists falls back to the default
-//! highlight profile, and with neither the terminal highlights nothing. A profile saved later
+//! The choice comes resolved with the connect (the session's own, else its protocol profile's,
+//! else the default highlight profile, see `spec`); a choice that no longer exists falls back to
+//! the default highlight profile, and without one the terminal highlights nothing. A profile
+//! saved later
 //! reaches the tabs opened afterwards and a tab when it reconnects, not a connected one. Rules
 //! that do not compile are left out (and logged by position, never by pattern) and the others
 //! still apply.
@@ -31,26 +33,22 @@ impl<'a> HighlightProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one, else none; none when it selects no
-    /// profile.
+    /// The profile `settings` selects, else the default one when it is gone; none when it
+    /// selects no profile or none is resolved.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<HighlightProfile> {
-        let chosen = match settings.highlight_profile {
-            Some(ProfileChoice::Off) => return None,
-            Some(ProfileChoice::Use(id)) => Some(id),
-            None => None,
+        let Some(ProfileChoice::Use(id)) = settings.highlight_profile else {
+            return None;
         };
         let profiles = Profiles::<HighlightProfile>::open(self.data_dir?).ok()?;
-        if let Some(id) = chosen {
-            match profiles.store.load(id) {
-                Ok(profile) => return Some(profile),
-                Err(LoadError::NotFound(_)) => tracing::debug!(
-                    ?id,
-                    "the session's highlight profile is gone, using the default"
-                ),
-                Err(err) => tracing::warn!(?id, error = %err, "highlight profile unreadable"),
-            }
+        match profiles.store.load(id) {
+            Ok(profile) => return Some(profile),
+            Err(LoadError::NotFound(_)) => tracing::debug!(
+                ?id,
+                "the session's highlight profile is gone, using the default"
+            ),
+            Err(err) => tracing::warn!(?id, error = %err, "highlight profile unreadable"),
         }
-        let default = profiles.default_id().filter(|id| Some(*id) != chosen)?;
+        let default = profiles.default_id().filter(|default| *default != id)?;
         profiles.store.load(default).ok()
     }
 
@@ -216,14 +214,33 @@ mod tests {
 
     #[test]
     fn the_default_profile_applies_when_the_session_chose_none() {
+        use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+        use crate::session::spec::{ConnectSpec, profiles_in};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let default = profile("default", vec![rule("ERROR")]);
         store(dir.path(), &default);
         make_default(dir.path(), default.id);
+        let request = QuickConnect {
+            protocol: QuickProtocol::Ssh,
+            username: None,
+            host: "router.lan".into(),
+            port: 22,
+            port_typed: false,
+        };
+        let proxy = transitus_core::settings::ProxyMode::System;
+        let resolved = ConnectSpec::quick(&request, &profiles_in(dir.path()), &proxy)
+            .expect("spec")
+            .terminal;
 
-        let mut terminal = applied(dir.path(), &choosing(None));
-
+        let mut terminal = applied(dir.path(), &resolved);
         assert_eq!(active(&mut terminal), Some(("default".to_owned(), 1)));
+        let mut unresolved = applied(dir.path(), &choosing(None));
+        assert_eq!(
+            active(&mut unresolved),
+            None,
+            "an unresolved choice gets no default here: the resolver supplies it"
+        );
     }
 
     #[test]

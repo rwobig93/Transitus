@@ -2681,6 +2681,7 @@ mod tests {
                 username: Some("bob".into()),
                 host: "db".into(),
                 port: 2222,
+                port_typed: true,
             })]
         );
     }

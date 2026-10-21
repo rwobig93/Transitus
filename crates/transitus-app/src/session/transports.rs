@@ -11,9 +11,15 @@
 //!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting"); a saved serial
 //!   session is read again before each attempt and stops reconnecting once it is gone or no
 //!   longer a serial session with a port.
-//! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
-//! - Algorithms: the session's custom algorithm set, else its SSH profile, else the default,
-//!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
+//! - Settings come resolved in the [`ConnectSpec`] (the session, else its protocol profile,
+//!   else the legacy tier with the app's default profiles, see `spec`); a unit the spec leaves
+//!   unset gets no default here.
+//! - Keepalive: the resolved keepalive profile; one that no longer loads falls back to the
+//!   app's default (profile editors). The jump hosts of an RDP, VNC or FTP chain, which has no
+//!   keepalive choice, use the default keepalive profile.
+//! - Algorithms: the session's custom algorithm set, else its resolved SSH profile, else
+//!   "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]). The
+//!   jump hosts of an RDP or VNC chain come unresolved and use the default algorithm profile.
 //! - Auth: every available method, the method of the assigned credential first, else the
 //!   session's auth method (see [`AuthFactory`]);
 //!   Kerberos delegation only when the session asks for it, never to a jump host.
@@ -36,7 +42,7 @@ use transitus_core::model::{
     SerialSessionConfig, SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
     SshSessionConfig,
 };
-use transitus_core::profiles::Profiles;
+use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::transport::{
@@ -808,25 +814,26 @@ pub struct AlgorithmRules {
 #[derive(Clone, Debug, Default)]
 pub struct ProfileSet {
     pub keepalive: Option<KeepaliveProfile>,
-    pub ssh_default: Option<SshConfigProfileId>,
+    /// The default algorithm profile for jump hosts whose sessions come unresolved (an RDP or
+    /// VNC chain); `None` when every hop comes resolved, its choice already holding the default.
+    pub unresolved_default: Option<SshConfigProfileId>,
     pub ssh_library: ProfileLibrary,
     pub rules: AlgorithmRules,
 }
 
 impl ProfileSet {
-    /// Reads the session's keepalive profile (`keepalive`: none when it says no profile, else
-    /// the one it names, else the default) and every SSH algorithm profile. Problems are logged
-    /// and leave the built-ins; an unreadable choice falls back to the default.
+    /// Reads the keepalive profile of the connection's resolved choice (`keepalive`: none when it
+    /// chooses no profile or none is resolved, else the one it names) and every SSH algorithm
+    /// profile. Problems are logged and leave the built-ins; a chosen profile that no longer
+    /// loads falls back to the default keepalive profile.
     pub fn load(data_dir: &Path, keepalive: Option<ProfileChoice<KeepaliveProfileId>>) -> Self {
         let keepalives = Profiles::<KeepaliveProfile>::open(data_dir).ok();
         let keepalive = keepalives.as_ref().and_then(|profiles| match keepalive {
-            Some(ProfileChoice::Off) => None,
             Some(ProfileChoice::Use(id)) => Self::keepalive_profile(profiles, id)
                 .or_else(|| Self::keepalive_profile(profiles, profiles.default_id()?)),
-            None => Self::keepalive_profile(profiles, profiles.default_id()?),
+            Some(ProfileChoice::Off) | None => None,
         });
         let ssh = Profiles::<SshConfigProfile>::open(data_dir).ok();
-        let ssh_default = ssh.as_ref().and_then(Profiles::default_id);
         let stored: Vec<SshConfigProfile> = ssh
             .iter()
             .flat_map(|profiles| {
@@ -842,10 +849,26 @@ impl ProfileSet {
         }
         Self {
             keepalive,
-            ssh_default,
+            unresolved_default: None,
             ssh_library,
             rules: AlgorithmRules::default(),
         }
+    }
+
+    /// The default algorithm profile under `data_dir` ([`Self::unresolved_default`]).
+    pub fn default_algorithms(data_dir: &Path) -> Option<SshConfigProfileId> {
+        Profiles::<SshConfigProfile>::open(data_dir)
+            .ok()?
+            .default_id()
+    }
+
+    /// The default keepalive profile under `data_dir`, for a connection that resolves no
+    /// session of its own (the jump hosts of an RDP, VNC or FTP chain).
+    pub fn default_keepalive(data_dir: &Path) -> Option<ProfileChoice<KeepaliveProfileId>> {
+        Profiles::<KeepaliveProfile>::open(data_dir)
+            .ok()?
+            .default_id()
+            .map(ProfileChoice::Use)
     }
 
     fn keepalive_profile(
@@ -859,13 +882,15 @@ impl ProfileSet {
             .ok()
     }
 
-    /// The profile a session uses (5-3), under the admin policy; no fallback on failure.
+    /// The profile of a session's resolved algorithm choice (5-3; its own, else its protocol
+    /// profile's, else the default algorithm profile), else [`Self::unresolved_default`], else
+    /// "Modern", under the admin policy; no fallback on failure.
     pub fn ssh_profile(
         &self,
-        session_override: Option<SshConfigProfileId>,
+        resolved: Option<SshConfigProfileId>,
     ) -> Result<&AlgorithmProfile, String> {
         self.ssh_library
-            .select(self.ssh_default, session_override, &self.rules.profiles)
+            .select(self.unresolved_default, resolved, &self.rules.profiles)
             .map_err(|err| err.to_string())
     }
 
@@ -1593,16 +1618,20 @@ fn serial_launch<B: PortBackend>(
     launch
 }
 
-/// Points `transport` and `target` at the serial session `saved` as it is stored now; the
-/// text says why it can no longer be connected.
+/// Points `transport` and `target` at the serial session `saved` as it is stored now, its line
+/// settings resolved over the protocol profiles stored now; the text says why it can no longer
+/// be connected.
 fn serial_again<B: PortBackend>(
     saved: &SavedResolver,
     transport: &mut SerialTransport<B>,
     target: &mut ConnectTarget,
 ) -> Result<(), String> {
+    // The line settings have no legacy or policy layer, so the profiles alone resolve them.
+    let profiles = ProtocolProfileSet::load(saved.dir(), &PolicyBaseline::default(), None);
     let saved = saved
         .read()
-        .map_err(|stop| crate::strings::saved_stop(&stop))?;
+        .map_err(|stop| crate::strings::saved_stop(&stop))?
+        .resolved(&profiles);
     let serial = saved
         .serial()
         .map_err(|stop| crate::strings::saved_stop(&stop))?;
@@ -1613,7 +1642,10 @@ fn serial_again<B: PortBackend>(
 
 impl Connector for SystemConnector {
     fn chain_connector(&self, username: &str, tab: Option<TabId>) -> Option<ChainConnector> {
-        Some(self.chain_connector(self.shared(username, self.profiles(None), tab)))
+        let dir = self.env.data_dir.as_deref();
+        let mut profiles = self.profiles(dir.and_then(ProfileSet::default_keepalive));
+        profiles.unresolved_default = dir.and_then(ProfileSet::default_algorithms);
+        Some(self.chain_connector(self.shared(username, profiles, tab)))
     }
 
     fn dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
@@ -1902,8 +1934,14 @@ mod tests {
             .expect("set");
 
         assert_eq!(
+            ProfileSet::load(dir.path(), ProfileSet::default_keepalive(dir.path())).keepalive,
+            Some(default.clone()),
+            "the default as the legacy tier resolves it"
+        );
+        assert_eq!(
             ProfileSet::load(dir.path(), None).keepalive,
-            Some(default.clone())
+            None,
+            "an unresolved choice gets no default here"
         );
         assert_eq!(
             ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id))).keepalive,
@@ -1952,9 +1990,23 @@ mod tests {
             .join(format!("{}.toml", SshConfigProfileId::random().0));
         std::fs::write(broken, "not toml at all {{{").expect("write");
 
-        let profiles = ProfileSet::load(dir.path(), None);
+        let mut profiles = ProfileSet::load(dir.path(), None);
 
-        assert_eq!(profiles.ssh_default, Some(good.id));
+        assert_eq!(
+            profiles.ssh_profile(Some(good.id)).map(|p| p.id),
+            Ok(good.id)
+        );
+        assert_eq!(
+            profiles.ssh_profile(None).map(|p| p.id),
+            Ok(AlgorithmProfile::modern().id),
+            "a resolved connection without a choice gets no default here"
+        );
+        profiles.unresolved_default = ProfileSet::default_algorithms(dir.path());
+        assert_eq!(
+            profiles.ssh_profile(None).map(|p| p.id),
+            Ok(good.id),
+            "an unresolved jump host keeps the default"
+        );
         assert!(profiles.ssh_library.get(good.id).is_some());
         assert_eq!(
             profiles.ssh_library.profiles().len(),
@@ -2275,7 +2327,9 @@ mod tests {
                 username: None,
                 host: "127.0.0.1".into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &transitus_core::settings::ProxyMode::System,
         )
         .expect("spec")

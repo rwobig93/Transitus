@@ -2884,7 +2884,11 @@ impl App {
             .update(message)
             .map(Message::ProfileEditors);
         if self.profile_editors.take_color_profiles_changed() {
-            self.sessions.reapply_color_profiles(&mut self.windows);
+            self.sessions.reapply_color_profiles(
+                self.settings.effective(),
+                self.settings.locked(),
+                &mut self.windows,
+            );
         }
         match (opening, window) {
             (false, _) => task,
@@ -3690,6 +3694,7 @@ mod tests {
                     username: Some("alice".into()),
                     host: host.into(),
                     port: 22,
+                    port_typed: true,
                 },
             ));
             let tab = app
@@ -3739,7 +3744,9 @@ mod tests {
                 username: None,
                 host: host.into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &app.settings.effective().proxy,
         )
         .expect("spec");
@@ -3828,6 +3835,7 @@ mod tests {
                 username: None,
                 host: "127.0.0.1".into(),
                 port: closed.port(),
+                port_typed: true,
             },
         ));
         let tab = app
@@ -6403,6 +6411,7 @@ mod tests {
                 username: None,
                 host: "quick.example".into(),
                 port: 23,
+                port_typed: true,
             })
             .to_string(),
         ] {
@@ -7361,6 +7370,7 @@ mod tests {
                 username: None,
                 host: "switch".into(),
                 port,
+                port_typed: true,
             },
         ));
         app.sessions
@@ -8088,6 +8098,7 @@ mod tests {
                 username: None,
                 host: "switch".into(),
                 port: 23,
+                port_typed: true,
             },
         ));
 
@@ -8316,6 +8327,7 @@ mod tests {
                 username: None,
                 host: "switch".into(),
                 port: 23,
+                port_typed: true,
             },
         ));
         let tab = app.sessions.tabs().next().expect("a session tab");
@@ -8537,6 +8549,7 @@ mod tests {
                 username: None,
                 host: "switch".into(),
                 port: 23,
+                port_typed: true,
             },
         ));
         let tab = app.sessions.tabs().next().expect("a session tab");
@@ -8582,6 +8595,7 @@ mod tests {
                 username: None,
                 host: "switch".into(),
                 port: 23,
+                port_typed: true,
             },
         ));
         let tab = app.sessions.tabs().next().expect("a session tab");
@@ -8624,6 +8638,7 @@ mod tests {
                     username: None,
                     host: host.into(),
                     port: 23,
+                    port_typed: true,
                 },
             ));
         }

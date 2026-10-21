@@ -84,6 +84,7 @@ fn saved(
     };
     ConnectSpec::from_session(
         &session,
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
@@ -357,7 +358,9 @@ async fn a_quick_ftp_connect_requires_tls_and_never_sends_the_password_in_clear(
             username: Some(USER.into()),
             host: "127.0.0.1".into(),
             port: server.addr.port(),
+            port_typed: true,
         },
+        &crate::session::spec::no_profiles(),
         &ProxyMode::System,
     )
     .expect("quick ftp");

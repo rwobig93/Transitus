@@ -77,7 +77,9 @@ fn sftp_spec(server: &SshServer) -> ConnectSpec {
             username: Some("alice".into()),
             host: "127.0.0.1".into(),
             port: server.addr.port(),
+            port_typed: true,
         },
+        &crate::session::spec::no_profiles(),
         &ProxyMode::System,
     )
     .expect("sftp spec")
@@ -104,6 +106,7 @@ fn scp_spec(server: &SshServer) -> ConnectSpec {
     };
     ConnectSpec::from_session(
         &session,
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
@@ -564,9 +567,15 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
     let store = TypedStore::<Session>::open(rig.h.dir.path(), 5).expect("store");
     store.save(&session).expect("save");
     rig.h.sessions.set_data_dir(rig.h.dir.path());
-    let spec = ConnectSpec::from_session(&session, &store, &ProxyMode::System, false)
-        .expect("sftp spec")
-        .with_username("alice");
+    let spec = ConnectSpec::from_session(
+        &session,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("sftp spec")
+    .with_username("alice");
     let tab = rig.open(spec, None);
     rig.until(tab, |status| *status == Status::Connected).await;
 

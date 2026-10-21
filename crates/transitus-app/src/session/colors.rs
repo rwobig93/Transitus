@@ -1,9 +1,10 @@
 //! Which color profile a terminal session uses, read from the data directory when its tab opens
 //! and again when it reconnects.
 //!
-//! A session's own choice wins; a choice that no longer exists falls back to the default color
-//! profile, and with neither the terminal keeps following the app theme. A session that chose
-//! no profile follows the app theme whatever the default is. A profile saved later
+//! The choice comes resolved with the connect (the session's own, else its protocol profile's,
+//! else the default color profile, see `spec`); a choice that no longer exists falls back to the
+//! default color profile, and without one the terminal keeps following the app theme. A choice
+//! of no profile follows the app theme whatever the default is. A profile saved later
 //! reaches the tabs opened afterwards and a tab when it reconnects; the profile editors also
 //! recolour the open tabs on a save (`Sessions::reapply_color_profiles`).
 
@@ -26,28 +27,24 @@ impl<'a> ColorProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one, else none; none when it selects no
-    /// profile.
+    /// The profile `settings` selects, else the default one when it is gone; none when it
+    /// selects no profile or none is resolved.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<ColorProfile> {
         let dir = self.data_dir?;
-        let chosen = match settings.color_profile {
-            Some(ProfileChoice::Off) => return None,
-            Some(ProfileChoice::Use(id)) => Some(id),
-            None => None,
+        let Some(ProfileChoice::Use(chosen)) = settings.color_profile else {
+            return None;
         };
-        if let Some(id) = chosen {
-            if let Some(profile) = Self::load(dir, id) {
-                return Some(profile);
-            }
-            tracing::debug!(
-                ?id,
-                "the session's color profile is gone, using the default"
-            );
+        if let Some(profile) = Self::load(dir, chosen) {
+            return Some(profile);
         }
+        tracing::debug!(
+            id = ?chosen,
+            "the session's color profile is gone, using the default"
+        );
         let default = Profiles::<ColorProfile>::open(dir)
             .ok()?
             .default_id()
-            .filter(|id| Some(*id) != chosen)?;
+            .filter(|id| *id != chosen)?;
         Self::load(dir, default)
     }
 
@@ -198,11 +195,30 @@ mod tests {
 
         assert_eq!(ColorProfiles::new(Some(dir.path())).for_session(&off), None);
         assert_eq!(
-            ColorProfiles::new(Some(dir.path()))
-                .for_session(&choosing(None))
-                .map(|profile| profile.id),
-            Some(default.id)
+            ColorProfiles::new(Some(dir.path())).for_session(&choosing(None)),
+            None,
+            "an unresolved choice gets no default here: the resolver supplies it"
         );
+    }
+
+    /// The terminal settings of a quick Telnet connect resolved over the profiles in `dir`: a
+    /// session that chooses nothing itself.
+    fn resolved_with_nothing_chosen(dir: &Path) -> TerminalSettings {
+        use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+        use crate::session::spec::{ConnectSpec, profiles_in};
+
+        let request = QuickConnect {
+            protocol: QuickProtocol::Telnet,
+            username: None,
+            host: "switch.lan".into(),
+            port: 23,
+            port_typed: false,
+        };
+        let profiles = profiles_in(dir);
+        let proxy = transitus_core::settings::ProxyMode::System;
+        ConnectSpec::quick(&request, &profiles, &proxy)
+            .expect("spec")
+            .terminal
     }
 
     #[test]
@@ -212,7 +228,7 @@ mod tests {
         store(dir.path(), &default);
         make_default(dir.path(), default.id);
 
-        let terminal = applied(dir.path(), &choosing(None));
+        let terminal = applied(dir.path(), &resolved_with_nothing_chosen(dir.path()));
 
         assert_eq!(
             color(&terminal, ColorSlot::Indexed(1)),

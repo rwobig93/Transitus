@@ -496,6 +496,7 @@ fn connecting_tab(
         username: None,
         host: "127.0.0.1".into(),
         port: closed.port(),
+        port_typed: true,
     };
     let _opened = vnc.connect_quick(&request, &env, windows).expect("VNC");
     only_tab(windows)
@@ -1249,6 +1250,7 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
             username: Some("alice".into()),
             host: "kvm.lan".into(),
             port: 5901,
+            port_typed: true,
         },
         &ProxyMode::System,
     )
@@ -1313,6 +1315,7 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
             username: None,
             host: "127.0.0.1".into(),
             port: quick_addr.port(),
+            port_typed: true,
         };
         let _ = vnc
             .connect_quick(&request, &env, &mut windows)
@@ -1731,6 +1734,7 @@ async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_app_setting() 
         username: None,
         host: "127.0.0.1".into(),
         port: addr.port(),
+        port_typed: true,
     };
     let _ = vnc
         .connect_quick(&request, &env, &mut windows)
@@ -2135,6 +2139,7 @@ async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
         username: None,
         host: "127.0.0.1".into(),
         port: addr.port(),
+        port_typed: true,
     };
     let _ = vnc
         .connect_quick(&request, &env, &mut windows)
@@ -2452,6 +2457,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         username: None,
         host: "127.0.0.1".into(),
         port: server.port(),
+        port_typed: true,
     };
     let _ = vnc
         .connect_quick(&request, &env, &mut windows)

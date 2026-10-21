@@ -1282,7 +1282,9 @@ mod tests {
                 username: None,
                 host: "h".into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &transitus_core::settings::ProxyMode::System,
         )
         .expect("spec");
@@ -1312,7 +1314,9 @@ mod tests {
                 username: None,
                 host: "h".into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &transitus_core::settings::ProxyMode::System,
         )
         .expect("spec");
@@ -1818,7 +1822,9 @@ mod tests {
                 username: None,
                 host: "h".into(),
                 port: 22,
+                port_typed: true,
             },
+            &crate::session::spec::no_profiles(),
             &transitus_core::settings::ProxyMode::System,
         )
         .expect("spec");

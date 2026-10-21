@@ -5,8 +5,9 @@ use transitus_core::model::Folder;
 use transitus_core::tab_title::{TabTitle, TabTitleMode};
 
 use super::{
-    BarAction, Harness, QuickProtocol, Recording, RecordingTransport, Session, TabId, TypedStore,
-    bar, connect, is_connected, quick, saved, states_until, telnet_config, wait_for_screen,
+    BarAction, Harness, QuickConnect, QuickProtocol, Recording, RecordingTransport, Session, TabId,
+    TypedStore, bar, connect_quick, is_connected, quick, quick_request, saved, states_until,
+    telnet_config, wait_for_screen,
 };
 
 fn choice(mode: TabTitleMode, template: &str) -> TabTitle {
@@ -135,7 +136,7 @@ async fn a_quick_connect_and_an_inheriting_session_follow_the_app_setting() {
     h.sessions
         .tab_title_default()
         .set(choice(TabTitleMode::Template, "{protocol} {host}:{port}"));
-    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    let tab = connect_quick(&mut h, &quick_request(QuickProtocol::Telnet, 23));
     assert_eq!(
         label_of(&h, tab),
         ("telnet 127.0.0.1:23".to_owned(), None),
@@ -169,7 +170,11 @@ async fn an_ssh_user_is_shown_when_the_connection_has_one() {
     h.sessions
         .tab_title_default()
         .set(choice(TabTitleMode::Template, "{user}@{host}"));
-    let tab = connect(&mut h, quick(QuickProtocol::Ssh, 22).with_username("alice"));
+    let request = QuickConnect {
+        username: Some("alice".into()),
+        ..quick_request(QuickProtocol::Ssh, 22)
+    };
+    let tab = connect_quick(&mut h, &request);
     assert_eq!(label_of(&h, tab).0, "alice@127.0.0.1");
 }
 

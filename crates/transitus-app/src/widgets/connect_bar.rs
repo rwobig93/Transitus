@@ -910,6 +910,7 @@ mod tests {
                 username: Some("alice".into()),
                 host: "db.example".into(),
                 port: 2222,
+                port_typed: true,
             })
         );
     }
@@ -926,6 +927,7 @@ mod tests {
             Outcome::Connect(QuickConnect {
                 protocol: QuickProtocol::Telnet,
                 port: 23,
+                port_typed: false,
                 ..
             })
         ));

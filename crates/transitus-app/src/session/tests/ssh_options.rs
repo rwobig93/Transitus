@@ -59,6 +59,7 @@ fn ssh_session(
 fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     ConnectSpec::from_session(
         &ssh_session("router", server, options, None),
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
@@ -83,9 +84,15 @@ fn chain_spec(
     );
     let store: HashMap<SessionId, Session> =
         [(bastion.id, bastion), (inner.id, inner.clone())].into();
-    ConnectSpec::from_session(&inner, &store, &ProxyMode::System, false)
-        .expect("chain")
-        .with_username("alice")
+    ConnectSpec::from_session(
+        &inner,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice")
 }
 
 fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {

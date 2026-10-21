@@ -31,6 +31,7 @@ fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     });
     ConnectSpec::from_session(
         &saved("router", config),
+        &crate::session::spec::no_profiles(),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,

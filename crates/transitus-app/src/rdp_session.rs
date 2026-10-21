@@ -1568,6 +1568,7 @@ impl RdpSessions {
                         username,
                         host,
                         port,
+                        port_typed: true,
                     },
                     proxy,
                 ),

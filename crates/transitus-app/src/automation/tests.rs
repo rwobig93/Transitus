@@ -57,7 +57,9 @@ async fn connected() -> (Harness, TabId, RecordingTransport) {
             username: None,
             host: "core-sw1".into(),
             port: 23,
+            port_typed: true,
         },
+        &crate::session::spec::no_profiles(),
         &ProxyMode::System,
     )
     .expect("spec");

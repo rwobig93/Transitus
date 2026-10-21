@@ -230,6 +230,7 @@ fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
         username: None,
         host: "h".into(),
         port: 3389,
+        port_typed: true,
     };
     let proxied = RdpTarget::quick(&quick, &app_proxy)
         .expect("RDP")
@@ -488,6 +489,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
             username: None,
             host: "127.0.0.1".into(),
             port: 1,
+            port_typed: true,
         },
         &ProxyMode::System,
     )
@@ -835,6 +837,7 @@ fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
         username: None,
         host: "quick.example".into(),
         port: 3389,
+        port_typed: true,
     };
     let quick = RdpTarget::quick(&request, &ProxyMode::System)
         .expect("RDP")
@@ -951,6 +954,7 @@ fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
         username: None,
         host: "quick.example".into(),
         port: 3389,
+        port_typed: true,
     };
     let quick = RdpTarget::quick(&request, &ProxyMode::System)
         .expect("RDP")
@@ -2052,6 +2056,7 @@ fn a_quick_connect_user_starts_the_account_dialog_and_names_the_tab() {
         username: username.map(str::to_owned),
         host: "win".into(),
         port: 3389,
+        port_typed: true,
     };
     let target = |username| {
         RdpTarget::quick(&request(username), &ProxyMode::System)

@@ -1,5 +1,5 @@
 //! The transport-agnostic JSON-RPC server: per connection it authenticates, rate-limits,
-//! checks scopes and dispatches to [`Api::call`]; the platform listener only hands it streams.
+//! checks scopes and dispatches to [`Api::call_as`]; the platform listener only hands it streams.
 
 use std::fmt;
 use std::sync::Arc;
@@ -16,11 +16,12 @@ use transitus_core::settings::{EffectiveSettings, LockedFields};
 use zeroize::Zeroizing;
 
 use super::auth::{
-    Authenticator, Clock, Denial, Principal, RateLimit, Scope, TokenBucket, TokenId,
+    Authenticator, Clock, Denial, MAX_LABEL_CHARS, Principal, RateLimit, RunClaims, Scope,
+    TokenBucket, TokenId,
 };
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::{Endpoint, Listener, RpcError};
-use crate::api::{Api, CancelToken, Request};
+use crate::api::{Api, CallOrigin, CancelToken, Request, RunKey};
 
 /// Whether the local API may run, from the effective settings: the admin policy's
 /// `local_api_enabled` wins over the user's (decision D7: on by default).
@@ -199,6 +200,7 @@ where
         reader: BufReader::new(read),
         writer,
         principal: None,
+        origin: CallOrigin::anonymous(),
         cancel,
         shared,
     };
@@ -222,6 +224,8 @@ struct Connection<S> {
     reader: BufReader<ReadHalf<S>>,
     writer: WriteHalf<S>,
     principal: Option<Principal>,
+    /// Who an owner connection's calls are made as; `rpc.set_origin` changes it.
+    origin: CallOrigin,
     bucket: TokenBucket,
     cancel: CancelToken,
 }
@@ -304,6 +308,7 @@ where
             )),
             protocol::ISSUE_TOKEN => self.issue_token(&principal, params),
             protocol::REVOKE_TOKEN => self.revoke_token(&principal, params),
+            protocol::SET_ORIGIN => self.set_origin(&principal, params),
             _ => match self.call_api(&principal, &method, params).await {
                 Some(outcome) => outcome,
                 None => return Ok(Flow::Close),
@@ -349,15 +354,26 @@ where
         struct Params {
             scopes: Vec<Scope>,
             ttl_secs: u64,
+            #[serde(default)]
+            label: String,
+            #[serde(default = "attended_by_default")]
+            attended: bool,
+            run: Option<String>,
         }
 
-        owner_only(principal)?;
+        owner_only(principal, "scoped tokens")?;
         let params: Params = from_params(params)?;
         let ttl = Duration::from_secs(params.ttl_secs);
+        check_label(&params.label)?;
+        let run = match params.run {
+            Some(text) => parse_run(&text)?,
+            None => RunKey::generate(),
+        };
+        let claims = RunClaims::new(&params.label, params.attended, run);
         let token = self
             .shared
             .auth
-            .issue_scoped(&params.scopes, ttl)
+            .issue_scoped_for(&params.scopes, ttl, claims)
             .map_err(|err| RpcFault::new(RpcErrorCode::InvalidParams, err.to_string()))?;
         Ok(json!({
             "id": token.id(),
@@ -373,9 +389,29 @@ where
             id: TokenId,
         }
 
-        owner_only(principal)?;
+        owner_only(principal, "scoped tokens")?;
         let params: Params = from_params(params)?;
         self.shared.auth.revoke(&params.id);
+        Ok(Value::Null)
+    }
+
+    fn set_origin(&mut self, principal: &Principal, params: Value) -> Result<Value, RpcFault> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Params {
+            label: String,
+            attended: bool,
+            run: Option<String>,
+        }
+
+        owner_only(principal, "the origin of a connection")?;
+        let params: Params = from_params(params)?;
+        check_label(&params.label)?;
+        let mut origin = CallOrigin::new(params.label, params.attended);
+        if let Some(text) = params.run {
+            origin = origin.with_run(parse_run(&text)?);
+        }
+        self.origin = origin;
         Ok(Value::Null)
     }
 
@@ -406,13 +442,20 @@ where
             };
             return Some(Err(RpcFault::new(RpcErrorCode::PermissionDenied, message)));
         }
+        let origin = match principal {
+            Principal::Owner => self.origin.clone(),
+            Principal::Scoped(_) => match self.shared.auth.origin_of(principal) {
+                Some(origin) => origin,
+                None => return Some(Err(unauthorized("the token expired or was revoked"))),
+            },
+        };
         tracing::debug!(method = request.method(), "local API call");
         let cancel = self.cancel.child();
         let api = self.shared.api.clone();
         let runtime = tokio::runtime::Handle::current();
         let token = cancel.clone();
         let task = tokio::task::spawn_blocking(move || {
-            runtime.block_on(async move { api.call(request, &token).await })
+            runtime.block_on(async move { api.call_as(request, &origin, &token).await })
         });
         tokio::select! {
             joined = task => Some(match joined {
@@ -470,14 +513,37 @@ where
     String::deserialize(deserializer).map(Zeroizing::new)
 }
 
-fn owner_only(principal: &Principal) -> Result<(), RpcFault> {
+fn owner_only(principal: &Principal, what: &str) -> Result<(), RpcFault> {
     match principal {
         Principal::Owner => Ok(()),
         Principal::Scoped(_) => Err(RpcFault::new(
             RpcErrorCode::PermissionDenied,
-            "only the bearer token may manage scoped tokens",
+            format!("only the bearer token may manage {what}"),
         )),
     }
+}
+
+fn attended_by_default() -> bool {
+    true
+}
+
+fn check_label(label: &str) -> Result<(), RpcFault> {
+    if RunClaims::label_is_valid(label) {
+        return Ok(());
+    }
+    Err(RpcFault::new(
+        RpcErrorCode::InvalidParams,
+        format!("label must be plain text of at most {MAX_LABEL_CHARS} characters"),
+    ))
+}
+
+fn parse_run(text: &str) -> Result<RunKey, RpcFault> {
+    RunKey::parse(text).ok_or_else(|| {
+        RpcFault::new(
+            RpcErrorCode::InvalidParams,
+            "run must be 32 hexadecimal digits",
+        )
+    })
 }
 
 fn from_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcFault> {

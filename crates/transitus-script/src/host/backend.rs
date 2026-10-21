@@ -16,19 +16,22 @@ pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>>
 /// to over the local JSON-RPC API. The capabilities, limits and cancellation stay with the
 /// script host either way.
 pub trait ApiBackend: Send + Sync {
-    /// Runs one request, as [`Api::call`] does.
-    fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value>;
-
-    /// Runs one request for `origin`, as [`Api::call_as`] does. A backend that carries the
-    /// origin some other way, such as another process's API, keeps this default, which drops
-    /// it and calls [`ApiBackend::call`].
+    /// Runs one request for `origin`, as [`Api::call_as`] does. Every implementation must hand
+    /// the origin on, whatever way its API takes it: an origin that is lost makes an
+    /// unattended run look attended, so there is no default.
     fn call_as<'a>(
         &'a self,
         request: Request,
-        _origin: &'a CallOrigin,
+        origin: &'a CallOrigin,
         cancel: &'a CancelToken,
-    ) -> BackendFuture<'a, Value> {
-        self.call(request, cancel)
+    ) -> BackendFuture<'a, Value>;
+
+    /// Runs one request for an anonymous, attended caller, as [`Api::call`] does.
+    fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
+        Box::pin(async move {
+            let origin = CallOrigin::anonymous();
+            self.call_as(request, &origin, cancel).await
+        })
     }
 
     /// `vault.list` with the user names `grant` allows, as [`Api::list_vault`] does. A backend
@@ -62,10 +65,6 @@ pub trait ApiBackend: Send + Sync {
 impl ApiBackend for Api {
     fn concurrent_calls(&self) -> bool {
         true
-    }
-
-    fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
-        Box::pin(Api::call(self, request, cancel))
     }
 
     fn call_as<'a>(

@@ -16,12 +16,12 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
-use transitus_script::api::{ApiError, CancelToken, ErrorKind, Request, SecretGrant};
+use transitus_script::api::{ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant};
 use transitus_script::host::{ApiBackend, BackendFuture};
 use transitus_script::python::{IssuedToken, TokenIssuer};
-use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN};
+use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN, SET_ORIGIN};
 use transitus_script::rpc::{
-    BearerToken, Endpoint, RpcClient, RpcError, RpcErrorCode, Scope, TokenId, TokenStore,
+    BearerToken, Endpoint, RpcClient, RpcError, RpcErrorCode, RunClaims, Scope, TokenId, TokenStore,
 };
 
 use crate::exit::Failure;
@@ -35,8 +35,53 @@ pub struct GuiConnection {
     endpoint: Endpoint,
     token: BearerToken,
     runtime: Handle,
-    client: tokio::sync::Mutex<Option<RpcClient>>,
+    link: tokio::sync::Mutex<Option<Link>>,
     lost: AtomicBool,
+}
+
+/// One authenticated connection and the origin the server makes its calls as.
+struct Link {
+    client: RpcClient,
+    origin: CallOrigin,
+}
+
+impl Link {
+    /// A fresh connection: the server starts it as an anonymous, attended caller.
+    fn new(client: RpcClient) -> Self {
+        Self {
+            client,
+            origin: CallOrigin::anonymous(),
+        }
+    }
+
+    /// Calls `method` as `origin`, telling the server first when the connection is not
+    /// already made as it. A failure to say so fails the call: it never runs as another
+    /// caller, in particular never as an attended one.
+    async fn send(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        origin: &CallOrigin,
+    ) -> Result<Value, RpcError> {
+        if self.origin != *origin {
+            self.client
+                .call(SET_ORIGIN, Self::origin_params(origin))
+                .await?;
+            self.origin = origin.clone();
+        }
+        self.client.call(method, params).await
+    }
+
+    fn origin_params(origin: &CallOrigin) -> Value {
+        let mut params = json!({
+            "label": RunClaims::clean_label(origin.label()),
+            "attended": origin.attended(),
+        });
+        if let Some(run) = origin.run() {
+            params["run"] = json!(run.as_str());
+        }
+        params
+    }
 }
 
 impl GuiConnection {
@@ -82,7 +127,7 @@ impl GuiConnection {
             endpoint: endpoint.clone(),
             token,
             runtime: runtime.handle().clone(),
-            client: tokio::sync::Mutex::new(Some(client)),
+            link: tokio::sync::Mutex::new(Some(Link::new(client))),
             lost: AtomicBool::new(false),
         })))
     }
@@ -96,17 +141,24 @@ impl GuiConnection {
         self.lost.load(Ordering::SeqCst)
     }
 
-    async fn call(self: Arc<Self>, method: &'static str, params: Value) -> Result<Value, ApiError> {
-        let mut slot = self.client.lock().await;
-        let mut client = match slot.take() {
-            Some(client) => client,
-            None => RpcClient::connect(&self.endpoint, self.token.expose())
-                .await
-                .map_err(|err| self.lose(&err))?,
+    async fn call(
+        self: Arc<Self>,
+        method: &'static str,
+        params: Value,
+        origin: CallOrigin,
+    ) -> Result<Value, ApiError> {
+        let mut slot = self.link.lock().await;
+        let mut link = match slot.take() {
+            Some(link) => link,
+            None => Link::new(
+                RpcClient::connect(&self.endpoint, self.token.expose())
+                    .await
+                    .map_err(|err| self.lose(&err))?,
+            ),
         };
-        match client.call(method, params).await {
+        match link.send(method, params, &origin).await {
             Ok(result) => {
-                *slot = Some(client);
+                *slot = Some(link);
                 Ok(result)
             }
             // The server closes the connection after these.
@@ -114,7 +166,7 @@ impl GuiConnection {
                 Err(self.lose(&err))
             }
             Err(RpcError::Remote(fault)) => {
-                *slot = Some(client);
+                *slot = Some(link);
                 let kind = fault.kind().unwrap_or(ErrorKind::Unavailable);
                 Err(ApiError::new(kind, fault.message))
             }
@@ -137,7 +189,7 @@ impl GuiConnection {
         params: Value,
     ) -> Result<Value, ApiError> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let call = self.clone().call(method, params);
+        let call = self.clone().call(method, params, CallOrigin::anonymous());
         self.runtime.spawn(async move {
             let _ = tx.send(call.await);
         });
@@ -154,11 +206,23 @@ impl GuiConnection {
 pub struct RemoteApi(pub Arc<GuiConnection>);
 
 impl ApiBackend for RemoteApi {
-    fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
+    /// The origin travels on the connection (`rpc.set_origin`, sent before the call whenever
+    /// the connection is not already made as it, such as after a reconnect), so the running
+    /// Transitus never sees the call as anyone else's.
+    fn call_as<'a>(
+        &'a self,
+        request: Request,
+        origin: &'a CallOrigin,
+        cancel: &'a CancelToken,
+    ) -> BackendFuture<'a, Value> {
         Box::pin(async move {
             let method = request.method();
             let params = params_of(request)?;
-            let call = Abandoning(self.0.runtime.spawn(self.0.clone().call(method, params)));
+            let call = Abandoning(self.0.runtime.spawn(self.0.clone().call(
+                method,
+                params,
+                origin.clone(),
+            )));
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(ApiError::new(ErrorKind::Cancelled, "cancelled")),
@@ -223,8 +287,19 @@ impl Drop for Abandoning {
 pub struct RemoteIssuer(pub Arc<GuiConnection>);
 
 impl TokenIssuer for RemoteIssuer {
-    fn issue(&self, scopes: &[Scope], ttl: Duration) -> Result<IssuedToken, ApiError> {
-        let params = json!({ "scopes": scopes, "ttl_secs": ttl.as_secs().max(1) });
+    fn issue(
+        &self,
+        scopes: &[Scope],
+        ttl: Duration,
+        claims: &RunClaims,
+    ) -> Result<IssuedToken, ApiError> {
+        let params = json!({
+            "scopes": scopes,
+            "ttl_secs": ttl.as_secs().max(1),
+            "label": claims.label,
+            "attended": claims.attended,
+            "run": claims.run.as_str(),
+        });
         let mut issued = self.0.call_blocking(ISSUE_TOKEN, params)?;
         let malformed = || ApiError::new(ErrorKind::Unavailable, "the issued token is malformed");
         let id: TokenId = serde_json::from_value(issued["id"].take()).map_err(|_| malformed())?;
@@ -273,49 +348,91 @@ mod tests {
         }
     }
 
+    /// A local API server over a headless store, as a running Transitus serves it, and the
+    /// connection of the CLI to it.
+    struct Served {
+        runtime: tokio::runtime::Runtime,
+        server: Option<transitus_script::rpc::RpcHandle>,
+        endpoint: Endpoint,
+        gui: Arc<GuiConnection>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Served {
+        fn start() -> Self {
+            use transitus_script::api::Api;
+            use transitus_script::rpc::{Authenticator, LocalApiState, RpcServer};
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let api = Api::open(
+                dir.path(),
+                transitus_core::settings::LockedFields::default(),
+                Arc::new(crate::HeadlessHost),
+            )
+            .expect("api");
+            let owner = BearerToken::generate().expect("owner");
+            let owner_text = owner.expose().to_owned();
+            #[cfg(windows)]
+            let endpoint = Endpoint::pipe(format!(
+                r"\\.\pipe\transitus-cli-unit-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            #[cfg(unix)]
+            let endpoint =
+                Endpoint::in_runtime_dir(Some(dir.path().as_os_str())).expect("endpoint");
+            let runtime = crate::runtime().expect("runtime");
+            let server = {
+                let _entered = runtime.enter();
+                RpcServer::new(Arc::new(api), Arc::new(Authenticator::new(owner)))
+                    .start(LocalApiState::Enabled, &endpoint)
+                    .expect("server")
+            };
+            let gui = GuiConnection::detect(&endpoint, &Owner(owner_text), &runtime)
+                .expect("connected")
+                .expect("found");
+            Self {
+                runtime,
+                server: Some(server),
+                endpoint,
+                gui,
+                _dir: dir,
+            }
+        }
+
+        /// `ui.confirm` without a default, as `origin` through the backend.
+        fn ask(&self, origin: &CallOrigin) -> Result<Value, ApiError> {
+            let request = Request::from_json("ui.confirm", json!({ "title": "Go?" })).expect("ui");
+            let cancel = CancelToken::new();
+            self.runtime
+                .block_on(RemoteApi(self.gui.clone()).call_as(request, origin, &cancel))
+        }
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            if let Some(server) = self.server.take() {
+                self.runtime.block_on(server.shutdown());
+            }
+        }
+    }
+
     #[test]
     fn the_issuer_gets_scoped_tokens_from_the_gui_and_revokes_them() {
-        use transitus_script::api::Api;
-        use transitus_script::rpc::{Authenticator, LocalApiState, RpcServer};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let api = Api::open(
-            dir.path(),
-            transitus_core::settings::LockedFields::default(),
-            Arc::new(crate::HeadlessHost),
-        )
-        .expect("api");
-        let owner = BearerToken::generate().expect("owner");
-        let owner_text = owner.expose().to_owned();
-        #[cfg(windows)]
-        let endpoint = Endpoint::pipe(format!(
-            r"\\.\pipe\transitus-cli-unit-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        #[cfg(unix)]
-        let endpoint = Endpoint::in_runtime_dir(Some(dir.path().as_os_str())).expect("endpoint");
-        let runtime = crate::runtime().expect("runtime");
-        let server = {
-            let _entered = runtime.enter();
-            RpcServer::new(Arc::new(api), Arc::new(Authenticator::new(owner)))
-                .start(LocalApiState::Enabled, &endpoint)
-                .expect("server")
-        };
-        let gui = GuiConnection::detect(&endpoint, &Owner(owner_text), &runtime)
-            .expect("connected")
-            .expect("found");
+        let served = Served::start();
+        let (runtime, endpoint, gui) = (&served.runtime, &served.endpoint, &served.gui);
         let issuer = RemoteIssuer(gui.clone());
         let call = |token: &str, method: &str, params: Value| {
             runtime.block_on(async {
-                RpcClient::connect(&endpoint, token)
+                RpcClient::connect(endpoint, token)
                     .await?
                     .call(method, params)
                     .await
             })
         };
+        let claims = RunClaims::new("job.lua", true, transitus_script::api::RunKey::generate());
 
         let token = issuer
-            .issue(&[Scope::SessionsRead], Duration::from_secs(60))
+            .issue(&[Scope::SessionsRead], Duration::from_secs(60), &claims)
             .expect("issued");
         let listed = call(token.expose(), "folders.list", Value::Null);
         let denied = call(token.expose(), "folders.create", json!({ "name": "x" }));
@@ -329,6 +446,47 @@ mod tests {
         );
         assert!(after.is_err(), "a revoked token is refused");
         assert!(!gui.was_lost());
-        runtime.block_on(server.shutdown());
+    }
+
+    #[test]
+    fn a_forwarded_run_is_unattended_for_the_gui_until_its_origin_says_otherwise() {
+        let served = Served::start();
+        let run = transitus_script::api::RunKey::generate();
+        let unattended = CallOrigin::new("nightly.lua", false).with_run(run.clone());
+        let attended = CallOrigin::new("nightly.lua", true).with_run(run);
+
+        let first = served.ask(&unattended).expect_err("no default");
+        // The headless server has no window; being asked at all is the attended answer.
+        let second = served.ask(&attended).expect_err("no window");
+        let third = served.ask(&unattended).expect_err("no default");
+
+        assert!(first.message.contains("unattended"), "{first}");
+        assert!(second.message.contains("no window"), "{second}");
+        assert!(third.message.contains("unattended"), "{third}");
+        assert!(!served.gui.was_lost());
+    }
+
+    #[test]
+    fn a_new_connection_after_a_loss_is_made_as_the_runs_origin_before_its_first_call() {
+        let served = Served::start();
+        let origin = CallOrigin::new("nightly.lua", false);
+        served.ask(&origin).expect_err("no default");
+
+        // The connection is gone, as when the call that held it was abandoned.
+        *served.runtime.block_on(served.gui.link.lock()) = None;
+        let after = served.ask(&origin).expect_err("no default");
+
+        assert!(after.message.contains("unattended"), "{after}");
+    }
+
+    #[test]
+    fn the_wire_label_is_always_one_the_server_accepts() {
+        let long = format!("{}\n", "x".repeat(300));
+        let params = Link::origin_params(&CallOrigin::new(long, false));
+
+        let label = params["label"].as_str().expect("label");
+        assert!(RunClaims::label_is_valid(label), "{label:?}");
+        assert_eq!(params["attended"], json!(false));
+        assert!(params.get("run").is_none());
     }
 }

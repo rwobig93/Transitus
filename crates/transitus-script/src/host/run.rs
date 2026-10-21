@@ -4,12 +4,46 @@ use std::sync::Arc;
 
 use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
-use super::engine_trait::{RunContext, Script, ScriptEngine, classify};
+use super::engine_trait::{Calls, RunContext, Script, ScriptEngine, classify};
 use super::grants::{GrantLookup, ScriptGrants};
 use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
-use crate::api::{Api, CancelToken, EngineId, ErrorKind, ScriptError};
+use crate::api::{Api, CallOrigin, CancelToken, EngineId, ErrorKind, RunKey, ScriptError};
+
+/// Who a run is for: whether a person is there to answer its dialogs, and the key that names
+/// the run. A caller that has to ask the user before the run starts (a form for secret values)
+/// sets `run` first and passes the same key on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOrigin {
+    pub attended: bool,
+    pub run: RunKey,
+}
+
+impl RunOrigin {
+    /// An unattended run with a new key: its dialogs are answered from their defaults or fail.
+    pub fn unattended() -> Self {
+        Self {
+            attended: false,
+            ..Self::default()
+        }
+    }
+
+    /// What the API sees of the run of `script`.
+    pub fn call_origin(&self, script: &Script) -> CallOrigin {
+        CallOrigin::new(script.name(), self.attended).with_run(self.run.clone())
+    }
+}
+
+impl Default for RunOrigin {
+    /// An attended run with a new key.
+    fn default() -> Self {
+        Self {
+            attended: true,
+            run: RunKey::generate(),
+        }
+    }
+}
 
 /// One script to run.
 pub struct RunRequest {
@@ -18,6 +52,7 @@ pub struct RunRequest {
     /// Cancelling it stops the run at the engine's next interrupt check or blocking call.
     pub cancel: CancelToken,
     pub log: Arc<dyn LogSink>,
+    pub origin: RunOrigin,
 }
 
 /// Runs scripts against one [`Api`]: picks the engine by extension, grants what the script's
@@ -105,6 +140,7 @@ impl ScriptHost {
                 cancel: &request.cancel,
                 log,
                 grant: &self.grant(&script),
+                origin: &request.origin,
             }),
             Dispatch::InProcess(engine) => self.run_in_process(engine, &script, request, log),
         }
@@ -138,13 +174,17 @@ impl ScriptHost {
             .map_err(|err| ScriptError::new(id, ErrorKind::Unavailable, err.to_string()))?;
         let budget = Budget::start(self.limits, request.cancel.clone());
         let module_root = script.module_root(self.module_root.as_deref());
+        let origin = request.origin.call_origin(script);
         let context = RunContext::new(
             script,
             &request.args,
             &capabilities,
             &budget,
             log,
-            self.api.as_ref(),
+            Calls {
+                api: self.api.as_ref(),
+                origin: &origin,
+            },
             &runtime,
         )
         .with_module_root(&module_root);
@@ -293,15 +333,17 @@ mod tests {
 
     /// Answers every call itself, as another process's API would, and records the methods.
     #[derive(Default)]
-    struct ForwardingBackend(Mutex<Vec<&'static str>>);
+    struct ForwardingBackend(Mutex<Vec<&'static str>>, Mutex<Vec<CallOrigin>>);
 
     impl ApiBackend for ForwardingBackend {
-        fn call<'a>(
+        fn call_as<'a>(
             &'a self,
             request: crate::api::Request,
+            origin: &'a CallOrigin,
             _cancel: &'a CancelToken,
         ) -> crate::host::BackendFuture<'a, serde_json::Value> {
             self.0.lock().expect("lock").push(request.method());
+            self.1.lock().expect("lock").push(origin.clone());
             Box::pin(async { Ok(serde_json::json!({ "major": 9, "minor": 4 })) })
         }
 
@@ -332,6 +374,99 @@ mod tests {
 
         assert_eq!(*backend.0.lock().expect("lock"), ["api.version"]);
         assert_eq!(log.lines(), [(LogStream::Output, "9".to_owned())]);
+    }
+
+    #[test]
+    fn a_backend_receives_the_scripts_name_attendance_and_run_key() {
+        let fixture = Fixture::new();
+        let backend = Arc::new(ForwardingBackend::default());
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin());
+        let lua = write_script(fixture.dir.path(), "remote.lua", "transitus.api.version()");
+        let log = Arc::new(MemoryLog::default());
+        let origin = RunOrigin::unattended();
+        let mut request = fixture.request(&lua, log);
+        request.origin = origin.clone();
+
+        host.run(request).expect("lua run");
+
+        assert_eq!(
+            *backend.1.lock().expect("lock"),
+            [CallOrigin::new("remote.lua", false).with_run(origin.run)]
+        );
+    }
+
+    #[test]
+    fn a_default_origin_is_attended_and_every_run_key_is_new() {
+        let first = RunOrigin::default();
+        let second = RunOrigin::default();
+
+        assert!(first.attended && second.attended);
+        assert_ne!(first.run, second.run);
+        assert!(!RunOrigin::unattended().attended);
+    }
+
+    const ASK_LUA: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\"]\n";
+    const ASK_JS: &str = "// transitus:capabilities\n// api = [\"ui:prompt\"]\n";
+
+    fn ask(
+        fixture: &Fixture,
+        name: &str,
+        source: &str,
+        origin: RunOrigin,
+    ) -> Result<(), ScriptError> {
+        let script = write_script(fixture.dir.path(), name, source);
+        let mut request = fixture.request(&script, Arc::new(MemoryLog::default()));
+        request.origin = origin;
+        ScriptHost::new(fixture.api.clone(), EngineRegistry::builtin()).run(request)
+    }
+
+    #[test]
+    fn an_unattended_run_never_reaches_the_host_in_either_language() {
+        let fixture = Fixture::new();
+        let lua = |call: &str| format!("{ASK_LUA}{call}");
+        let js = |call: &str| format!("{ASK_JS}await {call}");
+
+        for (name, source) in [
+            ("a.lua", lua("transitus.ui.confirm{ title = 'Go?' }")),
+            ("a.js", js("transitus.ui.confirm({ title: 'Go?' })")),
+        ] {
+            let err = ask(&fixture, name, &source, RunOrigin::unattended()).expect_err(name);
+            assert_eq!(err.kind, ErrorKind::Unavailable, "{name}: {err}");
+            assert!(err.message.contains("unattended"), "{name}: {err}");
+        }
+        for (name, source) in [
+            (
+                "b.lua",
+                lua("transitus.ui.confirm{ title = 'Go?', default = true }"),
+            ),
+            (
+                "b.js",
+                js("transitus.ui.confirm({ title: 'Go?', default: true })"),
+            ),
+        ] {
+            ask(&fixture, name, &source, RunOrigin::unattended()).expect(name);
+        }
+
+        assert!(fixture.host.prompts.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn an_attended_run_asks_the_host_as_its_script_and_run() {
+        let fixture = Fixture::new();
+        let origin = RunOrigin::default();
+
+        ask(
+            &fixture,
+            "ask.lua",
+            &format!("{ASK_LUA}transitus.ui.confirm{{ title = 'Go?' }}"),
+            origin.clone(),
+        )
+        .expect("attended");
+
+        assert_eq!(
+            *fixture.host.prompts.lock().expect("lock"),
+            [CallOrigin::new("ask.lua", true).with_run(origin.run)]
+        );
     }
 
     /// 12-2: a forwarded run (the CLI to a running GUI, as the owner) is held to the script's

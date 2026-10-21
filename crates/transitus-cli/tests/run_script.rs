@@ -23,8 +23,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, Session as StoredSession
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    Api, ApiError, CancelToken, ErrorKind, Event, Host, HostFuture, Request, ScreenText, TabId,
-    TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, Host, HostFuture, Request,
+    ScreenText, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
 use transitus_script::rpc::{
@@ -38,6 +38,8 @@ use transitus_script::rpc::{
 #[derive(Default)]
 struct GuiTabs {
     sent: Mutex<Vec<(u64, String)>>,
+    /// The origin of every prompt that reached the stand-in GUI; each is confirmed.
+    prompts: Mutex<Vec<CallOrigin>>,
 }
 
 impl Host for GuiTabs {
@@ -92,6 +94,11 @@ impl Host for GuiTabs {
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+
+    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        self.prompts.lock().expect("lock").push(origin);
+        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
     }
 }
 
@@ -239,13 +246,21 @@ impl Lab {
         }
     }
 
-    /// Runs `run-script <line...>` and returns how it ended and what the log file holds.
+    /// Runs `run-script <line...>` from no terminal (as cron does) and returns how it ended and
+    /// what the log file holds.
     fn run(&self, line: &[&str]) -> (Exit, String) {
+        self.run_from(line, false)
+    }
+
+    /// As [`Lab::run`], with standard input a terminal or not.
+    fn run_from(&self, line: &[&str], terminal: bool) -> (Exit, String) {
         let args = parse(line);
         let env = self.environment();
         let output = Arc::new(Output::new(Some(&self.log())).expect("log"));
         let runtime = transitus_cli::runtime().expect("runtime");
-        let exit = ScriptRun::new(&args, &env, output, &runtime, CancelToken::new()).execute();
+        let exit = ScriptRun::new(&args, &env, output, &runtime, CancelToken::new())
+            .with_terminal(terminal)
+            .execute();
         let log = std::fs::read_to_string(self.log()).unwrap_or_default();
         std::fs::remove_file(self.log()).ok();
         (exit, log)
@@ -841,4 +856,54 @@ fn a_python_run_against_a_running_gui_uses_a_token_the_gui_issued() {
     assert_eq!(names(&gui.call("folders.list", Value::Null)), ["Live"]);
     assert!(!lab.data().exists());
     assert!(!log.contains(&gui.owner));
+}
+
+// ---- attendance --------------------------------------------------------------------------
+
+const ASK_SCRIPT: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\"]\n\
+                          print(transitus.ui.confirm{ title = 'Go?' }.confirmed)";
+const ASK_WITH_DEFAULT: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\"]\n\
+                                print(transitus.ui.confirm{ title = 'Go?', default = false }.confirmed)";
+
+#[test]
+fn a_headless_run_is_unattended_even_from_a_terminal() {
+    let lab = Lab::new();
+    let asking = lab.script("ask.lua", ASK_SCRIPT);
+    let defaulted = lab.script("default.lua", ASK_WITH_DEFAULT);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (failed, log) = lab.run_from(&[&asking.to_string_lossy(), "--data-dir", &data], true);
+    let (answered, answered_log) =
+        lab.run_from(&[&defaulted.to_string_lossy(), "--data-dir", &data], true);
+
+    assert_eq!(failed, Exit::ScriptFailed, "{log}");
+    assert!(log.contains("unattended"), "{log}");
+    assert_eq!(answered, Exit::Success, "{answered_log}");
+    assert_eq!(output_lines(&answered_log), ["false"]);
+}
+
+#[test]
+fn only_a_run_from_a_terminal_against_a_running_gui_may_ask_the_user() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("ask.lua", ASK_SCRIPT);
+    let script = script.to_string_lossy();
+
+    let (cron, cron_log) = lab.run_from(&[&script], false);
+    let (flagged, flagged_log) = lab.run_from(&[&script, "--non-interactive"], true);
+    let asked_before = gui.tabs.prompts.lock().expect("lock").len();
+    let (typed, typed_log) = lab.run_from(&[&script], true);
+
+    assert_eq!(cron, Exit::ScriptFailed, "{cron_log}");
+    assert_eq!(flagged, Exit::ScriptFailed, "{flagged_log}");
+    assert!(cron_log.contains("unattended"), "{cron_log}");
+    assert!(flagged_log.contains("unattended"), "{flagged_log}");
+    assert_eq!(asked_before, 0, "an unattended run never reached the GUI");
+    assert_eq!(typed, Exit::Success, "{typed_log}");
+    assert_eq!(output_lines(&typed_log), ["true"]);
+    let prompts = gui.tabs.prompts.lock().expect("lock").clone();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].label(), "ask.lua");
+    assert!(prompts[0].attended());
+    assert!(prompts[0].run().is_some());
 }

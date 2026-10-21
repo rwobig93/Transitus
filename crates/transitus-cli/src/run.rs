@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
-use transitus_script::api::{Api, CancelToken, ScriptError};
+use transitus_script::api::{Api, CancelToken, RunKey, ScriptError};
 use transitus_script::host::{
-    EngineRegistry, Limits, RunRequest, Script, ScriptGrants, ScriptHost,
+    EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants, ScriptHost,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
@@ -32,6 +33,8 @@ pub struct ScriptRun<'a> {
     runtime: &'a tokio::runtime::Runtime,
     /// Cancelled from outside (Ctrl-C); the run's own token is a child of it.
     cancel: CancelToken,
+    /// Whether standard input is a terminal.
+    terminal: bool,
 }
 
 /// What a prepared run holds until it ends.
@@ -57,7 +60,15 @@ impl<'a> ScriptRun<'a> {
             output,
             runtime,
             cancel,
+            terminal: std::io::stdin().is_terminal(),
         }
+    }
+
+    /// Runs as if standard input were (not) a terminal.
+    #[must_use]
+    pub fn with_terminal(mut self, terminal: bool) -> Self {
+        self.terminal = terminal;
+        self
     }
 
     pub fn execute(&self) -> Exit {
@@ -96,7 +107,11 @@ impl<'a> ScriptRun<'a> {
             None => self.headless(python)?,
         };
         self.output.mark(&prepared.mode);
-        let supervised = self.supervise(&prepared.host);
+        let origin = RunOrigin {
+            attended: self.args.attended(self.terminal, prepared.gui.is_some()),
+            run: RunKey::generate(),
+        };
+        let supervised = self.supervise(&prepared.host, origin);
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
@@ -204,7 +219,7 @@ impl<'a> ScriptRun<'a> {
     }
 
     /// Runs the script on this thread with a timer that cancels it at `--timeout`.
-    fn supervise(&self, host: &ScriptHost) -> Supervised {
+    fn supervise(&self, host: &ScriptHost, origin: RunOrigin) -> Supervised {
         let cancel = self.cancel.child();
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = self.runtime.spawn({
@@ -228,6 +243,7 @@ impl<'a> ScriptRun<'a> {
             args,
             cancel,
             log: self.output.clone(),
+            origin,
         });
         let elapsed = started.elapsed();
         timer.abort();

@@ -14,6 +14,11 @@
 //!   serializes headless runs. Python is never run in process: a temporary private local API
 //!   serves the run, and only when the settings and the policy allow the local API.
 //!
+//! A run is attended (its `transitus.ui` questions may be shown) only from a terminal against a
+//! running Transitus and without `--non-interactive` or `--detach`; the origin travels with every
+//! forwarded call and in the Python token ([`remote`]), so no path reports an unattended run as
+//! attended.
+//!
 //! [`ScriptRun`] does one run and maps its end to a stable [`Exit`] code; [`Cli`] is the entry
 //! of both the `transitus-cli` binary and the GUI binary's `transitus --run-script` shim.
 //!

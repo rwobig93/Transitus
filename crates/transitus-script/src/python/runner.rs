@@ -17,7 +17,7 @@ use super::token::{Grant, TokenIssuer};
 use super::{Breach, ProcessTree};
 use crate::api::{ApiError, EngineId, ErrorKind, ScriptError};
 use crate::host::{Budget, ExternalRun, ExternalRunner, RunLog, Stop};
-use crate::rpc::Endpoint;
+use crate::rpc::{Endpoint, RunClaims};
 
 /// How often the runner checks the child, the clock and the cancel token.
 const POLL: Duration = Duration::from_millis(20);
@@ -117,9 +117,19 @@ impl PythonRunner {
         let grant = if scopes.is_empty() {
             None
         } else {
+            let claims = RunClaims::new(
+                &run.script.name(),
+                run.origin.attended,
+                run.origin.run.clone(),
+            );
             Some(
-                Grant::issue(self.issuer.as_ref(), &scopes, run.limits.wall_clock)
-                    .map_err(failure)?,
+                Grant::issue(
+                    self.issuer.as_ref(),
+                    &scopes,
+                    run.limits.wall_clock,
+                    &claims,
+                )
+                .map_err(failure)?,
             )
         };
 

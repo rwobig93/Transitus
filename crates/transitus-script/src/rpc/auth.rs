@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
 
-use crate::api::Request;
+use crate::api::{CallOrigin, Request, RunKey};
 
 /// Random bytes in the bearer token and in a scoped token's secret part.
 const SECRET_BYTES: usize = 32;
@@ -24,6 +24,9 @@ pub const MAX_SCOPED_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Scoped tokens alive at once; issuing beyond this fails instead of growing without bound.
 const MAX_SCOPED_TOKENS: usize = 64;
+
+/// The longest label a token or an owner connection may carry for its run, in characters.
+pub const MAX_LABEL_CHARS: usize = 120;
 
 /// Keyring entry the bearer token is stored under.
 const KEYRING_SERVICE: &str = "transitus-local-api";
@@ -230,6 +233,52 @@ impl fmt::Display for TokenId {
     }
 }
 
+/// Who a scoped token's run is, as its issuer states it: the script's name, whether anyone
+/// attends it and its key. Every call the token makes carries them as its [`CallOrigin`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunClaims {
+    /// At most [`MAX_LABEL_CHARS`] characters of plain text.
+    pub label: String,
+    pub attended: bool,
+    pub run: RunKey,
+}
+
+impl RunClaims {
+    /// Claims for the run `run` of `label`; a label that is too long is cut and its control
+    /// characters become spaces.
+    pub fn new(label: &str, attended: bool, run: RunKey) -> Self {
+        Self {
+            label: Self::clean_label(label),
+            attended,
+            run,
+        }
+    }
+
+    /// `label` cut to [`MAX_LABEL_CHARS`] characters with its control characters replaced by
+    /// spaces, so [`RunClaims::label_is_valid`] accepts it.
+    pub fn clean_label(label: &str) -> String {
+        label
+            .chars()
+            .take(MAX_LABEL_CHARS)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    }
+
+    /// The claims of a token whose issuer names no run: nameless, attended, a key of its own.
+    pub fn anonymous() -> Self {
+        Self::new("", true, RunKey::generate())
+    }
+
+    /// Whether `label` is plain text of at most [`MAX_LABEL_CHARS`] characters.
+    pub fn label_is_valid(label: &str) -> bool {
+        label.chars().count() <= MAX_LABEL_CHARS && !label.chars().any(char::is_control)
+    }
+
+    fn origin(&self) -> CallOrigin {
+        CallOrigin::new(self.label.clone(), self.attended).with_run(self.run.clone())
+    }
+}
+
 /// A short-lived token limited to some scopes, for a script runner to hand to its child
 /// process instead of the bearer token. The token text is `<id>.<secret>`.
 #[derive(Debug)]
@@ -273,6 +322,7 @@ pub(crate) enum Denial {
 struct Grant {
     secret: Secret<String>,
     scopes: Vec<Scope>,
+    claims: RunClaims,
     expires_at: Instant,
 }
 
@@ -291,8 +341,20 @@ impl Authenticator {
         }
     }
 
-    /// Issues a token allowing only `scopes` for `ttl` (at most [`MAX_SCOPED_TTL`]).
+    /// Issues a token allowing only `scopes` for `ttl` (at most [`MAX_SCOPED_TTL`]) for a
+    /// nameless, attended caller with a key of its own, as [`RunClaims::anonymous`] says.
     pub fn issue_scoped(&self, scopes: &[Scope], ttl: Duration) -> Result<ScopedToken, AuthError> {
+        self.issue_scoped_for(scopes, ttl, RunClaims::anonymous())
+    }
+
+    /// Issues a token allowing only `scopes` for `ttl` (at most [`MAX_SCOPED_TTL`]) whose calls
+    /// are made as the run `claims` name.
+    pub fn issue_scoped_for(
+        &self,
+        scopes: &[Scope],
+        ttl: Duration,
+        claims: RunClaims,
+    ) -> Result<ScopedToken, AuthError> {
         if scopes.is_empty() || ttl.is_zero() || ttl > MAX_SCOPED_TTL {
             return Err(AuthError::InvalidGrant);
         }
@@ -310,6 +372,7 @@ impl Authenticator {
             Grant {
                 secret: Secret::new(secret),
                 scopes: scopes.to_vec(),
+                claims,
                 expires_at: now + ttl,
             },
         );
@@ -354,6 +417,20 @@ impl Authenticator {
         match needed {
             Some(scope) if !grant.scopes.contains(&scope) => Err(Denial::MissingScope(scope)),
             _ => Ok(()),
+        }
+    }
+
+    /// The caller a principal's calls are made as: the claims of a live scoped token, nameless
+    /// and attended for the owner (its connection may say otherwise). `None` for a scoped token
+    /// that expired or was revoked, whose calls must not run.
+    pub(crate) fn origin_of(&self, principal: &Principal) -> Option<CallOrigin> {
+        match principal {
+            Principal::Owner => Some(CallOrigin::anonymous()),
+            Principal::Scoped(id) => self
+                .grants()
+                .get(id)
+                .filter(|grant| grant.expires_at > Instant::now())
+                .map(|grant| grant.claims.origin()),
         }
     }
 
@@ -702,5 +779,69 @@ mod tests {
         assert!(bucket.try_take(start + Duration::from_millis(500)));
         assert!(!bucket.try_take(start + Duration::from_millis(500)));
         assert!(bucket.try_take(start + Duration::from_secs(60)));
+    }
+
+    fn principal_of(auth: &Authenticator, token: &ScopedToken) -> Principal {
+        auth.authenticate(token.expose()).expect("authenticates")
+    }
+
+    #[test]
+    fn a_scoped_token_yields_the_origin_it_was_issued_for_until_it_is_revoked() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+        let run = RunKey::generate();
+        let claims = RunClaims::new("job.py", false, run.clone());
+
+        let token = auth
+            .issue_scoped_for(&[Scope::UiPrompt], Duration::from_secs(60), claims)
+            .expect("issue");
+        let principal = principal_of(&auth, &token);
+
+        assert_eq!(
+            auth.origin_of(&principal),
+            Some(CallOrigin::new("job.py", false).with_run(run))
+        );
+        auth.revoke(token.id());
+        assert_eq!(auth.origin_of(&principal), None);
+    }
+
+    #[test]
+    fn tokens_issued_without_claims_are_nameless_attended_and_never_share_a_run() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+        let issue = || {
+            auth.issue_scoped(&[Scope::UiPrompt], Duration::from_secs(60))
+                .expect("issue")
+        };
+        let (first, second) = (issue(), issue());
+
+        let first = auth.origin_of(&principal_of(&auth, &first)).expect("live");
+        let second = auth.origin_of(&principal_of(&auth, &second)).expect("live");
+
+        assert_eq!((first.label(), first.attended()), ("", true));
+        assert!(first.run().is_some() && second.run().is_some());
+        assert_ne!(first.run(), second.run());
+    }
+
+    #[test]
+    fn an_owner_without_a_say_is_anonymous_and_attended() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+
+        assert_eq!(
+            auth.origin_of(&Principal::Owner),
+            Some(CallOrigin::anonymous())
+        );
+    }
+
+    #[test]
+    fn claim_labels_are_cut_and_cleaned_but_only_plain_labels_are_valid() {
+        let long = "x".repeat(MAX_LABEL_CHARS + 5);
+
+        let claims = RunClaims::new(&format!("a\nb{long}"), true, RunKey::generate());
+
+        assert_eq!(claims.label.chars().count(), MAX_LABEL_CHARS);
+        assert!(claims.label.starts_with("a b"));
+        assert!(RunClaims::label_is_valid("deploy.py"));
+        assert!(RunClaims::label_is_valid(&"x".repeat(MAX_LABEL_CHARS)));
+        assert!(!RunClaims::label_is_valid(&long));
+        assert!(!RunClaims::label_is_valid("a\tb"));
     }
 }

@@ -144,7 +144,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 0}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 1}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()

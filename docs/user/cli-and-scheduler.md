@@ -35,6 +35,10 @@ On Windows `transitus.exe` is a GUI program: starting it opens no console window
 
 Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. The vault is not available to headless runs yet, because the unattended unlock is not implemented, so a scheduled script cannot type a stored password
 
+## Questions in scripts
+
+A script can ask you something with `transitus.ui`. The question appears in the running Transitus window when you started the run from a terminal. A scheduled run, a run with `--non-interactive` or `--detach`, and every headless run never shows a question: the script gets the question's `default`, or fails with `unavailable` when it has none. Give every question of a scheduled script a default. See [When a run asks questions](../cli-scheduling.md#when-a-run-asks-questions)
+
 ## Options and exit codes
 
 | Option | What it does |
@@ -45,6 +49,7 @@ Headless runs apply the same administrator policy as the window, and take a lock
 | `--lock-wait SECONDS` | Wait for another headless run to finish with the store |
 | `--log FILE` | Append the output, framed by one line per run, to a file |
 | `--detach` | Start in the background and return at once |
+| `--non-interactive` | Never ask the user: script questions get their default answer or fail. Implied by `--detach` and by a run that does not start from a terminal |
 
 | Code | Meaning |
 | --- | --- |

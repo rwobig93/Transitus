@@ -10,10 +10,12 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, FolderId, SessionId};
 use transitus_core::settings::LockedFields;
 
-use super::{EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunRequest, ScriptHost};
+use super::{
+    EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunOrigin, RunRequest, ScriptHost,
+};
 use crate::api::{
-    Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, ScriptError,
-    TabId, TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText,
+    ScriptError, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use crate::rpc::Scope;
 
@@ -26,6 +28,8 @@ pub const USERNAME: &str = "svc-admin";
 /// Records sends; `wait_for` never matches; the vault has two entries.
 pub struct FakeHost {
     pub sent: Mutex<Vec<(TabId, Vec<u8>)>>,
+    /// The origin of every prompt that reached the host; each is confirmed.
+    pub prompts: Mutex<Vec<CallOrigin>>,
     pub credential: CredentialRef,
     /// A second entry no script manifest lists.
     pub unlisted: CredentialRef,
@@ -95,6 +99,11 @@ impl Host for FakeHost {
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Ok(Secret::new(SECRET.to_owned())) })
     }
+
+    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        self.prompts.lock().expect("lock").push(origin);
+        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
+    }
 }
 
 pub struct Fixture {
@@ -108,6 +117,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let host = Arc::new(FakeHost {
             sent: Mutex::new(Vec::new()),
+            prompts: Mutex::new(Vec::new()),
             credential: CredentialRef::random(),
             unlisted: CredentialRef::random(),
         });
@@ -125,6 +135,7 @@ impl Fixture {
             args: BTreeMap::new(),
             cancel: CancelToken::new(),
             log,
+            origin: RunOrigin::default(),
         }
     }
 

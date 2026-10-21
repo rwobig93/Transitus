@@ -6,6 +6,7 @@ use super::engine_trait::{Script, ScriptEngine};
 use super::grants::GrantLookup;
 use super::limits::Limits;
 use super::log::RunLog;
+use super::run::RunOrigin;
 use crate::api::{ApiError, CancelToken, EngineId, ScriptError};
 use crate::lua::LuaEngine;
 
@@ -29,6 +30,8 @@ pub struct ExternalRun<'a> {
     /// What the grants file says about the script. A runner uses it only when the script has
     /// no manifest of its own; [`GrantLookup::NoEntry`] when the host has no grants file.
     pub grant: &'a GrantLookup,
+    /// Who the run is for; the runner puts it in the token its child authenticates with.
+    pub origin: &'a RunOrigin,
 }
 
 /// How a script is run, chosen by its file extension.

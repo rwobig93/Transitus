@@ -16,7 +16,7 @@ use transitus_script::api::{
     Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, TabId, TabInfo,
     WaitMatch, WaitPattern,
 };
-use transitus_script::host::{EngineRegistry, MemoryLog, RunRequest, ScriptHost};
+use transitus_script::host::{EngineRegistry, MemoryLog, RunOrigin, RunRequest, ScriptHost};
 
 /// A host with no GUI: nothing is open and nothing can connect.
 struct NoGui;
@@ -108,6 +108,7 @@ impl Lab {
             args,
             cancel: CancelToken::new(),
             log: log.clone(),
+            origin: RunOrigin::default(),
         })
         .unwrap_or_else(|err| panic!("{example}: {err:?}"));
         log.lines().into_iter().map(|(_, line)| line).collect()

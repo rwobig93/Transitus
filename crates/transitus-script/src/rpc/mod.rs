@@ -13,6 +13,11 @@
 //! On top: per-method scopes for scoped tokens ([`Scope::required_for`]), a per-connection rate
 //! limit, a request size limit, a connection limit, and no tokens or params in logs.
 //!
+//! Who calls: a scoped token carries the script name, whether anyone attends the run and the
+//! run's key from the owner that issued it ([`RunClaims`]); an owner connection is anonymous and
+//! attended until it says otherwise with [`protocol::SET_ORIGIN`]. Every call reaches
+//! [`crate::api::Api::call_as`] with that origin, so an unattended run never shows a dialog.
+//!
 //! Embedding: resolve [`LocalApiState`] from the effective settings, build an [`Authenticator`]
 //! from [`BearerToken::load_or_create`] over [`KeyringTokenStore`], then
 //! [`RpcServer::start`] with [`Endpoint::for_current_user`]. Clients use [`RpcClient`].
@@ -30,8 +35,8 @@ use std::io;
 use std::path::PathBuf;
 
 pub use auth::{
-    AuthError, Authenticator, BearerToken, Clock, KeyringTokenStore, MAX_SCOPED_TTL, RateLimit,
-    Scope, ScopedToken, TokenId, TokenStore,
+    AuthError, Authenticator, BearerToken, Clock, KeyringTokenStore, MAX_LABEL_CHARS,
+    MAX_SCOPED_TTL, RateLimit, RunClaims, Scope, ScopedToken, TokenId, TokenStore,
 };
 pub use client::RpcClient;
 pub use protocol::{FaultData, RpcErrorCode, RpcFault};

@@ -14,11 +14,18 @@ use crate::api::{ApiError, ErrorKind};
 /// Authenticates the connection: params `{"token": "..."}`, result `{"scopes": [...]}`. Must be
 /// the first request; anything else first, or a wrong token, closes the connection.
 pub const AUTHENTICATE: &str = "rpc.authenticate";
-/// Owner only: params `{"scopes": [...], "ttl_secs": n}`, result
+/// Owner only: params `{"scopes": [...], "ttl_secs": n}` and optionally `"label"` (the script's
+/// name, plain text of up to 120 characters), `"attended"` (default true) and `"run"` (32 hex
+/// digits, generated when absent) that every call of the token is made as; result
 /// `{"id": "...", "token": "...", "expires_in_secs": n}`.
 pub const ISSUE_TOKEN: &str = "rpc.issue_token";
 /// Owner only: params `{"id": "..."}`.
 pub const REVOKE_TOKEN: &str = "rpc.revoke_token";
+/// Owner only: params `{"label": "...", "attended": bool}` and optionally `"run"`; the later
+/// calls of this connection are made as that caller (a script run, attended or not) instead of
+/// the nameless, attended one every connection starts as. A scoped token cannot change its
+/// origin.
+pub const SET_ORIGIN: &str = "rpc.set_origin";
 
 const VERSION: &str = "2.0";
 

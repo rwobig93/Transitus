@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -15,13 +17,54 @@ use super::validators::ProfileValidators;
 /// The future a [`Host`] operation returns.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
 
+/// Names one script run, so a dialog or a later claim can tell this run from another. It is a
+/// label, not a secret: it is printed in logs and travels in the clear over the local API.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RunKey(String);
+
+impl RunKey {
+    const BYTES: usize = 16;
+
+    /// A new random key (128 bits as hex). Without an OS random source it is still unique in
+    /// this process.
+    pub fn generate() -> Self {
+        let mut raw = [0u8; Self::BYTES];
+        if getrandom::fill(&mut raw).is_err() {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            let count = u128::from(COUNTER.fetch_add(1, Ordering::Relaxed));
+            raw = (nanos ^ (count << 64) ^ u128::from(std::process::id())).to_be_bytes();
+        }
+        Self(raw.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// The key a client sent: exactly 32 hex digits, normalized to lowercase.
+    pub fn parse(text: &str) -> Option<Self> {
+        (text.len() == Self::BYTES * 2 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| Self(text.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RunKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
-/// claims), never as a request says: a label that names the caller to the user, and whether
-/// anyone is there to answer a dialog.
+/// claims), never as a request says: a label that names the caller to the user, whether
+/// anyone is there to answer a dialog, and the run it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
     attended: bool,
+    run: Option<RunKey>,
 }
 
 impl CallOrigin {
@@ -29,13 +72,21 @@ impl CallOrigin {
         Self {
             label: label.into(),
             attended,
+            run: None,
         }
     }
 
-    /// A caller without a name that someone attends: every call until its caller says
+    /// A caller without a name or run that someone attends: every call until its caller says
     /// otherwise.
     pub fn anonymous() -> Self {
         Self::new(String::new(), true)
+    }
+
+    /// The same caller as part of run `run`.
+    #[must_use]
+    pub fn with_run(mut self, run: RunKey) -> Self {
+        self.run = Some(run);
+        self
     }
 
     /// The caller's name, such as the script's file name; empty when unknown.
@@ -46,6 +97,11 @@ impl CallOrigin {
     /// Whether a user can answer a dialog; an unattended call never reaches [`Host::ui`].
     pub fn attended(&self) -> bool {
         self.attended
+    }
+
+    /// The run the call belongs to; `None` for a caller that is not a script run.
+    pub fn run(&self) -> Option<&RunKey> {
+        self.run.as_ref()
     }
 }
 
@@ -117,4 +173,42 @@ pub trait Host: Send + Sync {
 /// manifest and 8-3 from an RPC token's scope; the API itself never grants anything.
 pub trait SecretGrant {
     fn allows(&self, credential: CredentialRef) -> bool;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_keys_are_128_bit_hex_and_never_repeat() {
+        let first = RunKey::generate();
+        let second = RunKey::generate();
+
+        assert_eq!(first.as_str().len(), 32);
+        assert!(first.as_str().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+        assert_eq!(first.to_string(), first.as_str());
+    }
+
+    #[test]
+    fn a_run_key_from_a_client_is_32_hex_digits_in_lowercase() {
+        let key = RunKey::parse("0123456789ABCDEF0123456789abcdef").expect("key");
+
+        assert_eq!(key.as_str(), "0123456789abcdef0123456789abcdef");
+        for bad in ["", "abc", &"g".repeat(32), &"a".repeat(33)] {
+            assert_eq!(RunKey::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_anonymous_origin_is_attended_and_has_no_run() {
+        let origin = CallOrigin::anonymous();
+
+        assert!(origin.attended() && origin.label().is_empty() && origin.run().is_none());
+        let run = RunKey::generate();
+        assert_eq!(
+            CallOrigin::new("a.lua", false).with_run(run.clone()).run(),
+            Some(&run)
+        );
+    }
 }

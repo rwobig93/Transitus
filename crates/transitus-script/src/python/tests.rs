@@ -13,11 +13,11 @@ use super::*;
 use crate::api::{ApiError, CancelToken, EngineId, ErrorKind, ScriptError};
 use crate::host::test_support::{Fixture, write_script};
 use crate::host::{
-    EngineRegistry, Limits, LogStream, MemoryLog, RunRequest, ScriptGrants, ScriptHost,
+    EngineRegistry, Limits, LogStream, MemoryLog, RunOrigin, RunRequest, ScriptGrants, ScriptHost,
 };
 use crate::rpc::{
-    Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcHandle, RpcServer, Scope,
-    TokenId,
+    Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcHandle, RpcServer,
+    RunClaims, Scope, TokenId,
 };
 
 /// The interpreter of the end-to-end tests, or `None` after a loud skip notice.
@@ -70,12 +70,19 @@ fn client_dir() -> PathBuf {
 struct Recorder {
     auth: Arc<Authenticator>,
     issued: Mutex<Vec<(TokenId, String, Vec<Scope>)>>,
+    claims: Mutex<Vec<RunClaims>>,
     revoked: Mutex<Vec<TokenId>>,
 }
 
 impl TokenIssuer for Recorder {
-    fn issue(&self, scopes: &[Scope], ttl: Duration) -> Result<IssuedToken, ApiError> {
-        let token = TokenIssuer::issue(self.auth.as_ref(), scopes, ttl)?;
+    fn issue(
+        &self,
+        scopes: &[Scope],
+        ttl: Duration,
+        claims: &RunClaims,
+    ) -> Result<IssuedToken, ApiError> {
+        let token = TokenIssuer::issue(self.auth.as_ref(), scopes, ttl, claims)?;
+        self.claims.lock().expect("lock").push(claims.clone());
         self.issued.lock().expect("lock").push((
             token.id().clone(),
             token.expose().to_owned(),
@@ -122,6 +129,7 @@ impl Server {
             issuer: Arc::new(Recorder {
                 auth,
                 issued: Mutex::new(Vec::new()),
+                claims: Mutex::new(Vec::new()),
                 revoked: Mutex::new(Vec::new()),
             }),
             endpoint,
@@ -161,6 +169,10 @@ impl Server {
 
     fn issued(&self) -> Vec<(TokenId, String, Vec<Scope>)> {
         self.issuer.issued.lock().expect("lock").clone()
+    }
+
+    fn claims(&self) -> Vec<RunClaims> {
+        self.issuer.claims.lock().expect("lock").clone()
     }
 
     fn revoked(&self) -> Vec<TokenId> {
@@ -281,6 +293,10 @@ with TransitusClient.connect() as client:
     assert_eq!(issued.len(), 1);
     let (id, token, scopes) = &issued[0];
     assert_eq!(scopes, &[Scope::SessionsRead]);
+    let claims = server.claims();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].label, "read.py");
+    assert!(claims[0].attended);
     assert_eq!(server.revoked(), std::slice::from_ref(id));
     assert!(
         !server.token_works(token),
@@ -842,4 +858,80 @@ fn old_python(dir: &Path) -> PathBuf {
     std::fs::write(&path, "#!/bin/sh\necho 3 10 12\n").expect("stand-in");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
+}
+
+impl Server {
+    /// Runs `source` as `name` for `origin` with the default limits.
+    fn run_as(
+        &self,
+        interpreter: &Path,
+        name: &str,
+        source: &str,
+        origin: RunOrigin,
+        log: Arc<MemoryLog>,
+    ) -> Result<(), ScriptError> {
+        let path = write_script(self.fixture.dir.path(), name, source);
+        let mut request: RunRequest = self.fixture.request(&path, log);
+        request.origin = origin;
+        self.host(interpreter, Limits::default()).run(request)
+    }
+}
+
+const ASK: &str = r#"# transitus:capabilities
+# api = ["ui:prompt"]
+from transitus import TransitusClient
+with TransitusClient.connect() as client:
+    print("default", client.ui.confirm(title="Go?", default=True)["confirmed"])
+    print("asked", client.ui.confirm(title="Go?")["confirmed"])
+"#;
+
+#[test]
+fn an_unattended_run_gets_defaults_and_no_dialog_through_its_token() {
+    let Some(python) =
+        test_python("an_unattended_run_gets_defaults_and_no_dialog_through_its_token")
+    else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let origin = RunOrigin::unattended();
+
+    let error = server
+        .run_as(&python, "nightly.py", ASK, origin.clone(), log.clone())
+        .expect_err("no default for the second question");
+
+    let lines = output(&log);
+    assert_eq!(error.kind, ErrorKind::Unavailable, "{error}: {lines:?}");
+    assert!(error.message.contains("unattended"), "{error}");
+    assert!(lines.contains(&"default True".to_owned()), "{lines:?}");
+    assert!(!lines.iter().any(|line| line.starts_with("asked")));
+    assert!(server.fixture.host.prompts.lock().expect("lock").is_empty());
+    assert_eq!(
+        server.claims(),
+        [RunClaims::new("nightly.py", false, origin.run)]
+    );
+}
+
+#[test]
+fn an_attended_run_asks_as_its_script_through_its_token() {
+    let Some(python) = test_python("an_attended_run_asks_as_its_script_through_its_token") else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let origin = RunOrigin::default();
+
+    server
+        .run_as(&python, "deploy.py", ASK, origin.clone(), log.clone())
+        .expect("attended");
+
+    let lines = output(&log);
+    assert!(lines.contains(&"asked True".to_owned()), "{lines:?}");
+    assert_eq!(
+        *server.fixture.host.prompts.lock().expect("lock"),
+        [
+            crate::api::CallOrigin::new("deploy.py", true).with_run(origin.run.clone()),
+            crate::api::CallOrigin::new("deploy.py", true).with_run(origin.run)
+        ]
+    );
 }

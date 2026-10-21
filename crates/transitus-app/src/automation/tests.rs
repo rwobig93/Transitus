@@ -8,7 +8,9 @@ use transitus_core::settings::{LockedFields, ProxyMode};
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::ConnectTarget;
 use transitus_script::api::{self, Api, ApiError, CancelToken, ErrorKind, TabKind, TabState};
-use transitus_script::host::{EngineRegistry, LogStream, MemoryLog, RunRequest, ScriptHost};
+use transitus_script::host::{
+    EngineRegistry, LogStream, MemoryLog, RunOrigin, RunRequest, ScriptHost,
+};
 
 use super::*;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, SessionTree};
@@ -237,6 +239,7 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
         args: BTreeMap::new(),
         cancel: CancelToken::new(),
         log: log.clone(),
+        origin: RunOrigin::default(),
     };
     let run = std::thread::spawn(move || scripts.run(request));
     let mut rdp = RdpSessions::default();
@@ -338,6 +341,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
         args: BTreeMap::new(),
         cancel: CancelToken::new(),
         log: log.clone(),
+        origin: RunOrigin::default(),
     };
     let run = std::thread::spawn(move || scripts.run(request));
     let mut automation = Automation::default();
@@ -850,6 +854,7 @@ fn the_gui_script_host_honours_the_grants_file_of_the_config_folder() {
             args: BTreeMap::new(),
             cancel: CancelToken::new(),
             log: log.clone(),
+            origin: RunOrigin::default(),
         });
         (result, log)
     };
@@ -935,6 +940,7 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
                 args: BTreeMap::new(),
                 cancel: CancelToken::new(),
                 log: Arc::new(MemoryLog::default()),
+                origin: RunOrigin::default(),
             });
         assert!(
             started.elapsed() < Duration::from_secs(10),

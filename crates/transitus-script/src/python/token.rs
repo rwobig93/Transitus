@@ -3,15 +3,24 @@ use std::time::Duration;
 use transitus_core::logging::Secret;
 
 use crate::api::{ApiError, ErrorKind};
-use crate::rpc::{AuthError, Authenticator, MAX_SCOPED_TTL, Scope, ScopedToken, TokenId};
+use crate::rpc::{
+    AuthError, Authenticator, MAX_SCOPED_TTL, RunClaims, Scope, ScopedToken, TokenId,
+};
 
 /// Issues and revokes the short-lived scoped tokens Python runs get. [`Authenticator`] does it
 /// in process (the GUI, or a headless server the CLI starts); the CLI implements it over
 /// `rpc.issue_token` / `rpc.revoke_token` with the owner token against a live GUI (8-4). Both
 /// are called from the run's own blocking thread.
 pub trait TokenIssuer: Send + Sync {
-    /// A token allowing only `scopes` (never empty) for `ttl` (at most [`MAX_SCOPED_TTL`]).
-    fn issue(&self, scopes: &[Scope], ttl: Duration) -> Result<IssuedToken, ApiError>;
+    /// A token allowing only `scopes` (never empty) for `ttl` (at most [`MAX_SCOPED_TTL`]),
+    /// whose calls are made as the run `claims` name. An issuer must keep the claims: a token
+    /// that forgets `attended = false` lets an unattended run open dialogs.
+    fn issue(
+        &self,
+        scopes: &[Scope],
+        ttl: Duration,
+        claims: &RunClaims,
+    ) -> Result<IssuedToken, ApiError>;
 
     /// Ends the token at once.
     fn revoke(&self, id: &TokenId) -> Result<(), ApiError>;
@@ -47,8 +56,13 @@ impl From<ScopedToken> for IssuedToken {
 }
 
 impl TokenIssuer for Authenticator {
-    fn issue(&self, scopes: &[Scope], ttl: Duration) -> Result<IssuedToken, ApiError> {
-        self.issue_scoped(scopes, ttl)
+    fn issue(
+        &self,
+        scopes: &[Scope],
+        ttl: Duration,
+        claims: &RunClaims,
+    ) -> Result<IssuedToken, ApiError> {
+        self.issue_scoped_for(scopes, ttl, claims.clone())
             .map(IssuedToken::from)
             .map_err(|err| {
                 let kind = match err {
@@ -75,14 +89,16 @@ impl<'a> Grant<'a> {
     /// Slack past the run's wall clock, so the token outlives a run that ends at its limit.
     const SLACK: Duration = Duration::from_secs(60);
 
-    /// A token for `scopes` living as long as the run may (capped at [`MAX_SCOPED_TTL`]).
+    /// A token for `scopes` living as long as the run may (capped at [`MAX_SCOPED_TTL`]),
+    /// for the run `claims` name.
     pub(super) fn issue(
         issuer: &'a dyn TokenIssuer,
         scopes: &[Scope],
         wall_clock: Duration,
+        claims: &RunClaims,
     ) -> Result<Self, ApiError> {
         let ttl = wall_clock.saturating_add(Self::SLACK).min(MAX_SCOPED_TTL);
-        let token = issuer.issue(scopes, ttl)?;
+        let token = issuer.issue(scopes, ttl, claims)?;
         Ok(Self { issuer, token })
     }
 
@@ -105,12 +121,18 @@ impl Drop for Grant<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::RunKey;
     use crate::rpc::BearerToken;
+
+    fn claims() -> RunClaims {
+        RunClaims::new("job.py", false, RunKey::generate())
+    }
 
     #[test]
     fn a_grant_lives_past_the_wall_clock_and_is_revoked_when_dropped() {
         let auth = Authenticator::new(BearerToken::generate().expect("token"));
-        let grant = Grant::issue(&auth, &[Scope::TabsRead], Duration::from_secs(5)).expect("issue");
+        let grant = Grant::issue(&auth, &[Scope::TabsRead], Duration::from_secs(5), &claims())
+            .expect("issue");
         let text = grant.token().expose().to_owned();
 
         assert!(auth.authenticate(&text).is_some());
@@ -124,8 +146,9 @@ mod tests {
     fn the_lifetime_is_capped_and_an_empty_grant_is_refused() {
         let auth = Authenticator::new(BearerToken::generate().expect("token"));
 
-        let long = Grant::issue(&auth, &[Scope::TabsRead], Duration::MAX).expect("capped");
-        let empty = Grant::issue(&auth, &[], Duration::from_secs(5))
+        let long =
+            Grant::issue(&auth, &[Scope::TabsRead], Duration::MAX, &claims()).expect("capped");
+        let empty = Grant::issue(&auth, &[], Duration::from_secs(5), &claims())
             .err()
             .expect("empty");
 

@@ -14,8 +14,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch,
-    WaitPattern,
+    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, RunKey, ScreenText, TabId,
+    TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -37,6 +37,8 @@ struct FakeHost {
     sends: AtomicUsize,
     wait_started: AtomicBool,
     wait_dropped: Arc<AtomicBool>,
+    /// The origin of every prompt that reached the host; each is confirmed.
+    prompts: Mutex<Vec<CallOrigin>>,
 }
 
 impl Host for FakeHost {
@@ -95,6 +97,11 @@ impl Host for FakeHost {
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+
+    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        self.prompts.lock().expect("lock").push(origin);
+        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
     }
 }
 
@@ -748,4 +755,175 @@ mod unix_permissions {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(opened.is_ok(), "the probe works: {opened:?}");
     }
+}
+
+const RUN: &str = "0123456789abcdef0123456789ABCDEF";
+
+impl Fixture {
+    fn prompts(&self) -> Vec<CallOrigin> {
+        self.host.prompts.lock().expect("lock").clone()
+    }
+
+    async fn issue(&self, claims: Value) -> RpcClient {
+        let mut params = json!({ "scopes": ["ui:prompt"], "ttl_secs": 60 });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(claims.as_object().expect("claims").clone());
+        let issued = self
+            .owner()
+            .await
+            .call("rpc.issue_token", params)
+            .await
+            .expect("issue");
+        RpcClient::connect(&self.endpoint, issued["token"].as_str().expect("token"))
+            .await
+            .expect("scoped connects")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_issued_for_an_unattended_run_cannot_open_a_dialog() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut client = f
+        .issue(json!({ "label": "job.py", "attended": false, "run": RUN }))
+        .await;
+
+    let without = client.call("ui.confirm", json!({ "title": "Go?" })).await;
+    let with = client
+        .call("ui.confirm", json!({ "title": "Go?", "default": false }))
+        .await;
+
+    let err = without.expect_err("no default");
+    assert_eq!(err.code(), Some(RpcErrorCode::Unavailable));
+    assert!(err.to_string().contains("unattended"), "{err}");
+    assert_eq!(with.expect("default"), json!({ "confirmed": false }));
+    assert!(f.prompts().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_issued_for_an_attended_run_asks_as_its_script_and_run() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut named = f.issue(json!({ "label": "deploy.py", "run": RUN })).await;
+    let mut generated = f.issue(json!({ "label": "deploy.py" })).await;
+    let mut again = f.issue(json!({})).await;
+
+    for client in [&mut named, &mut generated, &mut again] {
+        let answer = client.call("ui.confirm", json!({})).await.expect("asked");
+        assert_eq!(answer, json!({ "confirmed": true }));
+    }
+
+    let prompts = f.prompts();
+    let key = RunKey::parse(RUN).expect("key");
+    assert_eq!(prompts[0], CallOrigin::new("deploy.py", true).with_run(key));
+    let generated = prompts[1].run().expect("a key is generated");
+    let anonymous = prompts[2].run().expect("a key is generated");
+    assert_eq!(prompts[1].label(), "deploy.py");
+    assert!(prompts[1].attended());
+    assert_eq!(prompts[2].label(), "");
+    assert!(prompts[2].attended());
+    assert_ne!(generated, anonymous);
+    assert_ne!(Some(generated), prompts[0].run());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_claims_are_validated() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+
+    for claims in [
+        json!({ "run": "abc" }),
+        json!({ "run": "z".repeat(32) }),
+        json!({ "label": "a".repeat(121) }),
+        json!({ "label": "line\nbreak" }),
+        json!({ "attended": "no" }),
+    ] {
+        let mut params = json!({ "scopes": ["ui:prompt"], "ttl_secs": 60 });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(claims.as_object().expect("claims").clone());
+        let result = owner.call("rpc.issue_token", params).await;
+        assert_eq!(code(result), RpcErrorCode::InvalidParams, "{claims}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_sets_the_origin_of_its_own_connection() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut scoped = f.issue(json!({ "label": "job.py" })).await;
+    let mut owner = f.owner().await;
+    let mut other = f.owner().await;
+
+    let denied = scoped
+        .call("rpc.set_origin", json!({ "label": "x", "attended": true }))
+        .await;
+    let first = owner
+        .call("ui.confirm", json!({}))
+        .await
+        .expect("anonymous");
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "cron.lua", "attended": false, "run": RUN }),
+        )
+        .await
+        .expect("set");
+    let unattended = owner.call("ui.confirm", json!({})).await;
+    let untouched = other.call("ui.confirm", json!({})).await.expect("other");
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "cron.lua", "attended": true }),
+        )
+        .await
+        .expect("set again");
+    owner.call("ui.confirm", json!({})).await.expect("attended");
+    let invalid = owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "x", "attended": true, "run": "short" }),
+        )
+        .await;
+
+    assert_eq!(code(denied), RpcErrorCode::PermissionDenied);
+    assert_eq!(first, json!({ "confirmed": true }));
+    assert_eq!(untouched, json!({ "confirmed": true }));
+    assert_eq!(code(unattended), RpcErrorCode::Unavailable);
+    assert_eq!(code(invalid), RpcErrorCode::InvalidParams);
+    assert_eq!(
+        f.prompts(),
+        [
+            CallOrigin::anonymous(),
+            CallOrigin::anonymous(),
+            CallOrigin::new("cron.lua", true)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_token_makes_no_call_at_all() {
+    let f = Fixture::start(RpcConfig::default());
+    let issued = f
+        .owner()
+        .await
+        .call(
+            "rpc.issue_token",
+            json!({ "scopes": ["ui:prompt"], "ttl_secs": 60, "attended": false }),
+        )
+        .await
+        .expect("issue");
+    let mut scoped = RpcClient::connect(&f.endpoint, issued["token"].as_str().expect("token"))
+        .await
+        .expect("connects");
+    f.owner()
+        .await
+        .call("rpc.revoke_token", json!({ "id": issued["id"] }))
+        .await
+        .expect("revoke");
+
+    let result = scoped.call("ui.confirm", json!({ "default": true })).await;
+
+    assert_eq!(code(result), RpcErrorCode::Unauthorized);
+    assert!(f.prompts().is_empty());
 }

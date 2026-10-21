@@ -56,6 +56,6 @@ pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
 pub use params::{AskMode, ParamError, Parameters, Resolved};
 pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
-pub use run::{RunRequest, ScriptHost};
+pub use run::{RunOrigin, RunRequest, ScriptHost};
 pub(crate) use system::{ExchangeParams, ExecParams, ExecResult, PathParams, WriteParams};
 pub use system::{MAX_TRANSFER_BYTES, System};

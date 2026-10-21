@@ -49,7 +49,8 @@ use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
-    EngineRegistry, LogSink, LogStream, RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
+    EngineRegistry, LogSink, LogStream, RunOrigin, RunRequest, ScriptGrants, ScriptHost,
+    ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -474,6 +475,7 @@ impl Automation {
                 events: self.events.clone(),
                 lines: AtomicUsize::new(0),
             }),
+            origin: RunOrigin::default(),
         };
         let scripts = scripts.clone();
         let events = self.events.clone();

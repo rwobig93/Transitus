@@ -13,10 +13,11 @@ use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 
 use super::driver::EventLoop;
-use crate::api::{ApiError, CancelToken, ErrorKind, Request, ScriptError, SecretGrant};
+use crate::api::{ApiError, CallOrigin, CancelToken, ErrorKind, Request, ScriptError, SecretGrant};
 use crate::host::test_support::write_script;
 use crate::host::{
-    ApiBackend, BackendFuture, EngineRegistry, Limits, LogSink, LogStream, RunRequest, ScriptHost,
+    ApiBackend, BackendFuture, EngineRegistry, Limits, LogSink, LogStream, RunOrigin, RunRequest,
+    ScriptHost,
 };
 
 const MANIFEST: &str = "// transitus:capabilities\n// api = [\"tabs:read\", \"ui:prompt\"]\n";
@@ -82,6 +83,7 @@ impl GateBackend {
             args: BTreeMap::new(),
             cancel,
             log: self.clone(),
+            origin: RunOrigin::default(),
         })
     }
 
@@ -131,7 +133,12 @@ impl Drop for Flight<'_> {
 }
 
 impl ApiBackend for GateBackend {
-    fn call<'a>(&'a self, request: Request, _cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
+    fn call_as<'a>(
+        &'a self,
+        request: Request,
+        _origin: &'a CallOrigin,
+        _cancel: &'a CancelToken,
+    ) -> BackendFuture<'a, Value> {
         let tab = serde_json::to_value(&request)
             .ok()
             .and_then(|call| call["params"]["tab"].as_u64());

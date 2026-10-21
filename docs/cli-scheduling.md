@@ -55,6 +55,19 @@ On Linux a run finds the running Transitus through `$XDG_RUNTIME_DIR`. Cron jobs
 
 Python scripts always run in a separate Python process that reaches Transitus through the local API. A headless Python run starts a private, temporary local API for itself, so it needs the local API to be allowed: when the settings or the administrator policy turn it off, the run is refused with exit code 6. Python scripts are not sandboxed: they can do anything your user can do, and only the API scopes in their manifest limit what they can do in Transitus
 
+## When a run asks questions
+
+Scripts can ask you questions with `transitus.ui` (the `ui:prompt` scope). A question is only shown when someone can answer it. The CLI cannot tell a scheduler from a person, so it decides from how it was started: the run is attended only when the first row below applies, and unattended otherwise
+
+| Situation | Attended | What a `ui` call does |
+| --- | --- | --- |
+| Transitus is running, standard input is a terminal, no `--non-interactive`, no `--detach` | Yes | The question is shown in the Transitus window, named after the script |
+| Standard input is not a terminal: cron, Task Scheduler, a pipe or a redirect | No | The call returns the `default` of the question; without one it fails with `unavailable` and a message saying the run is unattended |
+| `--non-interactive` or `--detach` | No | The same |
+| Headless (`--headless`, `--data-dir`, or Transitus is not running) | No | The same, because there is no window to ask in, even from a terminal |
+
+The CLI never asks on its own terminal. A scheduled script that has to ask something should give every question a `default`. Python scripts follow the same rule: the token the run gets carries whether it is attended, and the script cannot change it
+
 ## Options
 
 | Option | Default | What it does |
@@ -66,6 +79,7 @@ Python scripts always run in a separate Python process that reaches Transitus th
 | `--lock-wait SECONDS` | `0` | Waits up to this long for another headless run to finish with the store |
 | `--log FILE` | none | Also appends the output to `FILE`, with a timestamped line where each run starts and ends; the folder is created when missing |
 | `--detach` | off | Starts the run in the background and returns at once; see [Run in the background](#run-in-the-background) |
+| `--non-interactive` | off | Never asks the user: a script question gets its default answer, or the call fails when it has none; see [When a run asks questions](#when-a-run-asks-questions). Implied by `--detach` |
 
 Run `transitus-cli run-script --help` for the same list
 

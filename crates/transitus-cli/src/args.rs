@@ -75,6 +75,11 @@ pub struct RunScriptArgs {
     /// Start the run in the background and return at once
     #[arg(long)]
     pub detach: bool,
+
+    /// Never ask the user: a script that opens a dialog gets its default answer, or fails when it
+    /// has none. Implied by --detach and when standard input is not a terminal
+    #[arg(long)]
+    pub non_interactive: bool,
 }
 
 impl RunScriptArgs {
@@ -91,6 +96,15 @@ impl RunScriptArgs {
         Duration::from_secs(self.lock_wait)
     }
 
+    /// Whether a person is there to answer the script's dialogs: not with `--non-interactive`,
+    /// not for a run that goes to the background, and only from a terminal (`terminal`: standard
+    /// input is one), because a scheduler cannot be told apart from a user any other way. A
+    /// run needs a running Transitus (`window`) to show a dialog in; a headless run has none, so
+    /// it is unattended however it was started.
+    pub fn attended(&self, terminal: bool, window: bool) -> bool {
+        !self.non_interactive && !self.detach && terminal && window
+    }
+
     /// The arguments of the same run without `--detach`, logging to `log`, with paths made
     /// absolute so the background process does not depend on the working directory.
     pub fn detached_child(&self, log: &Path) -> Vec<OsString> {
@@ -99,6 +113,8 @@ impl RunScriptArgs {
             out.push("--arg".into());
             out.push(format!("{}={}", arg.key, arg.value).into());
         }
+        // The background copy has no terminal and nobody to ask.
+        out.push("--non-interactive".into());
         if self.headless {
             out.push("--headless".into());
         }
@@ -391,5 +407,44 @@ mod tests {
         assert!(reparsed.log.as_deref().is_some_and(Path::is_absolute));
         assert_eq!(reparsed.args, args.args);
         assert_eq!(reparsed.timeout, 60);
+    }
+
+    #[test]
+    fn a_run_is_attended_only_from_a_terminal_against_a_window_without_the_flag() {
+        let plain = parse(&["job.lua"]).expect("ok");
+        let flagged = parse(&["job.lua", "--non-interactive"]).expect("ok");
+        let detached = parse(&["job.lua", "--detach"]).expect("ok");
+
+        assert!(plain.attended(true, true));
+        assert!(!plain.attended(false, true), "no terminal: cron or a pipe");
+        assert!(
+            !plain.attended(true, false),
+            "headless: no window to ask in"
+        );
+        assert!(!flagged.attended(true, true));
+        assert!(!detached.attended(true, true));
+        assert!(!flagged.is_headless() && flagged.non_interactive);
+    }
+
+    #[test]
+    fn a_detached_child_is_always_non_interactive() {
+        for line in [
+            &["job.lua", "--detach"][..],
+            &["job.lua", "--non-interactive", "--detach"],
+        ] {
+            let child = parse(line)
+                .expect("ok")
+                .detached_child(Path::new("run.log"));
+            let reparsed = parse(
+                &child
+                    .iter()
+                    .map(|arg| arg.to_str().expect("utf-8"))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("child args parse");
+
+            assert!(reparsed.non_interactive, "{line:?}");
+            assert!(!reparsed.attended(true, true), "{line:?}");
+        }
     }
 }

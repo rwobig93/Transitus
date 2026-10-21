@@ -34,7 +34,7 @@ pub use cancel::CancelToken;
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
-pub use host::{CallOrigin, Host, HostFuture, SecretGrant};
+pub use host::{CallOrigin, Host, HostFuture, RunKey, SecretGrant};
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, NewProfile,
     Profile, ProfileDeleted, ProfileKind, ProfileSummary, ScreenText, Session, TabId, TabInfo,

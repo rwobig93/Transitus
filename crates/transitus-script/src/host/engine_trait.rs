@@ -13,7 +13,7 @@ use super::capabilities::Capabilities;
 use super::limits::{Budget, Stop};
 use super::log::RunLog;
 use super::system::{System, stopped};
-use crate::api::{ApiError, EngineId, Request, ScriptError};
+use crate::api::{ApiError, CallOrigin, EngineId, Request, ScriptError};
 
 /// The largest script file the host loads.
 pub const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
@@ -113,6 +113,14 @@ impl Script {
     }
 }
 
+/// Where a run's API calls go and who they are made for. Every call carries the origin, so no
+/// call of an unattended run can be taken for an attended one.
+#[derive(Clone, Copy)]
+pub(crate) struct Calls<'a> {
+    pub api: &'a dyn ApiBackend,
+    pub origin: &'a CallOrigin,
+}
+
 /// Everything an in-process engine needs for one run. Its calls are where the shared limits
 /// are enforced from outside the engine: each blocking operation stops at the run's
 /// wall-clock deadline or cancel, even when the engine's own interrupt cannot fire.
@@ -126,7 +134,7 @@ pub struct RunContext<'a> {
     /// The folder tree an engine may load further source files from; see
     /// [`Script::module_root`].
     pub module_root: &'a Path,
-    api: &'a dyn ApiBackend,
+    calls: Calls<'a>,
     runtime: &'a tokio::runtime::Runtime,
 }
 
@@ -142,7 +150,7 @@ impl<'a> RunContext<'a> {
         capabilities: &'a Capabilities,
         budget: &'a Budget,
         log: &'a RunLog,
-        api: &'a dyn ApiBackend,
+        calls: Calls<'a>,
         runtime: &'a tokio::runtime::Runtime,
     ) -> Self {
         Self {
@@ -152,7 +160,7 @@ impl<'a> RunContext<'a> {
             budget,
             log,
             module_root: script.folder(),
-            api,
+            calls,
             runtime,
         }
     }
@@ -193,7 +201,7 @@ impl<'a> RunContext<'a> {
 
     /// Whether the backend takes several of this run's API calls at once.
     pub(crate) fn concurrent_calls(&self) -> bool {
-        self.api.concurrent_calls()
+        self.calls.api.concurrent_calls()
     }
 
     /// The budget, params and scope checks of API method `method` (one that does not
@@ -209,18 +217,19 @@ impl<'a> RunContext<'a> {
         let budget: &'a Budget = self.budget;
         let cancel = budget.cancel_token();
         if matches!(request, Request::ListVault(_)) {
-            return Ok(self.api.list_vault(self.capabilities, cancel));
+            return Ok(self.calls.api.list_vault(self.capabilities, cancel));
         }
-        Ok(self.api.call(request, cancel))
+        Ok(self.calls.api.call_as(request, self.calls.origin, cancel))
     }
 
     /// A vault secret, if the run's capabilities list `id`.
     pub fn resolve_secret(&self, id: CredentialRef) -> Result<Secret<String>, ApiError> {
         self.budget.check().map_err(stopped)?;
-        self.bounded(
-            self.api
-                .resolve_secret(id, self.capabilities, self.budget.cancel_token()),
-        )
+        self.bounded(self.calls.api.resolve_secret(
+            id,
+            self.capabilities,
+            self.budget.cancel_token(),
+        ))
     }
 
     /// The run's async runtime, for engines with async bindings (8-6).

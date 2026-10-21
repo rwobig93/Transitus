@@ -13,6 +13,10 @@ pub enum SshError {
     InvalidTarget(String),
     #[error("connecting to {target} timed out after {timeout:?}")]
     Timeout { target: String, timeout: Duration },
+    /// The port knock did not run: an invalid sequence or an unresolvable host. Never names a
+    /// port.
+    #[error("port knock failed: {0}")]
+    Knock(String),
     #[error("network error: {0}")]
     Io(#[from] std::io::Error),
     #[error("host key rejected: {0}")]
@@ -58,6 +62,7 @@ impl From<SshError> for TransportError {
             | SshError::ExecTimeout { .. } => TransportError::Protocol(err.to_string()),
             SshError::InvalidTarget(_)
             | SshError::Timeout { .. }
+            | SshError::Knock(_)
             | SshError::HostKeyRejected(_)
             | SshError::KexRefused(_)
             | SshError::Auth(_)
@@ -91,6 +96,10 @@ mod tests {
         assert_eq!(
             TransportError::from(SshError::ChannelRequestRefused("pty-req")).kind(),
             ErrorKind::Protocol
+        );
+        assert_eq!(
+            TransportError::from(SshError::Knock("no address".into())).kind(),
+            ErrorKind::Connect
         );
         assert!(matches!(
             TransportError::from(SshError::Closed),

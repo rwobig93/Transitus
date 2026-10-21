@@ -1,6 +1,7 @@
 //! Connection setup and session lifecycle: [`SshConnectConfig`] and [`SshClient`].
 
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use russh::client::Handle;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
-use transitus_core::model::{KeepaliveProfile, SshSessionConfig};
+use transitus_core::model::{KeepaliveProfile, KnockSequence, SshSessionConfig};
+use transitus_proto::knock::PortKnocker;
 use transitus_proto::timeout::pausable_timeout;
 
 pub use crate::handler::{ClientHandler, InboundChannelKind, InboundChannels, SessionEnd};
@@ -45,6 +47,9 @@ pub struct SshConnectConfig {
     /// time out the connection; the verifier bounds its own prompt. Authentication gets a
     /// fresh budget of the same length (see [`SshClient::authenticate`]).
     pub connect_timeout: Duration,
+    /// Port knock sent before [`SshClient::connect`] dials; empty sends none. Connections over
+    /// an existing stream ([`SshClient::connect_stream`]) never knock.
+    pub knock: KnockSequence,
     /// Keepalive profile: `tcp_keepalive` is applied to the socket at connect time;
     /// `protocol_keepalive`/`custom` are driven by the 2-6 scheduler through
     /// [`SshTransport::keepalive`](crate::transport::SshTransport::keepalive).
@@ -76,6 +81,7 @@ impl SshConnectConfig {
             port,
             username: username.into(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            knock: KnockSequence::default(),
             keepalive: None,
             keepalive_reply_timeout: DEFAULT_KEEPALIVE_REPLY_TIMEOUT,
             channel_request_timeout: DEFAULT_CHANNEL_REQUEST_TIMEOUT,
@@ -86,6 +92,11 @@ impl SshConnectConfig {
             events: events::channel(),
             probe: ResourceProbe::new(),
         }
+    }
+
+    pub fn with_knock(mut self, knock: KnockSequence) -> Self {
+        self.knock = knock;
+        self
     }
 
     /// Host and port from a saved session; the username is supplied separately (see
@@ -127,18 +138,22 @@ impl SshClient {
     /// Opens a TCP connection to `config.host:config.port` and performs the SSH handshake,
     /// all within `config.connect_timeout` (time spent inside the host key verifier - a TOFU
     /// prompt waiting on the user - does not count; see [`SshConnectConfig::connect_timeout`]).
+    /// A configured port knock is sent first and does not count either; the connection then
+    /// goes to the address that was knocked.
     pub async fn connect(
         config: SshConnectConfig,
         verifier: Arc<dyn HostKeyVerifier>,
     ) -> Result<Self, SshError> {
+        let knocked = Self::knock(&config).await?;
         let timeout = config.connect_timeout;
         let started = tokio::time::Instant::now();
-        let stream = match tokio::time::timeout(
-            timeout,
-            TcpStream::connect((config.host.as_str(), config.port)),
-        )
-        .await
-        {
+        let dial = async {
+            match knocked {
+                Some(address) => TcpStream::connect(SocketAddr::new(address, config.port)).await,
+                None => TcpStream::connect((config.host.as_str(), config.port)).await,
+            }
+        };
+        let stream = match tokio::time::timeout(timeout, dial).await {
             Ok(stream) => stream?,
             Err(_) => return Err(timeout_error(&config)),
         };
@@ -152,6 +167,18 @@ impl SshClient {
         }
         let budget = timeout.saturating_sub(started.elapsed());
         Self::handshake(stream, config, verifier, budget).await
+    }
+
+    /// Sends the configured knock; the address every step went to, or `None` without a knock.
+    async fn knock(config: &SshConnectConfig) -> Result<Option<IpAddr>, SshError> {
+        if config.knock.is_empty() {
+            return Ok(None);
+        }
+        let target = PortKnocker::system()
+            .run(&config.host, &config.knock, config.connect_timeout)
+            .await
+            .map_err(|error| SshError::Knock(error.to_string()))?;
+        Ok(Some(target.address))
     }
 
     /// Performs the SSH handshake over an existing byte stream - the building block for 5-4

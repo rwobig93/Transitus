@@ -1,0 +1,4 @@
+command: wipefs -n /dev/vdb
+exit: 0
+source: authored
+

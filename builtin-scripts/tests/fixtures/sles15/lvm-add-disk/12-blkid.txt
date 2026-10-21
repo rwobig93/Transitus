@@ -1,0 +1,4 @@
+command: blkid -p /dev/nvme0n2
+exit: 2
+source: authored
+

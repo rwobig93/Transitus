@@ -1,0 +1,4 @@
+command: blkid -p /dev/sdb
+exit: 2
+source: authored
+

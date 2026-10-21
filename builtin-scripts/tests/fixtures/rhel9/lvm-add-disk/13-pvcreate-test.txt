@@ -1,0 +1,6 @@
+command: pvcreate --test /dev/sdb
+exit: 0
+source: authored
+
+  TEST MODE: Metadata will not be updated and volume group will not be modified.
+  Physical volume "/dev/sdb" successfully created.

@@ -1,9 +1,10 @@
 """Growing disks, partitions, LVM volumes and filesystems: the canonical command builders, a reader that turns the probe
-outputs into an `LvmState`, and the steps both disk-grow scripts (`01-lvm-expand.py`, `NN-lvm-add-disk.py`) are made of.
+outputs into an `LvmState`, and the steps both disk-grow scripts (`01-lvm-expand.py`, `02-lvm-add-disk.py`) are made of.
 
-Everything here is split in two halves. The reader and the state only read (every command is `mutates=False`), so a plan can be
-built and shown without touching the host. The steps change the host, and each one checks what it expects before it acts and
-verifies the result afterwards. Anything the reader cannot place with certainty is refused with a message naming the cause."""
+Everything here is split in two halves. The reader, the state and the unused-disk survey only read (every command is
+`mutates=False`), so a plan can be built and shown without touching the host. The steps change the host, and each one checks what
+it expects before it acts and verifies the result afterwards. Anything the reader cannot place with certainty is refused with a
+message naming the cause."""
 
 # region Imports
 
@@ -16,8 +17,8 @@ from typing import TYPE_CHECKING
 
 # Local packages
 from .command import PACKAGE_TIMEOUT_S, Command
-from .errors import RefusedError, StepFailedError
-from .formatting import SizeFormatter
+from .errors import RefusedError, StepFailedError, ValidationError
+from .formatting import SizeFormatter, SizeParser
 from .plan import Step
 from .protocols import CommandResult
 from .validators import TerminalText, Validators
@@ -55,6 +56,18 @@ _PARTED_ROW = re.compile(r"(\d+):(\d+)B:(\d+)B:(\d+)B:([^:;]*)(?::([^:;]*))?(?::
 _DEGRADED = re.compile(r"\[[U_]*_[U_]*\]")
 _BRACKET_SUFFIX = re.compile(r"\[[^\]]*\]$")
 _VG_LV_PATH = re.compile(r"/dev/(?!mapper/)([^/]+)/([^/]+)")
+# The whole disks a new physical volume may be made of: SCSI/SATA, virtio, Xen and NVMe namespaces. Partitions, loop, md and
+# device-mapper devices never match.
+WHOLE_DISK = re.compile(r"/dev/(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)")
+MIN_NEW_DISK = GIB
+LVM_SIGNATURE = "LVM2_member"
+# What pvcreate keeps at the start of a disk and the extent size of a default volume group, to predict a new PV's usable size.
+PV_LABEL_SPACE = MIB
+DEFAULT_EXTENT = 4 * MIB
+# Mount points whose disk is never offered as a new physical volume.
+SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi")
+_MD_MEMBER = re.compile(r"([A-Za-z0-9_.-]+)\[\d+\]")
+_BLKID_FIELD = re.compile(r'([A-Z_]+)="([^"]*)"')
 
 # endregion
 
@@ -161,12 +174,54 @@ class LvmCommands:
 		words = ["apt-get", "install", "-y"] if manager == "apt-get" else [manager, "install", "-y"]
 		return Command.argv(*words, Validators.package(package), mutates=True, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S)
 
+	@staticmethod
+	def whole_disk(path: str) -> str:
+		"""`path` when it names a whole disk a physical volume may be made of (`WHOLE_DISK`); `ValidationError` otherwise."""
+		if WHOLE_DISK.fullmatch(Validators.device(path)) is None:
+			raise ValidationError(f"device: `{TerminalText.preview(path)}` is not a whole disk (sd*, vd*, xvd* or nvme*n*)")
+		return path
+
+	@staticmethod
+	def disk_models() -> Command:
+		return Command.argv("lsblk", "-dn", "-o", "NAME,MODEL", mutates=False)
+
+	@staticmethod
+	def wipefs_probe(disk: str) -> Command:
+		"""Lists every signature on `disk` without touching it (`-n` is no-act)."""
+		return Command.argv("wipefs", "-n", LvmCommands.whole_disk(disk), mutates=False, needs_root=True)
+
+	@staticmethod
+	def blkid_probe(disk: str) -> Command:
+		"""Low-level probe of `disk` itself, not the udev cache: exit 2 with no output means nothing was found."""
+		return Command.argv("blkid", "-p", LvmCommands.whole_disk(disk), mutates=False, needs_root=True)
+
+	@staticmethod
+	def pvcreate(disk: str, *, test: bool = False) -> Command:
+		# `-qq` answers every question with no: pvcreate asks before it wipes a signature it finds, and this never says yes.
+		words = ["pvcreate", "--test" if test else "-qq", LvmCommands.whole_disk(disk)]
+		return Command.argv(*words, mutates=not test, needs_root=True)
+
+	@staticmethod
+	def vgextend(vg: str, disk: str, *, test: bool = False) -> Command:
+		words = ["vgextend", *(["--test"] if test else []), Validators.vg_lv(vg), LvmCommands.whole_disk(disk)]
+		return Command.argv(*words, mutates=not test, needs_root=True)
+
 
 @dataclass(frozen=True)
 class GrowBy:
 	"""How much to add to the logical volume: everything the volume group has free (`size` None) or a number of bytes."""
 
 	size: int | None = None
+
+	@classmethod
+	def parse(cls, text: str) -> "GrowBy":
+		"""`all` or a size such as `10G` (at least `GROW_THRESHOLD`)."""
+		if text == "all":
+			return cls()
+		size = SizeParser.parse(Validators.size(text))
+		if size < GROW_THRESHOLD:
+			raise ValidationError(f"grow_by `{text}` is smaller than {SizeFormatter.format(GROW_THRESHOLD)}; give at least that or `all`")
+		return cls(size)
 
 	@property
 	def everything(self) -> bool:
@@ -236,6 +291,11 @@ class BlockTree:
 		if not isinstance(raw, dict) or not isinstance(raw.get("blockdevices"), list):
 			raise TypeError("no blockdevices list")
 		return cls(tuple(BlockNode.parse(entry) for entry in raw["blockdevices"]))
+
+	@property
+	def roots(self) -> "tuple[BlockNode, ...]":
+		"""The top-level devices (disks, loop devices, optical drives)."""
+		return self.__roots
 
 	def chains(self, names: frozenset[str]) -> "list[tuple[BlockNode, ...]]":
 		"""Every path from a root device down to a device whose name or kernel name is in `names`."""
@@ -646,6 +706,193 @@ class LvmStateReader:
 		return Member(device, base.kname, number, base.size, partition.start, table.free_after(number), pv)
 
 
+@dataclass(frozen=True)
+class DiskVerdict:
+	"""One top-level device as the unused-disk survey sees it: offered when `reasons` is empty. `pv` is the physical volume on the
+	whole disk, if there is one (only a PV of the chosen group or of no group can be offered: a run that stopped half way)."""
+
+	device: str
+	name: str
+	size: int
+	model: str
+	pv: PvInfo | None
+	reasons: tuple[str, ...]
+
+	@property
+	def offered(self) -> bool:
+		return not self.reasons
+
+	@property
+	def pv_capacity(self) -> int:
+		"""What the disk adds to a volume group: the existing PV's size, or what pvcreate is expected to leave of the disk."""
+		if self.pv is not None:
+			return self.pv.size
+		return max(0, (self.size - PV_LABEL_SPACE) // DEFAULT_EXTENT * DEFAULT_EXTENT)
+
+	def label(self) -> str:
+		return "  ".join(part for part in (self.device, SizeFormatter.format(self.size), self.model) if part)
+
+	def state_text(self) -> str:
+		if self.pv is None:
+			return "blank: no partitions, no signature, not mounted, not in use"
+		if self.pv.vg:
+			return f"already a physical volume of {self.pv.vg}"
+		return "a physical volume in no volume group (an earlier run may have stopped after pvcreate)"
+
+
+class UnusedDiskFinder:
+	"""Finds the whole disks that can be added to volume group `vg`. A blank disk is offered only when every rule holds: a disk (not a
+	partition, loop, md or dm device) with a whole-disk name, at least 1 GiB, not the disk of / or /boot, not mounted, not in
+	/proc/mdstat, not a physical volume, no partitions or holders in lsblk, no lsblk signature, and nothing found by `wipefs -n` and
+	`blkid -p`. A disk that already is a physical volume of `vg` or of no group (with nothing on it but the LVM label) is offered too,
+	so a run that stopped half way can be finished. Commands are read-only; the disk probes run only for disks the cheap rules pass."""
+
+	def __init__(self, run: Callable[[Command], CommandResult], failure: Callable[[str], Exception] = RefusedError) -> None:
+		self.__run = run
+		self.__failure = failure
+		self.__reader = LvmStateReader(run, failure)
+
+	def survey(self, vg: str, only: str | None = None) -> list[DiskVerdict]:
+		"""A verdict for every top-level device (or only for `only`, a device path)."""
+		blocks = self.__reader.blocks()
+		pvs = self.__reader.pvs()
+		system = self.__system_disks(blocks)
+		raid = self.md_members(self.__run(LvmCommands.mdstat()))
+		models = self.__models()
+		roots = [node for node in blocks.roots if only in (None, f"/dev/{node.kname}")]
+		return [self.__judge(node, vg, pvs, system, raid, models) for node in roots]
+
+	def judge(self, device: str, vg: str) -> DiskVerdict:
+		"""The verdict on one disk now, for the check right before it is changed."""
+		verdicts = self.survey(vg, only=device)
+		if not verdicts:
+			return DiskVerdict(device, device.rsplit("/", 1)[-1], 0, "", None, ("it is no longer listed by lsblk",))
+		return verdicts[0]
+
+	@staticmethod
+	def md_members(result: CommandResult) -> frozenset[str]:
+		"""The device names /proc/mdstat lists in an array (`sdb[1]`, `sdc1[0](F)`); nothing when the file does not exist."""
+		if not result.ok:
+			return frozenset()
+		return frozenset(match.group(1) for line in result.output.splitlines() if " : " in line for match in _MD_MEMBER.finditer(line))
+
+	@staticmethod
+	def wipefs_types(text: str) -> list[str] | None:
+		"""The TYPE column of `wipefs -n` (empty when it printed nothing), or None when the output is not the table it prints."""
+		lines = [line for line in text.splitlines() if line.strip()]
+		if not lines:
+			return []
+		if lines[0].split()[:3] != ["DEVICE", "OFFSET", "TYPE"]:
+			return None
+		rows = [line.split() for line in lines[1:]]
+		if not rows or any(len(row) < 3 for row in rows):
+			return None
+		return [row[2] for row in rows]
+
+	@staticmethod
+	def blkid_fields(text: str) -> dict[str, str]:
+		return dict(_BLKID_FIELD.findall(text))
+
+	def __judge(self, node: BlockNode, vg: str, pvs: tuple[PvInfo, ...], system: dict[str, str], raid: frozenset[str], models: dict[str, str]) -> DiskVerdict:
+		device = f"/dev/{node.kname}"
+		pv = next((row for row in pvs if row.device == device), None)
+		ours = pv is not None and pv.vg == vg
+		reusable = pv is not None and pv.vg in ("", vg)
+		prefix = vg.replace("-", "--") + "-"
+		reasons: list[str] = []
+		if node.kind != "disk":
+			reasons.append(f"it is a {TerminalText.preview(node.kind)} device, not a disk")
+		if WHOLE_DISK.fullmatch(device) is None:
+			reasons.append("its name is not a whole disk (sd*, vd*, xvd* or nvme*n*)")
+		if node.size < MIN_NEW_DISK:
+			reasons.append(f"it is smaller than {SizeFormatter.format(MIN_NEW_DISK)}")
+		# The root LV reaches a disk once it was added to the group, so the disk of / is refused only as a new disk.
+		if node.kname in system and not ours:
+			reasons.append(f"it holds {system[node.kname]}")
+		if node.mountpoint:
+			reasons.append(f"it is mounted at {TerminalText.preview(node.mountpoint)}")
+		if self.__in_raid(node.kname, raid):
+			reasons.append("it is in a software RAID array (/proc/mdstat)")
+		if pv is not None and not reusable:
+			reasons.append(f"it is a physical volume of volume group {TerminalText.preview(pv.vg)}")
+		partitions = [child.kname for child in node.children if child.kind == "part"]
+		if partitions:
+			reasons.append(f"it has partitions ({', '.join(TerminalText.preview(name) for name in partitions)})")
+		holders = [child for child in node.children if child.kind != "part" and not (ours and child.kind == "lvm" and child.name.startswith(prefix))]
+		if holders:
+			reasons.append(f"it is in use by {', '.join(f'{TerminalText.preview(child.kind)} {TerminalText.preview(child.name)}' for child in holders)}")
+		if node.fstype and not (reusable and node.fstype == LVM_SIGNATURE):
+			reasons.append(f"lsblk shows a {TerminalText.preview(node.fstype)} signature")
+		if not reasons:
+			reasons += self.__signatures(device, labelled=pv is not None)
+		return DiskVerdict(device, node.kname, node.size, models.get(node.kname, ""), pv, tuple(reasons))
+
+	def __signatures(self, device: str, *, labelled: bool) -> list[str]:
+		"""What `wipefs -n` and `blkid -p` find beyond what is allowed: nothing on a blank disk, only the LVM label on a known PV."""
+		expected = [LVM_SIGNATURE] if labelled else []
+		wipe = self.__run(LvmCommands.wipefs_probe(device))
+		if not wipe.ok:
+			return [f"wipefs -n could not read it (exit {wipe.exit_code})"]
+		found = self.wipefs_types(wipe.output)
+		if found is None:
+			return [f"wipefs -n printed something not understood: {TerminalText.preview(wipe.output.strip().splitlines()[0])}"]
+		if sorted(set(found)) != expected:
+			unexpected = sorted(set(found) - set(expected)) or ["no LVM"]
+			return [f"wipefs -n finds a {', '.join(TerminalText.preview(kind) for kind in unexpected)} signature"]
+		probe = self.__run(LvmCommands.blkid_probe(device))
+		fields = self.blkid_fields(probe.output)
+		if labelled:
+			if probe.exit_code == 0 and fields.get("TYPE") == LVM_SIGNATURE and "PTTYPE" not in fields:
+				return []
+		elif probe.exit_code == 2 and not probe.output.strip():
+			return []
+		named = [f"{key}={TerminalText.preview(value)}" for key, value in fields.items() if key in ("TYPE", "PTTYPE", "USAGE")]
+		shown = ", ".join(named) or TerminalText.preview(probe.output.strip())
+		return [f"blkid -p finds something (exit {probe.exit_code}): {shown or 'no output'}"]
+
+	def __system_disks(self, blocks: BlockTree) -> dict[str, str]:
+		"""The disks that hold / (from findmnt) or a system mount point (from lsblk), by kernel name."""
+		held: dict[str, str] = {}
+		root = self.__reader.mount("/")
+		if root.device.startswith("/dev/"):
+			names = {root.device.rsplit("/", 1)[-1]}
+			path = _VG_LV_PATH.fullmatch(root.device)
+			if path is not None:
+				names.add(f"{path.group(1).replace('-', '--')}-{path.group(2).replace('-', '--')}")
+			chains = blocks.chains(frozenset(names))
+			if not chains:
+				raise self.__failure(f"cannot tell which disk holds / ({TerminalText.preview(root.source)} is not in the lsblk output)")
+			for chain in chains:
+				held.setdefault(chain[0].kname, "/")
+		for disk in blocks.roots:
+			mounted = sorted(self.__mounts_below(disk) & set(SYSTEM_MOUNTS))
+			if mounted:
+				held.setdefault(disk.kname, mounted[0])
+		return held
+
+	def __mounts_below(self, node: BlockNode) -> set[str]:
+		found = {node.mountpoint} if node.mountpoint else set()
+		for child in node.children:
+			found |= self.__mounts_below(child)
+		return found
+
+	@staticmethod
+	def __in_raid(name: str, raid: frozenset[str]) -> bool:
+		partition = re.compile(re.escape(name) + (r"p\d+" if name[-1:].isdigit() else r"\d+"))
+		return any(member == name or partition.fullmatch(member) for member in raid)
+
+	def __models(self) -> dict[str, str]:
+		"""Disk models for the labels (`lsblk -dn -o NAME,MODEL`); an old lsblk without MODEL leaves only the size."""
+		result = self.__run(LvmCommands.disk_models())
+		models: dict[str, str] = {}
+		if result.ok:
+			for line in result.output.splitlines():
+				parts = line.strip().split(None, 1)
+				if len(parts) == 2:
+					models[parts[0]] = TerminalText.clean(parts[1].strip(), 40)
+		return models
+
+
 class StepIo:
 	"""Small helpers the steps share."""
 
@@ -907,6 +1154,86 @@ class FilesystemGrowStep(LvmStep):
 
 	def expected(self, ctx: "TaskContext") -> str:
 		return f"{self.state.target} {SizeFormatter.format(self.state.df.size)} -> fills ~{SizeFormatter.format(self.state.fs_container(self.grow))}"
+
+
+class NewDiskStep(LvmStep):
+	"""A step that adds the disk of the state (`disk_device`, the one member) to its volume group."""
+
+	undo_hint = "removing a PV needs pvmove and vgreduce; not reversible by this script"
+
+	@property
+	def disk(self) -> str:
+		return self.state.disk_device
+
+	@property
+	def vg(self) -> VgInfo:
+		if self.state.vg is None:
+			raise StepFailedError("there is no volume group to add the disk to")
+		return self.state.vg
+
+	@property
+	def capacity(self) -> int:
+		return self.state.members[0].size
+
+	def pv_now(self, ctx: "TaskContext") -> PvInfo | None:
+		return next((row for row in StepIo.reader(ctx).pvs() if row.device == self.disk), None)
+
+
+class PvCreateStep(NewDiskStep):
+	"""Makes the blank disk a physical volume. Right before it acts it runs the whole unused-disk survey on the disk again, and
+	`pvcreate -qq` answers no should pvcreate still find a signature to ask about. Nothing here ever wipes a signature."""
+
+	def __init__(self, state: LvmState, needed: bool) -> None:
+		super().__init__(state, needed)
+		self.title = f"Initialise {state.disk_device} as an LVM physical volume"
+
+	def preview(self, ctx: "TaskContext") -> list[Command]:
+		return [LvmCommands.pvcreate(self.disk, test=True)]
+
+	def apply(self, ctx: "TaskContext") -> list[Command]:
+		verdict = UnusedDiskFinder(ctx.run, StepFailedError).judge(self.disk, self.vg.name)
+		if verdict.reasons or verdict.pv is not None:
+			why = "; ".join(verdict.reasons) or "it is a physical volume already"
+			raise StepFailedError(f"{self.disk} changed since the plan was made ({why}); nothing was changed by this step")
+		return [LvmCommands.pvcreate(self.disk)]
+
+	def verify(self, ctx: "TaskContext") -> bool:
+		return self.pv_now(ctx) is not None
+
+	def expected(self, ctx: "TaskContext") -> str:
+		return f"{self.disk} is a physical volume of ~{SizeFormatter.format(self.capacity)}"
+
+
+class VgExtendStep(NewDiskStep):
+	"""Adds the physical volume on the disk to the volume group. It acts only on a PV that belongs to no group, so vgextend never has
+	to initialise (and possibly wipe) the disk itself."""
+
+	def __init__(self, state: LvmState, needed: bool, *, labelled: bool) -> None:
+		super().__init__(state, needed)
+		self.labelled = labelled
+		self.title = f"Add {state.disk_device} to volume group {self.vg.name}"
+
+	def preview(self, ctx: "TaskContext") -> list[Command]:
+		# Before pvcreate the disk is no physical volume yet, so there is nothing vgextend --test could check.
+		return [LvmCommands.vgextend(self.vg.name, self.disk, test=True)] if self.labelled else []
+
+	def apply(self, ctx: "TaskContext") -> list[Command]:
+		now = self.pv_now(ctx)
+		if now is None or now.vg:
+			where = "no physical volume" if now is None else f"in volume group {now.vg}"
+			raise StepFailedError(f"{self.disk} is {where}, not a physical volume in no group; nothing was changed by this step")
+		group = next((row for row in StepIo.reader(ctx).vgs() if row.name == self.vg.name), None)
+		if group is None or group.missing:
+			raise StepFailedError(f"volume group {self.vg.name} is gone or reports a missing physical volume; nothing was changed by this step")
+		return [LvmCommands.vgextend(self.vg.name, self.disk)]
+
+	def verify(self, ctx: "TaskContext") -> bool:
+		now = self.pv_now(ctx)
+		return now is not None and now.vg == self.vg.name
+
+	def expected(self, ctx: "TaskContext") -> str:
+		free = self.vg.free
+		return f"{self.vg.name} free {SizeFormatter.format(free)} -> ~{SizeFormatter.format(free + self.capacity)}"
 
 
 # endregion

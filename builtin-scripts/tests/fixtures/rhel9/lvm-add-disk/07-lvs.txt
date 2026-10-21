@@ -1,0 +1,6 @@
+command: lvs --noheadings --separator '|' --units b --nosuffix -o lv_path,vg_name,lv_size
+exit: 0
+source: authored
+
+  /dev/rl/root|rl|18249416704
+  /dev/rl/swap|rl|2147483648

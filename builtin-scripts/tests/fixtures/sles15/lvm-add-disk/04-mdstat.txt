@@ -1,0 +1,6 @@
+command: cat /proc/mdstat
+exit: 0
+source: authored
+
+Personalities :
+unused devices: <none>

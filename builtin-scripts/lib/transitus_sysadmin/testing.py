@@ -73,6 +73,7 @@ LVM_TOOLS = frozenset(
 		"lsblk",
 		"findmnt",
 		"wipefs",
+		"blkid",
 		"resize2fs",
 		"xfs_growfs",
 		"btrfs",
@@ -998,6 +999,7 @@ class _Partition(_Block):
 @dataclass
 class _Disk(_Block):
 	name: str = ""
+	model: str = ""
 	pending: int | None = None
 	partitions: list[_Partition] = field(default_factory=list)
 
@@ -1024,6 +1026,7 @@ class SimulatedLvmHost:
 	RESCAN_SCRIPT = 'echo 1 > "/sys/class/block/$1/device/rescan"'
 	LVM_COLUMNS: ClassVar[dict[str, str]] = {"pvs": "pv_name,vg_name,pv_size,pv_free", "vgs": "vg_name,vg_size,vg_free,vg_missing_pv_count", "lvs": "lv_path,vg_name,lv_size"}
 	LSBLK = ("lsblk", "-J", "-b", "-o", "NAME,KNAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PKNAME")
+	LSBLK_MODELS = ("lsblk", "-dn", "-o", "NAME,MODEL")
 	LVM_REPORT = ("--noheadings", "--separator", "|", "--units", "b", "--nosuffix", "-o")
 
 	def __init__(self, *, quoted_sizes: bool = False) -> None:
@@ -1048,8 +1051,9 @@ class SimulatedLvmHost:
 
 	# region Building
 
-	def add_disk(self, name: str, size: int) -> Self:
-		self.__disks[name] = _Disk(name=name, size=size)
+	def add_disk(self, name: str, size: int, *, model: str = "", fstype: str = "", mountpoint: str = "") -> Self:
+		"""Adds a disk; `fstype` puts a filesystem (or another signature) on the whole disk and `mountpoint` mounts it."""
+		self.__disks[name] = _Disk(name=name, size=size, model=model, fstype=fstype, mountpoint=mountpoint, fs_size=size if fstype else 0)
 		return self
 
 	def add_partition(self, disk: str, size: int | None = None, *, fstype: str = "", mountpoint: str = "") -> str:
@@ -1146,6 +1150,7 @@ class SimulatedLvmHost:
 			"pvcreate": self.__pvcreate,
 			"vgextend": self.__vgextend,
 			"wipefs": self.__wipefs,
+			"blkid": self.__blkid,
 			"command": self.__command_v,
 		}.get(words[0])
 		return handler(words) if handler else None
@@ -1178,6 +1183,8 @@ class SimulatedLvmHost:
 		return self.__done(1, "", False)
 
 	def __lsblk(self, words: tuple[str, ...]) -> Answer | None:
+		if words == self.LSBLK_MODELS:
+			return self.__done(0, "".join(f"{disk.name} {disk.model}".rstrip() + "\n" for disk in self.__disks.values()), False)
 		if words != self.LSBLK:
 			return None
 		return self.__done(0, json.dumps({"blockdevices": [self.__disk_node(disk) for disk in self.__disks.values()]}, indent=2) + "\n", False)
@@ -1219,9 +1226,27 @@ class SimulatedLvmHost:
 		block = self.__block(words[2])
 		if block is None:
 			return self.__done(1, f"wipefs: error: {words[2]}: probing initialization failed: No such file or directory\n", False)
-		kind = self.__signature(block)
 		name = words[2].rsplit("/", 1)[-1]
-		return self.__done(0, f"DEVICE OFFSET TYPE UUID LABEL\n{name} 0x0 {kind} - -\n" if kind else "", False)
+		rows = [f"{name} 0x200 gpt -", f"{name} 0x1fe PMBR -"] if isinstance(block, _Disk) and block.partitions else []
+		kind = self.__signature(block)
+		if kind:
+			rows.append(f"{name} 0x0 {kind} - -")
+		return self.__done(0, "".join(row + "\n" for row in ["DEVICE OFFSET TYPE UUID LABEL", *rows]) if rows else "", False)
+
+	def __blkid(self, words: tuple[str, ...]) -> Answer | None:
+		"""`blkid -p <device>`: the low-level probe prints the superblock or partition table found, or exits 2 with nothing."""
+		if len(words) != 3 or words[1] != "-p":
+			return None
+		block = self.__block(words[2])
+		if block is None:
+			return self.__done(2, f"blkid: error: {words[2]}: No such file or directory\n", False)
+		if isinstance(block, _Disk) and block.partitions:
+			return self.__done(0, f'{words[2]}: PTUUID="0b5c4a7e-1d2f-4c3b-9a8e-7f6d5c4b3a21" PTTYPE="gpt"\n', False)
+		kind = self.__signature(block)
+		if not kind:
+			return self.__done(2, "", False)
+		usage = "raid" if kind == "LVM2_member" else "filesystem"
+		return self.__done(0, f'{words[2]}: UUID="2f1e0d9c-8b7a-4655-9443-322110ffeedd" TYPE="{kind}" USAGE="{usage}"\n', False)
 
 	# endregion
 
@@ -1358,9 +1383,11 @@ class SimulatedLvmHost:
 		return self.__done(0, "".join(f'  Volume group "{name}" successfully backed up.\n' for name in names), True)
 
 	def __pvcreate(self, words: tuple[str, ...]) -> Answer | None:
-		args = [word for word in words[1:] if word != "--test"]
-		test = len(args) != len(words) - 1
-		if len(args) != 1:
+		"""`pvcreate [--test | -qq] <device>`; a signature is never wiped (the prompt is answered no, as `-qq` does)."""
+		quiet = "-qq" in words
+		args = [word for word in words[1:] if word not in ("--test", "-qq")]
+		test = "--test" in words
+		if len(args) != 1 or (quiet and test):
 			return None
 		name = args[0].removeprefix("/dev/")
 		block = self.__block(args[0])
@@ -1376,7 +1403,7 @@ class SimulatedLvmHost:
 		note = "  TEST MODE: Metadata will not be updated and volume group will not be modified.\n" if test else ""
 		if not test:
 			self.add_pv(name)
-		return self.__done(0, f'{note}  Physical volume "{args[0]}" successfully created.\n', not test)
+		return self.__done(0, "" if quiet else f'{note}  Physical volume "{args[0]}" successfully created.\n', not test)
 
 	def __vgextend(self, words: tuple[str, ...]) -> Answer | None:
 		args = [word for word in words[1:] if word != "--test"]
@@ -1464,6 +1491,8 @@ class SimulatedLvmHost:
 			if lv.mountpoint:
 				mounts.append((lv.mountpoint, f"/dev/mapper/{lv.vg.replace('-', '--')}-{lv.name.replace('-', '--')}", lv))
 		for disk in self.__disks.values():
+			if disk.mountpoint:
+				mounts.append((disk.mountpoint, f"/dev/{disk.name}", disk))
 			for partition in disk.partitions:
 				if partition.mountpoint:
 					mounts.append((partition.mountpoint, f"/dev/{partition.kname}", partition))
@@ -1522,6 +1551,67 @@ class SimulatedLvmHost:
 		return self.__node(disk.name, disk.name, "disk", disk.size, disk, None, self.__signature(disk), parts or self.__lv_nodes(disk.name))
 
 	# endregion
+
+
+class LvmToolHost:
+	"""What `SimulatedLvmHost` leaves to the disk scripts' tests: `parted -s -m <disk> unit B print free` (from the simulator's disk
+	and partition sizes), `/proc/mdstat`, `test -s` of a `vgcfgbackup -f` file, `partx -u`, `parted -s <disk> resizepart` and the
+	growpart package installs. Register it before the simulator: `table.add_handler(tools).add_handler(sim)`."""
+
+	MDSTAT_OK = "Personalities :\nunused devices: <none>\n"
+
+	def __init__(self, sim: SimulatedLvmHost, *, disk: str = "sda", numbers: Sequence[int] = (1, 2), label: str = "gpt") -> None:
+		self.sim = sim
+		self.disk = disk
+		self.numbers = tuple(numbers)
+		self.label = label
+		self.mdstat = self.MDSTAT_OK
+		self.backups: set[str] = set()
+
+	def kname(self, number: int) -> str:
+		return f"{self.disk}p{number}" if self.disk[-1].isdigit() else f"{self.disk}{number}"
+
+	def parted(self) -> str:
+		size = self.sim.disk_size(self.disk)
+		lines = ["BYT;", f"/dev/{self.disk}:{size}B:scsi:512:512:{self.label}:QEMU HARDDISK:;"]
+		start = FIRST_START
+		for number in self.numbers:
+			length = self.sim.partition_size(self.kname(number))
+			lines.append(f"{number}:{start}B:{start + length - 1}B:{length}B:::;")
+			start += length
+		usable_end = size - GPT_TAIL - 1
+		if usable_end > start:
+			lines.append(f"1:{start}B:{usable_end}B:{usable_end - start + 1}B:free;")
+		return "\n".join(lines) + "\n"
+
+	def __call__(self, invocation: Invocation) -> Answer | None:
+		words = invocation.words
+		if words == ("parted", "-s", "-m", f"/dev/{self.disk}", "unit", "B", "print", "free"):
+			return Answer(CommandResult(0, self.parted()), mutates=False)
+		if words == ("cat", "/proc/mdstat"):
+			return Answer(CommandResult(0, self.mdstat), mutates=False)
+		if words[:2] == ("test", "-s") and len(words) == 3:
+			return Answer(CommandResult(0 if words[2] in self.backups else 1, ""), mutates=False)
+		if words[:2] == ("vgcfgbackup", "-f") and len(words) == 4:
+			self.backups.add(words[2])
+			return None
+		if words[:2] == ("partx", "-u"):
+			return Answer(CommandResult(0, ""), mutates=True)
+		if words[:4] == ("parted", "-s", f"/dev/{self.disk}", "resizepart") and len(words) == 6:
+			grown = self.sim(Invocation(f"growpart /dev/{self.disk} {words[4]}", ("growpart", f"/dev/{self.disk}", words[4])))
+			return Answer(CommandResult(0, ""), mutates=True) if grown is not None and grown.result.ok else grown
+		if words in self.install_commands():
+			self.sim.tools.add("growpart")
+			return Answer(CommandResult(0, "Complete!\n"), mutates=True)
+		return None
+
+	@staticmethod
+	def install_commands() -> list[tuple[str, ...]]:
+		return [
+			("dnf", "install", "-y", "cloud-utils-growpart"),
+			("dnf5", "install", "-y", "cloud-utils-growpart"),
+			("apt-get", "install", "-y", "cloud-guest-utils"),
+		]
 
 
 # endregion

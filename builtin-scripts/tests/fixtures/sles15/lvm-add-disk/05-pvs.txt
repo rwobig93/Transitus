@@ -1,0 +1,5 @@
+command: pvs --noheadings --separator '|' --units b --nosuffix -o pv_name,vg_name,pv_size,pv_free
+exit: 0
+source: authored
+
+  /dev/nvme0n1p2|system|20933771264|0

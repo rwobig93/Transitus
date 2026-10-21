@@ -1,0 +1,5 @@
+command: re:^sh -c .command -v .\$1.. transitus-sh (pvcreate|vgextend|lvextend|wipefs|blkid|parted|partprobe|fsadm|resize2fs|xfs_growfs|vgcfgbackup)$
+exit: 0
+source: authored
+
+/usr/sbin/tool

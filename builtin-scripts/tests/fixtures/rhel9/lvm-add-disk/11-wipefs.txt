@@ -1,0 +1,4 @@
+command: wipefs -n /dev/sdb
+exit: 0
+source: authored
+

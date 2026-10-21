@@ -1,0 +1,19 @@
+command: lsblk -J -b -o NAME,KNAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PKNAME
+exit: 0
+source: authored
+
+{
+   "blockdevices": [
+      {"name":"nvme0n1", "kname":"nvme0n1", "type":"disk", "size":21474836480, "fstype":null, "mountpoint":null, "pkname":null,
+         "children": [
+            {"name":"nvme0n1p1", "kname":"nvme0n1p1", "type":"part", "size":537919488, "fstype":"vfat", "mountpoint":"/boot/efi", "pkname":"nvme0n1"},
+            {"name":"nvme0n1p2", "kname":"nvme0n1p2", "type":"part", "size":20934819840, "fstype":"LVM2_member", "mountpoint":null, "pkname":"nvme0n1",
+               "children": [
+                  {"name":"system-root", "kname":"dm-0", "type":"lvm", "size":20933771264, "fstype":"ext4", "mountpoint":"/", "pkname":"nvme0n1p2"}
+               ]
+            }
+         ]
+      },
+      {"name":"nvme0n2", "kname":"nvme0n2", "type":"disk", "size":32212254720, "fstype":null, "mountpoint":null, "pkname":null}
+   ]
+}

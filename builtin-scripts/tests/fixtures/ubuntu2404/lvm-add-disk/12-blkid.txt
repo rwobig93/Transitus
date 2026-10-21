@@ -1,0 +1,4 @@
+command: blkid -p /dev/vdb
+exit: 2
+source: authored
+

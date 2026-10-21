@@ -1,0 +1,6 @@
+command: lsblk -dn -o NAME,MODEL
+exit: 0
+source: authored
+
+vda 
+vdb 

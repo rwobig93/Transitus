@@ -1,0 +1,5 @@
+command: findmnt -no SOURCE,FSTYPE,TARGET /
+exit: 0
+source: authored
+
+/dev/mapper/rl-root xfs /

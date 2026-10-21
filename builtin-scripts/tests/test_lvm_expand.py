@@ -1,5 +1,5 @@
 """Tests of `linux/01-lvm-expand.py` and of the shared `transitus_sysadmin.lvm` module on the simulated LVM host and on authored
-per-distribution fixtures. The simulator has no `parted`, `/proc/mdstat`, `test -s` or `partx`, so `ScriptHost` answers those from the
+per-distribution fixtures. `LvmToolHost` answers what the simulator lacks (`parted`, `/proc/mdstat`, `test -s`, `partx`) from the
 simulator's own sizes."""
 
 # region Imports
@@ -19,9 +19,7 @@ from transitus_sysadmin import Command, CommandResult, ExitCode, SysadminRunner,
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import BlockTree, GrowBy, LvmCommands, PartedDisk
 from transitus_sysadmin.testing import (
-	FIRST_START,
 	GIB,
-	GPT_TAIL,
 	MIB,
 	SSH_TAB,
 	Answer,
@@ -32,6 +30,7 @@ from transitus_sysadmin.testing import (
 	FixtureSet,
 	Harness,
 	Invocation,
+	LvmToolHost,
 	ProbeOutput,
 	ScriptLoader,
 	SimulatedLvmHost,
@@ -55,67 +54,6 @@ FIXED_NOW = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
 # region Classes
 
 
-class ScriptHost:
-	"""What the simulator lacks for this script: `parted` (from the simulator's disk and partition sizes), `/proc/mdstat`, `test -s` for
-	the metadata backup and `partx`. Register it before the simulator."""
-
-	MDSTAT_OK = "Personalities :\nunused devices: <none>\n"
-
-	def __init__(self, sim: SimulatedLvmHost, *, disk: str = "sda", numbers: Sequence[int] = (1, 2), label: str = "gpt") -> None:
-		self.sim = sim
-		self.disk = disk
-		self.numbers = tuple(numbers)
-		self.label = label
-		self.mdstat = self.MDSTAT_OK
-		self.backups: set[str] = set()
-		self.install: dict[str, str] = {}
-
-	def kname(self, number: int) -> str:
-		return f"{self.disk}p{number}" if self.disk[-1].isdigit() else f"{self.disk}{number}"
-
-	def parted(self) -> str:
-		size = self.sim.disk_size(self.disk)
-		lines = ["BYT;", f"/dev/{self.disk}:{size}B:scsi:512:512:{self.label}:QEMU HARDDISK:;"]
-		start = FIRST_START
-		for number in self.numbers:
-			length = self.sim.partition_size(self.kname(number))
-			lines.append(f"{number}:{start}B:{start + length - 1}B:{length}B:::;")
-			start += length
-		usable_end = size - GPT_TAIL - 1
-		if usable_end > start:
-			lines.append(f"1:{start}B:{usable_end}B:{usable_end - start + 1}B:free;")
-		return "\n".join(lines) + "\n"
-
-	def __call__(self, invocation: Invocation) -> Answer | None:
-		words = invocation.words
-		if words == ("parted", "-s", "-m", f"/dev/{self.disk}", "unit", "B", "print", "free"):
-			return Answer(CommandResult(0, self.parted()), mutates=False)
-		if words == ("cat", "/proc/mdstat"):
-			return Answer(CommandResult(0, self.mdstat), mutates=False)
-		if words[:2] == ("test", "-s") and len(words) == 3:
-			return Answer(CommandResult(0 if words[2] in self.backups else 1, ""), mutates=False)
-		if words[:2] == ("vgcfgbackup", "-f") and len(words) == 4:
-			self.backups.add(words[2])
-			return None
-		if words[:2] == ("partx", "-u"):
-			return Answer(CommandResult(0, ""), mutates=True)
-		if words[:4] == ("parted", "-s", f"/dev/{self.disk}", "resizepart") and len(words) == 6:
-			grown = self.sim(Invocation(f"growpart /dev/{self.disk} {words[4]}", ("growpart", f"/dev/{self.disk}", words[4])))
-			return Answer(CommandResult(0, ""), mutates=True) if grown is not None and grown.result.ok else grown
-		if words in self.install_commands():
-			self.sim.tools.add("growpart")
-			return Answer(CommandResult(0, "Complete!\n"), mutates=True)
-		return None
-
-	@staticmethod
-	def install_commands() -> list[tuple[str, ...]]:
-		return [
-			("dnf", "install", "-y", "cloud-utils-growpart"),
-			("dnf5", "install", "-y", "cloud-utils-growpart"),
-			("apt-get", "install", "-y", "cloud-guest-utils"),
-		]
-
-
 class Rig:
 	"""A simulated host plus the host answers; `session()` builds a fresh harness over it, so one host can be run twice."""
 
@@ -123,7 +61,7 @@ class Rig:
 		self.sim = sim or SimulatedLvmHost.single_disk(20 * GIB)
 		self.sim.tools |= {"fsadm", "parted"}
 		self.distro = distro
-		self.host = ScriptHost(self.sim, disk=disk, numbers=numbers, label=label)
+		self.host = LvmToolHost(self.sim, disk=disk, numbers=numbers, label=label)
 
 	def session(self, *, uid: int = 1000, password: bool = False, overrides: Sequence[Callable[[Invocation], Answer | None]] = ()) -> Harness:
 		harness = Harness(distro=self.distro, uid=uid)

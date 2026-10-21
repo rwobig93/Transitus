@@ -1,0 +1,7 @@
+command: lsblk -dn -o NAME,MODEL
+exit: 0
+source: authored
+
+sda  QEMU HARDDISK
+sdb  QEMU HARDDISK
+sr0  QEMU DVD-ROM

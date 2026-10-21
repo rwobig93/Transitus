@@ -1,0 +1,4 @@
+command: wipefs -n /dev/nvme0n2
+exit: 0
+source: authored
+

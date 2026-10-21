@@ -1,0 +1,21 @@
+command: lsblk -J -b -o NAME,KNAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PKNAME
+exit: 0
+source: authored
+
+{
+   "blockdevices": [
+      {"name":"sda", "kname":"sda", "type":"disk", "size":21474836480, "fstype":null, "mountpoint":null, "pkname":null,
+         "children": [
+            {"name":"sda1", "kname":"sda1", "type":"part", "size":1073741824, "fstype":"xfs", "mountpoint":"/boot", "pkname":"sda"},
+            {"name":"sda2", "kname":"sda2", "type":"part", "size":20398997504, "fstype":"LVM2_member", "mountpoint":null, "pkname":"sda",
+               "children": [
+                  {"name":"rl-root", "kname":"dm-0", "type":"lvm", "size":18249416704, "fstype":"xfs", "mountpoint":"/", "pkname":"sda2"},
+                  {"name":"rl-swap", "kname":"dm-1", "type":"lvm", "size":2147483648, "fstype":"swap", "mountpoint":"[SWAP]", "pkname":"sda2"}
+               ]
+            }
+         ]
+      },
+      {"name":"sdb", "kname":"sdb", "type":"disk", "size":21474836480, "fstype":null, "mountpoint":null, "pkname":null},
+      {"name":"sr0", "kname":"sr0", "type":"rom", "size":1073741312, "fstype":null, "mountpoint":null, "pkname":null}
+   ]
+}

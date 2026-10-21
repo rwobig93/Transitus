@@ -1,0 +1,5 @@
+command: pvs --noheadings --separator '|' --units b --nosuffix -o pv_name,vg_name,pv_size,pv_free
+exit: 0
+source: authored
+
+  /dev/vda3|ubuntu-vg|19323158528|0

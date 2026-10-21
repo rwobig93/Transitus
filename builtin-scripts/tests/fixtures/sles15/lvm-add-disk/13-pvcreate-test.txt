@@ -1,0 +1,6 @@
+command: pvcreate --test /dev/nvme0n2
+exit: 0
+source: authored
+
+  TEST MODE: Metadata will not be updated and volume group will not be modified.
+  Physical volume "/dev/nvme0n2" successfully created.

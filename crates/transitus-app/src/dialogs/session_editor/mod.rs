@@ -61,6 +61,7 @@ mod inherit;
 mod profile_mode;
 mod profiles;
 mod protocol_tabs;
+mod protocol_units;
 mod proxy_hop;
 mod ssh_algorithms;
 mod ssh_forwarding;
@@ -69,6 +70,7 @@ mod state;
 mod store;
 mod tab_title;
 mod terminal;
+mod unit;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1630,8 +1632,8 @@ mod tests {
         )));
         assert_eq!(
             tab_reaches_all(&editor),
-            base + 2 + 2 + 1,
-            "a check for each monitor and the span check"
+            base + 2 + 2 + 1 + 1,
+            "a check for each monitor, the span check and the reset button of the set row"
         );
 
         // The read-only check is disabled until a folder is typed.
@@ -1641,8 +1643,9 @@ mod tests {
         )));
         assert_eq!(
             tab_reaches_all(&editor),
-            before + 2,
-            "the read-only check is enabled and the warning's acceptance appears"
+            before + 3,
+            "the reset button of the set row, the read-only check is enabled and the warning's \
+             acceptance appears"
         );
     }
 

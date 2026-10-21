@@ -8,17 +8,29 @@
 //! and is not repeated here; this module checks only what the stored value needs to be
 //! well-formed.
 //!
+//! # Inheritable units
+//!
+//! Most rows are inheritable units: the draft is a [`Unit`] that holds the value the session
+//! stores, nothing until the user sets the row. The row shows the resolved value and where it
+//! comes from (see [`UnitRows`]), an edit stores the value as an explicit one, and "Reset to
+//! inherited" ([`ProtocolEdit::Reset`]) removes it again. "Nothing" is a value of its own where a
+//! unit can be nothing (a share that is off, a scale that follows the screen, an empty user
+//! name), so it is stored explicitly and is not the same as inheriting. A field the policy locks
+//! or the tab hides keeps its stored value on save.
+//!
 //! # Adding a field to a protocol tab
 //!
 //! Fields are added in four places, all in this module apart from the shared enums:
 //!
-//! 1. the draft struct (for example [`SshForm`]) gets the field, initialised in `Default` and
-//!    in `from_config`;
+//! 1. the draft struct (for example [`SshForm`]) gets the field, read from the stored unit in
+//!    `from_config`;
 //! 2. the protocol's `*Edit` enum gets a variant, handled in the draft's `edit` (return its
-//!    [`FieldId`] from `field`), and `form.rs`'s [`FieldId`] gets a variant;
+//!    [`FieldId`] from `field`; a unit also goes into `reset` and [`UNIT_FIELDS`]), and
+//!    `form.rs`'s [`FieldId`] gets a variant;
 //! 3. the draft's `apply` writes the field into the stored config (skipped when the field is
 //!    locked or the value is not valid) and `validate` reports what is wrong with it;
-//! 4. the tab's view gets one `FieldView::row` line.
+//! 4. the tab's view gets one [`UnitRows`] line (or `FieldView::row` for a field that is no
+//!    unit).
 //!
 //! Text for the row and its errors goes to `strings.rs`. Nothing outside this module changes.
 //! A protocol whose config grows a field the tab does not edit yet keeps that field untouched
@@ -29,8 +41,8 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, text};
 use transitus_core::model::{
-    ClipboardSharing, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
-    RdpScale, RdpSettings, RdpShare, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale, RdpShare,
+    RdpSmartCardShare,
 };
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
@@ -39,21 +51,24 @@ use transitus_core::model::{
     VncDisplayOverrides, VncSessionConfig,
 };
 use transitus_core::model::{
-    InlineAlgorithms, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, SerialLineSettings,
-    SmartCardKey, SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
-    TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference,
+    FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT,
+    RdpSettings, SerialLineSettings, SmartCardKey, SmartCardKeyChoice, SshConnectionSettings,
+    SshExtrasSettings, SshSessionOptions, TelnetSettings, VncClipboard, VncScaleMode,
+    VncSecurityPreference, VncSettings,
 };
 use transitus_display::Monitor;
 
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, framed};
 use super::form::SessionForm;
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::inherit::Inherited;
 use super::profiles::profile_options;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::ssh_smartcard;
 use super::store::EditorContext;
+use super::unit::{Unit, UnitRows, state};
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
@@ -126,6 +141,37 @@ impl fmt::Display for ProtocolKind {
     }
 }
 
+/// The rows of the protocol tabs that are inheritable units: the ones "Reset to inherited"
+/// takes back to the inherited value through [`ProtocolEdit::Reset`].
+const UNIT_FIELDS: [FieldId; 26] = [
+    FieldId::SshUsername,
+    FieldId::SshAuthMethod,
+    FieldId::SshDelegation,
+    FieldId::SshTransferMode,
+    FieldId::TelnetTerminalType,
+    FieldId::SerialBaudRate,
+    FieldId::SerialDataBits,
+    FieldId::SerialParity,
+    FieldId::SerialStopBits,
+    FieldId::SerialFlowControl,
+    FieldId::VncSecurity,
+    FieldId::VncUsername,
+    FieldId::VncPlaintext,
+    FieldId::VncViewOnly,
+    FieldId::VncScale,
+    FieldId::VncClipboard,
+    FieldId::RdpNla,
+    FieldId::RdpScale,
+    FieldId::RdpReconnects,
+    FieldId::RdpMonitors,
+    FieldId::RdpClipboard,
+    FieldId::RdpDrive,
+    FieldId::RdpSmartCard,
+    FieldId::FtpSecurity,
+    FieldId::FtpUsername,
+    FieldId::FtpPassive,
+];
+
 /// One edit of a protocol tab; the variant says which protocol's tab it belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProtocolEdit {
@@ -135,6 +181,8 @@ pub enum ProtocolEdit {
     Vnc(VncEdit),
     Rdp(RdpEdit),
     Ftp(FtpEdit),
+    /// The unit of a row goes back to the value it inherits.
+    Reset(FieldId),
 }
 
 impl ProtocolEdit {
@@ -146,7 +194,14 @@ impl ProtocolEdit {
             Self::Vnc(edit) => edit.field(),
             Self::Rdp(edit) => edit.field(),
             Self::Ftp(edit) => edit.field(),
+            Self::Reset(field) => *field,
         }
+    }
+
+    /// The edit that takes the unit of `field` back to inheriting; `None` for a field that is no
+    /// unit of a protocol tab.
+    pub fn reset(field: FieldId) -> Option<Self> {
+        UNIT_FIELDS.contains(&field).then_some(Self::Reset(field))
     }
 }
 
@@ -154,7 +209,7 @@ impl ProtocolEdit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SshEdit {
-    /// The saved login name; blank clears it.
+    /// The saved login name; blank is "explicitly none".
     Username(String),
     Auth(SshAuthMethod),
     /// `None` is "use default".
@@ -195,49 +250,33 @@ impl SshEdit {
 
 /// The SSH tab. The ordered list of authentication methods is not part of `SshSessionConfig`
 /// yet, so it is not editable here.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SshForm {
-    /// The login name as typed; blank stores none.
-    pub username: String,
-    pub auth_method: SshAuthMethod,
+    /// The login name as typed; an empty one is "explicitly none".
+    pub username: Unit<String>,
+    pub auth_method: Unit<SshAuthMethod>,
     /// The SSH algorithm profile; `None` (use default) stores no override.
     pub algorithm_profile: Option<SshConfigProfileId>,
     /// The algorithm set stored on the session, which wins over the profile.
     pub algorithms: AlgorithmsForm,
-    pub delegate_credentials: bool,
+    pub delegate_credentials: Unit<bool>,
     /// The smart card key to sign in with; `None` offers every key on the cards.
     pub smartcard_key: Option<SmartCardKeyChoice>,
-    pub transfer_mode: TransferMode,
+    pub transfer_mode: Unit<TransferMode>,
     /// Port forwards, agent forwarding and X11.
     pub forwarding: ForwardingForm,
 }
 
-impl Default for SshForm {
-    fn default() -> Self {
-        Self {
-            username: String::new(),
-            auth_method: SshConnectionSettings::builtin().auth_method,
-            algorithm_profile: None,
-            algorithms: AlgorithmsForm::default(),
-            delegate_credentials: SshConnectionSettings::builtin().delegate_credentials,
-            smartcard_key: None,
-            transfer_mode: SshExtrasSettings::builtin().transfer_mode,
-            forwarding: ForwardingForm::default(),
-        }
-    }
-}
-
 impl SshForm {
     fn from_config(config: &SshSessionConfig) -> Self {
-        let connection = config.connection_settings();
         Self {
-            username: config.username.clone().unwrap_or_default(),
-            auth_method: connection.auth_method,
+            username: Unit::new(config.username.clone()),
+            auth_method: Unit::new(config.auth_method.clone()),
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
-            delegate_credentials: connection.delegate_credentials,
+            delegate_credentials: Unit::new(config.options.delegate_credentials),
             smartcard_key: Self::shown_smartcard_key(config),
-            transfer_mode: config.extras_settings().transfer_mode,
+            transfer_mode: Unit::new(config.transfer_mode),
             forwarding: ForwardingForm::from_options(&config.options),
         }
     }
@@ -259,11 +298,11 @@ impl SshForm {
 
     fn edit(&mut self, edit: SshEdit) {
         match edit {
-            SshEdit::Username(name) => self.username = name,
-            SshEdit::Auth(method) => self.auth_method = method,
+            SshEdit::Username(name) => self.username.set(name),
+            SshEdit::Auth(method) => self.auth_method.set(method),
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
             SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
-            SshEdit::Delegate(on) => self.delegate_credentials = on,
+            SshEdit::Delegate(on) => self.delegate_credentials.set(on),
             SshEdit::SmartCardKey(choice) => self.smartcard_key = choice,
             SshEdit::SmartCardToken(token) => {
                 self.type_smartcard_key(|choice| choice.token_label = typed(token));
@@ -274,8 +313,18 @@ impl SshForm {
             SshEdit::SmartCardKeyLabel(label) => {
                 self.type_smartcard_key(|choice| choice.key_label = typed(label));
             }
-            SshEdit::Transfer(mode) => self.transfer_mode = mode,
+            SshEdit::Transfer(mode) => self.transfer_mode.set(mode),
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
+        }
+    }
+
+    fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::SshUsername => self.username.reset(),
+            FieldId::SshAuthMethod => self.auth_method.reset(),
+            FieldId::SshDelegation => self.delegate_credentials.reset(),
+            FieldId::SshTransferMode => self.transfer_mode.reset(),
+            _ => {}
         }
     }
 
@@ -291,8 +340,7 @@ impl SshForm {
     fn apply(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
         self.apply_connection(config, policy);
         if policy.allows(FieldId::SshTransferMode) {
-            let resolved = config.extras_settings().transfer_mode;
-            config.transfer_mode.write(self.transfer_mode, &resolved);
+            config.transfer_mode = self.transfer_mode.stored();
         }
         self.forwarding.apply(&mut config.options, policy);
     }
@@ -300,30 +348,26 @@ impl SshForm {
     /// Writes how the session connects and signs in: everything an SFTP or SCP session uses.
     /// The transfer mode and the forwarding stay as stored.
     fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
-        let resolved = config.connection_settings();
-        // A name left as stored keeps its unit, an empty one ("explicitly none") included.
-        if policy.allows(FieldId::SshUsername)
-            && self.username != config.username.clone().unwrap_or_default()
-        {
-            let name = self.username.trim();
-            if SshSessionConfig::validate_username(name).is_ok() {
-                config.username = (!name.is_empty()).then(|| name.to_owned());
+        if policy.allows(FieldId::SshUsername) {
+            match self.username.get() {
+                None => config.username = None,
+                Some(name) => {
+                    let name = name.trim();
+                    if SshSessionConfig::validate_username(name).is_ok() {
+                        config.username = Some(name.to_owned());
+                    }
+                }
             }
         }
         if policy.allows(FieldId::SshAuthMethod) {
-            config
-                .auth_method
-                .write(self.auth_method.clone(), &resolved.auth_method);
+            config.auth_method = self.auth_method.stored();
         }
         if policy.allows(FieldId::SshProfile) {
             config.algorithm_profile = self.algorithm_profile;
         }
         self.algorithms.apply(&mut config.options, policy);
         if policy.allows(FieldId::SshDelegation) {
-            config
-                .options
-                .delegate_credentials
-                .write(self.delegate_credentials, &resolved.delegate_credentials);
+            config.options.delegate_credentials = self.delegate_credentials.stored();
         }
         if policy.allows(FieldId::SshSmartCardKey)
             && self.smartcard_key != Self::shown_smartcard_key(config)
@@ -335,7 +379,10 @@ impl SshForm {
     /// `terminal` is false for SFTP and SCP sessions, which have no forwarding rows.
     fn validate(&self, terminal: bool, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
         if policy.allows(FieldId::SshUsername)
-            && SshSessionConfig::validate_username(self.username.trim()).is_err()
+            && self
+                .username
+                .get()
+                .is_some_and(|name| SshSessionConfig::validate_username(name.trim()).is_err())
         {
             errors.push(FormError::new(
                 FieldId::SshUsername,
@@ -380,38 +427,33 @@ impl TelnetEdit {
 /// The longest terminal type name Telnet's terminal-type option carries.
 const MAX_TERMINAL_TYPE_CHARS: usize = 40;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TelnetForm {
-    pub terminal_type: String,
-}
-
-impl Default for TelnetForm {
-    fn default() -> Self {
-        Self {
-            terminal_type: TelnetSettings::builtin().terminal_type,
-        }
-    }
+    pub terminal_type: Unit<String>,
 }
 
 impl TelnetForm {
     fn from_config(config: &TelnetSessionConfig) -> Self {
         Self {
-            terminal_type: config.settings().terminal_type,
+            terminal_type: Unit::new(config.terminal_type.clone()),
         }
     }
 
     fn edit(&mut self, edit: TelnetEdit) {
         match edit {
-            TelnetEdit::TerminalType(value) => self.terminal_type = value,
+            TelnetEdit::TerminalType(value) => self.terminal_type.set(value),
+        }
+    }
+
+    fn reset(&mut self, field: FieldId) {
+        if field == FieldId::TelnetTerminalType {
+            self.terminal_type.reset();
         }
     }
 
     fn apply(&self, config: &mut TelnetSessionConfig, policy: &FieldPolicy) {
         if policy.allows(FieldId::TelnetTerminalType) {
-            let resolved = config.settings().terminal_type;
-            config
-                .terminal_type
-                .write(self.terminal_type.trim().to_owned(), &resolved);
+            config.terminal_type = self.terminal_type.get().map(|name| name.trim().to_owned());
         }
     }
 
@@ -419,7 +461,9 @@ impl TelnetForm {
         if !policy.allows(FieldId::TelnetTerminalType) {
             return;
         }
-        let name = self.terminal_type.trim();
+        let Some(name) = self.terminal_type.get().map(|name| name.trim()) else {
+            return;
+        };
         if name.is_empty()
             || name.chars().count() > MAX_TERMINAL_TYPE_CHARS
             || !name.chars().all(|c| c.is_ascii_graphic())
@@ -457,77 +501,85 @@ impl SerialEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SerialForm {
-    /// The device path or name, for example `COM3` or `/dev/ttyUSB0`.
+    /// The device path or name, for example `COM3` or `/dev/ttyUSB0`; per session, never
+    /// inherited.
     pub device: String,
-    pub baud_rate: String,
-    pub data_bits: DataBits,
-    pub parity: Parity,
-    pub stop_bits: StopBits,
-    pub flow_control: FlowControl,
-}
-
-impl Default for SerialForm {
-    fn default() -> Self {
-        Self::with_line(String::new(), SerialLineSettings::builtin())
-    }
+    pub baud_rate: Unit<String>,
+    pub data_bits: Unit<DataBits>,
+    pub parity: Unit<Parity>,
+    pub stop_bits: Unit<StopBits>,
+    pub flow_control: Unit<FlowControl>,
 }
 
 impl SerialForm {
     fn from_config(config: &SerialSessionConfig) -> Self {
-        Self::with_line(config.port.clone(), config.line())
-    }
-
-    fn with_line(device: String, line: SerialLineSettings) -> Self {
         Self {
-            device,
-            baud_rate: line.baud_rate.to_string(),
-            data_bits: line.data_bits,
-            parity: line.parity,
-            stop_bits: line.stop_bits,
-            flow_control: line.flow_control,
+            device: config.port.clone(),
+            baud_rate: Unit::new(config.baud_rate.map(|baud| baud.to_string())),
+            data_bits: Unit::new(config.data_bits),
+            parity: Unit::new(config.parity),
+            stop_bits: Unit::new(config.stop_bits),
+            flow_control: Unit::new(config.flow_control),
         }
     }
 
     fn edit(&mut self, edit: SerialEdit) {
         match edit {
             SerialEdit::Device(value) => self.device = value,
-            SerialEdit::BaudRate(value) => self.baud_rate = value,
-            SerialEdit::DataBits(value) => self.data_bits = value,
-            SerialEdit::Parity(value) => self.parity = value,
-            SerialEdit::StopBits(value) => self.stop_bits = value,
-            SerialEdit::FlowControl(value) => self.flow_control = value,
+            SerialEdit::BaudRate(value) => self.baud_rate.set(value),
+            SerialEdit::DataBits(value) => self.data_bits.set(value),
+            SerialEdit::Parity(value) => self.parity.set(value),
+            SerialEdit::StopBits(value) => self.stop_bits.set(value),
+            SerialEdit::FlowControl(value) => self.flow_control.set(value),
         }
     }
 
-    fn baud(&self) -> Option<u32> {
-        self.baud_rate.trim().parse::<u32>().ok().filter(|b| *b > 0)
+    fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::SerialBaudRate => self.baud_rate.reset(),
+            FieldId::SerialDataBits => self.data_bits.reset(),
+            FieldId::SerialParity => self.parity.reset(),
+            FieldId::SerialStopBits => self.stop_bits.reset(),
+            FieldId::SerialFlowControl => self.flow_control.reset(),
+            _ => {}
+        }
+    }
+
+    /// The baud rate the draft sets: `Ok(None)` while it inherits, `Err` when the text is no
+    /// positive number.
+    fn baud(&self) -> Result<Option<u32>, ()> {
+        self.baud_rate.get().map_or(Ok(None), |text| {
+            text.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|baud| *baud > 0)
+                .map(Some)
+                .ok_or(())
+        })
     }
 
     fn apply(&self, config: &mut SerialSessionConfig, policy: &FieldPolicy) {
-        let resolved = config.line();
         if policy.allows(FieldId::SerialDevice) {
             config.port = self.device.trim().to_owned();
         }
         if policy.allows(FieldId::SerialBaudRate)
-            && let Some(baud) = self.baud()
+            && let Ok(baud) = self.baud()
         {
-            config.baud_rate.write(baud, &resolved.baud_rate);
+            config.baud_rate = baud;
         }
         if policy.allows(FieldId::SerialDataBits) {
-            config.data_bits.write(self.data_bits, &resolved.data_bits);
+            config.data_bits = self.data_bits.stored();
         }
         if policy.allows(FieldId::SerialParity) {
-            config.parity.write(self.parity, &resolved.parity);
+            config.parity = self.parity.stored();
         }
         if policy.allows(FieldId::SerialStopBits) {
-            config.stop_bits.write(self.stop_bits, &resolved.stop_bits);
+            config.stop_bits = self.stop_bits.stored();
         }
         if policy.allows(FieldId::SerialFlowControl) {
-            config
-                .flow_control
-                .write(self.flow_control, &resolved.flow_control);
+            config.flow_control = self.flow_control.stored();
         }
     }
 
@@ -541,7 +593,7 @@ impl SerialForm {
                 ErrorKind::DeviceInvalid,
             ));
         }
-        if policy.allows(FieldId::SerialBaudRate) && self.baud().is_none() {
+        if policy.allows(FieldId::SerialBaudRate) && self.baud().is_err() {
             errors.push(FormError::new(
                 FieldId::SerialBaudRate,
                 ErrorKind::BaudRateInvalid,
@@ -559,6 +611,9 @@ pub enum RdpEdit {
     Reconnects(String),
     /// A change of the monitors the session uses.
     Monitors(monitor_picker::Message),
+    /// A change of the monitors, made to the choice the session inherits: the session then sets
+    /// the changed choice itself.
+    MonitorsOver(RdpMonitorChoice, monitor_picker::Message),
     // 7-4 channels
     Clipboard(ClipboardSharing),
     DriveFolder(String),
@@ -578,7 +633,7 @@ impl RdpEdit {
             Self::Nla(_) => FieldId::RdpNla,
             Self::Scale(_) => FieldId::RdpScale,
             Self::Reconnects(_) => FieldId::RdpReconnects,
-            Self::Monitors(_) => FieldId::RdpMonitors,
+            Self::Monitors(_) | Self::MonitorsOver(..) => FieldId::RdpMonitors,
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
             Self::DriveReadOnly(_) => FieldId::RdpDriveReadOnly,
@@ -612,10 +667,10 @@ impl DriveProblem {
 
 /// The drive part of the RDP tab (7-4): one local folder, typed as a full path. Sharing a new
 /// folder needs the warning accepted, since the server can then read, change and delete what
-/// is in it.
+/// is in it. The folder is the unit: an empty one is "share nothing" and is stored as such.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DriveForm {
-    pub folder: String,
+    pub folder: Unit<String>,
     /// The folder the stored session shares (already accepted).
     pub saved: String,
     pub accepted: bool,
@@ -626,34 +681,44 @@ pub struct DriveForm {
 }
 
 impl DriveForm {
-    fn from_config(channels: &RdpChannelSettings) -> Self {
-        let folder = channels
-            .drive
-            .as_ref()
+    fn from_config(drive: &Option<RdpShare<RdpDriveShare>>) -> Self {
+        let share = match drive {
+            Some(RdpShare::On(share)) => Some(share),
+            _ => None,
+        };
+        let folder = share
             .map(|drive| drive.path.display().to_string())
             .unwrap_or_default();
-        let read_only = channels.drive.as_ref().is_some_and(|drive| drive.read_only);
+        let read_only = share.is_some_and(|drive| drive.read_only);
         Self {
             saved: folder.clone(),
-            folder,
+            folder: Unit::new(drive.as_ref().map(|_| folder)),
             accepted: false,
             read_only,
             saved_read_only: read_only,
         }
     }
 
+    /// The folder the draft shares; empty while it shares nothing or inherits.
+    fn path(&self) -> &str {
+        self.folder.get().map_or("", |folder| folder.trim())
+    }
+
     /// Whether the warning has to be shown and accepted: a folder other than the stored one,
     /// or the stored folder no longer read-only.
     pub fn needs_acceptance(&self) -> bool {
-        let folder = self.folder.trim();
+        let folder = self.path();
         !folder.is_empty() && (folder != self.saved || (self.saved_read_only && !self.read_only))
     }
 
-    /// The share to store: `Ok(None)` shares nothing.
-    fn share(&self) -> Result<Option<RdpDriveShare>, DriveProblem> {
-        let folder = self.folder.trim();
-        if folder.is_empty() {
+    /// The unit to store: `Ok(None)` inherits, `Off` shares nothing.
+    fn unit(&self) -> Result<Option<RdpShare<RdpDriveShare>>, DriveProblem> {
+        if !self.folder.is_set() {
             return Ok(None);
+        }
+        let folder = self.path();
+        if folder.is_empty() {
+            return Ok(Some(RdpShare::Off));
         }
         let path = std::path::PathBuf::from(folder);
         if !path.is_absolute() {
@@ -663,11 +728,18 @@ impl DriveForm {
         } else if self.needs_acceptance() && !self.accepted {
             Err(DriveProblem::NotAccepted)
         } else {
-            Ok(Some(RdpDriveShare {
+            Ok(Some(RdpShare::On(RdpDriveShare {
                 read_only: self.read_only,
                 ..RdpDriveShare::new(path)
-            }))
+            })))
         }
+    }
+
+    /// Takes the drive back to inheriting.
+    fn reset(&mut self) {
+        self.folder.reset();
+        self.accepted = false;
+        self.read_only = false;
     }
 }
 
@@ -676,71 +748,76 @@ const MAX_RDP_RECONNECTS: u32 = transitus_core::model::RDP_MAX_RECONNECT_ATTEMPT
 
 /// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
 /// the desktop scale override and the auto-reconnect attempts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RdpForm {
-    pub nla: bool,
+    /// Whether NLA is required.
+    pub nla: Unit<bool>,
     /// Percent; empty follows the screen's scale.
-    pub scale: String,
-    pub reconnects: String,
+    pub scale: Unit<String>,
+    pub reconnects: Unit<String>,
     /// The monitors the session uses; a tab by default.
-    pub monitors: RdpMonitorChoice,
+    pub monitors: Unit<RdpMonitorChoice>,
     /// Clipboard directions (7-4), both by default.
-    pub clipboard: ClipboardSharing,
+    pub clipboard: Unit<ClipboardSharing>,
     /// The shared folder (7-4), none by default.
     pub drive: DriveForm,
-    /// The redirected smart card reader (7-11), none by default.
-    pub smartcard: Option<String>,
+    /// The redirected smart card reader (7-11); `None` redirects none.
+    pub smartcard: Unit<Option<String>>,
     /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
     /// session); off by default and only offered with a reader.
     pub smartcard_sign_in: bool,
 }
 
-impl Default for RdpForm {
-    fn default() -> Self {
-        Self::with_settings(&RdpSettings::builtin())
-    }
-}
-
 impl RdpForm {
     fn from_config(config: &RdpSessionConfig) -> Self {
-        Self::with_settings(&config.settings())
-    }
-
-    fn with_settings(settings: &RdpSettings) -> Self {
-        let channels = settings.channels();
+        let channels = &config.channels;
+        let (reader, sign_in) = match &channels.smartcard {
+            Some(RdpShare::On(share)) => {
+                (Some(Some(share.reader.clone())), share.sign_in_without_nla)
+            }
+            Some(RdpShare::Off) => (Some(None), false),
+            None => (None, false),
+        };
         Self {
-            nla: settings.security == RdpSecurity::Nla,
-            scale: settings
-                .scale
-                .percent()
-                .map(|scale| scale.to_string())
-                .unwrap_or_default(),
-            reconnects: settings.reconnect_attempts.to_string(),
-            monitors: settings.monitors.clone(),
-            clipboard: channels.clipboard,
-            drive: DriveForm::from_config(&channels),
-            smartcard: channels
-                .smartcard
-                .as_ref()
-                .map(|share| share.reader.clone()),
-            smartcard_sign_in: channels
-                .smartcard
-                .as_ref()
-                .is_some_and(|share| share.sign_in_without_nla),
+            nla: Unit::new(config.security.map(|security| security == RdpSecurity::Nla)),
+            scale: Unit::new(config.display.scale_percent.map(|scale| {
+                scale
+                    .percent()
+                    .map(|percent| percent.to_string())
+                    .unwrap_or_default()
+            })),
+            reconnects: Unit::new(
+                config
+                    .reconnect_attempts
+                    .map(|attempts| attempts.to_string()),
+            ),
+            monitors: Unit::new(config.display.monitors.clone()),
+            clipboard: Unit::new(channels.clipboard),
+            drive: DriveForm::from_config(&channels.drive),
+            smartcard: Unit::new(reader),
+            smartcard_sign_in: sign_in,
         }
     }
 
     fn edit(&mut self, edit: RdpEdit) {
         match edit {
-            RdpEdit::Nla(on) => self.nla = on,
-            RdpEdit::Scale(value) => self.scale = value,
-            RdpEdit::Reconnects(value) => self.reconnects = value,
-            RdpEdit::Monitors(change) => change.apply(&mut self.monitors),
-            RdpEdit::Clipboard(value) => self.clipboard = value,
+            RdpEdit::Nla(on) => self.nla.set(on),
+            RdpEdit::Scale(value) => self.scale.set(value),
+            RdpEdit::Reconnects(value) => self.reconnects.set(value),
+            RdpEdit::Monitors(change) => {
+                let mut choice = self.monitors.stored().unwrap_or_default();
+                change.apply(&mut choice);
+                self.monitors.set(choice);
+            }
+            RdpEdit::MonitorsOver(mut choice, change) => {
+                change.apply(&mut choice);
+                self.monitors.set(choice);
+            }
+            RdpEdit::Clipboard(value) => self.clipboard.set(value),
             RdpEdit::DriveFolder(value) => {
                 // Every new folder needs the warning accepted again.
                 self.drive.accepted = false;
-                self.drive.folder = value;
+                self.drive.folder.set(value);
             }
             RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
             RdpEdit::DriveReadOnly(read_only) => {
@@ -748,91 +825,115 @@ impl RdpForm {
                 self.drive.accepted &= read_only;
                 self.drive.read_only = read_only;
             }
-            RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
+            RdpEdit::SmartCardReader(reader) => self.smartcard.set(reader),
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
         }
     }
 
-    /// The scale override: `Ok(None)` when empty, `Err` when not a percentage RDP accepts.
-    fn scale(&self) -> Result<Option<u32>, ()> {
-        let text = self.scale.trim();
-        if text.is_empty() {
+    fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::RdpNla => self.nla.reset(),
+            FieldId::RdpScale => self.scale.reset(),
+            FieldId::RdpReconnects => self.reconnects.reset(),
+            FieldId::RdpMonitors => self.monitors.reset(),
+            FieldId::RdpClipboard => self.clipboard.reset(),
+            FieldId::RdpDrive => self.drive.reset(),
+            FieldId::RdpSmartCard => {
+                self.smartcard.reset();
+                self.smartcard_sign_in = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// The scale the draft sets: `Ok(None)` while it inherits, an empty text follows the screen,
+    /// `Err` when it is no percentage RDP accepts.
+    fn scale(&self) -> Result<Option<RdpScale>, ()> {
+        let Some(text) = self.scale.get().map(|text| text.trim()) else {
             return Ok(None);
+        };
+        if text.is_empty() {
+            return Ok(Some(RdpScale::FollowOs));
         }
         match text.trim_end_matches('%').trim().parse::<u32>() {
             Ok(scale) if (RDP_MIN_SCALE_PERCENT..=RDP_MAX_SCALE_PERCENT).contains(&scale) => {
-                Ok(Some(scale))
+                Ok(Some(RdpScale::Percent(scale)))
             }
             _ => Err(()),
         }
     }
 
-    fn reconnects(&self) -> Option<u32> {
-        self.reconnects
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n <= MAX_RDP_RECONNECTS)
+    /// The reconnect attempts the draft sets: `Ok(None)` while they inherit.
+    fn reconnects(&self) -> Result<Option<u32>, ()> {
+        self.reconnects.get().map_or(Ok(None), |text| {
+            text.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|attempts| *attempts <= MAX_RDP_RECONNECTS)
+                .map(Some)
+                .ok_or(())
+        })
     }
 
     fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
-        let resolved = config.settings();
-        // Locked by a policy that forbids TLS only: the one choice left is NLA, so saving a
-        // session stored without it is how it is fixed.
-        let security = if self.nla || !policy.allows(FieldId::RdpNla) {
-            RdpSecurity::Nla
-        } else {
-            RdpSecurity::TlsOnly
-        };
-        config.security.write(security, &resolved.security);
+        if policy.allows(FieldId::RdpNla) {
+            config.security = self.nla.get().map(|nla| {
+                if *nla {
+                    RdpSecurity::Nla
+                } else {
+                    RdpSecurity::TlsOnly
+                }
+            });
+        } else if config.settings().security == RdpSecurity::TlsOnly {
+            // Locked by a policy that forbids TLS only: the one choice left is NLA, so saving a
+            // session stored without it is how it is fixed.
+            config.security = Some(RdpSecurity::Nla);
+        }
         if policy.allows(FieldId::RdpScale)
             && let Ok(scale) = self.scale()
         {
-            let scale = scale.map_or(RdpScale::FollowOs, RdpScale::Percent);
-            config.display.scale_percent.write(scale, &resolved.scale);
+            config.display.scale_percent = scale;
         }
         if policy.allows(FieldId::RdpReconnects)
-            && let Some(attempts) = self.reconnects()
+            && let Ok(attempts) = self.reconnects()
         {
-            config
-                .reconnect_attempts
-                .write(attempts, &resolved.reconnect_attempts);
+            config.reconnect_attempts = attempts;
         }
-        if policy.allows(FieldId::RdpMonitors) && self.monitors.validate().is_ok() {
-            config
-                .display
+        if policy.allows(FieldId::RdpMonitors)
+            && self
                 .monitors
-                .write(self.monitors.clone(), &resolved.monitors);
+                .get()
+                .is_none_or(|choice| choice.validate().is_ok())
+        {
+            config.display.monitors = self.monitors.stored();
         }
         let channels = &mut config.channels;
         if policy.allows(FieldId::RdpClipboard) {
-            channels
-                .clipboard
-                .write(self.clipboard, &resolved.clipboard);
+            channels.clipboard = self.clipboard.stored();
         }
         if policy.allows(FieldId::RdpDrive)
-            && let Ok(drive) = self.drive.share()
+            && let Ok(drive) = self.drive.unit()
         {
-            channels.drive.write(drive.into(), &resolved.drive);
+            channels.drive = drive;
         }
         if policy.allows(FieldId::RdpSmartCard) {
-            // 7-12: a locked sign-in choice stays as resolved.
+            // 7-12: a locked sign-in choice stays as stored.
             let stored_sign_in = matches!(
-                &resolved.smartcard,
-                RdpShare::On(share) if share.sign_in_without_nla
+                &channels.smartcard,
+                Some(RdpShare::On(share)) if share.sign_in_without_nla
             );
             let sign_in = if policy.allows(FieldId::RdpSmartCardSignIn) {
                 self.smartcard_sign_in
             } else {
                 stored_sign_in
             };
-            let smartcard = self.smartcard.clone().map(|reader| RdpSmartCardShare {
-                reader,
-                sign_in_without_nla: sign_in,
+            channels.smartcard = self.smartcard.get().map(|reader| match reader {
+                Some(reader) => RdpShare::On(RdpSmartCardShare {
+                    reader: reader.clone(),
+                    sign_in_without_nla: sign_in,
+                }),
+                None => RdpShare::Off,
             });
-            channels
-                .smartcard
-                .write(smartcard.into(), &resolved.smartcard);
         }
     }
 
@@ -843,14 +944,14 @@ impl RdpForm {
                 ErrorKind::RdpScaleInvalid,
             ));
         }
-        if policy.allows(FieldId::RdpReconnects) && self.reconnects().is_none() {
+        if policy.allows(FieldId::RdpReconnects) && self.reconnects().is_err() {
             errors.push(FormError::new(
                 FieldId::RdpReconnects,
                 ErrorKind::RdpReconnectsInvalid,
             ));
         }
         if policy.allows(FieldId::RdpMonitors)
-            && let Err(error) = self.monitors.validate()
+            && let Some(Err(error)) = self.monitors.get().map(RdpMonitorChoice::validate)
         {
             errors.push(FormError::new(
                 FieldId::RdpMonitors,
@@ -858,7 +959,7 @@ impl RdpForm {
             ));
         }
         if policy.allows(FieldId::RdpDrive)
-            && let Err(problem) = self.drive.share()
+            && let Err(problem) = self.drive.unit()
         {
             errors.push(FormError::new(
                 FieldId::RdpDrive,
@@ -895,71 +996,76 @@ impl VncEdit {
 /// tab; the password comes from the vault credential.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VncForm {
-    pub security: VncSecurityPreference,
-    pub username: String,
-    pub allow_plaintext_credentials: bool,
-    pub view_only: bool,
-    pub scale: VncScaleMode,
-    pub clipboard: VncClipboard,
+    pub security: Unit<VncSecurityPreference>,
+    /// The user name as typed; an empty one is "explicitly none".
+    pub username: Unit<String>,
+    pub allow_plaintext_credentials: Unit<bool>,
+    pub view_only: Unit<bool>,
+    pub scale: Unit<VncScaleMode>,
+    pub clipboard: Unit<VncClipboard>,
 }
 
 impl VncForm {
     fn from_config(config: &VncSessionConfig) -> Self {
-        let display = config.display_settings();
+        let display = &config.display;
         Self {
-            security: display.security,
-            username: display.username.unwrap_or_default(),
-            allow_plaintext_credentials: display.allow_plaintext_credentials,
-            view_only: display.view_only,
-            scale: display.scale,
-            clipboard: display.clipboard,
+            security: Unit::new(display.security),
+            username: Unit::new(display.username.clone()),
+            allow_plaintext_credentials: Unit::new(display.allow_plaintext_credentials),
+            view_only: Unit::new(display.view_only),
+            scale: Unit::new(display.scale),
+            clipboard: Unit::new(display.clipboard),
         }
     }
 
     fn edit(&mut self, edit: VncEdit) {
         match edit {
-            VncEdit::Security(value) => self.security = value,
-            VncEdit::Username(value) => self.username = value,
-            VncEdit::Plaintext(value) => self.allow_plaintext_credentials = value,
-            VncEdit::ViewOnly(value) => self.view_only = value,
-            VncEdit::Scale(value) => self.scale = value,
-            VncEdit::Clipboard(value) => self.clipboard = value,
+            VncEdit::Security(value) => self.security.set(value),
+            VncEdit::Username(value) => self.username.set(value),
+            VncEdit::Plaintext(value) => self.allow_plaintext_credentials.set(value),
+            VncEdit::ViewOnly(value) => self.view_only.set(value),
+            VncEdit::Scale(value) => self.scale.set(value),
+            VncEdit::Clipboard(value) => self.clipboard.set(value),
+        }
+    }
+
+    fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::VncSecurity => self.security.reset(),
+            FieldId::VncUsername => self.username.reset(),
+            FieldId::VncPlaintext => self.allow_plaintext_credentials.reset(),
+            FieldId::VncViewOnly => self.view_only.reset(),
+            FieldId::VncScale => self.scale.reset(),
+            FieldId::VncClipboard => self.clipboard.reset(),
+            _ => {}
         }
     }
 
     fn apply(&self, config: &mut VncSessionConfig, policy: &FieldPolicy) {
-        let resolved = config.settings();
         let display = &mut config.display;
         if policy.allows(FieldId::VncSecurity) {
-            display.security.write(self.security, &resolved.security);
+            display.security = self.security.stored();
         }
-        // A name left as stored keeps its unit, an empty one ("explicitly none") included.
-        if policy.allows(FieldId::VncUsername)
-            && self.username != display.username.clone().unwrap_or_default()
-        {
-            // Control characters never reach the server; an empty name stores none.
-            let name: String = self
-                .username
-                .trim()
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect();
-            display.username = (!name.is_empty()).then_some(name);
+        if policy.allows(FieldId::VncUsername) {
+            // Control characters never reach the server; an empty name is "explicitly none".
+            display.username = self.username.get().map(|name| {
+                name.trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+            });
         }
         if policy.allows(FieldId::VncPlaintext) {
-            display.allow_plaintext_credentials.write(
-                self.allow_plaintext_credentials,
-                &resolved.allow_plaintext_credentials,
-            );
+            display.allow_plaintext_credentials = self.allow_plaintext_credentials.stored();
         }
         if policy.allows(FieldId::VncViewOnly) {
-            display.view_only.write(self.view_only, &resolved.view_only);
+            display.view_only = self.view_only.stored();
         }
         if policy.allows(FieldId::VncScale) {
-            display.scale.write(self.scale, &resolved.scale);
+            display.scale = self.scale.stored();
         }
         if policy.allows(FieldId::VncClipboard) {
-            display.clipboard.write(self.clipboard, &resolved.clipboard);
+            display.clipboard = self.clipboard.stored();
         }
     }
 }
@@ -985,59 +1091,74 @@ impl FtpEdit {
 
 /// The FTP tab. Host, port, credential and proxy are on the General tab; the password comes
 /// from the vault credential.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FtpForm {
-    pub security: FtpSecurity,
-    /// Empty uses the user name of the credential.
-    pub username: String,
-    pub passive: bool,
+    pub security: Unit<FtpSecurity>,
+    /// Empty is "explicitly none": the user name of the credential.
+    pub username: Unit<String>,
+    pub passive: Unit<bool>,
 }
 
-impl Default for FtpForm {
-    fn default() -> Self {
-        Self::from_config(&blank_ftp(FtpSecurity::default().default_port()))
+impl Unit<FtpSecurity> {
+    /// The port the security of this unit uses unless the session names one; an unset unit takes
+    /// the built-in security.
+    pub fn default_port(&self) -> u16 {
+        self.get().copied().unwrap_or_default().default_port()
     }
 }
 
 impl FtpForm {
     fn from_config(config: &FtpSessionConfig) -> Self {
-        let settings = config.settings();
         Self {
-            security: settings.security,
-            username: config.username.clone().unwrap_or_default(),
-            passive: settings.passive,
+            security: Unit::new(config.security),
+            username: Unit::new(config.username.clone()),
+            passive: Unit::new(config.passive),
         }
     }
 
     fn edit(&mut self, edit: FtpEdit) {
         match edit {
-            FtpEdit::Security(value) => self.security = value,
-            FtpEdit::Username(value) => self.username = value,
-            FtpEdit::Passive(value) => self.passive = value,
+            FtpEdit::Security(value) => self.security.set(value),
+            FtpEdit::Username(value) => self.username.set(value),
+            FtpEdit::Passive(value) => self.passive.set(value),
+        }
+    }
+
+    fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::FtpSecurity => self.security.reset(),
+            FieldId::FtpUsername => self.username.reset(),
+            FieldId::FtpPassive => self.passive.reset(),
+            _ => {}
         }
     }
 
     fn apply(&self, config: &mut FtpSessionConfig, policy: &FieldPolicy) {
-        let resolved = config.settings();
         if policy.allows(FieldId::FtpSecurity) {
-            config.security.write(self.security, &resolved.security);
+            config.security = self.security.stored();
         }
-        if policy.allows(FieldId::FtpUsername)
-            && self.username != config.username.clone().unwrap_or_default()
-        {
-            let name = self.username.trim();
-            if FtpSessionConfig::validate_username(name).is_ok() {
-                config.username = (!name.is_empty()).then(|| name.to_owned());
+        if policy.allows(FieldId::FtpUsername) {
+            match self.username.get() {
+                None => config.username = None,
+                Some(name) => {
+                    let name = name.trim();
+                    if FtpSessionConfig::validate_username(name).is_ok() {
+                        config.username = Some(name.to_owned());
+                    }
+                }
             }
         }
         if policy.allows(FieldId::FtpPassive) {
-            config.passive.write(self.passive, &resolved.passive);
+            config.passive = self.passive.stored();
         }
     }
 
     fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
         if policy.allows(FieldId::FtpUsername)
-            && FtpSessionConfig::validate_username(self.username.trim()).is_err()
+            && self
+                .username
+                .get()
+                .is_some_and(|name| FtpSessionConfig::validate_username(name.trim()).is_err())
         {
             errors.push(FormError::new(
                 FieldId::FtpUsername,
@@ -1088,7 +1209,19 @@ impl ProtocolForms {
             ProtocolEdit::Vnc(edit) => self.vnc.edit(edit),
             ProtocolEdit::Rdp(edit) => self.rdp.edit(edit),
             ProtocolEdit::Ftp(edit) => self.ftp.edit(edit),
+            ProtocolEdit::Reset(field) => self.reset(field),
         }
+    }
+
+    /// Takes the unit of `field` back to inheriting; a field belongs to one protocol, the others
+    /// ignore it.
+    fn reset(&mut self, field: FieldId) {
+        self.ssh.reset(field);
+        self.telnet.reset(field);
+        self.serial.reset(field);
+        self.rdp.reset(field);
+        self.vnc.reset(field);
+        self.ftp.reset(field);
     }
 
     /// Writes the draft of `config`'s protocol into it, leaving every field the tab does not
@@ -1226,184 +1359,165 @@ pub fn view<'a>(
     }
 }
 
+/// The login name of a protocol that has one, resolved: its caption words an empty name as none.
+fn login_name(rows: &UnitRows<'_, '_>, fields: &FieldView<'_>) -> Inherited<String> {
+    let effective = fields.form.resolution().effective();
+    rows.inherited(
+        Some(&effective.login),
+        LoginSettings::builtin,
+        |s| &s.user_name,
+        |r| r.user_name,
+    )
+}
+
 fn ftp_view<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {
-    let ftp = |edit: FtpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ftp(edit)));
-    let securities = [
-        FtpSecurity::ExplicitTls,
-        FtpSecurity::ImplicitTls,
-        FtpSecurity::Plain,
-    ]
-    .map(|value| Choice {
-        label: strings::ftp_security_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let (security, passive) = (form.security, form.passive);
-    let username = form.username.clone();
+    let rows = UnitRows::new(fields);
+    let effective = fields.form.resolution().effective();
+    let group = effective.ftp.as_ref();
+    let security = rows.inherited(group, FtpSettings::builtin, |s| &s.security, |r| r.security);
+    let passive = rows.inherited(group, FtpSettings::builtin, |s| &s.passive, |r| r.passive);
+    let username = login_name(&rows, fields);
+    let shown_security = *form.security.shown(&security.value);
 
     let mut content = column![].spacing(ROW_GAP);
-    if !security.is_tls() {
+    if !shown_security.is_tls() {
         content = content.push(text(strings::EDITOR_FTP_PLAIN_WARNING).style(text::warning));
     }
     content
-        .push(fields.row(
+        .push(rows.pick(
             FieldId::FtpSecurity,
             strings::EDITOR_LABEL_FTP_SECURITY,
-            strings::ftp_security_label(security).to_owned(),
-            move || {
-                fields.choice(
-                    FieldId::FtpSecurity,
-                    securities,
-                    Some(&security),
-                    move |v| ftp(FtpEdit::Security(v)),
-                )
-            },
+            &[],
+            &form.security,
+            &security,
+            [
+                FtpSecurity::ExplicitTls,
+                FtpSecurity::ImplicitTls,
+                FtpSecurity::Plain,
+            ],
+            |value| strings::ftp_security_label(*value).to_owned(),
+            |value| ProtocolEdit::Ftp(FtpEdit::Security(value)),
         ))
-        .push(fields.row(
+        .push(rows.text(
             FieldId::FtpUsername,
             strings::EDITOR_LABEL_FTP_USERNAME,
-            username.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::FtpUsername,
-                        strings::EDITOR_PLACEHOLDER_FTP_USERNAME,
-                        &username,
-                    )
-                    .on_input(move |v| ftp(FtpEdit::Username(v)))
-                    .into()
-            },
+            strings::EDITOR_PLACEHOLDER_FTP_USERNAME,
+            &form.username,
+            &username,
+            strings::EDITOR_INHERIT_NONE,
+            |value| ProtocolEdit::Ftp(FtpEdit::Username(value)),
         ))
-        .push(fields.toggle_row(
+        .push(rows.flag(
             FieldId::FtpPassive,
             strings::EDITOR_FTP_PASSIVE,
             &[strings::EDITOR_FTP_PASSIVE_NOTE],
-            strings::on_off_label(passive).to_owned(),
-            passive,
-            Some(move |on| ftp(FtpEdit::Passive(on))),
+            &form.passive,
+            &passive,
+            strings::on_off_label,
+            |on| ProtocolEdit::Ftp(FtpEdit::Passive(on)),
         ))
         .into()
 }
 
 fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> {
-    let vnc = |edit: VncEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Vnc(edit)));
-    let securities = [
-        VncSecurityPreference::Auto,
-        VncSecurityPreference::VeNCrypt,
-        VncSecurityPreference::Ra2,
-        VncSecurityPreference::Ard,
-        VncSecurityPreference::VncAuth,
-        VncSecurityPreference::Tight,
-        VncSecurityPreference::None,
-    ]
-    .map(|value| Choice {
-        label: strings::vnc_security_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let scales = [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual]
-        .map(|value| Choice {
-            label: strings::vnc_scale_label(value).to_owned(),
-            value,
-        })
-        .to_vec();
-    let clipboards = [
-        VncClipboard::Off,
-        VncClipboard::ToRemote,
-        VncClipboard::FromRemote,
-        VncClipboard::Both,
-    ]
-    .map(|value| Choice {
-        label: strings::vnc_clipboard_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let flags = |label: fn(bool) -> &'static str| {
-        [false, true]
-            .map(|value| Choice {
-                label: label(value).to_owned(),
-                value,
-            })
-            .to_vec()
-    };
-    let (plaintext, view_only) = (flags(strings::vnc_allow_label), flags(strings::vnc_yes_no));
-    let (security, allow_plaintext, open_view_only, scale, clipboard) = (
-        form.security,
-        form.allow_plaintext_credentials,
-        form.view_only,
-        form.scale,
-        form.clipboard,
+    let rows = UnitRows::new(fields);
+    let effective = fields.form.resolution().effective();
+    let group = effective.vnc.as_ref();
+    let security = rows.inherited(group, VncSettings::builtin, |s| &s.security, |r| r.security);
+    let plaintext = rows.inherited(
+        group,
+        VncSettings::builtin,
+        |s| &s.allow_plaintext_credentials,
+        |r| r.allow_plaintext_credentials,
     );
-    let username = form.username.clone();
+    let view_only = rows.inherited(
+        group,
+        VncSettings::builtin,
+        |s| &s.view_only,
+        |r| r.view_only,
+    );
+    let scale = rows.inherited(group, VncSettings::builtin, |s| &s.scale, |r| r.scale);
+    let clipboard = rows.inherited(
+        group,
+        VncSettings::builtin,
+        |s| &s.clipboard,
+        |r| r.clipboard,
+    );
+    let username = login_name(&rows, fields);
 
     column![
         text(strings::EDITOR_VNC_WARNING).style(text::warning),
-        fields.row(
+        rows.pick(
             FieldId::VncSecurity,
             strings::EDITOR_LABEL_VNC_SECURITY,
-            strings::vnc_security_label(security).to_owned(),
-            move || fields.choice(
-                FieldId::VncSecurity,
-                securities,
-                Some(&security),
-                move |v| vnc(VncEdit::Security(v))
-            ),
+            &[],
+            &form.security,
+            &security,
+            [
+                VncSecurityPreference::Auto,
+                VncSecurityPreference::VeNCrypt,
+                VncSecurityPreference::Ra2,
+                VncSecurityPreference::Ard,
+                VncSecurityPreference::VncAuth,
+                VncSecurityPreference::Tight,
+                VncSecurityPreference::None,
+            ],
+            |value| strings::vnc_security_label(*value).to_owned(),
+            |value| ProtocolEdit::Vnc(VncEdit::Security(value)),
         ),
-        fields.row(
+        rows.text(
             FieldId::VncUsername,
             strings::EDITOR_LABEL_VNC_USERNAME,
-            username.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::VncUsername,
-                        strings::EDITOR_PLACEHOLDER_VNC_USERNAME,
-                        &username,
-                    )
-                    .on_input(move |v| vnc(VncEdit::Username(v)))
-                    .into()
-            },
+            strings::EDITOR_PLACEHOLDER_VNC_USERNAME,
+            &form.username,
+            &username,
+            strings::EDITOR_INHERIT_NONE,
+            |value| ProtocolEdit::Vnc(VncEdit::Username(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::VncPlaintext,
             strings::EDITOR_LABEL_VNC_PLAINTEXT,
-            strings::vnc_allow_label(allow_plaintext).to_owned(),
-            move || fields.choice(
-                FieldId::VncPlaintext,
-                plaintext,
-                Some(&allow_plaintext),
-                move |v| vnc(VncEdit::Plaintext(v))
-            ),
+            &[],
+            &form.allow_plaintext_credentials,
+            &plaintext,
+            [false, true],
+            |value| strings::vnc_allow_label(*value).to_owned(),
+            |value| ProtocolEdit::Vnc(VncEdit::Plaintext(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::VncViewOnly,
             strings::EDITOR_LABEL_VNC_VIEW_ONLY,
-            strings::vnc_yes_no(open_view_only).to_owned(),
-            move || fields.choice(
-                FieldId::VncViewOnly,
-                view_only,
-                Some(&open_view_only),
-                move |v| vnc(VncEdit::ViewOnly(v))
-            ),
+            &[],
+            &form.view_only,
+            &view_only,
+            [false, true],
+            |value| strings::vnc_yes_no(*value).to_owned(),
+            |value| ProtocolEdit::Vnc(VncEdit::ViewOnly(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::VncScale,
             strings::EDITOR_LABEL_VNC_SCALE,
-            strings::vnc_scale_label(scale).to_owned(),
-            move || fields.choice(FieldId::VncScale, scales, Some(&scale), move |v| vnc(
-                VncEdit::Scale(v)
-            )),
+            &[],
+            &form.scale,
+            &scale,
+            [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual],
+            |value| strings::vnc_scale_label(*value).to_owned(),
+            |value| ProtocolEdit::Vnc(VncEdit::Scale(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::VncClipboard,
             strings::EDITOR_LABEL_VNC_CLIPBOARD,
-            strings::vnc_clipboard_label(clipboard).to_owned(),
-            move || fields.choice(
-                FieldId::VncClipboard,
-                clipboards,
-                Some(&clipboard),
-                move |v| vnc(VncEdit::Clipboard(v))
-            ),
+            &[],
+            &form.clipboard,
+            &clipboard,
+            [
+                VncClipboard::Off,
+                VncClipboard::ToRemote,
+                VncClipboard::FromRemote,
+                VncClipboard::Both,
+            ],
+            |value| strings::vnc_clipboard_label(*value).to_owned(),
+            |value| ProtocolEdit::Vnc(VncEdit::Clipboard(value)),
         ),
     ]
     .spacing(ROW_GAP)
@@ -1425,18 +1539,35 @@ fn ssh_view<'a>(
     terminal: bool,
 ) -> Element<'a, Message> {
     let ssh = |edit: SshEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)));
+    let rows = UnitRows::new(fields);
+    let effective = fields.form.resolution().effective();
+    let connection = effective.ssh.as_ref();
+    let auth = rows.inherited(
+        connection,
+        SshConnectionSettings::builtin,
+        |s| &s.auth_method,
+        |r| r.auth_method,
+    );
+    let delegation = rows.inherited(
+        connection,
+        SshConnectionSettings::builtin,
+        |s| &s.delegate_credentials,
+        |r| r.delegate_credentials,
+    );
+    let transfer = rows.inherited(
+        effective.ssh_extras.as_ref(),
+        SshExtrasSettings::builtin,
+        |s| &s.transfer_mode,
+        |r| r.transfer_mode,
+    );
+    let username = login_name(&rows, fields);
+
     let methods = [
         SshAuthMethod::Password,
         SshAuthMethod::PublicKey,
         SshAuthMethod::Agent,
         SshAuthMethod::KeyboardInteractive,
-    ]
-    .map(|value| Choice {
-        label: strings::ssh_auth_label(&value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let shown_auth = strings::ssh_auth_label(&form.auth_method).to_owned();
+    ];
     let profiles = profile_options(
         &context.ssh_profiles,
         form.algorithm_profile,
@@ -1447,95 +1578,80 @@ fn ssh_view<'a>(
         .find(|choice| choice.value == form.algorithm_profile)
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
-    let current_auth = form.auth_method.clone();
     let current_profile = form.algorithm_profile;
     let start = if form.algorithms.needs_start() {
         context.start_algorithms(form.algorithm_profile)
     } else {
         InlineAlgorithms::default()
     };
-    let transfer_modes = [
-        TransferMode::Sftp,
-        TransferMode::Scp,
-        TransferMode::SftpWithScpFallback,
-    ]
-    .map(|value| Choice {
-        label: strings::transfer_mode_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let transfer = form.transfer_mode;
-    let delegate = form.delegate_credentials;
-    let username = form.username.clone();
 
+    let shown_transfer = *form.transfer_mode.shown(&transfer.value);
     let transfer_notes = [
-        strings::transfer_mode_note(transfer),
+        strings::transfer_mode_note(shown_transfer),
         strings::EDITOR_SSH_TRANSFER_SCP_NOTE,
     ];
     let shown_notes = if fields.unchanged(FieldId::SshTransferMode) {
         0
-    } else if transfer == TransferMode::Scp {
+    } else if shown_transfer == TransferMode::Scp {
         2
     } else {
         1
     };
-    let transfer_row = fields.noted_row(
+    let transfer_row = rows.pick(
         FieldId::SshTransferMode,
         strings::EDITOR_LABEL_SSH_TRANSFER,
-        strings::transfer_mode_label(transfer).to_owned(),
         &transfer_notes[..shown_notes],
-        move || {
-            fields.choice(
-                FieldId::SshTransferMode,
-                transfer_modes,
-                Some(&transfer),
-                move |mode| ssh(SshEdit::Transfer(mode)),
-            )
-        },
+        &form.transfer_mode,
+        &transfer,
+        [
+            TransferMode::Sftp,
+            TransferMode::Scp,
+            TransferMode::SftpWithScpFallback,
+        ],
+        |mode| strings::transfer_mode_label(*mode).to_owned(),
+        |mode| ProtocolEdit::Ssh(SshEdit::Transfer(mode)),
     );
 
     // The stored method stays as it is: it applies again once the credential is cleared.
-    let by_credential = credential_decides_auth(fields);
-    let auth_notes: &[&'static str] = if by_credential {
-        &[strings::EDITOR_SSH_AUTH_BY_CREDENTIAL]
+    let auth_row = if credential_decides_auth(fields) {
+        let shown = strings::ssh_auth_label(form.auth_method.shown(&auth.value)).to_owned();
+        let unit = state(
+            form.auth_method.is_set(),
+            strings::ssh_auth_label(&auth.value),
+            &auth.source,
+        );
+        fields.noted_unit_row(
+            FieldId::SshAuthMethod,
+            strings::EDITOR_LABEL_SSH_AUTH,
+            &[strings::EDITOR_SSH_AUTH_BY_CREDENTIAL],
+            &unit,
+            shown.clone(),
+            move || text(shown).into(),
+        )
     } else {
-        &[]
+        rows.pick(
+            FieldId::SshAuthMethod,
+            strings::EDITOR_LABEL_SSH_AUTH,
+            &[],
+            &form.auth_method,
+            &auth,
+            methods,
+            |method| strings::ssh_auth_label(method).to_owned(),
+            |method| ProtocolEdit::Ssh(SshEdit::Auth(method)),
+        )
     };
 
     let mut content = column![
-        fields.row(
+        rows.text(
             FieldId::SshUsername,
             strings::EDITOR_LABEL_SSH_USERNAME,
-            username.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::SshUsername,
-                        strings::EDITOR_PLACEHOLDER_SSH_USERNAME,
-                        &username,
-                    )
-                    .on_input(move |v| ssh(SshEdit::Username(v)))
-                    .into()
-            },
+            strings::EDITOR_PLACEHOLDER_SSH_USERNAME,
+            &form.username,
+            &username,
+            strings::EDITOR_INHERIT_NONE,
+            |name| ProtocolEdit::Ssh(SshEdit::Username(name)),
         ),
-        fields.noted_row(
-            FieldId::SshAuthMethod,
-            strings::EDITOR_LABEL_SSH_AUTH,
-            shown_auth.clone(),
-            auth_notes,
-            move || if by_credential {
-                text(shown_auth).into()
-            } else {
-                fields.choice(
-                    FieldId::SshAuthMethod,
-                    methods,
-                    Some(&current_auth),
-                    |method| {
-                        Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(method))))
-                    },
-                )
-            },
-        ),
+        auth_row,
         fields.row(
             FieldId::SshProfile,
             strings::EDITOR_LABEL_SSH_PROFILE,
@@ -1544,19 +1660,18 @@ fn ssh_view<'a>(
                 FieldId::SshProfile,
                 profiles,
                 Some(&current_profile),
-                |profile| {
-                    Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(profile))))
-                }
+                move |profile| ssh(SshEdit::Profile(profile))
             ),
         ),
         ssh_algorithms::view(fields, &form.algorithms, start),
-        fields.toggle_row(
+        rows.flag(
             FieldId::SshDelegation,
             strings::EDITOR_SSH_DELEGATION_CHECK,
             &[strings::EDITOR_SSH_DELEGATION_NOTE],
-            strings::on_off_label(delegate).to_owned(),
-            delegate,
-            Some(move |on| ssh(SshEdit::Delegate(on))),
+            &form.delegate_credentials,
+            &delegation,
+            strings::on_off_label,
+            |on| ProtocolEdit::Ssh(SshEdit::Delegate(on)),
         ),
         ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
     ]
@@ -1571,30 +1686,57 @@ fn ssh_view<'a>(
     content.into()
 }
 
+/// The words for what an RDP security choice means in a caption or a locked row.
+fn nla_label(nla: bool) -> &'static str {
+    strings::rdp_security_label(if nla {
+        RdpSecurity::Nla
+    } else {
+        RdpSecurity::TlsOnly
+    })
+}
+
 fn rdp_view<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
     context: &EditorContext,
 ) -> Element<'a, Message> {
-    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
-    let nla = form.nla;
-    let scale = form.scale.clone();
-    let reconnects = form.reconnects.clone();
-    let mut content = column![
-        fields.toggle_row(
-            FieldId::RdpNla,
-            strings::EDITOR_RDP_NLA,
-            &[],
-            strings::rdp_security_label(if nla {
-                RdpSecurity::Nla
-            } else {
-                RdpSecurity::TlsOnly
-            })
-            .to_owned(),
-            nla,
-            Some(move |on| rdp(RdpEdit::Nla(on))),
-        )
-    ]
+    let rows = UnitRows::new(fields);
+    let effective = fields.form.resolution().effective();
+    let group = effective.rdp.as_ref();
+    let security = rows.inherited(group, RdpSettings::builtin, |s| &s.security, |r| r.security);
+    let inherited_nla = Inherited {
+        value: security.value == RdpSecurity::Nla,
+        source: security.source,
+    };
+    let scale = rows.inherited(group, RdpSettings::builtin, |s| &s.scale, |r| r.scale);
+    let inherited_scale = Inherited {
+        value: scale
+            .value
+            .percent()
+            .map(|percent| percent.to_string())
+            .unwrap_or_default(),
+        source: scale.source,
+    };
+    let reconnects = rows.inherited(
+        group,
+        RdpSettings::builtin,
+        |s| &s.reconnect_attempts,
+        |r| r.reconnect_attempts,
+    );
+    let inherited_reconnects = Inherited {
+        value: reconnects.value.to_string(),
+        source: reconnects.source,
+    };
+    let nla = *form.nla.shown(&inherited_nla.value);
+    let mut content = column![rows.flag(
+        FieldId::RdpNla,
+        strings::EDITOR_RDP_NLA,
+        &[],
+        &form.nla,
+        &inherited_nla,
+        nla_label,
+        |on| ProtocolEdit::Rdp(RdpEdit::Nla(on)),
+    )]
     .spacing(ROW_GAP);
     if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
         let notice = if nla {
@@ -1609,35 +1751,23 @@ fn rdp_view<'a>(
         ));
     }
     content
-        .push(fields.row(
+        .push(rows.text(
             FieldId::RdpScale,
             strings::EDITOR_RDP_SCALE,
-            scale.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::RdpScale,
-                        strings::EDITOR_RDP_SCALE_PLACEHOLDER,
-                        &scale,
-                    )
-                    .on_input(move |v| rdp(RdpEdit::Scale(v)))
-                    .into()
-            },
+            strings::EDITOR_RDP_SCALE_PLACEHOLDER,
+            &form.scale,
+            &inherited_scale,
+            strings::EDITOR_INHERIT_FOLLOW_SCREEN,
+            |value| ProtocolEdit::Rdp(RdpEdit::Scale(value)),
         ))
-        .push(fields.row(
+        .push(rows.text(
             FieldId::RdpReconnects,
             strings::EDITOR_RDP_RECONNECTS,
-            reconnects.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::RdpReconnects,
-                        strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER,
-                        &reconnects,
-                    )
-                    .on_input(move |v| rdp(RdpEdit::Reconnects(v)))
-                    .into()
-            },
+            strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER,
+            &form.reconnects,
+            &inherited_reconnects,
+            strings::EDITOR_INHERIT_NONE,
+            |value| ProtocolEdit::Rdp(RdpEdit::Reconnects(value)),
         ))
         .push(rdp_monitor_rows(fields, form, &context.monitors))
         .push(rdp_channel_rows(fields, form))
@@ -1647,71 +1777,113 @@ fn rdp_view<'a>(
 }
 
 /// The display row of the RDP tab: the tab or the local monitors, as the account dialog offers
-/// them. Hidden when the platform lists no monitors and the session saved none.
+/// them. Hidden when the platform lists no monitors and the session shows the default choice.
 fn rdp_monitor_rows<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
     monitors: &[Monitor],
 ) -> Element<'a, Message> {
-    if monitors.is_empty() && form.monitors.is_default() {
+    let rows = UnitRows::new(fields);
+    let inherited = rows.inherited(
+        fields.form.resolution().effective().rdp.as_ref(),
+        RdpSettings::builtin,
+        |s| &s.monitors,
+        |r| r.monitors,
+    );
+    let own = form.monitors.is_set();
+    let choice = form.monitors.shown(&inherited.value).clone();
+    if monitors.is_empty() && choice.is_default() && !own {
         return column![].into();
     }
-    let choice = form.monitors.clone();
-    let shown = if choice.on_monitors {
-        strings::RDP_DISPLAY_ON_MONITORS
-    } else {
-        strings::RDP_DISPLAY_IN_TAB
+    let words = |choice: &RdpMonitorChoice| {
+        if choice.on_monitors {
+            strings::RDP_DISPLAY_ON_MONITORS
+        } else {
+            strings::RDP_DISPLAY_IN_TAB
+        }
     };
+    let state = state(own, words(&inherited.value), &inherited.source);
+    let shown = words(&choice).to_owned();
+    // A change to a choice the session inherits starts from that choice.
+    let base = (!own && !fields.is_bulk()).then(|| inherited.value.clone());
     let monitors = monitors.to_vec();
-    fields.row(
+    fields.unit_row(
         FieldId::RdpMonitors,
         strings::EDITOR_RDP_DISPLAY,
-        shown.to_owned(),
+        &state,
+        shown,
         move || {
-            monitor_picker::choice_view(&monitors, &choice, true, |change| {
-                Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::Monitors(change))))
+            monitor_picker::choice_view(&monitors, &choice, true, move |change| {
+                let edit = match &base {
+                    Some(base) => RdpEdit::MonitorsOver(base.clone(), change),
+                    None => RdpEdit::Monitors(change),
+                };
+                Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)))
             })
         },
     )
+}
+
+/// What an inherited drive share reads as in a caption and the folder field.
+fn drive_words(share: &RdpShare<RdpDriveShare>) -> String {
+    match share {
+        RdpShare::Off => strings::EDITOR_RDP_DRIVE_NONE.to_owned(),
+        RdpShare::On(share) => {
+            strings::editor_inherited_share(&share.path.display().to_string(), share.read_only)
+        }
+    }
 }
 
 /// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
 /// the warning and needs it accepted before the session can be saved.
 fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
-    let clipboards = [
-        ClipboardSharing::Off,
-        ClipboardSharing::ToRemote,
-        ClipboardSharing::FromRemote,
-        ClipboardSharing::Both,
-    ]
-    .map(|value| Choice {
-        label: strings::vnc_clipboard_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let clipboard = form.clipboard;
-    let folder = form.drive.folder.clone();
+    let rows = UnitRows::new(fields);
+    let group = fields.form.resolution().effective().rdp.as_ref();
+    let clipboard = rows.inherited(
+        group,
+        RdpSettings::builtin,
+        |s| &s.clipboard,
+        |r| r.clipboard,
+    );
+    let drive = rows.inherited(group, RdpSettings::builtin, |s| &s.drive, |r| r.drive);
+    let inherited_folder = match &drive.value {
+        RdpShare::Off => String::new(),
+        RdpShare::On(share) => share.path.display().to_string(),
+    };
+    let own = form.drive.folder.is_set();
+    let folder = form
+        .drive
+        .folder
+        .get()
+        .cloned()
+        .unwrap_or_else(|| inherited_folder.clone());
     let shown_folder = if folder.trim().is_empty() {
         strings::EDITOR_RDP_DRIVE_NONE.to_owned()
     } else {
         folder.clone()
     };
-    let mut rows = column![
-        fields.row(
+    let drive_state = state(own, &drive_words(&drive.value), &drive.source);
+    let mut rows_column = column![
+        rows.pick(
             FieldId::RdpClipboard,
             strings::EDITOR_RDP_CLIPBOARD,
-            strings::vnc_clipboard_label(clipboard).to_owned(),
-            move || fields.choice(
-                FieldId::RdpClipboard,
-                clipboards,
-                Some(&clipboard),
-                move |v| rdp(RdpEdit::Clipboard(v))
-            ),
+            &[],
+            &form.clipboard,
+            &clipboard,
+            [
+                ClipboardSharing::Off,
+                ClipboardSharing::ToRemote,
+                ClipboardSharing::FromRemote,
+                ClipboardSharing::Both,
+            ],
+            |value| strings::vnc_clipboard_label(*value).to_owned(),
+            |value| ProtocolEdit::Rdp(RdpEdit::Clipboard(value)),
         ),
-        fields.row(
+        fields.unit_row(
             FieldId::RdpDrive,
             strings::EDITOR_RDP_DRIVE,
+            &drive_state,
             shown_folder,
             move || {
                 fields
@@ -1727,19 +1899,34 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
     ]
     .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
-    let read_only = form.drive.read_only;
-    // A bulk edit can change the access of folders it does not show.
-    let has_folder = !form.drive.folder.trim().is_empty() || fields.is_bulk();
+    let inherited_read_only = match &drive.value {
+        RdpShare::Off => false,
+        RdpShare::On(share) => share.read_only,
+    };
+    let read_only = if own || fields.is_bulk() {
+        form.drive.read_only
+    } else {
+        inherited_read_only
+    };
+    // A bulk edit can change the access of folders it does not show; a session changes the access
+    // of the folder it shares itself.
+    let has_folder = !form.drive.path().is_empty() || fields.is_bulk();
     let needs_acceptance = if fields.is_bulk() {
         (!fields.unchanged(FieldId::RdpDrive) && form.drive.needs_acceptance())
             || (!fields.unchanged(FieldId::RdpDriveReadOnly) && !read_only)
     } else {
         form.drive.needs_acceptance()
     };
-    rows = rows.push(fields.toggle_row(
+    let inherited_folder_shown = !own && !inherited_folder.is_empty();
+    let notes: &[&'static str] = if inherited_folder_shown {
+        &[strings::EDITOR_INHERIT_SET_ABOVE]
+    } else {
+        &[]
+    };
+    rows_column = rows_column.push(fields.toggle_row(
         FieldId::RdpDriveReadOnly,
         strings::EDITOR_RDP_DRIVE_READ_ONLY,
-        &[],
+        notes,
         strings::editor_rdp_drive_access(read_only).to_owned(),
         read_only,
         has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))),
@@ -1750,7 +1937,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
         } else {
             strings::EDITOR_RDP_DRIVE_WARNING
         };
-        rows = rows.push(framed(
+        rows_column = rows_column.push(framed(
             column![
                 text(warning).style(text::danger),
                 check_line(
@@ -1762,7 +1949,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
             .spacing(2),
         ));
     }
-    rows.into()
+    rows_column.into()
 }
 
 /// The reader choices of the smart card row (7-11): none, the local readers, and the stored
@@ -1785,6 +1972,25 @@ fn smartcard_choices(readers: &[String], current: Option<&str>) -> Vec<Choice<Op
     choices
 }
 
+/// The smart card share the session inherits: the reader (none when nothing is redirected) and
+/// whether it signs in without NLA.
+fn inherited_smartcard(fields: &FieldView<'_>) -> Inherited<(Option<String>, bool)> {
+    let rows = UnitRows::new(fields);
+    let share = rows.inherited(
+        fields.form.resolution().effective().rdp.as_ref(),
+        RdpSettings::builtin,
+        |s| &s.smartcard,
+        |r| r.smartcard,
+    );
+    Inherited {
+        value: match share.value {
+            RdpShare::Off => (None, false),
+            RdpShare::On(share) => (Some(share.reader), share.sign_in_without_nla),
+        },
+        source: share.source,
+    }
+}
+
 /// The smart card row of the RDP tab (7-11): one local reader, picked from the attached ones.
 fn rdp_smartcard_rows<'a>(
     fields: &FieldView<'_>,
@@ -1792,33 +1998,43 @@ fn rdp_smartcard_rows<'a>(
     readers: &[String],
 ) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
-    let current = form.smartcard.clone();
-    let shown = current
-        .clone()
-        .unwrap_or_else(|| strings::EDITOR_RDP_SMARTCARD_NONE.to_owned());
+    let inherited = inherited_smartcard(fields);
+    let words = |reader: &Option<String>| {
+        reader
+            .clone()
+            .unwrap_or_else(|| strings::EDITOR_RDP_SMARTCARD_NONE.to_owned())
+    };
+    let own = form.smartcard.is_set();
+    let current = form.smartcard.shown(&inherited.value.0).clone();
+    let shown = words(&current);
     let choices = smartcard_choices(readers, current.as_deref());
-    let mut rows = column![fields.row(
+    let unit = state(own, &words(&inherited.value.0), &inherited.source);
+    let mut rows = column![fields.unit_row(
         FieldId::RdpSmartCard,
         strings::EDITOR_RDP_SMARTCARD,
+        &unit,
         shown,
-        move || {
-            row![
-                fields.choice(
-                    FieldId::RdpSmartCard,
-                    choices,
-                    Some(&current),
-                    move |v| rdp(RdpEdit::SmartCardReader(v))
-                ),
-                key_button(text(strings::EDITOR_RDP_SMARTCARD_REFRESH))
-                    .on_press(Message::RefreshReaders)
-            ]
-            .spacing(8)
-            .into()
+        {
+            let current = current.clone();
+            move || {
+                row![
+                    fields.choice(
+                        FieldId::RdpSmartCard,
+                        choices,
+                        Some(&current),
+                        move |v| rdp(RdpEdit::SmartCardReader(v))
+                    ),
+                    key_button(text(strings::EDITOR_RDP_SMARTCARD_REFRESH))
+                        .on_press(Message::RefreshReaders)
+                ]
+                .spacing(8)
+                .into()
+            }
         },
     )]
     .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
-    if editable && form.smartcard.is_some() && !fields.unchanged(FieldId::RdpSmartCard) {
+    if editable && current.is_some() && !fields.unchanged(FieldId::RdpSmartCard) {
         rows = rows.push(framed(
             text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger),
         ));
@@ -1828,21 +2044,34 @@ fn rdp_smartcard_rows<'a>(
 
 /// The smart card sign-in row of the RDP tab (7-12), under the reader: only with a reader
 /// picked. Turning it on turns NLA off for this session and shows why that is a risk; an admin
-/// policy that forbids it locks the row off.
+/// policy that forbids it locks the row off. While the session inherits the reader, the choice
+/// is shown and set together with the reader.
 fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
-    if form.smartcard.is_none() && !fields.is_bulk() {
+    let inherited = inherited_smartcard(fields);
+    if form.smartcard.shown(&inherited.value.0).is_none() && !fields.is_bulk() {
         return column![].into();
     }
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let own = form.smartcard.is_set() || fields.is_bulk();
     let editable = fields.form.field_state(FieldId::RdpSmartCardSignIn) == RowState::Editable;
-    let on = form.smartcard_sign_in && editable;
+    let sign_in = if own {
+        form.smartcard_sign_in
+    } else {
+        inherited.value.1
+    };
+    let on = sign_in && editable;
+    let notes: &[&'static str] = if own {
+        &[]
+    } else {
+        &[strings::EDITOR_INHERIT_SET_ABOVE]
+    };
     let mut rows = column![fields.toggle_row(
         FieldId::RdpSmartCardSignIn,
         strings::EDITOR_RDP_SMARTCARD_SIGN_IN,
-        &[],
+        notes,
         strings::vnc_yes_no(on).to_owned(),
         on,
-        Some(move |on| rdp(RdpEdit::SmartCardSignIn(on))),
+        own.then_some(move |on| rdp(RdpEdit::SmartCardSignIn(on))),
     )]
     .spacing(ROW_GAP);
     if on && !fields.unchanged(FieldId::RdpSmartCardSignIn) {
@@ -1854,27 +2083,23 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
 }
 
 fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
-    let value = form.terminal_type.clone();
+    let rows = UnitRows::new(fields);
+    let terminal = rows.inherited(
+        fields.form.resolution().effective().telnet.as_ref(),
+        TelnetSettings::builtin,
+        |s| &s.terminal_type,
+        |r| r.terminal_type,
+    );
     column![
         text(strings::EDITOR_TELNET_WARNING).style(text::warning),
-        fields.row(
+        rows.text(
             FieldId::TelnetTerminalType,
             strings::EDITOR_LABEL_TELNET_TERMINAL,
-            value.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::TelnetTerminalType,
-                        strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE,
-                        &value,
-                    )
-                    .on_input(|v| {
-                        Message::Edit(Edit::Protocol(ProtocolEdit::Telnet(
-                            TelnetEdit::TerminalType(v),
-                        )))
-                    })
-                    .into()
-            },
+            strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE,
+            &form.terminal_type,
+            &terminal,
+            strings::EDITOR_INHERIT_NONE,
+            |value| ProtocolEdit::Telnet(TelnetEdit::TerminalType(value)),
         ),
     ]
     .spacing(ROW_GAP)
@@ -1883,47 +2108,42 @@ fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Mes
 
 fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Message> {
     let device = form.device.clone();
-    let baud = form.baud_rate.clone();
     let serial = |edit: SerialEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Serial(edit)));
-
-    let data_bits = [
-        DataBits::Five,
-        DataBits::Six,
-        DataBits::Seven,
-        DataBits::Eight,
-    ]
-    .map(|value| Choice {
-        label: strings::data_bits_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let parity = [Parity::None, Parity::Odd, Parity::Even]
-        .map(|value| Choice {
-            label: strings::parity_label(value).to_owned(),
-            value,
-        })
-        .to_vec();
-    let stop_bits = [StopBits::One, StopBits::Two]
-        .map(|value| Choice {
-            label: strings::stop_bits_label(value).to_owned(),
-            value,
-        })
-        .to_vec();
-    let flow = [
-        FlowControl::None,
-        FlowControl::Software,
-        FlowControl::Hardware,
-    ]
-    .map(|value| Choice {
-        label: strings::flow_control_label(value).to_owned(),
-        value,
-    })
-    .to_vec();
-    let (current_bits, current_parity, current_stop, current_flow) = (
-        form.data_bits,
-        form.parity,
-        form.stop_bits,
-        form.flow_control,
+    let rows = UnitRows::new(fields);
+    let group = fields.form.resolution().effective().serial.as_ref();
+    let baud = rows.inherited(
+        group,
+        SerialLineSettings::builtin,
+        |s| &s.baud_rate,
+        |r| r.baud_rate,
+    );
+    let inherited_baud = Inherited {
+        value: baud.value.to_string(),
+        source: baud.source,
+    };
+    let data_bits = rows.inherited(
+        group,
+        SerialLineSettings::builtin,
+        |s| &s.data_bits,
+        |r| r.data_bits,
+    );
+    let parity = rows.inherited(
+        group,
+        SerialLineSettings::builtin,
+        |s| &s.parity,
+        |r| r.parity,
+    );
+    let stop_bits = rows.inherited(
+        group,
+        SerialLineSettings::builtin,
+        |s| &s.stop_bits,
+        |r| r.stop_bits,
+    );
+    let flow = rows.inherited(
+        group,
+        SerialLineSettings::builtin,
+        |s| &s.flow_control,
+        |r| r.flow_control,
     );
 
     column![
@@ -1942,64 +2162,63 @@ fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Mes
                     .into()
             },
         ),
-        fields.row(
+        rows.text(
             FieldId::SerialBaudRate,
             strings::EDITOR_LABEL_SERIAL_BAUD,
-            baud.clone(),
-            move || {
-                fields
-                    .input(
-                        FieldId::SerialBaudRate,
-                        strings::EDITOR_PLACEHOLDER_BAUD,
-                        &baud,
-                    )
-                    .on_input(move |v| serial(SerialEdit::BaudRate(v)))
-                    .into()
-            },
+            strings::EDITOR_PLACEHOLDER_BAUD,
+            &form.baud_rate,
+            &inherited_baud,
+            strings::EDITOR_INHERIT_NONE,
+            |value| ProtocolEdit::Serial(SerialEdit::BaudRate(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::SerialDataBits,
             strings::EDITOR_LABEL_SERIAL_DATA_BITS,
-            strings::data_bits_label(current_bits).to_owned(),
-            move || fields.choice(
-                FieldId::SerialDataBits,
-                data_bits,
-                Some(&current_bits),
-                move |v| serial(SerialEdit::DataBits(v))
-            ),
+            &[],
+            &form.data_bits,
+            &data_bits,
+            [
+                DataBits::Five,
+                DataBits::Six,
+                DataBits::Seven,
+                DataBits::Eight,
+            ],
+            |value| strings::data_bits_label(*value).to_owned(),
+            |value| ProtocolEdit::Serial(SerialEdit::DataBits(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::SerialParity,
             strings::EDITOR_LABEL_SERIAL_PARITY,
-            strings::parity_label(current_parity).to_owned(),
-            move || fields.choice(
-                FieldId::SerialParity,
-                parity,
-                Some(&current_parity),
-                move |v| serial(SerialEdit::Parity(v))
-            ),
+            &[],
+            &form.parity,
+            &parity,
+            [Parity::None, Parity::Odd, Parity::Even],
+            |value| strings::parity_label(*value).to_owned(),
+            |value| ProtocolEdit::Serial(SerialEdit::Parity(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::SerialStopBits,
             strings::EDITOR_LABEL_SERIAL_STOP_BITS,
-            strings::stop_bits_label(current_stop).to_owned(),
-            move || fields.choice(
-                FieldId::SerialStopBits,
-                stop_bits,
-                Some(&current_stop),
-                move |v| serial(SerialEdit::StopBits(v))
-            ),
+            &[],
+            &form.stop_bits,
+            &stop_bits,
+            [StopBits::One, StopBits::Two],
+            |value| strings::stop_bits_label(*value).to_owned(),
+            |value| ProtocolEdit::Serial(SerialEdit::StopBits(value)),
         ),
-        fields.row(
+        rows.pick(
             FieldId::SerialFlowControl,
             strings::EDITOR_LABEL_SERIAL_FLOW,
-            strings::flow_control_label(current_flow).to_owned(),
-            move || fields.choice(
-                FieldId::SerialFlowControl,
-                flow,
-                Some(&current_flow),
-                move |v| serial(SerialEdit::FlowControl(v))
-            ),
+            &[],
+            &form.flow_control,
+            &flow,
+            [
+                FlowControl::None,
+                FlowControl::Software,
+                FlowControl::Hardware,
+            ],
+            |value| strings::flow_control_label(*value).to_owned(),
+            |value| ProtocolEdit::Serial(SerialEdit::FlowControl(value)),
         ),
     ]
     .spacing(ROW_GAP)
@@ -2008,6 +2227,8 @@ fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Mes
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::RdpChannelSettings;
+
     use super::*;
 
     fn none() -> FieldPolicy {
@@ -2089,7 +2310,7 @@ mod tests {
         let session = SessionForm::new_session(None, policy);
         let fields = FieldView::new(&session, &[]);
         let form = RdpForm {
-            smartcard: Some("reader".into()),
+            smartcard: Unit::new(Some(Some("reader".into()))),
             smartcard_sign_in: sign_in,
             ..RdpForm::default()
         };
@@ -2149,7 +2370,7 @@ mod tests {
         let fields = FieldView::new(&session, &[]);
         let height = |nla| {
             let form = RdpForm {
-                nla,
+                nla: Unit::new(Some(nla)),
                 ..RdpForm::default()
             };
             natural_height(rdp_view(&fields, &form, &EditorContext::default()))
@@ -2170,7 +2391,8 @@ mod tests {
         let fields = FieldView::new(&session, &[]);
         let height = |smartcard: Option<&str>| {
             let form = RdpForm {
-                smartcard: smartcard.map(Into::into),
+                // Both rows are set, so the only difference is the warning.
+                smartcard: Unit::new(Some(smartcard.map(Into::into))),
                 ..RdpForm::default()
             };
             natural_height(rdp_smartcard_rows(&fields, &form, &[]))
@@ -2204,7 +2426,15 @@ mod tests {
             ..FtpSessionConfig::default()
         };
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ftp(stored.clone()));
-        assert_eq!(forms.ftp, FtpForm::default());
+        assert_eq!(
+            forms.ftp,
+            FtpForm {
+                security: Unit::new(Some(FtpSecurity::ExplicitTls)),
+                username: Unit::default(),
+                passive: Unit::new(Some(true)),
+            },
+            "the stored units, all set"
+        );
         forms.edit(ProtocolEdit::Ftp(FtpEdit::Security(
             FtpSecurity::ImplicitTls,
         )));
@@ -2265,7 +2495,11 @@ mod tests {
 
             forms.edit(ProtocolEdit::Ssh(SshEdit::Username("  ".into())));
             forms.apply(&mut config, &none());
-            assert_eq!(config.ssh().map(|c| c.username.clone()), Some(None));
+            assert_eq!(
+                config.ssh().map(|c| c.username.clone()),
+                Some(Some(String::new())),
+                "a blank name is explicitly none"
+            );
 
             forms.edit(ProtocolEdit::Ssh(SshEdit::Username("ops\r\nroot".into())));
             assert_eq!(
@@ -2364,8 +2598,8 @@ mod tests {
     fn the_transfer_mode_and_delegation_are_saved_and_read_back() {
         let stored = stored_ssh();
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
-        assert_eq!(forms.ssh.transfer_mode, TransferMode::Sftp);
-        assert!(!forms.ssh.delegate_credentials);
+        assert!(!forms.ssh.transfer_mode.is_set());
+        assert!(!forms.ssh.delegate_credentials.is_set());
 
         for mode in [TransferMode::Scp, TransferMode::SftpWithScpFallback] {
             forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(mode)));
@@ -2376,7 +2610,7 @@ mod tests {
 
             let reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved));
             assert_eq!(reopened.ssh.transfer_mode, mode);
-            assert!(reopened.ssh.delegate_credentials);
+            assert_eq!(reopened.ssh.delegate_credentials.stored(), Some(true));
         }
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
@@ -2686,7 +2920,7 @@ mod tests {
         let stored = stored_rdp();
         assert_eq!(stored.settings().security, RdpSecurity::Nla);
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
-        assert!(forms.rdp.nla);
+        assert!(!forms.rdp.nla.is_set(), "NLA is inherited, not stored");
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("150 %".into())));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("0".into())));
@@ -2709,10 +2943,10 @@ mod tests {
         );
     }
 
-    /// A unit is stored only when the draft moves off what the session resolves to, so an
-    /// untouched save of a new session stores nothing and a value set back is unset again.
+    /// A unit is stored once the user sets it, also to the value it inherits, and only a reset
+    /// takes it back: an untouched save of a new session stores nothing.
     #[test]
-    fn an_rdp_unit_is_stored_only_when_the_draft_moves_off_its_resolved_value() {
+    fn an_rdp_unit_is_stored_once_set_and_unset_by_a_reset() {
         let stored = stored_rdp();
         assert_eq!(
             stored.overrides(),
@@ -2740,15 +2974,18 @@ mod tests {
             "units left alone stay unset"
         );
 
+        // Set to what they inherit: still the session's own, an empty scale follows the screen.
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale(String::new())));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
             ClipboardSharing::Both,
         )));
-        assert_eq!(
-            saved(&forms),
-            stored,
-            "set back to the baseline: unset again"
-        );
+        let explicit = saved(&forms);
+        assert_eq!(explicit.display.scale_percent, Some(RdpScale::FollowOs));
+        assert_eq!(explicit.channels.clipboard, Some(ClipboardSharing::Both));
+
+        forms.edit(ProtocolEdit::Reset(FieldId::RdpScale));
+        forms.edit(ProtocolEdit::Reset(FieldId::RdpClipboard));
+        assert_eq!(saved(&forms), stored, "reset: unset again");
 
         // A baseline value the session stores stays stored when the draft keeps it.
         let mut kept = stored.clone();
@@ -2760,7 +2997,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vnc_unit_is_stored_only_when_the_draft_moves_off_its_resolved_value() {
+    fn a_vnc_unit_is_stored_once_set_and_unset_by_a_reset() {
         let ProtocolConfig::Vnc(stored) = blank_config(ProtocolKind::Vnc) else {
             panic!("vnc config");
         };
@@ -2785,10 +3022,13 @@ mod tests {
 
         forms.edit(ProtocolEdit::Vnc(VncEdit::ViewOnly(false)));
         assert_eq!(
-            saved(&forms),
-            stored,
-            "set back to the baseline: unset again"
+            saved(&forms).display.view_only,
+            Some(false),
+            "off is the session's own choice"
         );
+
+        forms.edit(ProtocolEdit::Reset(FieldId::VncViewOnly));
+        assert_eq!(saved(&forms), stored, "reset: unset again");
     }
 
     #[test]
@@ -2839,7 +3079,11 @@ mod tests {
         let mut stored = stored_rdp();
         stored.security = Some(RdpSecurity::TlsOnly);
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
-        assert!(!forms.rdp.nla, "opens as stored, not rewritten");
+        assert_eq!(
+            forms.rdp.nla.stored(),
+            Some(false),
+            "opens as stored, not rewritten"
+        );
 
         let mut config = ProtocolConfig::Rdp(stored);
         forms.apply(&mut config, &policy);
@@ -2876,8 +3120,8 @@ mod tests {
     fn a_shared_folder_needs_a_full_path_and_the_warning_accepted() {
         let folder = std::env::temp_dir().join("transitus-share");
         let mut forms = ProtocolForms::default();
-        assert_eq!(forms.rdp.clipboard, ClipboardSharing::Both);
-        assert_eq!(forms.vnc.clipboard, VncClipboard::Off);
+        assert!(!forms.rdp.clipboard.is_set());
+        assert!(!forms.vnc.clipboard.is_set());
         assert_eq!(
             saved_channels(&forms, &none()),
             RdpChannelSettings::default()
@@ -3410,34 +3654,23 @@ mod tests {
     }
 
     #[test]
-    fn an_inheriting_unit_is_set_only_when_its_field_moves_off_the_resolved_value() {
+    fn an_edited_unit_is_stored_also_at_the_inherited_value_and_a_reset_unsets_it() {
         let blank = blank_config(ProtocolKind::Ssh);
         let mut forms = ProtocolForms::from_config(&blank);
-        assert_eq!(forms.ssh.auth_method, SshAuthMethod::PublicKey, "baseline");
+        assert!(!forms.ssh.auth_method.is_set(), "the baseline is inherited");
         assert_eq!(saved(&forms, blank.clone()), blank, "untouched stays unset");
-
-        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent)));
-        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
-        forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
-            ForwardingEdit::Agent(true),
-        )));
-        let changed = saved(&forms, blank.clone());
-        let ssh = changed.ssh().expect("ssh");
-        assert_eq!(ssh.auth_method, Some(SshAuthMethod::Agent));
-        assert_eq!(ssh.options.delegate_credentials, Some(true));
-        assert_eq!(ssh.options.agent_forwarding, Some(true));
-        assert_eq!(ssh.transfer_mode, None, "an untouched unit stays unset");
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::PublicKey)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
-        forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
-            ForwardingEdit::Agent(false),
-        )));
-        assert_eq!(
-            saved(&forms, blank.clone()),
-            blank,
-            "back to the resolved value restores unset"
-        );
+        let changed = saved(&forms, blank.clone());
+        let ssh = changed.ssh().expect("ssh");
+        assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
+        assert_eq!(ssh.options.delegate_credentials, Some(false));
+        assert_eq!(ssh.transfer_mode, None, "an untouched unit stays unset");
+
+        forms.edit(ProtocolEdit::Reset(FieldId::SshAuthMethod));
+        forms.edit(ProtocolEdit::Reset(FieldId::SshDelegation));
+        assert_eq!(saved(&forms, blank.clone()), blank, "reset: unset again");
     }
 
     #[test]
@@ -3451,10 +3684,10 @@ mod tests {
     }
 
     #[test]
-    fn a_new_telnet_session_gets_the_baseline_terminal_type_and_an_old_one_keeps_its_own() {
+    fn a_new_telnet_session_inherits_the_baseline_terminal_type_and_an_old_one_keeps_its_own() {
         let blank = blank_config(ProtocolKind::Telnet);
         let forms = ProtocolForms::from_config(&blank);
-        assert_eq!(forms.telnet.terminal_type, "xterm-256color");
+        assert!(!forms.telnet.terminal_type.is_set());
         let ProtocolConfig::Telnet(new) = saved(&forms, blank) else {
             panic!("telnet");
         };
@@ -3491,5 +3724,572 @@ mod tests {
             panic!("ftp");
         };
         assert_eq!((changed.security, changed.passive), (None, Some(false)));
+    }
+
+    #[test]
+    fn an_untouched_form_of_every_protocol_builds_a_config_with_no_unit_written() {
+        for kind in ProtocolKind::ALL {
+            let blank = blank_config(kind);
+            let forms = ProtocolForms::from_config(&blank);
+
+            assert_eq!(saved(&forms, blank.clone()), blank, "{kind:?}");
+            assert_eq!(
+                saved(&ProtocolForms::default(), blank.clone()),
+                blank,
+                "{kind:?} from a new form"
+            );
+        }
+    }
+
+    /// One edit per unit row of the protocol tabs, each to an explicit value, with the kind it
+    /// belongs to.
+    fn unit_edits() -> Vec<(ProtocolKind, ProtocolEdit)> {
+        use ProtocolKind::{Ftp, Rdp, Serial, Ssh, Telnet, Vnc};
+        let (rdp, vnc) = (ProtocolEdit::Rdp, ProtocolEdit::Vnc);
+        vec![
+            (Ssh, ProtocolEdit::Ssh(SshEdit::Username(String::new()))),
+            (Ssh, ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent))),
+            (Ssh, ProtocolEdit::Ssh(SshEdit::Delegate(false))),
+            (
+                Ssh,
+                ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)),
+            ),
+            (
+                Telnet,
+                ProtocolEdit::Telnet(TelnetEdit::TerminalType("xterm".into())),
+            ),
+            (
+                Serial,
+                ProtocolEdit::Serial(SerialEdit::BaudRate("115200".into())),
+            ),
+            (
+                Serial,
+                ProtocolEdit::Serial(SerialEdit::DataBits(DataBits::Eight)),
+            ),
+            (
+                Serial,
+                ProtocolEdit::Serial(SerialEdit::Parity(Parity::None)),
+            ),
+            (
+                Serial,
+                ProtocolEdit::Serial(SerialEdit::StopBits(StopBits::One)),
+            ),
+            (
+                Serial,
+                ProtocolEdit::Serial(SerialEdit::FlowControl(FlowControl::None)),
+            ),
+            (Vnc, vnc(VncEdit::Security(VncSecurityPreference::Auto))),
+            (Vnc, vnc(VncEdit::Username(String::new()))),
+            (Vnc, vnc(VncEdit::Plaintext(false))),
+            (Vnc, vnc(VncEdit::ViewOnly(false))),
+            (Vnc, vnc(VncEdit::Scale(VncScaleMode::Smart))),
+            (Vnc, vnc(VncEdit::Clipboard(VncClipboard::Off))),
+            (Rdp, rdp(RdpEdit::Nla(true))),
+            (Rdp, rdp(RdpEdit::Scale(String::new()))),
+            (Rdp, rdp(RdpEdit::Reconnects("5".into()))),
+            (
+                Rdp,
+                rdp(RdpEdit::Monitors(monitor_picker::Message::Span(false))),
+            ),
+            (Rdp, rdp(RdpEdit::Clipboard(ClipboardSharing::Both))),
+            (Rdp, rdp(RdpEdit::DriveFolder(String::new()))),
+            (Rdp, rdp(RdpEdit::SmartCardReader(None))),
+            (
+                Ftp,
+                ProtocolEdit::Ftp(FtpEdit::Security(FtpSecurity::ExplicitTls)),
+            ),
+            (Ftp, ProtocolEdit::Ftp(FtpEdit::Username(String::new()))),
+            (Ftp, ProtocolEdit::Ftp(FtpEdit::Passive(true))),
+        ]
+    }
+
+    #[test]
+    fn every_unit_row_stores_an_edit_even_at_the_inherited_value_and_a_reset_unsets_it() {
+        let cases = unit_edits();
+        for field in UNIT_FIELDS {
+            assert!(
+                cases.iter().any(|(_, edit)| edit.field() == field),
+                "{field:?} has a case"
+            );
+        }
+        for (kind, edit) in cases {
+            let field = edit.field();
+            let blank = blank_config(kind);
+            let mut forms = ProtocolForms::from_config(&blank);
+
+            forms.edit(edit.clone());
+
+            assert_ne!(saved(&forms, blank.clone()), blank, "{edit:?} is stored");
+            let errors = forms.validate(kind, &none());
+            assert!(errors.iter().all(|error| error.field != field), "{edit:?}");
+            let reopened = ProtocolForms::from_config(&saved(&forms, blank.clone()));
+            assert_eq!(reopened, forms, "{edit:?} reads back as set");
+
+            forms.edit(ProtocolEdit::reset(field).expect("a unit field"));
+
+            assert_eq!(saved(&forms, blank.clone()), blank, "{edit:?} then a reset");
+        }
+    }
+
+    #[test]
+    fn an_off_drive_and_smart_card_are_stored_as_the_explicit_off_form() {
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(String::new())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(None)));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, &none());
+
+        let ProtocolConfig::Rdp(saved) = &config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.channels.drive, Some(RdpShare::Off));
+        assert_eq!(saved.channels.smartcard, Some(RdpShare::Off));
+        assert_eq!(saved.settings().channels(), RdpChannelSettings::default());
+        let reopened = ProtocolForms::from_config(&config);
+        assert!(reopened.rdp.drive.folder.is_set());
+        assert!(reopened.rdp.smartcard.is_set());
+        let mut again = config.clone();
+        reopened.apply(&mut again, &none());
+        assert_eq!(again, config, "the explicit off stays");
+
+        let mut reset = reopened;
+        reset.edit(ProtocolEdit::Reset(FieldId::RdpDrive));
+        reset.edit(ProtocolEdit::Reset(FieldId::RdpSmartCard));
+        reset.apply(&mut again, &none());
+        assert_eq!(again, ProtocolConfig::Rdp(stored_rdp()));
+    }
+
+    #[test]
+    fn locked_units_keep_their_stored_values_and_refuse_a_reset() {
+        let stored = SshSessionConfig {
+            username: Some("old".into()),
+            auth_method: Some(SshAuthMethod::Agent),
+            transfer_mode: Some(TransferMode::Scp),
+            ..blank_ssh(22)
+        };
+        let locked = [
+            FieldId::SshUsername,
+            FieldId::SshAuthMethod,
+            FieldId::SshDelegation,
+            FieldId::SshTransferMode,
+        ];
+        let policy = FieldPolicy::locking(locked);
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Username("other".into())));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Password)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+
+        assert_eq!(saved_ssh(&forms, stored.clone(), &policy), stored);
+
+        let mut form = SessionForm::from_session(
+            &super::super::store::test_support::ssh_session(
+                "core",
+                transitus_core::model::FolderId::random(),
+                "10.0.0.1",
+            ),
+            policy,
+        );
+        for field in locked {
+            assert_eq!(
+                form.edit(Edit::Protocol(ProtocolEdit::Reset(field))),
+                Err(super::super::form::Rejected(field)),
+                "{field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_the_tab_hides_keeps_its_stored_units() {
+        // An SFTP session has no transfer mode row, an RDP one no user name.
+        let stored = SshSessionConfig {
+            transfer_mode: Some(TransferMode::Scp),
+            ..blank_ssh(22)
+        };
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Sftp(stored.clone()));
+        forms.edit(ProtocolEdit::Reset(FieldId::SshTransferMode));
+        let mut config = ProtocolConfig::Sftp(stored.clone());
+        forms.apply(&mut config, &none());
+        assert_eq!(config, ProtocolConfig::Sftp(stored));
+    }
+
+    #[test]
+    fn the_ftp_security_unit_names_the_port_of_the_security_it_holds() {
+        let mut unit = Unit::<FtpSecurity>::default();
+        assert_eq!(unit.default_port(), 21, "the built-in security");
+
+        unit.set(FtpSecurity::ImplicitTls);
+
+        assert_eq!(unit.default_port(), 990);
+    }
+
+    /// The rows as the user sees them.
+    mod rows {
+        use iced::advanced::widget::{Id, Operation};
+        use iced::keyboard::key::Named;
+        use iced::{Element, Rectangle};
+        use transitus_core::model::{
+            FolderId, FtpOverrides, FtpProtocolProfile, LoginOverrides, ProtocolProfileId,
+            RdpOverrides, RdpProtocolProfile, SerialLineOverrides, SerialProtocolProfile,
+            SshConnectionOverrides, SshExtrasOverrides, SshProtocolProfile, TelnetOverrides,
+            TelnetProtocolProfile, VncOverrides, VncProtocolProfile,
+        };
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        use super::super::super::profile_mode::ProfileUnits;
+        use super::super::super::store::EditorStore;
+        use super::super::super::store::test_support::{ssh_session, store_with};
+        use super::*;
+        use crate::dialogs::keys::harness::Ui;
+        use crate::panels::focus_probe::Probe;
+
+        struct Texts(Vec<String>);
+
+        impl Operation for Texts {
+            fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        fn texts(view: Element<'_, Message>) -> Vec<String> {
+            let mut texts = Texts(Vec::new());
+            Probe::new(view).operate(&mut texts);
+            texts.0
+        }
+
+        fn tab_texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+            texts(view(&FieldView::new(form, &[]), form, context))
+        }
+
+        fn caption(value: &str, source: &str) -> String {
+            format!("Inherited: {value} (from {source})")
+        }
+
+        fn context_in(dir: &std::path::Path) -> EditorContext {
+            let store = EditorStore::open(dir).expect("open");
+            store.load_data(None, None).expect("load").context
+        }
+
+        fn session_of(kind: ProtocolKind, profile: Option<ProtocolProfileId>) -> SessionForm {
+            let mut session = ssh_session("core", FolderId::random(), "10.0.0.1");
+            session.protocol = blank_config(kind);
+            session.protocol_profile = profile;
+            SessionForm::from_session(&session, FieldPolicy::default())
+        }
+
+        fn quiet_ssh() -> SshProtocolProfile {
+            SshProtocolProfile {
+                ssh: SshConnectionOverrides {
+                    auth_method: Some(SshAuthMethod::Agent),
+                    ..SshConnectionOverrides::default()
+                },
+                ssh_extras: SshExtrasOverrides {
+                    transfer_mode: Some(TransferMode::Scp),
+                    ..SshExtrasOverrides::default()
+                },
+                login: LoginOverrides {
+                    user_name: Some("ops".into()),
+                    ..LoginOverrides::default()
+                },
+                ..SshProtocolProfile::empty("Quiet".into())
+            }
+        }
+
+        #[test]
+        fn a_row_inherited_from_a_profile_names_it_and_so_does_the_user_name() {
+            let (dir, _store) = store_with(&[], &[]);
+            let profile = quiet_ssh();
+            ProfileStore::<SshProtocolProfile>::open(dir.path())
+                .expect("open")
+                .save(&profile)
+                .expect("save");
+            let context = context_in(dir.path());
+            let mut form = session_of(ProtocolKind::Ssh, Some(profile.id));
+            form.set_parents(context.parents.clone());
+
+            let shown = tab_texts(&form, &context);
+
+            for (value, source) in [
+                ("SSH agent", "Quiet"),
+                ("ops", "Quiet"),
+                (strings::transfer_mode_label(TransferMode::Scp), "Quiet"),
+                ("Off", "Built-in"),
+            ] {
+                assert!(
+                    shown.contains(&caption(value, source)),
+                    "{value}: {shown:?}"
+                );
+            }
+            assert!(!shown.contains(&strings::EDITOR_RESET_INHERITED.to_owned()));
+
+            Profiles::<SshProtocolProfile>::open(dir.path())
+                .expect("open")
+                .set_default(Some(profile.id))
+                .expect("default");
+            let context = context_in(dir.path());
+            let mut by_default = session_of(ProtocolKind::Ssh, None);
+            by_default.set_parents(context.parents.clone());
+            let shown = tab_texts(&by_default, &context);
+            let source = strings::editor_protocol_profile_default_named("Quiet");
+            assert!(shown.contains(&caption("ops", &source)), "{shown:?}");
+        }
+
+        #[test]
+        fn a_set_row_loses_its_caption_and_offers_a_reset_that_sends_the_protocol_reset() {
+            let (dir, _store) = store_with(&[], &[]);
+            let context = context_in(dir.path());
+            let mut form = session_of(ProtocolKind::Telnet, None);
+            form.set_parents(context.parents.clone());
+            let inherited = caption("xterm-256color", strings::EDITOR_SOURCE_BUILTIN);
+            let reset = strings::EDITOR_RESET_INHERITED.to_owned();
+            let stops = |form: &SessionForm| {
+                Ui::new(view(&FieldView::new(form, &[]), form, &context))
+                    .focusables()
+                    .len()
+            };
+            let before = tab_texts(&form, &context);
+            assert!(before.contains(&inherited), "{before:?}");
+            assert!(!before.contains(&reset));
+            let unset_stops = stops(&form);
+
+            form.edit(Edit::Protocol(ProtocolEdit::Telnet(
+                TelnetEdit::TerminalType("xterm".into()),
+            )))
+            .expect("edit");
+
+            let after = tab_texts(&form, &context);
+            assert!(!after.contains(&inherited), "an explicit xterm: {after:?}");
+            assert!(after.contains(&reset));
+            assert_eq!(stops(&form), unset_stops + 1, "the reset button");
+            let wanted = format!(
+                "{:?}",
+                Edit::Protocol(ProtocolEdit::Reset(FieldId::TelnetTerminalType))
+            );
+            let mut sent = Vec::new();
+            for stop in 1..=unset_stops + 1 {
+                let mut ui = Ui::new(view(&FieldView::new(&form, &[]), &form, &context));
+                for _ in 0..stop {
+                    ui.tab();
+                }
+                sent.push(format!("{:?}", ui.tap(Named::Space)));
+            }
+            assert!(
+                sent.iter().any(|messages| messages.contains(&wanted)),
+                "{sent:?}"
+            );
+            let saved = form.new_session_record();
+            let ProtocolConfig::Telnet(telnet) = &saved.protocol else {
+                panic!("telnet");
+            };
+            assert_eq!(telnet.terminal_type.as_deref(), Some("xterm"));
+
+            form.edit(Edit::Protocol(ProtocolEdit::Reset(
+                FieldId::TelnetTerminalType,
+            )))
+            .expect("reset");
+            assert!(tab_texts(&form, &context).contains(&inherited));
+        }
+
+        #[test]
+        fn every_protocol_tab_shows_the_inherited_value_and_source_of_its_rows() {
+            let (dir, _store) = store_with(&[], &[]);
+            let context = context_in(dir.path());
+            let built_in = strings::EDITOR_SOURCE_BUILTIN;
+            let cases = [
+                (
+                    ProtocolKind::Ssh,
+                    vec![
+                        caption("Public key", built_in),
+                        caption(strings::EDITOR_INHERIT_NONE, built_in),
+                        caption("Off", built_in),
+                    ],
+                ),
+                (
+                    ProtocolKind::Serial,
+                    vec![
+                        caption("115200", built_in),
+                        caption(strings::data_bits_label(DataBits::Eight), built_in),
+                        caption(strings::parity_label(Parity::None), built_in),
+                        caption(strings::stop_bits_label(StopBits::One), built_in),
+                        caption(strings::flow_control_label(FlowControl::None), built_in),
+                    ],
+                ),
+                (
+                    ProtocolKind::Rdp,
+                    vec![
+                        caption(nla_label(true), built_in),
+                        caption(strings::EDITOR_INHERIT_FOLLOW_SCREEN, built_in),
+                        caption("5", built_in),
+                        caption(
+                            strings::vnc_clipboard_label(ClipboardSharing::Both),
+                            built_in,
+                        ),
+                        caption(strings::EDITOR_RDP_DRIVE_NONE, built_in),
+                        caption(strings::EDITOR_RDP_SMARTCARD_NONE, built_in),
+                    ],
+                ),
+                (
+                    ProtocolKind::Vnc,
+                    vec![
+                        caption(
+                            strings::vnc_security_label(VncSecurityPreference::Auto),
+                            built_in,
+                        ),
+                        caption(strings::vnc_allow_label(false), built_in),
+                        caption(strings::vnc_yes_no(false), built_in),
+                        caption(strings::vnc_scale_label(VncScaleMode::Smart), built_in),
+                        caption(strings::vnc_clipboard_label(VncClipboard::Off), built_in),
+                    ],
+                ),
+                (
+                    ProtocolKind::Ftp,
+                    vec![
+                        caption(
+                            strings::ftp_security_label(FtpSecurity::ExplicitTls),
+                            built_in,
+                        ),
+                        caption(strings::on_off_label(true), built_in),
+                    ],
+                ),
+            ];
+            for (kind, captions) in cases {
+                let form = session_of(kind, None);
+                let shown = tab_texts(&form, &context);
+                for caption in captions {
+                    assert!(shown.contains(&caption), "{kind:?} {caption}: {shown:?}");
+                }
+            }
+        }
+
+        fn through<P: ProfileUnits + PartialEq + std::fmt::Debug + Clone>(
+            profile: P,
+            reset: &[FieldId],
+        ) -> P {
+            let mut copy = profile.clone();
+            let mut form = SessionForm::for_profile(&profile, FieldPolicy::default());
+            form.write_profile(&mut copy);
+            assert_eq!(copy, profile, "untouched writes nothing");
+            for &field in reset {
+                form.edit(Edit::Protocol(ProtocolEdit::Reset(field)))
+                    .expect("reset");
+            }
+            form.write_profile(&mut copy);
+            copy
+        }
+
+        #[test]
+        fn the_protocol_units_of_a_profile_round_trip_and_a_reset_unsets_them() {
+            let ssh = quiet_ssh();
+            let unset = through(
+                ssh.clone(),
+                &[
+                    FieldId::SshAuthMethod,
+                    FieldId::SshUsername,
+                    FieldId::SshTransferMode,
+                ],
+            );
+            assert_eq!(unset.ssh.auth_method, None);
+            assert_eq!(unset.login.user_name, None);
+            assert_eq!(unset.ssh_extras.transfer_mode, None);
+
+            let telnet = TelnetProtocolProfile {
+                telnet: TelnetOverrides {
+                    terminal_type: Some("vt100".into()),
+                },
+                ..TelnetProtocolProfile::empty("T".into())
+            };
+            assert_eq!(
+                through(telnet.clone(), &[FieldId::TelnetTerminalType]).telnet,
+                TelnetOverrides::default()
+            );
+            let serial = SerialProtocolProfile {
+                serial: SerialLineOverrides {
+                    baud_rate: Some(9600),
+                    parity: Some(Parity::Even),
+                    ..SerialLineOverrides::default()
+                },
+                ..SerialProtocolProfile::empty("S".into())
+            };
+            let reset = through(serial.clone(), &[FieldId::SerialParity]);
+            assert_eq!(reset.serial.parity, None);
+            assert_eq!(reset.serial.baud_rate, Some(9600));
+            let rdp = RdpProtocolProfile {
+                rdp: RdpOverrides {
+                    security: Some(RdpSecurity::TlsOnly),
+                    reconnect_attempts: Some(0),
+                    scale: Some(RdpScale::FollowOs),
+                    clipboard: Some(ClipboardSharing::Off),
+                    drive: Some(RdpShare::Off),
+                    smartcard: Some(RdpShare::Off),
+                    ..RdpOverrides::default()
+                },
+                ..RdpProtocolProfile::empty("R".into())
+            };
+            let reset = through(rdp.clone(), &[FieldId::RdpDrive, FieldId::RdpNla]);
+            assert_eq!((reset.rdp.drive, reset.rdp.security), (None, None));
+            assert_eq!(reset.rdp.smartcard, Some(RdpShare::Off));
+            let vnc = VncProtocolProfile {
+                vnc: VncOverrides {
+                    view_only: Some(true),
+                    scale: Some(VncScaleMode::Fit),
+                    ..VncOverrides::default()
+                },
+                login: LoginOverrides {
+                    user_name: Some("ops".into()),
+                    ..LoginOverrides::default()
+                },
+                ..VncProtocolProfile::empty("V".into())
+            };
+            let reset = through(vnc.clone(), &[FieldId::VncUsername, FieldId::VncViewOnly]);
+            assert_eq!(reset.login.user_name, None);
+            assert_eq!(reset.vnc.view_only, None);
+            assert_eq!(reset.vnc.scale, Some(VncScaleMode::Fit));
+            let ftp = FtpProtocolProfile {
+                ftp: FtpOverrides {
+                    security: Some(FtpSecurity::Plain),
+                    passive: Some(false),
+                },
+                login: LoginOverrides {
+                    user_name: Some(String::new()),
+                    ..LoginOverrides::default()
+                },
+                ..FtpProtocolProfile::empty("F".into())
+            };
+            let reset = through(ftp.clone(), &[FieldId::FtpPassive]);
+            assert_eq!(reset.ftp.passive, None);
+            assert_eq!(reset.login.user_name, Some(String::new()), "explicit none");
+        }
+
+        #[test]
+        fn a_profile_form_shows_the_protocol_rows_inheriting_from_the_built_in_baseline() {
+            let (dir, _store) = store_with(&[], &[]);
+            let context = context_in(dir.path());
+            let form = SessionForm::for_profile(
+                &TelnetProtocolProfile::empty("T".into()),
+                FieldPolicy::default(),
+            );
+            let shown = tab_texts(&form, &context);
+            let wanted = caption("xterm-256color", strings::EDITOR_SOURCE_BUILTIN);
+            assert!(shown.contains(&wanted), "{shown:?}");
+
+            let set = SessionForm::for_profile(
+                &TelnetProtocolProfile {
+                    telnet: TelnetOverrides {
+                        terminal_type: Some("vt100".into()),
+                    },
+                    ..TelnetProtocolProfile::empty("T".into())
+                },
+                FieldPolicy::default(),
+            );
+            let shown = tab_texts(&set, &context);
+            assert!(!shown.contains(&wanted));
+            assert!(shown.contains(&strings::EDITOR_RESET_INHERITED.to_owned()));
+        }
     }
 }

@@ -15,6 +15,7 @@ use iced::{Alignment, Element, Length};
 use super::Message;
 use super::bulk::BulkForm;
 use super::form::{Edit, FieldId, FormError, SessionForm};
+use super::protocol_tabs::ProtocolEdit;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -299,8 +300,21 @@ impl<'f> FieldView<'f> {
         shown: String,
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
+        self.noted_unit_row(field, label, &[], unit, shown, control)
+    }
+
+    /// A [`Self::unit_row`] with `notes` inside its block, under the line.
+    pub fn noted_unit_row<'a>(
+        &self,
+        field: FieldId,
+        label: &'static str,
+        notes: &[&'static str],
+        unit: &UnitState,
+        shown: String,
+        control: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
         if self.is_bulk() {
-            return self.row(field, label, shown, control);
+            return self.noted_row(field, label, shown, notes, control);
         }
         if !self.applies(field) {
             return space().into();
@@ -316,7 +330,7 @@ impl<'f> FieldView<'f> {
             container(control).width(Length::Fill)
         ]
         .spacing(LABEL_GAP);
-        self.block(field, state, line, &[], Some(unit))
+        self.block(field, state, line, notes, Some(unit))
     }
 
     /// A [`Self::toggle_row`] for an inheritable unit, as [`Self::unit_row`] is for a row.
@@ -329,8 +343,23 @@ impl<'f> FieldView<'f> {
         on: bool,
         on_toggle: impl Fn(bool) -> Message + 'a,
     ) -> Element<'a, Message> {
+        self.noted_unit_toggle_row(field, label, &[], unit, shown_on, on, on_toggle)
+    }
+
+    /// A [`Self::unit_toggle_row`] with `notes` inside its block, under the line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn noted_unit_toggle_row<'a>(
+        &self,
+        field: FieldId,
+        label: &'static str,
+        notes: &[&'static str],
+        unit: &UnitState,
+        shown_on: String,
+        on: bool,
+        on_toggle: impl Fn(bool) -> Message + 'a,
+    ) -> Element<'a, Message> {
         if self.is_bulk() {
-            return self.toggle_row(field, label, &[], shown_on, on, Some(on_toggle));
+            return self.toggle_row(field, label, notes, shown_on, on, Some(on_toggle));
         }
         if !self.applies(field) {
             return space().into();
@@ -344,7 +373,7 @@ impl<'f> FieldView<'f> {
         } else {
             line.push(text(shown_on))
         };
-        self.block(field, state, line, &[], Some(unit))
+        self.block(field, state, line, notes, Some(unit))
     }
 
     /// A row for an on/off setting: `label` on the left and the checkbox at the far right. A
@@ -430,10 +459,11 @@ impl<'f> FieldView<'f> {
             );
         }
         if state == RowState::Editable && unit == Some(&UnitState::Set) {
+            let reset = ProtocolEdit::reset(field).map_or(Edit::Inherit(field), Edit::Protocol);
             line = line.push(
                 key_button(text(strings::EDITOR_RESET_INHERITED))
                     .style(style::button_secondary)
-                    .on_press(Message::Edit(Edit::Inherit(field))),
+                    .on_press(Message::Edit(reset)),
             );
         }
         let mut cell: Column<'a, Message> = column![line].spacing(2);

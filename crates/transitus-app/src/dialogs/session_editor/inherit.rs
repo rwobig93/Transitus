@@ -80,7 +80,12 @@ impl Resolution {
         }
     }
 
-    fn inherited<T: Clone>(&self, value: &T, source: Source) -> Inherited<T> {
+    /// Every resolved group, for the rows that read the protocol tab units.
+    pub fn effective(&self) -> &Effective<'static> {
+        &self.effective
+    }
+
+    pub fn inherited<T: Clone>(&self, value: &T, source: Source) -> Inherited<T> {
         Inherited {
             value: value.clone(),
             source: self.effective.source(source),

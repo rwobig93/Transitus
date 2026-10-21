@@ -6,7 +6,8 @@
 //! units. The rows edit the carrier; [`SessionForm::write_profile`] copies the edited units back
 //! into the profile. A unit the profile does not set is unset in the carrier and the row shows
 //! what the built-in baseline gives it. The groups handled here are the terminal, keepalive and
-//! tab text units; the connection and protocol rows join as their forms learn them.
+//! tab text units and the protocol tab units ([`ProtocolUnits`]); the connection rows join as
+//! their forms learn them.
 //!
 //! The protocol profile editor is the only caller, so until it exists the items are only used by
 //! tests.
@@ -23,9 +24,10 @@ use super::form::{EditorMode, FieldPolicy, SessionForm, blank_record};
 use super::general::GeneralForm;
 use super::inherit::session_kind;
 use super::protocol_tabs::ProtocolForms;
+use super::protocol_units::ProtocolUnits;
 
 /// A protocol profile of any of the eight kinds, with the tab text unit they all share.
-pub trait ProfileUnits: ProtocolProfile {
+pub trait ProfileUnits: ProtocolProfile + ProtocolUnits {
     fn tab_title_unit(&self) -> &TabTitleOverrides;
 
     fn tab_title_unit_mut(&mut self) -> &mut TabTitleOverrides;
@@ -82,6 +84,7 @@ impl SessionForm {
             .terminal
             .tab_title
             .clone_from(&profile.tab_title_unit().tab_title);
+        profile.load_units(&mut carrier.protocol);
         Self::build(
             carrier.id,
             false,
@@ -113,5 +116,6 @@ impl SessionForm {
             .tab_title_unit_mut()
             .tab_title
             .clone_from(&terminal.tab_title);
+        profile.store_units(&carrier.protocol);
     }
 }

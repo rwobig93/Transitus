@@ -1903,6 +1903,16 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
     }
 }
 
+// Session editor: protocol tabs inherit
+pub const EDITOR_INHERIT_NONE: &str = "None";
+pub const EDITOR_INHERIT_FOLLOW_SCREEN: &str = "Follow the screen";
+pub const EDITOR_INHERIT_SET_ABOVE: &str = "Set the row above first to change this";
+
+/// An inherited shared folder as the caption of the shared folder row reads it.
+pub fn editor_inherited_share(path: &str, read_only: bool) -> String {
+    format!("{path} ({})", editor_rdp_drive_access(read_only))
+}
+
 // Session editor: FTP tab
 pub const EDITOR_LABEL_FTP_SECURITY: &str = "Encryption";
 pub const EDITOR_LABEL_FTP_USERNAME: &str = "Username";

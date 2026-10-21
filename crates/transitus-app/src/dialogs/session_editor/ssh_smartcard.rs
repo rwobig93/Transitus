@@ -1,9 +1,11 @@
 //! The smart card key row of the SSH tab: which key on which card the session signs in with.
 //!
-//! The choice is `SshSessionOptions::smartcard_key`; unset, every key on the cards is tried in
-//! turn. The keys are read on demand ("Choose key...", then "Refresh keys") on a blocking
-//! thread, from the configured PKCS#11 module and the Windows certificate store, and kept in
-//! [`KeyListing`] for the life of the dialog. Reading the cards never asks for a PIN, and a
+//! The choice is `SshSessionOptions::smartcard_key`, a unit the session may leave to its protocol
+//! profile: while it sets no key the row shows the inherited one and where it comes from, and
+//! "Reset to inherited" drops a key the session picked. With no key anywhere, every key on the
+//! cards is tried in turn. The keys are read on demand ("Choose key...", then "Refresh keys") on a
+//! blocking thread, from the configured PKCS#11 module and the Windows certificate store, and kept
+//! in [`KeyListing`] for the life of the dialog. Reading the cards never asks for a PIN, and a
 //! stored choice whose card is not in the list stays selectable, shown as not present.
 //!
 //! Some cards list their keys only after the PIN, so the picker cannot show them. For those the
@@ -16,12 +18,13 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{SmartCardKeyChoice, SmartCardKeyId, SmartCardKeyIdError};
+use transitus_core::profiles::protocol::FieldSource;
 use transitus_ssh::smartcard::{
     CardKeyInfo, KeyFilter, MAX_LISTED_KEYS, SmartCardError, SmartCardSigner,
 };
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use crate::settings_screen::RowState;
@@ -167,16 +170,42 @@ fn describe(choice: &SmartCardKeyChoice) -> String {
     )
 }
 
-/// The row: the picker with its "Choose key..." button, and what the last reading found.
+/// The row: the picker with its "Choose key..." button, and what the last reading found. While
+/// the session sets no key the row shows the key it inherits and where that comes from.
 pub fn view<'a>(
     fields: &FieldView<'_>,
     current: &Option<SmartCardKeyChoice>,
     listing: &KeyListing,
 ) -> Element<'a, Message> {
+    let inherited = fields.form.resolution().smartcard_key();
+    let set = fields.is_bulk()
+        || inherited
+            .as_ref()
+            .is_none_or(|inherited| inherited.source == FieldSource::Session);
+    let shown_choice = if set {
+        current.clone()
+    } else {
+        inherited
+            .as_ref()
+            .and_then(|inherited| inherited.value.choice().cloned())
+    };
+    let current = &shown_choice;
+    let label = |choice: Option<&SmartCardKeyChoice>| {
+        choice.map_or_else(|| strings::EDITOR_SSH_SMARTCARD_ANY.to_owned(), describe)
+    };
+    let unit = UnitState::new(set, || {
+        inherited
+            .as_ref()
+            .map(|inherited| {
+                strings::editor_inherited_caption(
+                    &label(inherited.value.choice()),
+                    &inherited.source,
+                )
+            })
+            .unwrap_or_default()
+    });
     let choices = choices(listing, current.as_ref());
-    let shown = current
-        .as_ref()
-        .map_or_else(|| strings::EDITOR_SSH_SMARTCARD_ANY.to_owned(), describe);
+    let shown = label(current.as_ref());
     let button = match listing {
         KeyListing::NotListed => strings::EDITOR_SSH_SMARTCARD_CHOOSE,
         _ => strings::EDITOR_SSH_SMARTCARD_REFRESH,
@@ -194,11 +223,12 @@ pub fn view<'a>(
     notes.push(strings::EDITOR_SSH_SMARTCARD_NOTE);
     notes.push(strings::EDITOR_SSH_SMARTCARD_TYPED_NOTE);
     let typed = TypedKey::of(current.as_ref());
-    let mut rows = column![fields.noted_row(
+    let mut rows = column![fields.noted_unit_row(
         FieldId::SshSmartCardKey,
         strings::EDITOR_LABEL_SSH_SMARTCARD_KEY,
-        shown,
         &notes,
+        &unit,
+        shown,
         move || {
             column![
                 row![

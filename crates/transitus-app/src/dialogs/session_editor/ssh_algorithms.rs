@@ -9,18 +9,24 @@
 //! editor does. Turning the group on for the first time copies the lists of the profile that
 //! applies to the session; turning it off stores no override, so the profile applies again.
 //! Saving writes only the override: the other SSH options of the stored config stay as they are.
+//!
+//! The profile id and the set are one inheritable unit (the set wins within one layer): while the
+//! session sets neither, the row shows what it inherits; turning the set on starts from a set
+//! the session inherits as a whole, and a reset of the unit (`Edit::Inherit`) drops both the set
+//! and the profile.
 
 use iced::Element;
 use iced::widget::{column, row, text, text_editor};
 use transitus_core::model::{
-    InlineAlgorithms, InlineCompression, SshConfigProfile, SshSessionOptions,
+    AlgorithmChoice, InlineAlgorithms, InlineCompression, SshConfigProfile, SshSessionOptions,
 };
+use transitus_core::profiles::protocol::FieldSource;
 use transitus_ssh::algorithms::{AlgorithmCatalog, AlgorithmKind, ProfileIssue};
 use transitus_ssh::profile::AlgorithmProfile;
 
 use super::Message;
 use super::fields::{
-    Choice, FieldView, LABEL_WIDTH, ROW_GAP, check_block, choice_list, framed, note,
+    Choice, FieldView, LABEL_WIDTH, ROW_GAP, UnitState, check_block, choice_list, framed, note,
 };
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
@@ -148,6 +154,11 @@ impl AlgorithmsForm {
         self.custom
     }
 
+    /// Stores no set any more; the lists stay for turning it on again.
+    pub fn reset(&mut self) {
+        self.custom = false;
+    }
+
     /// Whether a first turn-on would still copy a starting set into the lists.
     pub fn needs_start(&self) -> bool {
         !self.started
@@ -254,7 +265,9 @@ fn message(edit: AlgorithmsEdit) -> Message {
     Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Algorithms(edit))))
 }
 
-/// The group's rows. `start` is the set a first turn-on copies; it is only read then.
+/// The group's rows. `start` is the set a first turn-on copies; it is only read then, and a set
+/// the session inherits as a whole (from its protocol profile) is copied instead. While the
+/// session sets neither a profile nor a set, the row shows what it inherits and from where.
 pub fn view<'a>(
     fields: &FieldView<'_>,
     form: &'a AlgorithmsForm,
@@ -266,20 +279,49 @@ pub fn view<'a>(
     } else {
         &[]
     };
-    let mut content = column![fields.toggle_row(
-        FieldId::SshAlgorithms,
-        strings::EDITOR_SSH_CUSTOM_CHECK,
-        notes,
-        strings::on_off_label(custom).to_owned(),
-        custom,
-        Some(move |on| {
-            message(AlgorithmsEdit::Custom {
-                on,
-                start: start.clone(),
-            })
-        }),
-    )]
-    .spacing(ROW_GAP);
+    let inherited = fields
+        .form
+        .resolution()
+        .algorithms()
+        .filter(|inherited| inherited.source != FieldSource::Session);
+    let start = match inherited.as_ref().map(|inherited| &inherited.value) {
+        Some(Some(AlgorithmChoice::Inline(set))) => set.clone(),
+        _ => start,
+    };
+    let toggle = move |on| {
+        message(AlgorithmsEdit::Custom {
+            on,
+            start: start.clone(),
+        })
+    };
+    // Unticking the box drops the set, so a set of the session's own needs no reset button; the
+    // row only says what an unset unit inherits.
+    let unit = inherited.filter(|_| !custom).map(|inherited| {
+        UnitState::Inherited(strings::editor_inherited_caption(
+            strings::editor_algorithms_value(inherited.value.as_ref()),
+            &inherited.source,
+        ))
+    });
+    let row = match unit {
+        None => fields.toggle_row(
+            FieldId::SshAlgorithms,
+            strings::EDITOR_SSH_CUSTOM_CHECK,
+            notes,
+            strings::on_off_label(custom).to_owned(),
+            custom,
+            Some(toggle),
+        ),
+        Some(unit) => fields.noted_unit_toggle_row(
+            FieldId::SshAlgorithms,
+            strings::EDITOR_SSH_CUSTOM_CHECK,
+            notes,
+            &unit,
+            strings::on_off_label(custom).to_owned(),
+            custom,
+            toggle,
+        ),
+    };
+    let mut content = column![row].spacing(ROW_GAP);
     if !custom {
         return content.into();
     }

@@ -10,13 +10,18 @@
 //! - Save validates first; a form with errors is not written and the tab of the first error is
 //!   shown. A failed write leaves the dialog open with the reason.
 //! - Cancel closes at once when nothing changed, and otherwise asks once whether to discard.
+//! - Turning on the cleartext opt-in asks first; a save refused because the session connects
+//!   through itself by what it inherits offers to set it to connect directly.
 
 use iced::widget::text_editor;
+use transitus_core::profiles::ConnectLoop;
 
-use super::form::{Edit, FormError, SessionForm};
+use super::form::{Edit, FieldId, FormError, SessionForm};
+use super::general::JumpDraft;
 use super::protocol_tabs::ProtocolKind;
 use super::ssh_smartcard::KeyListing;
 use super::store::{EditorContext, EditorError, EditorStore};
+use crate::settings_screen::RowState;
 use crate::strings;
 
 /// One tab of the dialog: the General tab, or the tab of the session's protocol.
@@ -52,6 +57,11 @@ pub struct EditorState {
     tab: Tab,
     show_errors: bool,
     confirm_discard: bool,
+    /// The question before the cleartext opt-in is turned on is showing.
+    confirm_cleartext: bool,
+    /// The name of the edited session when a save was refused because it connects through
+    /// itself by what it inherits, which "connect directly" fixes.
+    loop_fix: Option<String>,
     save_error: Option<String>,
     /// What the jump host picker is narrowed to; view state, not part of the form.
     jump_filter: String,
@@ -69,6 +79,8 @@ impl EditorState {
             tab: Tab::General,
             show_errors: false,
             confirm_discard: false,
+            confirm_cleartext: false,
+            loop_fix: None,
             save_error: None,
             jump_filter: String::new(),
         }
@@ -150,9 +162,11 @@ impl EditorState {
     /// Applies an edit. A refused edit (a locked field) changes nothing and is logged.
     pub fn edit(&mut self, edit: Edit) {
         self.confirm_discard = false;
+        self.confirm_cleartext = false;
         match self.form.edit(edit) {
             Ok(()) => {
                 self.save_error = None;
+                self.loop_fix = None;
                 if matches!(self.tab, Tab::Protocol(_)) {
                     self.tab = Tab::Protocol(self.form.kind());
                 }
@@ -160,6 +174,39 @@ impl EditorState {
             Err(rejected) => {
                 tracing::warn!(field = ?rejected.0, "ignored an edit of a field that cannot be edited");
             }
+        }
+    }
+
+    /// Asks before the cleartext opt-in is turned on; nothing is asked while it cannot be edited.
+    pub fn ask_cleartext(&mut self) {
+        self.confirm_discard = false;
+        self.confirm_cleartext =
+            self.form.field_state(FieldId::CleartextCredential) == RowState::Editable;
+    }
+
+    pub fn is_confirming_cleartext(&self) -> bool {
+        self.confirm_cleartext
+    }
+
+    /// The answer to the cleartext question: `allow` turns the opt-in on, otherwise the row stays
+    /// as it was.
+    pub fn answer_cleartext(&mut self, allow: bool) {
+        self.confirm_cleartext = false;
+        if allow {
+            self.edit(Edit::Cleartext(Some(true)));
+        }
+    }
+
+    /// The session "connect directly" would fix, after a save refused for its loop.
+    pub fn loop_fix(&self) -> Option<&str> {
+        self.loop_fix.as_deref()
+    }
+
+    /// Sets the edited session to connect directly, which ends the loop it made through what it
+    /// inherits; the next save writes it.
+    pub fn connect_directly(&mut self) {
+        if self.loop_fix.is_some() {
+            self.edit(Edit::Jump(JumpDraft::None));
         }
     }
 
@@ -173,6 +220,7 @@ impl EditorState {
     }
 
     pub fn request_cancel(&mut self) -> CancelOutcome {
+        self.confirm_cleartext = false;
         if self.form.is_dirty() && !self.confirm_discard {
             self.confirm_discard = true;
             CancelOutcome::Confirm
@@ -189,7 +237,9 @@ impl EditorState {
     pub fn save(&mut self, store: &EditorStore) -> SaveOutcome {
         self.show_errors = true;
         self.confirm_discard = false;
+        self.confirm_cleartext = false;
         self.save_error = None;
+        self.loop_fix = None;
         if let Some(first) = self.form.validate(&self.context).first() {
             self.show_field_tab(first);
             return SaveOutcome::Blocked;
@@ -205,10 +255,32 @@ impl EditorState {
 
     /// Records that a save could not be attempted or completed.
     pub fn fail(&mut self, error: &EditorError) {
-        if let EditorError::Invalid(found) = error {
-            self.show_field_tab(found);
+        match error {
+            EditorError::Invalid(found) => self.show_field_tab(found),
+            EditorError::Loop(found) => {
+                self.tab = Tab::General;
+                self.loop_fix = self.fixable_loop(found);
+            }
+            _ => {}
         }
         self.save_error = Some(strings::editor_error(error));
+    }
+
+    /// The name of the edited session when `found` is that session connecting through itself by
+    /// what it inherits and its connect through can be edited here.
+    fn fixable_loop(&self, found: &ConnectLoop) -> Option<String> {
+        let ConnectLoop::Cycle {
+            path,
+            self_loop: Some(looping),
+        } = found
+        else {
+            return None;
+        };
+        let editable = self.form.field_state(FieldId::Jump) == RowState::Editable;
+        if *looping != self.form.id() || !editable {
+            return None;
+        }
+        path.first().map(|step| step.name.clone())
     }
 
     fn show_field_tab(&mut self, error: &FormError) {
@@ -228,7 +300,7 @@ mod tests {
     };
     use transitus_core::storage::TypedStore;
 
-    use super::super::form::{ErrorKind, FieldId, FieldPolicy};
+    use super::super::form::{FieldId, FieldPolicy};
     use super::super::general::JumpDraft;
     use super::super::protocol_tabs::{ProtocolEdit, SerialEdit, SshEdit};
     use super::super::store::test_support::*;
@@ -497,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_host_that_would_loop_is_refused_and_nothing_is_written() {
+    fn a_jump_host_that_would_loop_is_refused_naming_the_path_and_nothing_is_written() {
         let lab = folder("Lab", None);
         let a = ssh_session("a", lab.id, "a");
         let mut b = ssh_session("b", lab.id, "b");
@@ -510,12 +582,138 @@ mod tests {
         state.edit(Edit::Jump(JumpDraft::Session(b.id)));
         let outcome = state.save(&store);
 
-        assert_eq!(outcome, SaveOutcome::Blocked);
+        assert_eq!(outcome, SaveOutcome::Failed);
+        let reason = state.save_error().expect("a reason");
+        assert!(reason.ends_with("a -> b -> a"), "{reason}");
         assert_eq!(
-            state.errors().iter().map(|e| e.kind).collect::<Vec<_>>(),
-            vec![ErrorKind::JumpLoop]
+            state.loop_fix(),
+            None,
+            "the session's own choice is the loop"
         );
         assert_eq!(stored(&dir, a.id), a);
+    }
+
+    /// A store holding `s` and an SSH profile that connects through `s`, the SSH default when
+    /// `default`.
+    fn with_profile_through(
+        s: &transitus_core::model::Session,
+        default: bool,
+    ) -> (
+        tempfile::TempDir,
+        EditorStore,
+        transitus_core::model::ProtocolProfileId,
+    ) {
+        use transitus_core::model::{ConnectThroughOverrides, SshProtocolProfile};
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        let (dir, store) = store_with(&[], std::slice::from_ref(s));
+        let profile = SshProtocolProfile {
+            connect_through: ConnectThroughOverrides {
+                connect_through: Some(ProxyRef::Session(s.id).into()),
+            },
+            ..SshProtocolProfile::empty("Through S".to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        if default {
+            Profiles::<SshProtocolProfile>::open(dir.path())
+                .expect("open")
+                .set_default(Some(profile.id))
+                .expect("default");
+        }
+        (dir, store, profile.id)
+    }
+
+    #[test]
+    fn a_session_that_loops_through_its_profile_is_refused_and_connect_directly_fixes_it() {
+        let mut s = ssh_session("S", FolderId::random(), "s.example");
+        s.folder = None;
+        if let ProtocolConfig::Ssh(config) = &mut s.protocol {
+            config.proxy = Some(ProxyRef::http("proxy.example", 3128, None).into());
+        }
+        let (dir, store, _) = with_profile_through(&s, true);
+        let mut state = open_edit(&store, s.id, FieldPolicy::default());
+        state.edit(Edit::Name("S renamed".to_owned()));
+        // Inheriting the default profile makes S connect through itself.
+        state.edit(Edit::Inherit(FieldId::Jump));
+
+        assert_eq!(state.save(&store), SaveOutcome::Failed);
+        let reason = state.save_error().expect("a reason").to_owned();
+        assert!(reason.ends_with("S renamed -> S renamed"), "{reason}");
+        assert_eq!(state.loop_fix(), Some("S renamed"));
+        assert_eq!(stored(&dir, s.id), s, "nothing was written");
+
+        state.connect_directly();
+        assert_eq!(state.loop_fix(), None);
+        assert_eq!(state.form().general().jump, JumpDraft::None);
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, s.id).name, "S renamed");
+    }
+
+    #[test]
+    fn no_fix_is_offered_while_the_connect_through_is_locked() {
+        let mut s = ssh_session("S", FolderId::random(), "s.example");
+        s.folder = None;
+        let (_dir, store, through) = with_profile_through(&s, false);
+        let mut state = open_edit(&store, s.id, FieldPolicy::locking([FieldId::Jump]));
+        state.edit(Edit::ProtocolProfile(Some(through)));
+
+        assert_eq!(state.save(&store), SaveOutcome::Failed);
+        assert!(state.save_error().is_some());
+        assert_eq!(state.loop_fix(), None);
+        state.connect_directly();
+        assert_ne!(state.form().general().jump, JumpDraft::None);
+    }
+
+    fn vnc_state(store: &EditorStore) -> EditorState {
+        let mut state = open_new(store, None, FieldPolicy::default());
+        state.edit(Edit::Name("desk".to_owned()));
+        state.edit(Edit::Host("10.0.0.9".to_owned()));
+        state.edit(Edit::Kind(ProtocolKind::Vnc));
+        state
+    }
+
+    fn cleartext(state: &EditorState) -> Option<bool> {
+        match state.form().new_session_record().protocol {
+            ProtocolConfig::Vnc(config) => config.allow_cleartext_credential,
+            other => panic!("vnc, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turning_the_cleartext_opt_in_on_asks_and_cancel_keeps_the_row_as_it_was() {
+        let (_dir, store) = store_with(&[], &[]);
+        let mut state = vnc_state(&store);
+
+        state.ask_cleartext();
+        assert!(state.is_confirming_cleartext());
+        state.answer_cleartext(false);
+        assert!(!state.is_confirming_cleartext());
+        assert_eq!(cleartext(&state), None, "cancel stores nothing");
+
+        state.edit(Edit::Cleartext(Some(false)));
+        state.ask_cleartext();
+        state.answer_cleartext(false);
+        assert_eq!(cleartext(&state), Some(false), "cancel keeps off");
+
+        state.ask_cleartext();
+        state.answer_cleartext(true);
+        assert_eq!(cleartext(&state), Some(true));
+    }
+
+    #[test]
+    fn a_locked_cleartext_opt_in_asks_nothing() {
+        let (_dir, store) = store_with(&[], &[]);
+        let data = store.load_data(None, None).expect("load");
+        let policy = FieldPolicy::locking([FieldId::CleartextCredential]);
+        let mut state = EditorState::new(SessionForm::new_session(None, policy), data.context);
+        state.edit(Edit::Kind(ProtocolKind::Vnc));
+
+        state.ask_cleartext();
+
+        assert!(!state.is_confirming_cleartext());
     }
 
     #[test]

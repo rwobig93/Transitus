@@ -2652,7 +2652,6 @@ mod tests {
             id: SessionId::random(),
             name: "web".into(),
             host: "web.example".into(),
-            jump: None,
             folder: None,
         };
 

@@ -145,7 +145,8 @@ impl BulkForm {
             | FieldId::TerminalCopyOnSelect
             | FieldId::TerminalConfirmPaste
             | FieldId::TerminalAlternateScroll
-            | FieldId::ForwardBinds => false,
+            | FieldId::ForwardBinds
+            | FieldId::CleartextCredential => false,
             FieldId::Description
             | FieldId::Folder
             | FieldId::Credential
@@ -331,6 +332,7 @@ impl BulkForm {
                 FieldId::Host => general.host.clone_from(&from.host),
                 FieldId::Port => general.port.clone_from(&from.port),
                 FieldId::Credential => general.credential = from.credential,
+                FieldId::CleartextCredential => general.cleartext = from.cleartext,
                 FieldId::Jump => general.jump.clone_from(&from.jump),
                 FieldId::TerminalColor => general
                     .terminal
@@ -373,11 +375,8 @@ impl BulkForm {
                     protocols.ssh.transfer_mode = typed.ssh.transfer_mode;
                 }
                 FieldId::Forwarding => {
-                    protocols
-                        .ssh
-                        .forwarding
-                        .rows
-                        .clone_from(&typed.ssh.forwarding.rows);
+                    // A changed list is the session's own, an empty one included.
+                    protocols.ssh.forwarding.forwards = Some(typed.ssh.forwarding.rows().to_vec());
                 }
                 FieldId::AgentForwarding => {
                     protocols.ssh.forwarding.agent = typed.ssh.forwarding.agent;
@@ -502,6 +501,7 @@ mod tests {
     use transitus_core::storage::TypedStore;
 
     use super::super::form::ErrorKind;
+    use super::super::general::JumpDraft;
     use super::super::protocol_tabs::{SshEdit, blank_config};
     use super::super::proxy_hop::{JumpKind, ProxyEdit};
     use super::super::ssh_forwarding::{ForwardingEdit, RowEdit};
@@ -900,6 +900,42 @@ mod tests {
         let message = result.message();
         assert!(message.starts_with("Saved 1 session."), "{message}");
         assert!(message.contains("2 sessions not saved"), "{message}");
+    }
+
+    #[test]
+    fn a_session_the_edit_would_loop_is_reported_and_the_others_saved() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let mut c = ssh_session("c", lab.id, "10.0.0.3");
+        if let ProtocolConfig::Ssh(config) = &mut c.protocol {
+            config.proxy = Some(ProxyRef::Session(a.id).into());
+        }
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[a.clone(), b.clone(), c.clone()],
+        );
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        bulk.edit(Edit::JumpKind(JumpKind::Session)).expect("kind");
+        bulk.edit(Edit::Jump(JumpDraft::Session(c.id)))
+            .expect("jump");
+
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [b.id]);
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(looped, EditorError::Loop(_))] if *looped == a.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), a.id), a, "a -> c -> a is not written");
+        assert_eq!(
+            stored(dir.path(), b.id).protocol.proxy(),
+            Some(&ProxyRef::Session(c.id))
+        );
     }
 
     #[test]

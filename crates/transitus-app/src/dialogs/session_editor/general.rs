@@ -4,13 +4,21 @@
 //! [`GeneralForm`] is the draft (plain data, no iced): it validates itself and writes itself
 //! into a stored [`Session`]; [`view`] is the thin iced rendering.
 //!
+//! # Inherited connection units
+//!
+//! The port, the credential, the cleartext opt-in and "connect through" are units the session
+//! may leave to its protocol profile: an unset unit shows what it resolves to and where that
+//! comes from, choosing a value stores it, and "Reset to inherited" unsets it again. The port of
+//! an FTP session nobody sets follows the resolved security (21 or 990).
+//!
 //! # Credentials
 //!
 //! The picker offers vault credentials (`CredentialRef`) by their labels, which the caller reads
 //! while the vault is unlocked (only labels are decrypted), and by a short form of the id while
 //! it is locked or for an entry without a label. This dialog never decrypts an entry, so no
 //! secret is read, shown or logged; the secret is fetched at connect time. "Manage
-//! credentials..." below the picker asks the app for the credential manager.
+//! credentials..." below the picker asks the app for the credential manager. "None" stores the
+//! explicit "no credential" choice, which is not the same as inheriting one.
 //!
 //! # Connecting through
 //!
@@ -18,9 +26,9 @@
 //! SOCKS proxy ([`JumpDraft`]); the proxy hop is edited by [`super::proxy_hop`] and its password
 //! is a vault credential. The session picker lists the chosen session and at most
 //! `MAX_JUMP_SESSIONS` of the other saved sessions, narrowed by a filter box on name or host.
-//! Choosing one that is this session, that no longer exists, or whose own chain of jump hosts
-//! leads back here is refused ([`ErrorKind::JumpSelf`], [`ErrorKind::JumpMissing`],
-//! [`ErrorKind::JumpLoop`]).
+//! Choosing this session itself or one that no longer exists is refused ([`ErrorKind::JumpSelf`],
+//! [`ErrorKind::JumpMissing`]); a chain that loops, also through what sessions inherit, is
+//! refused when saving (`EditorStore::save`).
 
 use std::net::Ipv6Addr;
 
@@ -31,13 +39,13 @@ use transitus_core::model::{
     ProxyRef, Session, SessionId, SocksVersion,
 };
 
-use super::fields::{Choice, FieldView, ROW_GAP, choice_list, framed, note};
-use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
-use super::inherit::profile_protocol;
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note};
+use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::inherit::{Inherited, profile_protocol};
 use super::profiles::{DefaultEntry, options_with};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
-use super::store::{EditorContext, References, SessionInfo, jump_loops};
+use super::store::{EditorContext, References, SessionInfo};
 use super::tab_title::{self, TabTitleForm};
 use super::terminal::{self, TerminalForm};
 use super::{EditorIds, Message};
@@ -57,6 +65,8 @@ const NOTES_HEIGHT: f32 = 130.0;
 /// What the session connects through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JumpDraft {
+    /// Whatever the protocol profile chooses (the unit is unset).
+    Inherit,
     /// Connect directly.
     None,
     /// "Another session" is chosen but no session is yet; refused when saving.
@@ -70,37 +80,41 @@ pub enum JumpDraft {
 }
 
 impl JumpDraft {
-    pub fn kind(&self) -> JumpKind {
+    /// The kind chosen; `None` while the unit is inherited.
+    pub fn kind(&self) -> Option<JumpKind> {
         match self {
-            Self::None => JumpKind::Direct,
-            Self::Unchosen | Self::Session(_) => JumpKind::Session,
-            Self::Http(_) => JumpKind::Http,
-            Self::Socks(..) => JumpKind::Socks,
+            Self::Inherit => None,
+            Self::None => Some(JumpKind::Direct),
+            Self::Unchosen | Self::Session(_) => Some(JumpKind::Session),
+            Self::Http(_) => Some(JumpKind::Http),
+            Self::Socks(..) => Some(JumpKind::Socks),
         }
     }
 
-    fn of(proxy: Option<&ProxyRef>) -> Self {
-        match proxy {
-            None => Self::None,
-            Some(ProxyRef::Session(id)) => Self::Session(*id),
-            Some(ProxyRef::Http {
+    /// The draft of a stored unit.
+    pub fn of(unit: Option<&ProxyChoice>) -> Self {
+        match unit {
+            None => Self::Inherit,
+            Some(ProxyChoice::Direct) => Self::None,
+            Some(ProxyChoice::Via(ProxyRef::Session(id))) => Self::Session(*id),
+            Some(ProxyChoice::Via(ProxyRef::Http {
                 host,
                 port,
                 credential,
                 username,
-            }) => Self::Http(ProxyDraft::stored(
+            })) => Self::Http(ProxyDraft::stored(
                 host,
                 *port,
                 username.as_deref(),
                 *credential,
             )),
-            Some(ProxyRef::Socks {
+            Some(ProxyChoice::Via(ProxyRef::Socks {
                 host,
                 port,
                 credential,
                 username,
                 version,
-            }) => Self::Socks(
+            })) => Self::Socks(
                 ProxyDraft::stored(host, *port, username.as_deref(), *credential),
                 *version,
             ),
@@ -125,15 +139,56 @@ impl JumpDraft {
         }
     }
 
-    /// The value the stored session gets, or `None` while the draft cannot be stored yet.
-    fn stored(&self) -> Option<Option<ProxyRef>> {
+    /// The unit the stored session gets (`None` inherits), or `None` while the draft cannot be
+    /// stored yet.
+    fn stored(&self) -> Option<Option<ProxyChoice>> {
         match self {
-            Self::None => Some(None),
+            Self::Inherit => Some(None),
+            Self::None => Some(Some(ProxyChoice::Direct)),
             Self::Unchosen => None,
-            Self::Session(id) => Some(Some(ProxyRef::Session(*id))),
-            Self::Http(draft) => draft.to_ref(None).map(Some),
-            Self::Socks(draft, version) => draft.to_ref(Some(*version)).map(Some),
+            Self::Session(id) => Some(Some(ProxyChoice::Via(ProxyRef::Session(*id)))),
+            Self::Http(draft) => draft.to_ref(None).map(|hop| Some(ProxyChoice::Via(hop))),
+            Self::Socks(draft, version) => draft
+                .to_ref(Some(*version))
+                .map(|hop| Some(ProxyChoice::Via(hop))),
         }
+    }
+}
+
+/// The session's own credential unit: unset (inherit), explicitly none, or a vault entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CredentialUnit(Option<CredentialChoice>);
+
+impl CredentialUnit {
+    /// The unit as stored.
+    pub fn of(unit: Option<CredentialChoice>) -> Self {
+        Self(unit)
+    }
+
+    /// The choice picked in the list: an entry, or `None` for the explicit "no credential".
+    pub fn chosen(entry: Option<CredentialRef>) -> Self {
+        Self(Some(
+            entry.map_or(CredentialChoice::None, CredentialChoice::Use),
+        ))
+    }
+
+    /// The unit to store; `None` inherits.
+    pub fn unit(self) -> Option<CredentialChoice> {
+        self.0
+    }
+
+    pub fn is_set(self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The vault entry the session names itself, if any.
+    pub fn entry(self) -> Option<CredentialRef> {
+        self.0.and_then(CredentialChoice::id)
+    }
+
+    /// Whether the session names a vault entry itself; an explicit or inherited "none" does not.
+    pub fn is_some(self) -> bool {
+        self.entry().is_some()
     }
 }
 
@@ -150,9 +205,12 @@ pub struct GeneralForm {
     /// stored even when the profile is gone, until the user chooses another.
     pub protocol_profile: Option<ProtocolProfileId>,
     pub host: String,
-    /// Kept as typed; parsed when validated and saved.
-    pub port: String,
-    pub credential: Option<CredentialRef>,
+    /// The port as typed, parsed when validated and saved; `None` inherits.
+    pub port: Option<String>,
+    pub credential: CredentialUnit,
+    /// Telnet, FTP and VNC: an inherited credential may cross an unencrypted connection; `None`
+    /// inherits.
+    pub cleartext: Option<bool>,
     pub jump: JumpDraft,
     pub terminal: TerminalForm,
     pub tab_title: TabTitleForm,
@@ -161,20 +219,20 @@ pub struct GeneralForm {
 }
 
 impl GeneralForm {
-    /// A new session: SSH on its default port, in `folder` when given.
+    /// A new session: SSH, inheriting every connection unit, in `folder` when given.
     pub fn new_session(folder: Option<FolderId>) -> Self {
-        let protocol = ProtocolKind::Ssh;
         Self {
             name: String::new(),
             description: String::new(),
             notes: String::new(),
             folder,
-            protocol,
+            protocol: ProtocolKind::Ssh,
             protocol_profile: None,
             host: String::new(),
-            port: port_text(protocol.default_port()),
-            credential: None,
-            jump: JumpDraft::None,
+            port: None,
+            credential: CredentialUnit::default(),
+            cleartext: None,
+            jump: JumpDraft::Inherit,
             terminal: TerminalForm::default(),
             tab_title: TabTitleForm::default(),
             stored: None,
@@ -182,19 +240,27 @@ impl GeneralForm {
     }
 
     pub fn from_session(session: &Session) -> Self {
-        let protocol = ProtocolKind::of(&session.protocol);
-        let (host, port) = read_endpoint(&session.protocol);
+        let config = &session.protocol;
         Self {
             name: session.name.clone(),
             description: session.description.clone(),
             notes: session.notes.clone(),
             folder: session.folder,
-            protocol,
+            protocol: ProtocolKind::of(config),
             protocol_profile: session.protocol_profile,
-            host,
-            port,
-            credential: session.protocol.credential(),
-            jump: JumpDraft::of(session.protocol.proxy()),
+            host: config
+                .endpoint()
+                .map(|(host, _)| host.to_owned())
+                .unwrap_or_default(),
+            port: config
+                .endpoint_overrides()
+                .and_then(|unit| unit.port)
+                .map(|port| port.to_string()),
+            credential: CredentialUnit::of(*config.credential_unit()),
+            cleartext: config
+                .cleartext_overrides()
+                .and_then(|unit| unit.allow_cleartext_credential),
+            jump: JumpDraft::of(config.proxy_unit().and_then(Option::as_ref)),
             terminal: TerminalForm::from_session(session),
             tab_title: TabTitleForm::from_session(session),
             stored: Some((session.name.clone(), session.folder)),
@@ -202,13 +268,22 @@ impl GeneralForm {
     }
 
     /// Changes what the session connects through. A proxy already typed carries over between
-    /// HTTP and SOCKS, the port following the default of the new kind; any other change starts
-    /// the new kind empty.
-    pub fn set_jump_kind(&mut self, kind: JumpKind) {
-        let old = self.jump.kind();
-        if old == kind {
-            return;
-        }
+    /// HTTP and SOCKS, the port following the default of the new kind; leaving an inherited hop
+    /// for its own kind starts from a copy of `inherited`; any other change starts the new kind
+    /// empty.
+    pub fn set_jump_kind(&mut self, kind: JumpKind, inherited: Option<&ProxyChoice>) {
+        let old = match self.jump.kind() {
+            Some(old) if old == kind => return,
+            Some(old) => old,
+            None => {
+                let copy = JumpDraft::of(inherited);
+                if copy.kind() == Some(kind) {
+                    self.jump = copy;
+                    return;
+                }
+                kind
+            }
+        };
         let carried = self.jump.proxy().map(|(draft, _)| {
             let mut draft = draft.clone();
             draft.follow_port(old, kind);
@@ -227,28 +302,29 @@ impl GeneralForm {
         };
     }
 
-    /// Changes the protocol. A port still at the old protocol's default follows to the new
-    /// one's default, so switching SSH to Telnet does not leave port 22 behind; a port the user
-    /// typed is left alone. The protocol profile is cleared: a profile serves one protocol.
+    /// Changes the protocol. A typed port stays; an inherited one follows the new protocol by
+    /// itself. The protocol profile is cleared: a profile serves one protocol.
     pub fn set_protocol(&mut self, protocol: ProtocolKind) {
-        let old = self.protocol;
-        if old == protocol {
-            return;
+        if self.protocol != protocol {
+            self.protocol = protocol;
+            self.protocol_profile = None;
         }
-        if self.port.trim() == port_text(old.default_port()) {
-            self.port = port_text(protocol.default_port());
-        }
-        self.protocol = protocol;
-        self.protocol_profile = None;
     }
 
-    /// The port as a number, when it is one in 1 to 65535.
-    fn port_number(&self) -> Option<u16> {
-        self.port
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)
+    /// Unsets the connection unit of `field`, so it inherits; any other field is left alone.
+    pub fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::Port => self.port = None,
+            FieldId::Credential => self.credential = CredentialUnit::default(),
+            FieldId::CleartextCredential => self.cleartext = None,
+            FieldId::Jump => self.jump = JumpDraft::Inherit,
+            _ => {}
+        }
+    }
+
+    /// The typed port as a number, when it is one in 1 to 65535.
+    fn port_number(text: &str) -> Option<u16> {
+        text.trim().parse::<u16>().ok().filter(|port| *port != 0)
     }
 
     /// The field to blame when saving would give the session the name of another session in
@@ -324,7 +400,10 @@ impl GeneralForm {
             {
                 report(FieldId::Host, kind);
             }
-            if policy.allows(FieldId::Port) && self.port_number().is_none() {
+            if policy.allows(FieldId::Port)
+                && let Some(port) = &self.port
+                && Self::port_number(port).is_none()
+            {
                 report(FieldId::Port, ErrorKind::PortInvalid);
             }
             if policy.allows(FieldId::Jump) {
@@ -335,9 +414,6 @@ impl GeneralForm {
                     }
                     JumpDraft::Session(jump) if !refs.has_session(jump) => {
                         report(FieldId::JumpSession, ErrorKind::JumpMissing);
-                    }
-                    JumpDraft::Session(jump) if jump_loops(id, jump, refs) => {
-                        report(FieldId::JumpSession, ErrorKind::JumpLoop);
                     }
                     _ => {}
                 }
@@ -383,41 +459,35 @@ impl GeneralForm {
         {
             *host = self.host.trim().to_owned();
         }
-        // A credential or hop left as stored keeps its unit; a changed one is stored as v1 has it.
-        if policy.allows(FieldId::Credential)
-            && endpoint.credential.and_then(CredentialChoice::id) != self.credential
+        if policy.allows(FieldId::Port)
+            && let Some(port) = endpoint.port
         {
-            *endpoint.credential = self.credential.map(CredentialChoice::Use);
+            match &self.port {
+                None => *port = None,
+                Some(text) => {
+                    if let Some(number) = Self::port_number(text) {
+                        *port = Some(number);
+                    }
+                }
+            }
+        }
+        if policy.allows(FieldId::Credential) {
+            *endpoint.credential = self.credential.unit();
+        }
+        if policy.allows(FieldId::CleartextCredential)
+            && let Some(cleartext) = endpoint.cleartext
+        {
+            *cleartext = self.cleartext;
         }
         if policy.allows(FieldId::Jump)
             && let Some(proxy) = endpoint.proxy
             && let Some(stored) = self.jump.stored()
-            && proxy.as_ref().and_then(ProxyChoice::via) != stored.as_ref()
         {
-            *proxy = stored.map(ProxyChoice::Via);
+            *proxy = stored;
         }
         self.terminal.apply(session, self.protocol, policy);
         self.tab_title.apply(session, self.protocol);
     }
-
-    /// Writes the port, after the protocol tab: a port the form leaves at what the session
-    /// resolves to (for FTP, with the security being saved) keeps its unit.
-    pub fn apply_port(&self, session: &mut Session, policy: &FieldPolicy) {
-        let resolved = session.protocol.endpoint().map(|(_, port)| port);
-        if policy.allows(FieldId::Port)
-            && let (Some(port), Some(number), Some(resolved)) = (
-                endpoint(&mut session.protocol).port,
-                self.port_number(),
-                resolved,
-            )
-        {
-            port.write(number, &resolved);
-        }
-    }
-}
-
-fn port_text(port: Option<u16>) -> String {
-    port.map(|port| port.to_string()).unwrap_or_default()
 }
 
 /// Why `raw` cannot be a host: empty, too long, or holding whitespace, control characters or
@@ -435,60 +505,58 @@ pub(super) fn host_error(raw: &str) -> Option<ErrorKind> {
     (host.len() > MAX_HOST_LEN || bad_char || bad_colon).then_some(ErrorKind::HostInvalid)
 }
 
-/// The host and port text of a stored config; a serial session has neither.
-fn read_endpoint(config: &ProtocolConfig) -> (String, String) {
-    config
-        .endpoint()
-        .map_or_else(Default::default, |(host, port)| {
-            (host.to_owned(), port.to_string())
-        })
-}
-
 /// The fields every protocol config shares, or the ones it has: a serial config has no host,
-/// port or proxy.
-struct Endpoint<'a> {
-    host: Option<&'a mut String>,
-    port: Option<&'a mut Option<u16>>,
-    credential: &'a mut Option<CredentialChoice>,
-    proxy: Option<&'a mut Option<ProxyChoice>>,
+/// port or proxy, and only Telnet, FTP and VNC carry the cleartext opt-in.
+pub(super) struct Endpoint<'a> {
+    pub host: Option<&'a mut String>,
+    pub port: Option<&'a mut Option<u16>>,
+    pub credential: &'a mut Option<CredentialChoice>,
+    pub cleartext: Option<&'a mut Option<bool>>,
+    pub proxy: Option<&'a mut Option<ProxyChoice>>,
 }
 
-fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
+pub(super) fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
     match config {
         ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
+            cleartext: None,
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Ftp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
+            cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Telnet(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
+            cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Rdp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
+            cleartext: None,
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Vnc(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
             credential: &mut c.credential,
+            cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Serial(c) => Endpoint {
             host: None,
             port: None,
             credential: &mut c.credential,
+            cleartext: None,
             proxy: None,
         },
     }
@@ -701,7 +769,6 @@ pub fn view<'a>(
 
     if is_network {
         let host = general.host.clone();
-        let port = general.port.clone();
         content = content
             .push(fields.row(
                 FieldId::Host,
@@ -714,39 +781,12 @@ pub fn view<'a>(
                         .into()
                 },
             ))
-            .push(fields.row(
-                FieldId::Port,
-                strings::EDITOR_LABEL_PORT,
-                general.port.clone(),
-                move || {
-                    fields
-                        .input(FieldId::Port, strings::EDITOR_PLACEHOLDER_PORT, &port)
-                        .on_input(|v| Message::Edit(Edit::Port(v)))
-                        .into()
-                },
-            ));
+            .push(port_row(fields));
     }
 
-    let credentials = credential_options(context, general.credential);
-    let shown_credential = credentials
-        .iter()
-        .find(|choice| choice.value == general.credential)
-        .map(|choice| choice.label.clone())
-        .unwrap_or_default();
-    let current_credential = general.credential;
-    content = content.push(fields.row(
-        FieldId::Credential,
-        strings::EDITOR_LABEL_CREDENTIAL,
-        shown_credential,
-        move || {
-            fields.choice(
-                FieldId::Credential,
-                credentials,
-                Some(&current_credential),
-                |v| Message::Edit(Edit::Credential(v)),
-            )
-        },
-    ));
+    content = content
+        .push(credential_row(fields, context))
+        .extend(cleartext_row(fields));
     if context.credentials.is_empty() {
         content =
             content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
@@ -828,7 +868,147 @@ fn protocol_profile_row<'a>(
     ))
 }
 
-/// The "connect through" choice and, below it, the fields of the chosen kind. A locked choice
+/// The port row: the typed port, or the one the session inherits (for FTP, the default port of the
+/// resolved security) with where it comes from.
+fn port_row<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
+    let typed = fields.form.general().port.clone();
+    let inherited = fields.form.resolution().port();
+    let value = typed.clone().unwrap_or_else(|| {
+        inherited
+            .as_ref()
+            .map(|inherited| inherited.value.to_string())
+            .unwrap_or_default()
+    });
+    let unit = UnitState::new(typed.is_some(), || {
+        inherited
+            .map(|inherited| {
+                strings::editor_inherited_caption(&inherited.value.to_string(), &inherited.source)
+            })
+            .unwrap_or_default()
+    });
+    let shown = value.clone();
+    fields.unit_row(
+        FieldId::Port,
+        strings::EDITOR_LABEL_PORT,
+        &unit,
+        shown,
+        move || {
+            fields
+                .input(FieldId::Port, strings::EDITOR_PLACEHOLDER_PORT, &value)
+                .on_input(|v| Message::Edit(Edit::Port(v)))
+                .into()
+        },
+    )
+}
+
+/// The credential row: the session's own choice, or the inherited one with its source.
+fn credential_row<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+    let unit = fields.form.general().credential;
+    let inherited = fields.form.resolution().credential();
+    let current = if unit.is_set() {
+        unit.entry()
+    } else {
+        inherited.value.id()
+    };
+    let options = credential_options(context, current);
+    let label_of = |entry: Option<CredentialRef>| {
+        options
+            .iter()
+            .find(|choice| choice.value == entry)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default()
+    };
+    let state = UnitState::new(unit.is_set(), || {
+        strings::editor_inherited_caption(&label_of(inherited.value.id()), &inherited.source)
+    });
+    let shown = label_of(current);
+    fields.unit_row(
+        FieldId::Credential,
+        strings::EDITOR_LABEL_CREDENTIAL,
+        &state,
+        shown,
+        move || {
+            fields.choice(FieldId::Credential, options, Some(&current), |v| {
+                Message::Edit(Edit::Credential(v))
+            })
+        },
+    )
+}
+
+/// The opt-in under the credential that lets an inherited credential cross an unencrypted
+/// connection: FTP and VNC only (a Telnet connection sends no credential). Turning it on asks
+/// first (`Message::AskCleartext`); turning it off or resetting it does not.
+fn cleartext_row<'a>(fields: &FieldView<'_>) -> Option<Element<'a, Message>> {
+    let general = fields.form.general();
+    if !CLEARTEXT_PROTOCOLS.contains(&general.protocol)
+        || !fields.applies(FieldId::CleartextCredential)
+    {
+        return None;
+    }
+    let resolution = fields.form.resolution();
+    let inherited = resolution.cleartext().unwrap_or(Inherited {
+        value: false,
+        source: transitus_core::profiles::protocol::FieldSource::BuiltIn,
+    });
+    let on = general.cleartext.unwrap_or(inherited.value);
+    let unit = UnitState::new(general.cleartext.is_some(), || {
+        strings::editor_inherited_caption(
+            strings::editor_on_off(inherited.value),
+            &inherited.source,
+        )
+    });
+    let encrypted = general.protocol == ProtocolKind::Ftp
+        && resolution
+            .ftp_security()
+            .is_some_and(|security| security.is_tls());
+    let notes: &[&'static str] = if encrypted {
+        &[strings::EDITOR_CLEARTEXT_FTP_TLS_NOTE]
+    } else {
+        &[]
+    };
+    Some(fields.noted_unit_toggle_row(
+        FieldId::CleartextCredential,
+        strings::EDITOR_LABEL_CLEARTEXT_CREDENTIAL,
+        notes,
+        &unit,
+        strings::editor_on_off(on).to_owned(),
+        on,
+        |on| {
+            if on {
+                Message::AskCleartext
+            } else {
+                Message::Edit(Edit::Cleartext(Some(false)))
+            }
+        },
+    ))
+}
+
+/// The protocols that show the cleartext opt-in.
+const CLEARTEXT_PROTOCOLS: [ProtocolKind; 2] = [ProtocolKind::Ftp, ProtocolKind::Vnc];
+
+/// The one-line form of a hop: its kind, and the session or proxy address it goes through.
+fn jump_summary(jump: &JumpDraft, context: &EditorContext) -> String {
+    let detail = match jump {
+        JumpDraft::Http(draft) | JumpDraft::Socks(draft, _) => {
+            format!("{}:{}", draft.host, draft.port)
+        }
+        JumpDraft::Session(id) => context
+            .sessions
+            .iter()
+            .find(|session| session.id == *id)
+            .map_or_else(
+                || strings::EDITOR_JUMP_MISSING.to_owned(),
+                |session| strings::session_option_label(&session.name, &session.host),
+            ),
+        JumpDraft::Inherit | JumpDraft::None | JumpDraft::Unchosen => String::new(),
+    };
+    jump.kind()
+        .map(|kind| strings::editor_jump_summary(kind, &detail))
+        .unwrap_or_default()
+}
+
+/// The "connect through" choice and, below it, the fields of the chosen kind. An inherited
+/// choice shows what it resolves to and where that comes from, without fields; a locked one
 /// shows a one-line summary and no fields.
 fn connect_through<'a>(
     fields: &FieldView<'_>,
@@ -837,7 +1017,13 @@ fn connect_through<'a>(
 ) -> Element<'a, Message> {
     let form = fields.form;
     let general = form.general();
-    let kind = general.jump.kind();
+    let inherited = form.resolution().connect_through();
+    let inherited_draft = JumpDraft::of(inherited.as_ref().map(|inherited| &inherited.value));
+    let shown_draft = match &general.jump {
+        JumpDraft::Inherit => &inherited_draft,
+        own => own,
+    };
+    let kind = shown_draft.kind();
     let kinds: Vec<Choice<JumpKind>> = JumpKind::ALL
         .into_iter()
         .map(|value| Choice {
@@ -845,22 +1031,19 @@ fn connect_through<'a>(
             label: strings::jump_kind_label(value).to_owned(),
         })
         .collect();
-    let jumps = jump_options(general, form.id(), context, jump_filter);
-    let detail = match (&general.jump, general.jump.proxy()) {
-        (_, Some((draft, _))) => format!("{}:{}", draft.host, draft.port),
-        (JumpDraft::Session(selected), None) => jumps
-            .options
-            .iter()
-            .find(|choice| choice.value == JumpDraft::Session(*selected))
-            .map(|choice| choice.label.clone())
-            .unwrap_or_default(),
-        _ => String::new(),
-    };
-    let mut block = column![fields.row(
+    let detail = jump_summary(shown_draft, context);
+    let unit = UnitState::new(general.jump != JumpDraft::Inherit, || {
+        inherited
+            .as_ref()
+            .map(|inherited| strings::editor_inherited_caption(&detail, &inherited.source))
+            .unwrap_or_default()
+    });
+    let mut block = column![fields.unit_row(
         FieldId::Jump,
         strings::EDITOR_LABEL_JUMP,
-        strings::editor_jump_summary(kind, &detail),
-        move || fields.choice(FieldId::Jump, kinds, Some(&kind), |v| Message::Edit(
+        &unit,
+        detail.clone(),
+        move || fields.choice(FieldId::Jump, kinds, kind.as_ref(), |v| Message::Edit(
             Edit::JumpKind(v)
         )),
     )]
@@ -873,15 +1056,20 @@ fn connect_through<'a>(
     let below = fields.dependent();
     match &general.jump {
         _ if fields.unchanged(FieldId::Jump) => {}
-        JumpDraft::None => {}
+        JumpDraft::Inherit | JumpDraft::None => {}
         JumpDraft::Unchosen | JumpDraft::Session(_) => {
+            let jumps = jump_options(general, form.id(), context, jump_filter);
             let hidden = jumps.hidden;
             let current = general.jump.clone();
             let filter = jump_filter.to_owned();
+            let session = match &general.jump {
+                JumpDraft::Session(_) => jump_summary(&general.jump, context),
+                _ => String::new(),
+            };
             block = block.push(below.row(
                 FieldId::JumpSession,
                 strings::EDITOR_LABEL_JUMP_SESSION,
-                detail,
+                session,
                 move || {
                     column![
                         style::text_field(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
@@ -909,6 +1097,7 @@ fn connect_through<'a>(
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig, TerminalSettings};
+    use transitus_core::profiles::protocol::FieldSource;
 
     use super::*;
     use crate::dialogs::session_editor::form::SessionForm;
@@ -925,12 +1114,6 @@ mod tests {
         }
         fn has_session(&self, id: SessionId) -> bool {
             self.sessions.iter().any(|(s, _)| *s == id)
-        }
-        fn jump_of(&self, id: SessionId) -> Option<SessionId> {
-            self.sessions
-                .iter()
-                .find(|(s, _)| *s == id)
-                .and_then(|(_, j)| *j)
         }
     }
 
@@ -1032,7 +1215,7 @@ mod tests {
     fn a_port_outside_1_to_65535_is_refused() {
         let (mut form, refs) = valid(FolderId::random());
         for bad in ["0", "65536", "-1", "abc", "", "22.5"] {
-            form.port = bad.to_owned();
+            form.port = Some(bad.to_owned());
             assert_eq!(
                 errors(&form, &refs),
                 vec![FormError::new(FieldId::Port, ErrorKind::PortInvalid)],
@@ -1040,9 +1223,11 @@ mod tests {
             );
         }
         for good in ["1", "22", " 65535 "] {
-            form.port = good.to_owned();
+            form.port = Some(good.to_owned());
             assert!(errors(&form, &refs).is_empty(), "port `{good}`");
         }
+        form.port = None;
+        assert!(errors(&form, &refs).is_empty(), "an inherited port");
     }
 
     #[test]
@@ -1093,22 +1278,27 @@ mod tests {
         let (mut form, refs) = valid(FolderId::random());
         form.set_protocol(ProtocolKind::Serial);
         form.host = String::new();
-        form.port = "junk".to_owned();
+        form.port = Some("junk".to_owned());
 
         assert!(errors(&form, &refs).is_empty());
     }
 
     #[test]
-    fn the_port_follows_the_default_of_the_new_protocol_until_the_user_types_one() {
-        let mut form = GeneralForm::new_session(None);
-        assert_eq!(form.port, "22");
+    fn an_inherited_port_follows_the_new_protocol_and_a_typed_one_stays() {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        let port = |form: &SessionForm| form.resolution().port().expect("a port");
+        assert_eq!(form.general().port, None);
+        assert_eq!(port(&form).value, 22);
+        assert_eq!(port(&form).source, FieldSource::BuiltIn);
 
-        form.set_protocol(ProtocolKind::Telnet);
-        assert_eq!(form.port, "23");
+        form.edit(Edit::Kind(ProtocolKind::Telnet)).expect("telnet");
+        assert_eq!(port(&form).value, 23);
 
-        form.port = "2323".to_owned();
-        form.set_protocol(ProtocolKind::Rdp);
-        assert_eq!(form.port, "2323");
+        form.edit(Edit::Port("2323".to_owned())).expect("port");
+        form.edit(Edit::Kind(ProtocolKind::Rdp)).expect("rdp");
+        assert_eq!(form.general().port.as_deref(), Some("2323"));
+        assert_eq!(port(&form).value, 2323);
+        assert_eq!(port(&form).source, FieldSource::Session);
     }
 
     #[test]
@@ -1123,23 +1313,6 @@ mod tests {
         assert_eq!(
             found,
             vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpSelf)]
-        );
-    }
-
-    #[test]
-    fn a_jump_host_that_leads_back_here_is_a_loop() {
-        let (mut form, mut refs) = valid(FolderId::random());
-        let (me, b) = (SessionId::random(), SessionId::random());
-        // b already jumps through me; making b my jump host closes the circle.
-        refs.sessions.push((me, None));
-        refs.sessions.push((b, Some(me)));
-        form.jump = JumpDraft::Session(b);
-
-        let found = form.validate(me, &FieldPolicy::default(), &refs);
-
-        assert_eq!(
-            found,
-            vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpLoop)]
         );
     }
 
@@ -1243,7 +1416,7 @@ mod tests {
     #[test]
     fn a_proxy_without_a_user_name_stores_none_and_the_edited_fields_are_written() {
         let (mut form, refs) = valid(FolderId::random());
-        form.set_jump_kind(JumpKind::Socks);
+        form.set_jump_kind(JumpKind::Socks, None);
         for edit in [
             ProxyEdit::Host(" socks.example ".to_owned()),
             ProxyEdit::Port("9050".to_owned()),
@@ -1268,7 +1441,7 @@ mod tests {
         for protocol in [ProtocolKind::Telnet, ProtocolKind::Rdp, ProtocolKind::Vnc] {
             let (mut form, refs) = valid(FolderId::random());
             form.set_protocol(protocol);
-            form.set_jump_kind(JumpKind::Http);
+            form.set_jump_kind(JumpKind::Http, None);
             form.jump
                 .edit_proxy(ProxyEdit::Host("proxy.example".to_owned()));
             assert!(errors(&form, &refs).is_empty(), "{protocol:?}");
@@ -1288,7 +1461,7 @@ mod tests {
     #[test]
     fn each_proxy_field_reports_its_own_error() {
         let (mut form, refs) = valid(FolderId::random());
-        form.set_jump_kind(JumpKind::Http);
+        form.set_jump_kind(JumpKind::Http, None);
         let found = |form: &GeneralForm| errors(form, &refs);
 
         assert_eq!(
@@ -1340,7 +1513,7 @@ mod tests {
     #[test]
     fn a_credential_with_socks_4_or_4a_is_refused_but_not_with_socks_5_or_http() {
         let (mut form, refs) = valid(FolderId::random());
-        form.set_jump_kind(JumpKind::Socks);
+        form.set_jump_kind(JumpKind::Socks, None);
         form.jump
             .edit_proxy(ProxyEdit::Host("socks.example".to_owned()));
         form.jump
@@ -1362,7 +1535,7 @@ mod tests {
             );
         }
 
-        form.set_jump_kind(JumpKind::Http);
+        form.set_jump_kind(JumpKind::Http, None);
         assert!(errors(&form, &refs).is_empty(), "HTTP carries a password");
     }
 
@@ -1372,7 +1545,7 @@ mod tests {
         let mut form = GeneralForm::from_session(&stored);
         form.jump.edit_proxy(ProxyEdit::User("svc".to_owned()));
 
-        form.set_jump_kind(JumpKind::Socks);
+        form.set_jump_kind(JumpKind::Socks, None);
         let JumpDraft::Socks(draft, version) = &form.jump else {
             panic!("socks");
         };
@@ -1387,12 +1560,12 @@ mod tests {
         );
         assert_eq!(*version, SocksVersion::V5);
 
-        form.set_jump_kind(JumpKind::Direct);
+        form.set_jump_kind(JumpKind::Direct, None);
         let mut saved = stored.clone();
         form.apply(&mut saved, &FieldPolicy::default());
         assert_eq!(saved.protocol.proxy(), None);
 
-        form.set_jump_kind(JumpKind::Http);
+        form.set_jump_kind(JumpKind::Http, None);
         let JumpDraft::Http(blank) = &form.jump else {
             panic!("http");
         };
@@ -1402,7 +1575,7 @@ mod tests {
     #[test]
     fn choosing_another_session_needs_a_session_before_saving() {
         let (mut form, refs) = valid(FolderId::random());
-        form.set_jump_kind(JumpKind::Session);
+        form.set_jump_kind(JumpKind::Session, None);
 
         assert_eq!(
             errors(&form, &refs),
@@ -1443,7 +1616,7 @@ mod tests {
         let stored_proxy = ProxyRef::http("admin.example", 3128, None);
         let stored = stored_ssh(Some(stored_proxy.clone()), None);
         let mut form = GeneralForm::from_session(&stored);
-        form.set_jump_kind(JumpKind::Socks);
+        form.set_jump_kind(JumpKind::Socks, None);
         let policy = FieldPolicy::locking([FieldId::Jump]);
         let (_, refs) = valid(FolderId::random());
         form.jump.edit_proxy(ProxyEdit::Host(String::new()));
@@ -1497,7 +1670,6 @@ mod tests {
                     id: *id,
                     name: (*name).to_owned(),
                     host: "h".to_owned(),
-                    jump: None,
                     folder: None,
                 })
                 .collect(),
@@ -1528,7 +1700,6 @@ mod tests {
                     id: SessionId::random(),
                     name: format!("sw-{n:04}"),
                     host: format!("Core{n}.lab.example"),
-                    jump: None,
                     folder: None,
                 })
                 .collect(),
@@ -1701,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_unit_left_as_stored_keeps_its_form_and_a_changed_one_is_written_as_v1_has_it() {
+    fn a_connection_unit_left_as_stored_keeps_its_form_and_an_edit_stores_it_explicitly() {
         let mut stored = stored_ssh(None, None);
         if let ProtocolConfig::Ssh(ssh) = &mut stored.protocol {
             ssh.port = None;
@@ -1716,26 +1887,57 @@ mod tests {
         let credential = CredentialRef::random();
         let jump = SessionId::random();
         let mut general = GeneralForm::from_session(&stored);
-        general.port = "2222".to_owned();
-        general.credential = Some(credential);
+        general.port = Some("2222".to_owned());
+        general.credential = CredentialUnit::chosen(Some(credential));
         general.jump = JumpDraft::Session(jump);
         let mut saved = stored.clone();
         general.apply(&mut saved, &FieldPolicy::default());
-        general.apply_port(&mut saved, &FieldPolicy::default());
         let ssh = saved.protocol.ssh().expect("ssh");
         assert_eq!(ssh.port, Some(2222));
         assert_eq!(ssh.credential, Some(CredentialChoice::Use(credential)));
         assert_eq!(ssh.proxy, Some(ProxyChoice::Via(ProxyRef::Session(jump))));
 
-        general.credential = None;
-        general.jump = JumpDraft::None;
+        for field in [FieldId::Port, FieldId::Credential, FieldId::Jump] {
+            general.reset(field);
+        }
         general.apply(&mut saved, &FieldPolicy::default());
         let ssh = saved.protocol.ssh().expect("ssh");
-        assert_eq!((ssh.credential, ssh.proxy.clone()), (None, None));
+        assert_eq!(
+            (ssh.port, ssh.credential, ssh.proxy.clone()),
+            (None, None, None)
+        );
     }
 
     #[test]
-    fn an_ftp_port_left_at_the_default_of_the_saved_security_stays_inherited() {
+    fn an_untouched_new_session_stores_no_connection_unit_and_direct_and_none_are_explicit() {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::Name("core".to_owned())).expect("name");
+        form.edit(Edit::Host("10.0.0.1".to_owned())).expect("host");
+
+        let untouched = form.new_session_record();
+        let ssh = untouched.protocol.ssh().expect("ssh");
+        assert_eq!(
+            (ssh.port, ssh.credential, ssh.proxy.clone()),
+            (None, None, None)
+        );
+        assert_eq!(ssh.options.forwards, None);
+
+        form.edit(Edit::Credential(None)).expect("none");
+        form.edit(Edit::JumpKind(JumpKind::Direct)).expect("direct");
+        let explicit = form.new_session_record();
+        let ssh = explicit.protocol.ssh().expect("ssh");
+        assert_eq!(ssh.credential, Some(CredentialChoice::None));
+        assert_eq!(ssh.proxy, Some(ProxyChoice::Direct));
+        assert!(!form.general().credential.is_some(), "no vault entry");
+
+        form.edit(Edit::Inherit(FieldId::Credential))
+            .expect("reset");
+        form.edit(Edit::Inherit(FieldId::Jump)).expect("reset");
+        assert_eq!(form.new_session_record().protocol, untouched.protocol);
+    }
+
+    #[test]
+    fn an_ftp_port_nobody_sets_stays_inherited_and_a_typed_one_is_stored() {
         let mut stored = stored_ssh(None, None);
         stored.protocol = ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
             host: "files".to_owned(),
@@ -1747,12 +1949,363 @@ mod tests {
         let mut saved = stored.clone();
         form.apply_to(&mut saved);
         assert_eq!(saved, stored);
-        assert_eq!(saved.protocol.endpoint(), Some(("files", 990)));
+        assert_eq!(form.resolution().port().map(|port| port.value), Some(990));
 
         let mut general = GeneralForm::from_session(&stored);
-        assert_eq!(general.port, "990");
-        general.port = "21".to_owned();
-        general.apply_port(&mut saved, &FieldPolicy::default());
+        assert_eq!(general.port, None);
+        general.port = Some("21".to_owned());
+        general.apply(&mut saved, &FieldPolicy::default());
         assert_eq!(saved.protocol.endpoint(), Some(("files", 21)));
+    }
+}
+
+#[cfg(test)]
+mod inherit_tests {
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Element, Rectangle};
+    use transitus_core::model::{
+        CleartextOverrides, ConnectThroughOverrides, CredentialChoice, CredentialRef,
+        EndpointOverrides, FtpSecurity, LoginOverrides, ProtocolConfig, ProtocolProfileId,
+        ProxyChoice, ProxyRef, Session, SshProtocolProfile, VncProtocolProfile,
+    };
+    use transitus_core::profiles::{ProfileStore, Profiles};
+
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::dialogs::session_editor::form::SessionForm;
+    use crate::dialogs::session_editor::protocol_tabs::{FtpEdit, ProtocolEdit};
+    use crate::dialogs::session_editor::store::EditorStore;
+    use crate::dialogs::session_editor::store::test_support::{folder, ssh_session, store_with};
+    use crate::panels::focus_probe::Probe;
+
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn general_view<'a>(form: &SessionForm, context: &EditorContext) -> Element<'a, Message> {
+        view(
+            &FieldView::new(form, &[]),
+            context,
+            "",
+            &EditorIds::default(),
+            None,
+        )
+    }
+
+    fn texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+        let mut texts = Texts(Vec::new());
+        Probe::new(general_view(form, context)).operate(&mut texts);
+        texts.0
+    }
+
+    fn caption(value: &str, source: &str) -> String {
+        format!("Inherited: {value} (from {source})")
+    }
+
+    fn context_in(dir: &std::path::Path) -> EditorContext {
+        EditorStore::open(dir)
+            .expect("open")
+            .load_data(None, None)
+            .expect("load")
+            .context
+    }
+
+    fn with_parents(mut form: SessionForm, context: &EditorContext) -> SessionForm {
+        form.set_parents(context.parents.clone());
+        form
+    }
+
+    /// An SSH session named "core" on 10.0.0.1 that sets no connection unit.
+    fn inheriting(profile: Option<ProtocolProfileId>) -> Session {
+        let mut session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        session.protocol_profile = profile;
+        if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
+            ssh.port = None;
+        }
+        session
+    }
+
+    fn save_ssh(dir: &std::path::Path, profile: &SshProtocolProfile, default: bool) {
+        ProfileStore::<SshProtocolProfile>::open(dir)
+            .expect("open")
+            .save(profile)
+            .expect("save");
+        if default {
+            Profiles::<SshProtocolProfile>::open(dir)
+                .expect("open")
+                .set_default(Some(profile.id))
+                .expect("default");
+        }
+    }
+
+    fn connection_profile(
+        name: &str,
+        port: u16,
+        credential: CredentialChoice,
+        through: ProxyChoice,
+    ) -> SshProtocolProfile {
+        SshProtocolProfile {
+            endpoint: EndpointOverrides { port: Some(port) },
+            login: LoginOverrides {
+                credential: Some(credential),
+                ..LoginOverrides::default()
+            },
+            connect_through: ConnectThroughOverrides {
+                connect_through: Some(through),
+            },
+            ..SshProtocolProfile::empty(name.to_owned())
+        }
+    }
+
+    #[test]
+    fn port_credential_and_connect_through_name_the_tier_they_come_from() {
+        let (dir, _store) = store_with(&[], &[]);
+        let entry = CredentialRef::random();
+        let lab = connection_profile(
+            "Lab default",
+            2200,
+            CredentialChoice::Use(entry),
+            ProxyChoice::Via(ProxyRef::http("proxy.lab", 3128, None)),
+        );
+        save_ssh(dir.path(), &lab, true);
+        let quiet = connection_profile("Quiet", 2201, CredentialChoice::None, ProxyChoice::Direct);
+        save_ssh(dir.path(), &quiet, false);
+        let context = context_in(dir.path());
+        let shown = |session: &Session, context: &EditorContext| {
+            let form = SessionForm::from_session(session, FieldPolicy::default());
+            texts(&with_parents(form, context), context)
+        };
+
+        let by_default = shown(&inheriting(None), &context);
+        let default = "Default (Lab default)";
+        for expected in [
+            caption("2200", default),
+            caption(&strings::credential_unavailable_label(entry), default),
+            caption("HTTP proxy: proxy.lab:3128", default),
+        ] {
+            assert!(by_default.contains(&expected), "{expected}: {by_default:?}");
+        }
+
+        let by_name = shown(&inheriting(Some(quiet.id)), &context);
+        for expected in [
+            caption("2201", "Quiet"),
+            caption(strings::EDITOR_NO_CREDENTIAL, "Quiet"),
+            caption(strings::jump_kind_label(JumpKind::Direct), "Quiet"),
+        ] {
+            assert!(by_name.contains(&expected), "{expected}: {by_name:?}");
+        }
+
+        let built_in = shown(&inheriting(None), &EditorContext::default());
+        for expected in [
+            caption("22", "Built-in"),
+            caption(strings::EDITOR_NO_CREDENTIAL, "Built-in"),
+            caption(strings::jump_kind_label(JumpKind::Direct), "Built-in"),
+        ] {
+            assert!(built_in.contains(&expected), "{expected}: {built_in:?}");
+        }
+
+        let mut own = inheriting(None);
+        if let ProtocolConfig::Ssh(ssh) = &mut own.protocol {
+            ssh.port = Some(2222);
+            ssh.credential = Some(CredentialChoice::None);
+            ssh.proxy = Some(ProxyChoice::Direct);
+        }
+        let set = shown(&own, &context);
+        assert!(
+            !set.iter()
+                .any(|text| text.ends_with(&format!("(from {default})"))
+                    && text.starts_with("Inherited: 22")),
+            "{set:?}"
+        );
+        for unit in ["2200", "HTTP proxy: proxy.lab:3128"] {
+            assert!(!set.contains(&caption(unit, default)), "{unit}: {set:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_the_inherited_kind_starts_from_a_copy_of_the_inherited_hop() {
+        let (dir, _store) = store_with(&[], &[]);
+        let lab = connection_profile(
+            "Lab default",
+            22,
+            CredentialChoice::None,
+            ProxyChoice::Via(ProxyRef::http("proxy.lab", 3128, None)),
+        );
+        save_ssh(dir.path(), &lab, true);
+        let context = context_in(dir.path());
+        let mut form = with_parents(
+            SessionForm::from_session(&inheriting(None), FieldPolicy::default()),
+            &context,
+        );
+
+        form.edit(Edit::JumpKind(JumpKind::Http)).expect("http");
+
+        let JumpDraft::Http(draft) = &form.general().jump else {
+            panic!("http, got {:?}", form.general().jump);
+        };
+        assert_eq!(
+            (draft.host.as_str(), draft.port.as_str()),
+            ("proxy.lab", "3128")
+        );
+
+        form.edit(Edit::Inherit(FieldId::Jump)).expect("reset");
+        form.edit(Edit::JumpKind(JumpKind::Socks)).expect("socks");
+        let JumpDraft::Socks(draft, _) = &form.general().jump else {
+            panic!("socks");
+        };
+        assert_eq!(draft.host, "", "another kind starts empty");
+    }
+
+    fn row_texts(kind: ProtocolKind) -> Vec<String> {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::Kind(kind)).expect("kind");
+        texts(&form, &EditorContext::default())
+    }
+
+    #[test]
+    fn the_cleartext_row_shows_for_ftp_and_vnc_only() {
+        let label = strings::EDITOR_LABEL_CLEARTEXT_CREDENTIAL.to_owned();
+        for kind in [ProtocolKind::Ftp, ProtocolKind::Vnc] {
+            assert!(row_texts(kind).contains(&label), "{kind:?}");
+        }
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Rdp,
+            ProtocolKind::Serial,
+            ProtocolKind::Telnet,
+        ] {
+            assert!(!row_texts(kind).contains(&label), "{kind:?}");
+        }
+    }
+
+    /// What pressing Space on each Tab stop of the General tab sends.
+    fn sent_by_each_stop(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+        let ui = || Ui::new(general_view(form, context));
+        let stops = ui().focusables().len();
+        (1..=stops)
+            .map(|stop| {
+                let mut ui = ui();
+                for _ in 0..stop {
+                    ui.tab();
+                }
+                format!("{:?}", ui.tap(iced::keyboard::key::Named::Space))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_cleartext_row_inherits_with_its_source_and_only_turning_it_on_asks() {
+        let (dir, _store) = store_with(&[], &[]);
+        let profile = VncProtocolProfile {
+            cleartext: CleartextOverrides {
+                allow_cleartext_credential: Some(true),
+            },
+            ..VncProtocolProfile::empty("Lab VNC".to_owned())
+        };
+        ProfileStore::<VncProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        let context = context_in(dir.path());
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::Kind(ProtocolKind::Vnc)).expect("vnc");
+        form.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        let mut form = with_parents(form, &context);
+        let stored = |form: &SessionForm| match form.new_session_record().protocol {
+            ProtocolConfig::Vnc(config) => config.allow_cleartext_credential,
+            other => panic!("vnc, got {other:?}"),
+        };
+
+        assert!(texts(&form, &context).contains(&caption("On", "Lab VNC")));
+        assert_eq!(stored(&form), None, "inherited is not stored");
+        let off = format!("{:?}", Edit::Cleartext(Some(false)));
+        assert!(
+            sent_by_each_stop(&form, &context)
+                .iter()
+                .any(|sent| sent.contains(&off)),
+            "Tab reaches the box; unticking an inherited on stores off"
+        );
+
+        form.edit(Edit::Cleartext(Some(false))).expect("off");
+        assert_eq!(stored(&form), Some(false));
+        assert!(
+            sent_by_each_stop(&form, &context)
+                .iter()
+                .any(|sent| sent.contains("AskCleartext")),
+            "turning it on asks first"
+        );
+
+        form.edit(Edit::Inherit(FieldId::CleartextCredential))
+            .expect("reset");
+        assert_eq!(stored(&form), None);
+    }
+
+    #[test]
+    fn the_cleartext_row_notes_an_encrypted_ftp_connection() {
+        let note = strings::EDITOR_CLEARTEXT_FTP_TLS_NOTE.to_owned();
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::Kind(ProtocolKind::Ftp)).expect("ftp");
+        let security = |form: &mut SessionForm, security| {
+            form.edit(Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(
+                security,
+            ))))
+            .expect("security");
+        };
+
+        security(&mut form, FtpSecurity::ExplicitTls);
+        assert!(texts(&form, &EditorContext::default()).contains(&note));
+        security(&mut form, FtpSecurity::Plain);
+        assert!(!texts(&form, &EditorContext::default()).contains(&note));
+    }
+
+    #[test]
+    fn a_locked_connect_through_stays_locked_in_session_and_profile_mode() {
+        let policy = || FieldPolicy::locking([FieldId::Jump]);
+        let mut stored = inheriting(None);
+        if let ProtocolConfig::Ssh(ssh) = &mut stored.protocol {
+            ssh.proxy = Some(ProxyChoice::Via(ProxyRef::http("admin.proxy", 3128, None)));
+        }
+        let session = SessionForm::from_session(&stored, policy());
+        let profile =
+            SessionForm::for_profile(&SshProtocolProfile::empty("P".to_owned()), policy());
+        for mut form in [session, profile] {
+            assert_eq!(form.field_state(FieldId::Jump), RowState::AdminLocked);
+            assert!(form.edit(Edit::Inherit(FieldId::Jump)).is_err());
+            assert!(form.edit(Edit::JumpKind(JumpKind::Direct)).is_err());
+            let shown = texts(&form, &EditorContext::default());
+            assert!(
+                shown.contains(&strings::LOCKED_BADGE.to_owned()),
+                "{shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_reaches_the_reset_buttons_of_set_connection_units() {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        let context = EditorContext::default();
+        let stops = |form: &SessionForm| Ui::new(general_view(form, &context)).focusables().len();
+        let before = stops(&form);
+
+        form.edit(Edit::Port("2222".to_owned())).expect("port");
+        form.edit(Edit::Credential(None)).expect("credential");
+        form.edit(Edit::JumpKind(JumpKind::Direct)).expect("direct");
+
+        assert_eq!(stops(&form), before + 3, "one reset button per unit");
+        let reset = format!("{:?}", Edit::Inherit(FieldId::Jump));
+        assert!(
+            sent_by_each_stop(&form, &context)
+                .iter()
+                .any(|sent| sent.contains(&reset))
+        );
     }
 }

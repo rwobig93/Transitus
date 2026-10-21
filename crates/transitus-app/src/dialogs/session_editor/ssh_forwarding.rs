@@ -6,21 +6,30 @@
 //! these three options, so the algorithm override, Kerberos delegation and smart card choice of
 //! the stored config stay as they are. Choosing a mode here stores nothing beyond the choice:
 //! the trusted X11 confirmation happens when a connection uses it.
+//!
+//! Each of the three is a unit the session may leave to its protocol profile. The forwards are
+//! one unit, the whole list: while the session has none its row shows the inherited list
+//! read-only, "Override" copies it into a list of the session's own, and "Reset to inherited"
+//! drops that list again. An empty list of its own is "explicitly no forwards".
 
 use std::net::IpAddr;
 
 use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 use transitus_core::model::{
-    CredentialRef, PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings,
+    CredentialRef, PortForwardSpec, SpecError, SshExtrasSettings, SshSessionOptions, X11Mode,
+    X11Settings,
 };
+use transitus_core::profiles::protocol::FieldSource;
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP, check_line, choice_list, note};
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState, check_line, choice_list, note};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::general::credential_options;
+use super::inherit::Inherited;
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::store::EditorContext;
+use super::unit::{Unit, UnitRows};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -291,9 +300,9 @@ impl X11Draft {
         })
     }
 
-    /// The warning to show next to the chosen mode.
-    pub const fn warning(&self) -> Option<&'static str> {
-        match self.mode {
+    /// The warning to show next to the chosen `mode`.
+    pub const fn warning_for(mode: X11Mode) -> Option<&'static str> {
+        match mode {
             X11Mode::Trusted => Some(strings::EDITOR_X11_TRUSTED_WARNING),
             X11Mode::Off | X11Mode::Untrusted => None,
         }
@@ -316,11 +325,16 @@ pub enum RowEdit {
 /// One edit of the Forwarding group.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForwardingEdit {
+    /// Adds a forward; an inherited list starts the session's own, empty one first.
     Add,
     Remove(usize),
     Row(usize, RowEdit),
+    /// Makes a copy of the inherited list the session's own list, to edit.
+    Override(Vec<PortForwardSpec>),
     Agent(bool),
     X11Mode(X11Mode),
+    /// Sets the whole X11 unit: an inherited one becomes the session's own with these settings.
+    X11Override(X11Settings),
     X11Screen(String),
     X11Display(String),
 }
@@ -328,53 +342,66 @@ pub enum ForwardingEdit {
 impl ForwardingEdit {
     pub fn field(&self) -> FieldId {
         match self {
-            Self::Add | Self::Remove(_) | Self::Row(..) => FieldId::Forwarding,
+            Self::Add | Self::Remove(_) | Self::Row(..) | Self::Override(_) => FieldId::Forwarding,
             Self::Agent(_) => FieldId::AgentForwarding,
-            Self::X11Mode(_) | Self::X11Screen(_) | Self::X11Display(_) => FieldId::X11,
+            Self::X11Mode(_) | Self::X11Override(_) | Self::X11Screen(_) | Self::X11Display(_) => {
+                FieldId::X11
+            }
         }
     }
 }
 
-/// The draft of a session's forwarding options.
+/// The draft of a session's forwarding options. Each is a unit the session may leave to its
+/// protocol profile (unset); the forwards are one unit, the whole list, so a list set here
+/// (an empty one included) replaces the inherited one and nothing is merged.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ForwardingForm {
-    pub rows: Vec<ForwardRow>,
-    pub agent: bool,
-    pub x11: X11Draft,
+    /// The session's own forward list; `None` inherits the whole list.
+    pub forwards: Option<Vec<ForwardRow>>,
+    /// Agent forwarding, an on/off unit like the other flags of the SSH tab.
+    pub agent: Unit<bool>,
+    pub x11: Option<X11Draft>,
 }
 
 impl ForwardingForm {
     pub fn from_options(options: &SshSessionOptions) -> Self {
-        let resolved = options.effective();
         Self {
-            rows: resolved
+            forwards: options
                 .forwards
-                .iter()
-                .map(ForwardRow::from_spec)
-                .collect(),
-            agent: resolved.agent_forwarding,
-            x11: X11Draft::from_settings(&resolved.x11),
+                .as_ref()
+                .map(|forwards| forwards.iter().map(ForwardRow::from_spec).collect()),
+            agent: Unit::new(options.agent_forwarding),
+            x11: options.x11.as_ref().map(X11Draft::from_settings),
         }
     }
 
+    /// The session's own forwards; none while the list is inherited.
+    pub fn rows(&self) -> &[ForwardRow] {
+        self.forwards.as_deref().unwrap_or_default()
+    }
+
     pub fn can_add(&self) -> bool {
-        self.rows.len() < MAX_FORWARDS
+        self.rows().len() < MAX_FORWARDS
     }
 
     pub fn edit(&mut self, edit: ForwardingEdit) {
         match edit {
             ForwardingEdit::Add => {
                 if self.can_add() {
-                    self.rows.push(ForwardRow::new(ForwardKind::Local));
+                    self.forwards
+                        .get_or_insert_with(Vec::new)
+                        .push(ForwardRow::new(ForwardKind::Local));
                 }
             }
             ForwardingEdit::Remove(index) => {
-                if index < self.rows.len() {
-                    self.rows.remove(index);
+                if let Some(rows) = &mut self.forwards
+                    && index < rows.len()
+                {
+                    rows.remove(index);
                 }
             }
             ForwardingEdit::Row(index, edit) => {
-                if let Some(row) = self.rows.get_mut(index) {
+                if let Some(row) = self.forwards.as_mut().and_then(|rows| rows.get_mut(index)) {
                     match edit {
                         RowEdit::Kind(kind) => row.set_kind(kind),
                         RowEdit::BindAddr(value) => row.bind_addr = value,
@@ -387,10 +414,36 @@ impl ForwardingForm {
                     }
                 }
             }
-            ForwardingEdit::Agent(on) => self.agent = on,
-            ForwardingEdit::X11Mode(mode) => self.x11.mode = mode,
-            ForwardingEdit::X11Screen(value) => self.x11.screen = value,
-            ForwardingEdit::X11Display(value) => self.x11.display = value,
+            ForwardingEdit::Override(inherited) => {
+                self.forwards = Some(inherited.iter().map(ForwardRow::from_spec).collect());
+            }
+            ForwardingEdit::Agent(on) => self.agent.set(on),
+            ForwardingEdit::X11Mode(mode) => {
+                self.x11.get_or_insert_with(X11Draft::default).mode = mode
+            }
+            ForwardingEdit::X11Override(settings) => {
+                self.x11 = Some(X11Draft::from_settings(&settings));
+            }
+            ForwardingEdit::X11Screen(value) => {
+                if let Some(x11) = &mut self.x11 {
+                    x11.screen = value;
+                }
+            }
+            ForwardingEdit::X11Display(value) => {
+                if let Some(x11) = &mut self.x11 {
+                    x11.display = value;
+                }
+            }
+        }
+    }
+
+    /// Unsets the unit of `field`, so it inherits.
+    pub fn reset(&mut self, field: FieldId) {
+        match field {
+            FieldId::Forwarding => self.forwards = None,
+            FieldId::AgentForwarding => self.agent.reset(),
+            FieldId::X11 => self.x11 = None,
+            _ => {}
         }
     }
 
@@ -401,7 +454,7 @@ impl ForwardingForm {
         let loopback_only = !policy.allows(FieldId::ForwardBinds);
         let mut errors = Vec::new();
         let mut accepted: Vec<PortForwardSpec> = Vec::new();
-        for (row, draft) in self.rows.iter().enumerate() {
+        for (row, draft) in self.rows().iter().enumerate() {
             let problem = match draft.spec() {
                 _ if loopback_only && draft.exposed() => Some(ForwardProblem::NonLoopbackForbidden),
                 Err(problem) => Some(problem),
@@ -426,33 +479,55 @@ impl ForwardingForm {
                     .map(|error| FormError::new(FieldId::Forwarding, ErrorKind::Forward(error))),
             );
         }
-        if policy.allows(FieldId::X11) && self.x11.settings().is_none() {
+        if policy.allows(FieldId::X11)
+            && self
+                .x11
+                .as_ref()
+                .is_some_and(|x11| x11.settings().is_none())
+        {
             errors.push(FormError::new(FieldId::X11, ErrorKind::X11ScreenInvalid));
         }
     }
 
-    /// Writes the editable, valid choices into `options`; the other options stay as they are.
+    /// Writes the editable, valid choices into `options`; the other options stay as they are,
+    /// and so does a unit the draft holds as stored.
     pub fn apply(&self, options: &mut SshSessionOptions, policy: &FieldPolicy) {
-        let resolved = options.effective();
-        if policy.allows(FieldId::Forwarding) && self.row_errors(policy).is_empty() {
-            let forwards: Vec<_> = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
-            options.forwards.write(forwards, &resolved.forwards);
+        let stored = Self::from_options(options);
+        if policy.allows(FieldId::Forwarding)
+            && self.forwards != stored.forwards
+            && self.row_errors(policy).is_empty()
+        {
+            options.forwards = self
+                .forwards
+                .as_ref()
+                .map(|rows| rows.iter().filter_map(|row| row.spec().ok()).collect());
         }
         if policy.allows(FieldId::AgentForwarding) {
-            options
-                .agent_forwarding
-                .write(self.agent, &resolved.agent_forwarding);
+            options.agent_forwarding = self.agent.stored();
         }
-        if policy.allows(FieldId::X11)
-            && let Some(x11) = self.x11.settings()
-        {
-            options.x11.write(x11, &resolved.x11);
+        if policy.allows(FieldId::X11) && self.x11 != stored.x11 {
+            match &self.x11 {
+                None => options.x11 = None,
+                Some(draft) => {
+                    if let Some(settings) = draft.settings() {
+                        options.x11 = Some(settings);
+                    }
+                }
+            }
         }
     }
 }
 
 fn message(edit: ForwardingEdit) -> Message {
     Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
+}
+
+/// `inherited`, or `value` from the built-in baseline for a form that resolves no SSH extras.
+fn inherited_or<T>(inherited: Option<Inherited<T>>, value: T) -> Inherited<T> {
+    inherited.unwrap_or(Inherited {
+        value,
+        source: FieldSource::BuiltIn,
+    })
 }
 
 pub fn view<'a>(
@@ -462,30 +537,104 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
     let quiet = FieldView::new(fields.form, &[]).with_bulk(fields.bulk);
-    let forwards = quiet.row(
-        FieldId::Forwarding,
-        strings::EDITOR_LABEL_FORWARDS,
-        strings::editor_forward_summary(form.rows.len()),
-        || forwards_view(fields, context, form),
-    );
+    let resolution = fields.form.resolution();
+    let builtin = SshExtrasSettings::builtin();
 
-    let agent = form.agent;
-    let agent_row = fields.toggle_row(
+    let agent = inherited_or(resolution.agent_forwarding(), builtin.agent_forwarding);
+    let agent_row = UnitRows::new(fields).flag(
         FieldId::AgentForwarding,
         strings::EDITOR_AGENT_FORWARDING_CHECK,
         &[strings::EDITOR_AGENT_FORWARDING_NOTE],
-        strings::on_off_label(agent).to_owned(),
-        agent,
-        Some(|on| message(ForwardingEdit::Agent(on))),
+        &form.agent,
+        &agent,
+        strings::on_off_label,
+        |on| ProtocolEdit::Ssh(SshEdit::Forwarding(ForwardingEdit::Agent(on))),
     );
 
     column![
         text(strings::EDITOR_GROUP_FORWARDING),
-        forwards,
+        forwards_row(
+            fields,
+            &quiet,
+            context,
+            form,
+            inherited_or(resolution.forwards(), builtin.forwards),
+        ),
         agent_row,
-        x11_view(fields, &quiet, &form.x11),
+        x11_view(
+            fields,
+            &quiet,
+            form.x11.as_ref(),
+            inherited_or(resolution.x11(), builtin.x11),
+        ),
     ]
     .spacing(ROW_GAP)
+    .into()
+}
+
+/// The port forwards: while inherited, the inherited list read-only with "Override"; once the
+/// session has its own list, that list to edit. A bulk edit always edits a list of its own.
+fn forwards_row<'a>(
+    fields: &FieldView<'_>,
+    quiet: &FieldView<'_>,
+    context: &EditorContext,
+    form: &ForwardingForm,
+    inherited: Inherited<Vec<PortForwardSpec>>,
+) -> Element<'a, Message> {
+    let (state, shown) = match &form.forwards {
+        None => {
+            let count = inherited.value.len();
+            (
+                UnitState::Inherited(strings::editor_inherited_caption(
+                    &strings::editor_forward_summary(count),
+                    &inherited.source,
+                )),
+                strings::editor_forwards_inherited(count),
+            )
+        }
+        Some(rows) if rows.is_empty() => (
+            UnitState::Set,
+            strings::EDITOR_FORWARDS_OVERRIDDEN_NONE.to_owned(),
+        ),
+        Some(rows) => (
+            UnitState::Set,
+            format!(
+                "{} - {}",
+                strings::EDITOR_FORWARDS_OVERRIDDEN,
+                strings::editor_forward_summary(rows.len())
+            ),
+        ),
+    };
+    let header = shown.clone();
+    quiet.unit_row(
+        FieldId::Forwarding,
+        strings::EDITOR_LABEL_FORWARDS,
+        &state,
+        shown,
+        || {
+            if fields.is_bulk() {
+                return forwards_view(fields, context, form);
+            }
+            let body = match &form.forwards {
+                None => inherited_view(inherited.value),
+                Some(_) => forwards_view(fields, context, form),
+            };
+            column![text(header).size(12), body].spacing(4).into()
+        },
+    )
+}
+
+/// The inherited forwards, one line each, and the button that copies them to edit.
+fn inherited_view<'a>(inherited: Vec<PortForwardSpec>) -> Element<'a, Message> {
+    let mut list = column![].spacing(4);
+    for spec in &inherited {
+        list = list.push(note(strings::editor_forward_line(spec)));
+    }
+    list.push(
+        key_button(text(strings::EDITOR_FORWARDS_OVERRIDE))
+            .style(style::button_secondary)
+            .on_press(message(ForwardingEdit::Override(inherited))),
+    )
     .into()
 }
 
@@ -498,7 +647,7 @@ fn forwards_view<'a>(
     if fields.form.field_state(FieldId::ForwardBinds) == RowState::AdminLocked {
         list = list.push(note(strings::EDITOR_FORWARD_BINDS_LOCKED));
     }
-    for (index, draft) in form.rows.iter().enumerate() {
+    for (index, draft) in form.rows().iter().enumerate() {
         let problems: Vec<ForwardProblem> = fields
             .errors
             .iter()
@@ -622,32 +771,55 @@ fn forward_view<'a>(
         .into()
 }
 
+/// The X11 mode and, for a mode the session sets that is not off, its screen and X server. An
+/// inherited mode shows where it comes from; choosing a mode starts the session's own unit from
+/// the inherited settings.
 fn x11_view<'a>(
     fields: &FieldView<'_>,
     quiet: &FieldView<'_>,
-    x11: &X11Draft,
+    x11: Option<&X11Draft>,
+    inherited: Inherited<X11Settings>,
 ) -> Element<'a, Message> {
-    let mode = x11.mode;
+    let set = x11.is_some();
+    let mode = x11.map_or(inherited.value.mode, |draft| draft.mode);
     let modes = [X11Mode::Off, X11Mode::Untrusted, X11Mode::Trusted]
         .map(|value| Choice {
             value,
             label: strings::x11_mode_label(value).to_owned(),
         })
         .to_vec();
-    let mut content = column![quiet.row(
+    let unit = UnitState::new(set, || {
+        strings::editor_inherited_caption(
+            strings::x11_mode_label(inherited.value.mode),
+            &inherited.source,
+        )
+    });
+    let start = inherited.value;
+    let mut content = column![quiet.unit_row(
         FieldId::X11,
         strings::EDITOR_LABEL_X11,
+        &unit,
         strings::x11_mode_label(mode).to_owned(),
-        move || quiet.choice(FieldId::X11, modes, Some(&mode), |value| message(
-            ForwardingEdit::X11Mode(value)
-        )),
+        move || quiet.choice(FieldId::X11, modes, Some(&mode), move |value| {
+            if set {
+                message(ForwardingEdit::X11Mode(value))
+            } else {
+                message(ForwardingEdit::X11Override(X11Settings {
+                    mode: value,
+                    ..start.clone()
+                }))
+            }
+        }),
     )]
     .spacing(ROW_GAP);
     let shown = !fields.unchanged(FieldId::X11);
-    if shown && let Some(warning) = x11.warning() {
+    if shown && let Some(warning) = X11Draft::warning_for(mode) {
         content = content.push(text(warning).style(text::danger));
     }
-    if shown && mode != X11Mode::Off {
+    if shown
+        && let Some(x11) = x11
+        && mode != X11Mode::Off
+    {
         let (fields, quiet) = (fields.dependent(), quiet.dependent());
         let (screen, display) = (x11.screen.clone(), x11.display.clone());
         content = content
@@ -735,7 +907,7 @@ mod tests {
 
     fn form_with(rows: &[ForwardRow]) -> ForwardingForm {
         ForwardingForm {
-            rows: rows.to_vec(),
+            forwards: Some(rows.to_vec()),
             ..Default::default()
         }
     }
@@ -851,8 +1023,8 @@ mod tests {
 
         form.apply(&mut saved, &FieldPolicy::default());
 
-        assert!(form.rows.is_empty());
-        assert!(!form.agent);
+        assert!(form.rows().is_empty());
+        assert!(!form.agent.is_set());
         assert!(
             saved.is_default(),
             "nothing is written for untouched options"
@@ -1027,20 +1199,24 @@ mod tests {
             assert!(form.can_add());
             form.edit(ForwardingEdit::Add);
         }
-        assert_eq!(form.rows.len(), MAX_FORWARDS);
+        assert_eq!(form.rows().len(), MAX_FORWARDS);
         assert!(!form.can_add());
 
         form.edit(ForwardingEdit::Add);
-        assert_eq!(form.rows.len(), MAX_FORWARDS, "the 33rd is refused");
+        assert_eq!(form.rows().len(), MAX_FORWARDS, "the 33rd is refused");
 
-        form.rows[1].target_host = "second".into();
+        form.forwards.as_mut().expect("own list")[1].target_host = "second".into();
         form.edit(ForwardingEdit::Remove(0));
-        assert_eq!(form.rows.len(), MAX_FORWARDS - 1);
-        assert_eq!(form.rows[0].target_host, "second");
+        assert_eq!(form.rows().len(), MAX_FORWARDS - 1);
+        assert_eq!(form.rows()[0].target_host, "second");
         assert!(form.can_add());
 
         form.edit(ForwardingEdit::Remove(99));
-        assert_eq!(form.rows.len(), MAX_FORWARDS - 1, "no such row, no change");
+        assert_eq!(
+            form.rows().len(),
+            MAX_FORWARDS - 1,
+            "no such row, no change"
+        );
     }
 
     #[test]
@@ -1084,14 +1260,10 @@ mod tests {
 
     #[test]
     fn the_trusted_mode_carries_the_warning_the_connection_shows() {
-        let mut draft = X11Draft::default();
-        assert_eq!(draft.warning(), None);
-        draft.mode = X11Mode::Untrusted;
-        assert_eq!(draft.warning(), None);
-        draft.mode = X11Mode::Trusted;
-
+        assert_eq!(X11Draft::warning_for(X11Mode::Off), None);
+        assert_eq!(X11Draft::warning_for(X11Mode::Untrusted), None);
         assert_eq!(
-            draft.warning(),
+            X11Draft::warning_for(X11Mode::Trusted),
             Some(transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING)
         );
     }
@@ -1099,6 +1271,9 @@ mod tests {
     #[test]
     fn a_bad_screen_is_an_error_and_an_empty_display_stores_none() {
         let mut form = ForwardingForm::default();
+        form.edit(ForwardingEdit::X11Screen("ignored".to_owned()));
+        assert_eq!(form.x11, None, "no screen without a unit of its own");
+        form.edit(ForwardingEdit::X11Mode(X11Mode::Untrusted));
         form.edit(ForwardingEdit::X11Screen("two".to_owned()));
         let mut errors = Vec::new();
         form.validate(&FieldPolicy::default(), &mut errors);
@@ -1109,7 +1284,11 @@ mod tests {
 
         form.edit(ForwardingEdit::X11Screen(String::new()));
         form.edit(ForwardingEdit::X11Display("  ".to_owned()));
-        let settings = form.x11.settings().expect("an empty screen is screen 0");
+        let settings = form
+            .x11
+            .as_ref()
+            .and_then(X11Draft::settings)
+            .expect("an empty screen is screen 0");
         assert_eq!(settings.screen, 0);
         assert_eq!(settings.display_override, None);
     }
@@ -1239,21 +1418,32 @@ mod tests {
         assert!(policy.allows(FieldId::ForwardBinds));
     }
 
-    /// How many controls the group should offer Tab: per forward the kind list, the listen
-    /// address and port, the target host and port (not for a dynamic one), the allow check,
-    /// the SOCKS check (dynamic only) and Remove; then Add, the agent check, the X11 mode and,
-    /// with X11 on, the screen and the server.
+    /// How many controls the group should offer Tab. An inherited list offers Override; a list of
+    /// the session's own offers per forward the kind list, the listen address and port, the
+    /// target host and port (not for a dynamic one), the allow check, the SOCKS check (dynamic
+    /// only) and Remove, then Add and Reset. Then the agent check, the X11 mode and, with X11 set
+    /// and on, the screen and the server; each set unit adds its Reset.
     fn expected_stops(form: &ForwardingForm) -> usize {
-        let rows: usize = form
-            .rows
-            .iter()
-            .map(|row| match row.kind {
-                ForwardKind::Dynamic => 3 + 1 + 1 + 1 + usize::from(row.socks_auth),
-                ForwardKind::Local | ForwardKind::Remote => 3 + 2 + 1 + 1,
-            })
-            .sum();
-        let x11 = if form.x11.mode == X11Mode::Off { 1 } else { 3 };
-        rows + usize::from(form.can_add()) + 1 + x11
+        let forwards = match &form.forwards {
+            None => 1,
+            Some(rows) => {
+                rows.iter()
+                    .map(|row| match row.kind {
+                        ForwardKind::Dynamic => 3 + 1 + 1 + 1 + usize::from(row.socks_auth),
+                        ForwardKind::Local | ForwardKind::Remote => 3 + 2 + 1 + 1,
+                    })
+                    .sum::<usize>()
+                    + usize::from(form.can_add())
+                    + 1
+            }
+        };
+        let agent = 1 + usize::from(form.agent.is_set());
+        let x11 = match &form.x11 {
+            None => 1,
+            Some(x11) if x11.mode == X11Mode::Off => 2,
+            Some(_) => 4,
+        };
+        forwards + agent + x11
     }
 
     #[test]
@@ -1274,7 +1464,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_group_offers_add_the_agent_check_and_the_x11_mode() {
+    fn an_inherited_group_offers_override_the_agent_check_and_the_x11_mode() {
         let session_form = SessionForm::new_session(None, FieldPolicy::default());
         let fields = FieldView::new(&session_form, &[]);
         let forwarding = ForwardingForm::default();
@@ -1301,7 +1491,7 @@ mod tests {
             .len();
 
         assert_eq!(stops, expected_stops(&forwarding));
-        assert_eq!(stops, MAX_FORWARDS * 7 + 1 + 1);
+        assert_eq!(stops, MAX_FORWARDS * 7 + 1 + 1 + 1, "Reset, agent, X11");
     }
 
     fn socks_row(auth: bool, credential: Option<CredentialRef>) -> ForwardRow {
@@ -1327,7 +1517,11 @@ mod tests {
         let mut form = form_with(&[socks_row(true, Some(credential))]);
         form.edit(ForwardingEdit::Row(0, RowEdit::SocksAuth(false)));
         form.edit(ForwardingEdit::Row(0, RowEdit::SocksAuth(true)));
-        assert_eq!(form.rows[0].credential, Some(credential), "kept while off");
+        assert_eq!(
+            form.rows()[0].credential,
+            Some(credential),
+            "kept while off"
+        );
         let other = CredentialRef::random();
         form.edit(ForwardingEdit::Row(
             0,
@@ -1385,6 +1579,260 @@ mod tests {
             ));
             form.apply(&mut stored, &FieldPolicy::default());
             assert_eq!(stored.forwards.as_ref().map(Vec::len), Some(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod inherit_tests {
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Element, Rectangle};
+    use transitus_core::model::{Session, SshExtrasOverrides, SshProtocolProfile};
+    use transitus_core::profiles::{ProfileStore, Profiles};
+
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::dialogs::session_editor::form::SessionForm;
+    use crate::dialogs::session_editor::store::EditorStore;
+    use crate::dialogs::session_editor::store::test_support::{folder, ssh_session, store_with};
+    use crate::panels::focus_probe::Probe;
+
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn group<'a>(form: &SessionForm, context: &EditorContext) -> Element<'a, Message> {
+        view(
+            &FieldView::new(form, &[]),
+            context,
+            &form.protocols().ssh.forwarding,
+        )
+    }
+
+    fn texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+        let mut texts = Texts(Vec::new());
+        Probe::new(group(form, context)).operate(&mut texts);
+        texts.0
+    }
+
+    fn forward(port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: port,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    /// A store whose default SSH profile forwards two ports, turns the agent on and asks for
+    /// untrusted X11 on screen 1; and the context read from it.
+    fn lab() -> (tempfile::TempDir, EditorContext) {
+        let (dir, _store) = store_with(&[], &[]);
+        let profile = SshProtocolProfile {
+            ssh_extras: SshExtrasOverrides {
+                forwards: Some(vec![forward(15432), forward(15433)]),
+                agent_forwarding: Some(true),
+                x11: Some(X11Settings {
+                    mode: X11Mode::Untrusted,
+                    screen: 1,
+                    display_override: None,
+                }),
+                ..SshExtrasOverrides::default()
+            },
+            ..SshProtocolProfile::empty("Lab".to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        Profiles::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .set_default(Some(profile.id))
+            .expect("default");
+        let context = EditorStore::open(dir.path())
+            .expect("open")
+            .load_data(None, None)
+            .expect("load")
+            .context;
+        (dir, context)
+    }
+
+    fn opened(session: &Session, context: &EditorContext, policy: FieldPolicy) -> SessionForm {
+        let mut form = SessionForm::from_session(session, policy);
+        form.set_parents(context.parents.clone());
+        form
+    }
+
+    fn edit(form: &mut SessionForm, edit: ForwardingEdit) {
+        form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
+            .expect("editable");
+    }
+
+    fn options(form: &SessionForm) -> SshSessionOptions {
+        form.new_session_record()
+            .protocol
+            .ssh()
+            .expect("ssh")
+            .options
+            .clone()
+    }
+
+    fn inherited_list(form: &SessionForm) -> Vec<PortForwardSpec> {
+        form.resolution().forwards().expect("ssh extras").value
+    }
+
+    fn source(form: &SessionForm) -> FieldSource {
+        form.resolution().forwards().expect("ssh extras").source
+    }
+
+    #[test]
+    fn the_forwards_row_says_inherited_overridden_or_overridden_none() {
+        let (_dir, context) = lab();
+        let session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        let mut form = opened(&session, &context, FieldPolicy::default());
+        let shows =
+            |form: &SessionForm, text: &str| texts(form, &context).contains(&text.to_owned());
+
+        assert!(
+            shows(&form, "inherited (2)"),
+            "{:?}",
+            texts(&form, &context)
+        );
+        let caption = strings::editor_inherited_caption("2 port forwards", &source(&form));
+        assert!(shows(&form, &caption));
+        assert_eq!(options(&form).forwards, None);
+
+        let list = inherited_list(&form);
+        edit(&mut form, ForwardingEdit::Override(list));
+        edit(&mut form, ForwardingEdit::Add);
+        edit(
+            &mut form,
+            ForwardingEdit::Row(2, RowEdit::TargetHost("web".to_owned())),
+        );
+        edit(
+            &mut form,
+            ForwardingEdit::Row(2, RowEdit::TargetPort("80".to_owned())),
+        );
+        assert_eq!(options(&form).forwards.map(|list| list.len()), Some(3));
+        assert!(shows(&form, "overridden - 3 port forwards"));
+
+        for _ in 0..3 {
+            edit(&mut form, ForwardingEdit::Remove(0));
+        }
+        assert_eq!(options(&form).forwards, Some(Vec::new()));
+        assert!(shows(&form, strings::EDITOR_FORWARDS_OVERRIDDEN_NONE));
+
+        form.edit(Edit::Inherit(FieldId::Forwarding))
+            .expect("reset");
+        assert_eq!(options(&form).forwards, None);
+        assert!(shows(&form, "inherited (2)"));
+    }
+
+    #[test]
+    fn override_then_reset_drops_the_list_and_an_empty_list_survives_a_save() {
+        let (_dir, context) = lab();
+        let session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        let mut form = opened(&session, &context, FieldPolicy::default());
+
+        let list = inherited_list(&form);
+        edit(&mut form, ForwardingEdit::Override(list));
+        assert_eq!(options(&form).forwards.map(|list| list.len()), Some(2));
+        form.edit(Edit::Inherit(FieldId::Forwarding))
+            .expect("reset");
+        assert_eq!(options(&form).forwards, None);
+
+        edit(&mut form, ForwardingEdit::Override(Vec::new()));
+        let saved = form.new_session_record();
+        let file = toml::to_string_pretty(&saved).expect("toml");
+        let back: Session = toml::from_str(&file).expect("read back");
+        assert_eq!(
+            back.protocol.ssh().expect("ssh").options.forwards,
+            Some(Vec::new()),
+            "explicitly no forwards"
+        );
+        let reopened = opened(&back, &context, FieldPolicy::default());
+        assert_eq!(
+            reopened.protocols().ssh.forwarding.forwards,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn agent_and_x11_inherit_until_set_and_a_reset_unsets_them() {
+        let (_dir, context) = lab();
+        let session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        let mut form = opened(&session, &context, FieldPolicy::default());
+        let from = source(&form);
+        let shown = texts(&form, &context);
+        assert!(shown.contains(&strings::editor_inherited_caption("On", &from)));
+        assert!(shown.contains(&strings::editor_inherited_caption("Untrusted", &from)));
+        assert_eq!(
+            (options(&form).agent_forwarding, options(&form).x11),
+            (None, None)
+        );
+
+        edit(&mut form, ForwardingEdit::Agent(false));
+        let inherited = form.resolution().x11().expect("x11").value;
+        edit(
+            &mut form,
+            ForwardingEdit::X11Override(X11Settings {
+                mode: X11Mode::Trusted,
+                ..inherited
+            }),
+        );
+        let set = options(&form);
+        assert_eq!(set.agent_forwarding, Some(false));
+        assert_eq!(
+            set.x11.map(|x11| (x11.mode, x11.screen)),
+            Some((X11Mode::Trusted, 1)),
+            "the override starts from the inherited screen"
+        );
+
+        form.edit(Edit::Inherit(FieldId::AgentForwarding))
+            .expect("reset");
+        form.edit(Edit::Inherit(FieldId::X11)).expect("reset");
+        assert_eq!(
+            (options(&form).agent_forwarding, options(&form).x11),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn locked_forwarding_rows_stay_locked_in_session_and_profile_mode() {
+        let (_dir, context) = lab();
+        let locked =
+            || FieldPolicy::locking([FieldId::Forwarding, FieldId::AgentForwarding, FieldId::X11]);
+        let session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        let forms = [
+            opened(&session, &context, locked()),
+            SessionForm::for_profile(&SshProtocolProfile::empty("P".to_owned()), locked()),
+        ];
+        for mut form in forms {
+            for field in [FieldId::Forwarding, FieldId::AgentForwarding, FieldId::X11] {
+                assert!(form.edit(Edit::Inherit(field)).is_err(), "{field:?}");
+            }
+            let refused = form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(
+                ForwardingEdit::Override(Vec::new()),
+            ))));
+            assert!(refused.is_err());
+            assert!(
+                Ui::new(group(&form, &context)).focusables().is_empty(),
+                "nothing to press"
+            );
+            let badges = texts(&form, &context)
+                .iter()
+                .filter(|text| *text == strings::LOCKED_BADGE)
+                .count();
+            assert_eq!(badges, 3, "{:?}", form.mode());
         }
     }
 }

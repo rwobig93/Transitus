@@ -113,6 +113,9 @@ const PADDING: f32 = 16.0;
 /// The kind of the discard question popup.
 const DISCARD_POPUP: &str = "session-editor-discard";
 
+/// The kind of the question before the cleartext opt-in is turned on.
+const CLEARTEXT_POPUP: &str = "session-editor-cleartext";
+
 /// The focus ids of one editor's controls. A focus operation reaches every open window, so each
 /// editor numbers its own and focusing one window's name field leaves the others alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +199,13 @@ pub enum Message {
     /// "Manage credentials..." under the credential picker: the app opens the credential
     /// manager over the dialog and hands the changed list back ([`SessionEditor::set_credentials`]).
     ManageCredentials,
+    /// The cleartext opt-in was ticked: ask before it is turned on.
+    AskCleartext,
+    /// The answer to the cleartext question: `true` turns the opt-in on.
+    CleartextAnswered(bool),
+    /// After a save refused because the session connects through itself by what it inherits:
+    /// set it to connect directly.
+    ConnectDirectly,
     Save,
     /// Cancel or close; asks first when there are unsaved changes.
     Cancel,
@@ -480,6 +490,23 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::KeepEditing) => {
                 state.keep_editing();
+                focus = iced::widget::operation::focus(self.ids.save.clone());
+                false
+            }
+            (DialogState::Ready(state), Message::AskCleartext) => {
+                state.ask_cleartext();
+                if state.is_confirming_cleartext() {
+                    // "Cancel" takes focus; turning the opt-in on needs a deliberate move.
+                    focus = popup::focus(CLEARTEXT_POPUP);
+                }
+                false
+            }
+            (DialogState::Ready(state), Message::CleartextAnswered(allow)) => {
+                state.answer_cleartext(allow);
+                false
+            }
+            (DialogState::Ready(state), Message::ConnectDirectly) => {
+                state.connect_directly();
                 focus = iced::widget::operation::focus(self.ids.save.clone());
                 false
             }
@@ -793,6 +820,9 @@ impl Dialog {
             DialogState::Ready(state) if state.is_confirming_discard() => keys
                 .cancel(Message::KeepEditing)
                 .default_action(Message::KeepEditing),
+            DialogState::Ready(state) if state.is_confirming_cleartext() => keys
+                .cancel(Message::CleartextAnswered(false))
+                .default_action(Message::CleartextAnswered(false)),
             DialogState::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
         }
     }
@@ -900,6 +930,13 @@ fn ready_view<'a>(
     if let Some(reason) = state.save_error() {
         notes = notes.push(text(reason.to_owned()).style(text::danger));
     }
+    if let Some(name) = state.loop_fix() {
+        notes = notes.push(
+            key_button(text(strings::editor_connect_directly(name)))
+                .style(style::button_secondary)
+                .on_press(Message::ConnectDirectly),
+        );
+    }
 
     let buttons = row![
         space::horizontal(),
@@ -918,9 +955,30 @@ fn ready_view<'a>(
         .into();
     if state.is_confirming_discard() {
         popup::over(form, discard_question())
+    } else if state.is_confirming_cleartext() {
+        popup::over(form, cleartext_question())
     } else {
         form
     }
+}
+
+/// The question before the cleartext opt-in is turned on, stating the risk. "Cancel" is its safe
+/// answer and leaves the row as it was.
+fn cleartext_question() -> Popup<'static, Message> {
+    Popup::new(
+        CLEARTEXT_POPUP,
+        strings::EDITOR_CLEARTEXT_TITLE,
+        Message::CleartextAnswered(false),
+    )
+    .text(strings::EDITOR_CLEARTEXT_PROMPT)
+    .button(PopupButton::new(strings::EDITOR_CANCEL, Message::CleartextAnswered(false)).safe())
+    .button(
+        PopupButton::new(
+            strings::EDITOR_CLEARTEXT_ALLOW,
+            Message::CleartextAnswered(true),
+        )
+        .danger(),
+    )
 }
 
 /// The General tab of a profile mode form, for the protocol profile editor. The rows send the
@@ -1309,6 +1367,96 @@ mod tests {
     }
 
     #[test]
+    fn the_cleartext_question_keeps_the_row_on_escape_and_enter_and_allowing_needs_focus() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let _ = editor.update(Message::Edit(Edit::Kind(ProtocolKind::Ftp)));
+        let stored = |editor: &SessionEditor| match editor
+            .state()
+            .expect("open")
+            .form()
+            .new_session_record()
+            .protocol
+        {
+            ProtocolConfig::Ftp(config) => config.allow_cleartext_credential,
+            other => panic!("ftp, got {other:?}"),
+        };
+
+        let asked = editor.update(Message::AskCleartext);
+        assert!(editor.state().expect("open").is_confirming_cleartext());
+        assert_eq!(asked.units(), 1, "the safe answer takes focus");
+        {
+            let mut ui = view(&editor);
+            assert_eq!(
+                names(&ui.send(&[press(Named::Escape, false)], None)),
+                ["CleartextAnswered(false)"]
+            );
+            let mut ui = view(&editor);
+            assert_eq!(names(&ui.tap(Named::Enter)), ["CleartextAnswered(false)"]);
+            let mut ui = view(&editor);
+            ui.focus(popup::focus_id(CLEARTEXT_POPUP));
+            ui.tab();
+            assert_eq!(names(&ui.tap(Named::Enter)), ["CleartextAnswered(true)"]);
+        }
+
+        let _ = editor.update(Message::CleartextAnswered(false));
+        assert!(!editor.state().expect("open").is_confirming_cleartext());
+        assert_eq!(stored(&editor), None, "cancel stores nothing");
+        let _ = editor.update(Message::AskCleartext);
+        let _ = editor.update(Message::CleartextAnswered(true));
+        assert_eq!(stored(&editor), Some(true));
+    }
+
+    #[test]
+    fn a_loop_through_the_profile_offers_connect_directly_under_the_reason() {
+        use transitus_core::model::{ConnectThroughOverrides, ProxyRef, SshProtocolProfile};
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        let lab = folder("Lab", None);
+        let mut s = ssh_session("S", lab.id, "s.example");
+        if let ProtocolConfig::Ssh(config) = &mut s.protocol {
+            config.proxy = Some(ProxyRef::http("proxy.example", 3128, None).into());
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&s));
+        let profile = SshProtocolProfile {
+            connect_through: ConnectThroughOverrides {
+                connect_through: Some(ProxyRef::Session(s.id).into()),
+            },
+            ..SshProtocolProfile::empty("Through S".to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        Profiles::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .set_default(Some(profile.id))
+            .expect("default");
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let _load = editor.open_edit(s.id, Vec::new(), FieldPolicy::default(), None);
+        loaded(&mut editor, &store, Some(s.id));
+        let _ = editor.update(Message::Edit(Edit::Inherit(FieldId::Jump)));
+
+        let _ = editor.update(Message::Save);
+        assert!(editor.dialog.is_some(), "refused");
+        let fix = strings::editor_connect_directly("S");
+        let stops = view(&editor).focusables().len();
+        let pressed = (1..=stops).any(|stop| {
+            let mut ui = view(&editor);
+            for _ in 0..stop {
+                ui.tab();
+            }
+            names(&ui.tap(Named::Space)) == ["ConnectDirectly"]
+        });
+        assert!(pressed, "the fix button {fix:?} is a Tab stop");
+
+        let _ = editor.update(Message::ConnectDirectly);
+        let _ = editor.update(Message::Save);
+        assert!(editor.dialog.is_none(), "saved and closed");
+    }
+
+    #[test]
     fn a_failed_dialog_closes_with_enter_or_escape_and_starts_on_close() {
         let mut editor = SessionEditor::default();
         let _task = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
@@ -1475,10 +1623,11 @@ mod tests {
     fn tab_reaches_every_field_of_each_connect_through_kind() {
         let lab = folder("Lab", None);
         let (_dir, mut editor) = ready_editor(&lab);
-        let direct = view(&editor).focusables().len();
+        let inherited = view(&editor).focusables().len();
 
-        // (kind, fields below the choice): the filter (the picker has no session to offer here); host, port, user, credential; and
-        // the SOCKS version as well.
+        // (kind, controls below the choice): the filter (the picker has no session to offer here);
+        // host, port, user, credential; and the SOCKS version as well. A chosen kind also has the
+        // reset button.
         for (kind, extra) in [
             (JumpKind::Session, 1),
             (JumpKind::Http, 4),
@@ -1487,7 +1636,7 @@ mod tests {
             let _ = editor.update(Message::Edit(Edit::JumpKind(kind)));
             let mut ui = view(&editor);
             let order = ui.focusables();
-            assert_eq!(order.len(), direct + extra, "{kind:?}");
+            assert_eq!(order.len(), inherited + 1 + extra, "{kind:?}");
 
             let mut seen = Vec::new();
             for _ in 0..order.len() {
@@ -1497,7 +1646,9 @@ mod tests {
             assert_eq!(seen, (0..order.len()).collect::<Vec<_>>(), "{kind:?}");
         }
         let _ = editor.update(Message::Edit(Edit::JumpKind(JumpKind::Direct)));
-        assert_eq!(view(&editor).focusables().len(), direct);
+        assert_eq!(view(&editor).focusables().len(), inherited + 1);
+        let _ = editor.update(Message::Edit(Edit::Inherit(FieldId::Jump)));
+        assert_eq!(view(&editor).focusables().len(), inherited);
     }
 
     #[test]

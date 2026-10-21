@@ -142,12 +142,15 @@ impl fmt::Display for ProtocolKind {
 }
 
 /// The rows of the protocol tabs that are inheritable units: the ones "Reset to inherited"
-/// takes back to the inherited value through [`ProtocolEdit::Reset`].
-const UNIT_FIELDS: [FieldId; 26] = [
+/// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
+/// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
+/// reset through `SshForm::reset` too.
+const UNIT_FIELDS: [FieldId; 27] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
     FieldId::SshTransferMode,
+    FieldId::AgentForwarding,
     FieldId::TelnetTerminalType,
     FieldId::SerialBaudRate,
     FieldId::SerialDataBits,
@@ -324,6 +327,15 @@ impl SshForm {
             FieldId::SshAuthMethod => self.auth_method.reset(),
             FieldId::SshDelegation => self.delegate_credentials.reset(),
             FieldId::SshTransferMode => self.transfer_mode.reset(),
+            FieldId::Forwarding | FieldId::AgentForwarding | FieldId::X11 => {
+                self.forwarding.reset(field);
+            }
+            FieldId::SshSmartCardKey => self.smartcard_key = None,
+            // The profile id and the inline set are one unit.
+            FieldId::SshProfile | FieldId::SshAlgorithms => {
+                self.algorithms.reset();
+                self.algorithm_profile = None;
+            }
             _ => {}
         }
     }
@@ -1097,14 +1109,6 @@ pub struct FtpForm {
     /// Empty is "explicitly none": the user name of the credential.
     pub username: Unit<String>,
     pub passive: Unit<bool>,
-}
-
-impl Unit<FtpSecurity> {
-    /// The port the security of this unit uses unless the session names one; an unset unit takes
-    /// the built-in security.
-    pub fn default_port(&self) -> u16 {
-        self.get().copied().unwrap_or_default().default_port()
-    }
 }
 
 impl FtpForm {
@@ -3662,14 +3666,20 @@ mod tests {
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::PublicKey)));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
+        // The agent row is tri-state: unticking stores an explicit off.
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Forwarding(
+            ForwardingEdit::Agent(false),
+        )));
         let changed = saved(&forms, blank.clone());
         let ssh = changed.ssh().expect("ssh");
         assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
         assert_eq!(ssh.options.delegate_credentials, Some(false));
+        assert_eq!(ssh.options.agent_forwarding, Some(false));
         assert_eq!(ssh.transfer_mode, None, "an untouched unit stays unset");
 
         forms.edit(ProtocolEdit::Reset(FieldId::SshAuthMethod));
         forms.edit(ProtocolEdit::Reset(FieldId::SshDelegation));
+        forms.edit(ProtocolEdit::Reset(FieldId::AgentForwarding));
         assert_eq!(saved(&forms, blank.clone()), blank, "reset: unset again");
     }
 
@@ -3753,6 +3763,10 @@ mod tests {
             (
                 Ssh,
                 ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)),
+            ),
+            (
+                Ssh,
+                ProtocolEdit::Ssh(SshEdit::Forwarding(ForwardingEdit::Agent(false))),
             ),
             (
                 Telnet,
@@ -3913,16 +3927,6 @@ mod tests {
         let mut config = ProtocolConfig::Sftp(stored.clone());
         forms.apply(&mut config, &none());
         assert_eq!(config, ProtocolConfig::Sftp(stored));
-    }
-
-    #[test]
-    fn the_ftp_security_unit_names_the_port_of_the_security_it_holds() {
-        let mut unit = Unit::<FtpSecurity>::default();
-        assert_eq!(unit.default_port(), 21, "the built-in security");
-
-        unit.set(FtpSecurity::ImplicitTls);
-
-        assert_eq!(unit.default_port(), 990);
     }
 
     /// The rows as the user sees them.

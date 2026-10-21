@@ -304,9 +304,6 @@ mod tests {
         fn has_session(&self, _: SessionId) -> bool {
             false
         }
-        fn jump_of(&self, _: SessionId) -> Option<SessionId> {
-            None
-        }
     }
 
     #[test]

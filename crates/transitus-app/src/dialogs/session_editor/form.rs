@@ -19,11 +19,9 @@ use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 use transitus_term::session_log::SessionLogPolicy;
 
-use super::general::{GeneralForm, JumpDraft};
+use super::general::{CredentialUnit, GeneralForm, JumpDraft};
 use super::inherit::{ParentProfiles, Resolution};
-use super::protocol_tabs::{
-    DriveProblem, FtpEdit, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config,
-};
+use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
@@ -46,6 +44,8 @@ pub enum FieldId {
     Host,
     Port,
     Credential,
+    /// Telnet, FTP and VNC: an inherited credential may cross an unencrypted connection.
+    CleartextCredential,
     Jump,
     JumpSession,
     ProxyHost,
@@ -124,6 +124,7 @@ impl FieldId {
                 | Self::Host
                 | Self::Port
                 | Self::Credential
+                | Self::CleartextCredential
                 | Self::Jump
                 | Self::JumpSession
                 | Self::ProxyHost
@@ -255,7 +256,6 @@ pub enum ErrorKind {
     PortInvalid,
     JumpSelf,
     JumpMissing,
-    JumpLoop,
     ProxyHostEmpty,
     ProxyHostInvalid,
     ProxyPortInvalid,
@@ -311,8 +311,12 @@ pub enum Edit {
     /// A row goes back to the value it inherits (its unit is removed).
     Inherit(FieldId),
     Host(String),
+    /// The typed port; stores it even while it is not a number (validation reports that).
     Port(String),
+    /// A credential picked from the list; `None` is the explicit "no credential".
     Credential(Option<CredentialRef>),
+    /// The cleartext opt-in; `None` inherits.
+    Cleartext(Option<bool>),
     Jump(JumpDraft),
     /// The kind of hop to connect through; a proxy draft already typed carries over between the
     /// HTTP and SOCKS kinds.
@@ -340,6 +344,7 @@ impl Edit {
             Self::Host(_) => FieldId::Host,
             Self::Port(_) => FieldId::Port,
             Self::Credential(_) => FieldId::Credential,
+            Self::Cleartext(_) => FieldId::CleartextCredential,
             Self::Jump(_) | Self::JumpKind(_) => FieldId::Jump,
             Self::Proxy(edit) => edit.field(),
             Self::Terminal(edit) => edit.field(),
@@ -353,21 +358,6 @@ impl Edit {
 /// or the protocol of an existing session).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejected(pub FieldId);
-
-/// Writing a draft value into an inheritable unit of the stored session (`None` inherits).
-pub trait UnitWrite<T> {
-    /// Stores `value` unless the unit already resolves to it (`resolved`), so a field left as
-    /// it was keeps its stored form and an inheriting unit stays unset.
-    fn write(&mut self, value: T, resolved: &T);
-}
-
-impl<T: PartialEq> UnitWrite<T> for Option<T> {
-    fn write(&mut self, value: T, resolved: &T) {
-        if value != *resolved {
-            *self = Some(value);
-        }
-    }
-}
 
 /// The editor's draft of one session.
 #[derive(Clone, Debug)]
@@ -537,6 +527,16 @@ impl SessionForm {
     fn reset_unit(&mut self, field: FieldId) {
         match field {
             FieldId::TabTitle => self.general.tab_title.reset(),
+            FieldId::Port | FieldId::Credential | FieldId::CleartextCredential | FieldId::Jump => {
+                self.general.reset(field);
+            }
+            // The SSH tab resets these itself, as it does through `ProtocolEdit::Reset`.
+            FieldId::Forwarding
+            | FieldId::AgentForwarding
+            | FieldId::X11
+            | FieldId::SshSmartCardKey
+            | FieldId::SshProfile
+            | FieldId::SshAlgorithms => self.protocols.edit(ProtocolEdit::Reset(field)),
             other => self.general.terminal.reset(other),
         }
     }
@@ -556,22 +556,17 @@ impl SessionForm {
             Edit::ProtocolProfile(profile) => self.general.protocol_profile = profile,
             Edit::Inherit(field) => self.reset_unit(field),
             Edit::Host(value) => self.general.host = value,
-            Edit::Port(value) => self.general.port = value,
-            Edit::Credential(credential) => self.general.credential = credential,
+            Edit::Port(value) => self.general.port = Some(value),
+            Edit::Credential(entry) => self.general.credential = CredentialUnit::chosen(entry),
+            Edit::Cleartext(on) => self.general.cleartext = on,
             Edit::Jump(jump) => self.general.jump = jump,
-            Edit::JumpKind(kind) => self.general.set_jump_kind(kind),
+            Edit::JumpKind(kind) => {
+                let inherited = self.resolution.connect_through().map(|unit| unit.value);
+                self.general.set_jump_kind(kind, inherited.as_ref());
+            }
             Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
             Edit::TabTitle(edit) => self.general.tab_title.edit(edit),
-            Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(security))) => {
-                // A port still at the old security's default follows to the new one's.
-                let old = self.protocols.ftp.security.default_port().to_string();
-                if self.policy.allows(FieldId::Port) && self.general.port.trim() == old {
-                    self.general.port = security.default_port().to_string();
-                }
-                self.protocols
-                    .edit(ProtocolEdit::Ftp(FtpEdit::Security(security)));
-            }
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
     }
@@ -592,7 +587,6 @@ impl SessionForm {
         }
         self.general.apply(session, &self.policy);
         self.protocols.apply(&mut session.protocol, &self.policy);
-        self.general.apply_port(session, &self.policy);
     }
 
     /// The session a new form creates; validate first. A form without a folder makes a top-level
@@ -639,9 +633,6 @@ mod tests {
         }
         fn has_session(&self, _: SessionId) -> bool {
             false
-        }
-        fn jump_of(&self, _: SessionId) -> Option<SessionId> {
-            None
         }
     }
 
@@ -858,25 +849,33 @@ mod tests {
     }
 
     #[test]
-    fn the_ftp_port_follows_the_security_default_unless_typed() {
+    fn the_ftp_port_follows_the_security_while_inherited_and_a_typed_port_wins() {
         use transitus_core::model::FtpSecurity;
+
+        use super::super::protocol_tabs::FtpEdit;
 
         let security = |form: &mut SessionForm, value| {
             form.edit(Edit::Protocol(ProtocolEdit::Ftp(FtpEdit::Security(value))))
                 .expect("security");
         };
+        let port = |form: &SessionForm| form.resolution().port().expect("a port").value;
         let mut form = filled(FolderId::random());
         form.edit(Edit::Kind(ProtocolKind::Ftp)).expect("ftp");
-        assert_eq!(form.general().port, "21");
+        assert_eq!(form.general().port, None, "inherited");
 
         security(&mut form, FtpSecurity::ImplicitTls);
-        assert_eq!(form.general().port, "990");
+        assert_eq!(port(&form), 990);
         security(&mut form, FtpSecurity::Plain);
-        assert_eq!(form.general().port, "21");
+        assert_eq!(port(&form), 21);
+        let session = form.new_session_record();
+        let ProtocolConfig::Ftp(config) = &session.protocol else {
+            panic!("ftp config");
+        };
+        assert_eq!(config.port, None, "an inherited port is not stored");
 
         form.edit(Edit::Port("2121".to_owned())).expect("port");
         security(&mut form, FtpSecurity::ImplicitTls);
-        assert_eq!(form.general().port, "2121", "a typed port stays");
+        assert_eq!(port(&form), 2121, "a typed port stays");
 
         let session = form.new_session_record();
         let ProtocolConfig::Ftp(config) = &session.protocol else {
@@ -903,7 +902,7 @@ mod tests {
 
             assert_eq!(session.protocol.kind_label(), label);
             let config = session.protocol.ssh().expect("ssh settings");
-            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", Some(22)));
+            assert_eq!((config.host.as_str(), config.port), ("10.0.0.1", None));
             assert_eq!(config.auth_method, Some(SshAuthMethod::Agent));
             assert_eq!(session.terminal, TerminalSettings::default());
         }

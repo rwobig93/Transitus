@@ -2006,7 +2006,6 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::PortInvalid => "The port must be a number from 1 to 65535",
         ErrorKind::JumpSelf => "A session cannot jump through itself",
         ErrorKind::JumpMissing => "The jump host no longer exists",
-        ErrorKind::JumpLoop => "That jump host leads back to this session",
         ErrorKind::ProxyHostEmpty => "Enter the proxy host",
         ErrorKind::ProxyHostInvalid => "That is not a valid proxy host name or address",
         ErrorKind::ProxyPortInvalid => "The proxy port must be a number from 1 to 65535",
@@ -2054,6 +2053,7 @@ pub fn editor_error(error: &EditorError) -> String {
             ErrorKind::Forward(error) => forward_row_error(error.row, error.problem),
             kind => form_error(kind).to_owned(),
         },
+        EditorError::Loop(found) => editor_connect_loop(found),
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
     }
 }
@@ -2246,6 +2246,111 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
 
 pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
+
+// Session editor: connection rows inherit
+pub const EDITOR_LABEL_CLEARTEXT_CREDENTIAL: &str =
+    "Allow sending this credential over an unencrypted connection";
+pub const EDITOR_CLEARTEXT_FTP_TLS_NOTE: &str =
+    "Applies only while the connection uses plain FTP; this session is encrypted";
+pub const EDITOR_CLEARTEXT_TITLE: &str = "Send the credential unencrypted?";
+pub const EDITOR_CLEARTEXT_PROMPT: &str = "The credential can be read by anyone on the network path between this computer and the server. Send it unencrypted anyway?";
+pub const EDITOR_CLEARTEXT_ALLOW: &str = "Send unencrypted";
+pub const EDITOR_FORWARDS_OVERRIDE: &str = "Override";
+pub const EDITOR_FORWARDS_OVERRIDDEN: &str = "overridden";
+pub const EDITOR_FORWARDS_OVERRIDDEN_NONE: &str = "overridden - no forwards";
+pub const EDITOR_ALGORITHMS_CUSTOM_SET: &str = "Custom set";
+pub const EDITOR_ALGORITHMS_PROFILE: &str = "An algorithm profile";
+
+/// The state of a forward list the session does not set: how many forwards it inherits.
+pub fn editor_forwards_inherited(count: usize) -> String {
+    format!("inherited ({count})")
+}
+
+/// One inherited forward on one line, as `ssh -L/-R/-D` would read it.
+pub fn editor_forward_line(spec: &transitus_core::model::PortForwardSpec) -> String {
+    use transitus_core::model::PortForwardSpec;
+    let listen = |addr: &str, port: u16| {
+        if addr.contains(':') {
+            format!("[{addr}]:{port}")
+        } else {
+            format!("{addr}:{port}")
+        }
+    };
+    match spec {
+        PortForwardSpec::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+            ..
+        } => format!(
+            "{} {} -> {remote_host}:{remote_port}",
+            forward_kind_label(ForwardKind::Local),
+            listen(bind_addr, *bind_port)
+        ),
+        PortForwardSpec::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+            ..
+        } => format!(
+            "{} {} -> {local_host}:{local_port}",
+            forward_kind_label(ForwardKind::Remote),
+            listen(remote_bind_addr, *remote_bind_port)
+        ),
+        PortForwardSpec::Dynamic {
+            bind_addr,
+            bind_port,
+            ..
+        } => format!(
+            "{} {}",
+            forward_kind_label(ForwardKind::Dynamic),
+            listen(bind_addr, *bind_port)
+        ),
+    }
+}
+
+/// What an inherited algorithm unit is: an inline set, a profile, or the default profile.
+pub const fn editor_algorithms_value(
+    choice: Option<&transitus_core::model::AlgorithmChoice>,
+) -> &'static str {
+    use transitus_core::model::AlgorithmChoice;
+    match choice {
+        Some(AlgorithmChoice::Inline(_)) => EDITOR_ALGORITHMS_CUSTOM_SET,
+        Some(AlgorithmChoice::Profile(_)) => EDITOR_ALGORITHMS_PROFILE,
+        None => EDITOR_USE_DEFAULT,
+    }
+}
+
+/// Why a save that would make sessions connect through each other was refused, naming the path.
+pub fn editor_connect_loop(found: &transitus_core::profiles::ConnectLoop) -> String {
+    use transitus_core::profiles::ConnectLoop;
+    let path = |steps: &[transitus_core::profiles::protocol::ChainStep]| {
+        steps
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" -> ")
+    };
+    match found {
+        ConnectLoop::Cycle { path: steps, .. } => {
+            format!(
+                "Saving would make sessions connect through each other: {}",
+                path(steps)
+            )
+        }
+        ConnectLoop::TooManyHops { path: steps, limit } => format!(
+            "Saving would make a chain of more than {limit} jump hosts: {}",
+            path(steps)
+        ),
+    }
+}
+
+/// The fix offered for a session that connects through itself by what it inherits.
+pub fn editor_connect_directly(name: &str) -> String {
+    format!("Set {name} to connect directly")
+}
 
 // Session editor: authentication while a credential is assigned
 pub const EDITOR_SSH_AUTH_BY_CREDENTIAL: &str = "Set by the credential";

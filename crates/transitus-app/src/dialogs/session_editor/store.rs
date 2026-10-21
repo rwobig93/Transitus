@@ -4,7 +4,9 @@
 //! session. A save is a read-modify-write of the *stored* session (the form edits only the
 //! fields it owns), and it re-checks the references the form points at against the store as it
 //! is now, not as it was when the dialog opened: a jump host another process just deleted, or
-//! one that now chains back to this session, is refused instead of saved.
+//! one that now chains back to this session, is refused instead of saved. The chain is followed
+//! as the sessions resolve it, through what they inherit from their protocol profiles
+//! (`check_connect_through`), so a loop through a profile is refused too.
 //!
 //! Nothing here reads a credential: a session holds only a `CredentialRef`, and the vault is
 //! asked for its entries' ids and labels by the caller.
@@ -17,12 +19,15 @@ use std::path::{Path, PathBuf};
 use transitus_core::model::{
     ColorProfile, ColorProfileId, Folder, FolderId, FtpProtocolProfile, HighlightProfile,
     HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
-    ProtocolProfileId, ProxyRef, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
-    Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
-    SshProtocolProfile, TabTitle, TelnetProtocolProfile, VncProtocolProfile,
+    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
+    SshConfigProfileId, SshProtocolProfile, TabTitle, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolKind as ProfileKindOf;
-use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
+use transitus_core::profiles::{
+    ConnectChange, ConnectLoop, LegacyTier, PolicyBaseline, ProtocolProfileSet,
+    check_connect_through,
+};
 use transitus_core::settings::TerminalInputSettings;
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
@@ -56,8 +61,6 @@ pub struct SessionInfo {
     pub id: SessionId,
     pub name: String,
     pub host: String,
-    /// The session this one jumps through, if it uses a session as its proxy.
-    pub jump: Option<SessionId>,
     pub folder: Option<FolderId>,
 }
 
@@ -67,7 +70,6 @@ impl SessionInfo {
             id: session.id,
             name: session.name.clone(),
             host: host_of(session).to_owned(),
-            jump: jump_target(session),
             folder: session.folder,
         }
     }
@@ -78,20 +80,10 @@ impl SessionInfo {
     }
 }
 
-/// Where a session's jump host, if it has one, points.
-fn jump_target(session: &Session) -> Option<SessionId> {
-    match session.protocol.proxy() {
-        Some(ProxyRef::Session(id)) => Some(*id),
-        Some(ProxyRef::Http { .. } | ProxyRef::Socks { .. }) | None => None,
-    }
-}
-
 /// What the form's references are checked against: the store, or a snapshot of it.
 pub trait References {
     fn has_folder(&self, id: FolderId) -> bool;
     fn has_session(&self, id: SessionId) -> bool;
-    /// The session `id` jumps through, if it exists and has one.
-    fn jump_of(&self, id: SessionId) -> Option<SessionId>;
     /// Whether a session other than `except` in `folder` already has `name`, ignoring case as
     /// the session tree orders names.
     fn sibling_name_taken(
@@ -101,24 +93,6 @@ pub trait References {
         _except: SessionId,
     ) -> bool {
         false
-    }
-}
-
-/// Whether choosing `jump` as the jump host of `start` would make a loop: `start` reachable
-/// from `jump` by following jump hosts, or a loop among the other sessions that the chain
-/// would run into.
-pub fn jump_loops(start: SessionId, jump: SessionId, refs: &dyn References) -> bool {
-    let mut seen = Vec::new();
-    let mut current = jump;
-    loop {
-        if current == start || seen.contains(&current) {
-            return true;
-        }
-        seen.push(current);
-        match refs.jump_of(current) {
-            Some(next) => current = next,
-            None => return false,
-        }
     }
 }
 
@@ -204,13 +178,6 @@ impl References for EditorContext {
         self.sessions.iter().any(|session| session.id == id)
     }
 
-    fn jump_of(&self, id: SessionId) -> Option<SessionId> {
-        self.sessions
-            .iter()
-            .find(|session| session.id == id)
-            .and_then(|session| session.jump)
-    }
-
     fn sibling_name_taken(&self, folder: Option<FolderId>, name: &str, except: SessionId) -> bool {
         let name = name.to_lowercase();
         self.sessions.iter().any(|session| {
@@ -261,6 +228,8 @@ pub enum EditorError {
     ProtocolChanged,
     /// A value the form holds is not acceptable against the store as it is now.
     Invalid(FormError),
+    /// Saving would make sessions connect through each other, also through what they inherit.
+    Loop(ConnectLoop),
     Failed(String),
 }
 
@@ -311,6 +280,18 @@ impl EditorStore {
     pub fn with_app_tab_title(mut self, tab_title: TabTitle) -> Self {
         self.app_tab_title = tab_title;
         self
+    }
+
+    /// The default profile of each type, which the "Use default" entries and the legacy tier
+    /// name.
+    fn default_ids(&self) -> DefaultIds {
+        match FileDefaults::open(&self.data_root) {
+            Ok(defaults) => DefaultIds::read(&defaults),
+            Err(err) => {
+                tracing::warn!(error = %err, "the default profiles could not be read");
+                DefaultIds::default()
+            }
+        }
     }
 
     /// The protocol profiles, their defaults and the values that predate them, as a session
@@ -406,13 +387,7 @@ impl EditorStore {
             }
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
-        let defaults = match FileDefaults::open(&self.data_root) {
-            Ok(defaults) => DefaultIds::read(&defaults),
-            Err(err) => {
-                tracing::warn!(error = %err, "the default profiles could not be read");
-                DefaultIds::default()
-            }
-        };
+        let defaults = self.default_ids();
 
         Ok(EditorData {
             context: EditorContext {
@@ -486,30 +461,60 @@ impl EditorStore {
     }
 
     /// Saves the form: a new session is created, an existing one is updated in place. Returns
-    /// what was written.
+    /// what was written. A session whose connect through changes is refused when it would then
+    /// connect through itself, also through what it inherits ([`EditorError::Loop`]).
     pub fn save(&self, form: &SessionForm) -> Result<Session, EditorError> {
         if let Some(error) = form.validate(self).into_iter().next() {
             return Err(EditorError::Invalid(error));
         }
-        let session = if form.is_new() {
-            form.new_session_record()
+        let (before, session) = if form.is_new() {
+            (None, form.new_session_record())
         } else {
             let mut stored = self.sessions.load(form.id())?.into_value();
             if ProtocolKind::of(&stored.protocol) != form.kind() {
                 return Err(EditorError::ProtocolChanged);
             }
+            let before = stored.clone();
             form.apply_to(&mut stored);
-            stored
+            (Some(before), stored)
         };
+        if leads_elsewhere(before.as_ref(), &session) {
+            self.check_loops(&self.loop_check_profiles(), &session)?;
+        }
         self.sessions.save(&session)?;
         Ok(session)
+    }
+
+    /// The profiles a save resolves connect through against, read as they are now.
+    fn loop_check_profiles(&self) -> ParentProfiles {
+        self.parent_profiles(&self.default_ids())
+    }
+
+    /// Refuses `session` when, saved, it would take part in a loop or an overlong chain of
+    /// sessions connecting through each other, also through what they inherit. Only a session
+    /// that then connects through another session can close one, so the others are not checked
+    /// (the check reads every session file).
+    fn check_loops(&self, parents: &ParentProfiles, session: &Session) -> Result<(), EditorError> {
+        let jumps = matches!(
+            parents.set().resolve(session).connect_through(),
+            Some((ProxyChoice::Via(ProxyRef::Session(_)), _))
+        );
+        if !jumps {
+            return Ok(());
+        }
+        check_connect_through(
+            parents.set(),
+            &self.sessions,
+            ConnectChange::Session(session),
+        )
+        .map_err(EditorError::Loop)
     }
 
     /// Saves a bulk edit into every session of `form` as stored now. Every session is checked
     /// before any is written, so an invalid value writes nothing (`Err` holds the problems).
     /// Then each session that changed is written on its own (atomic, with a backup); a session
-    /// that is gone, changed protocol or failed to write is reported in the result's `failed`,
-    /// and the others stay saved: nothing is rolled back.
+    /// that is gone, changed protocol, would connect through itself or failed to write is
+    /// reported in the result's `failed`, and the others stay saved: nothing is rolled back.
     pub fn save_bulk(
         &self,
         form: &super::bulk::BulkForm,
@@ -526,18 +531,35 @@ impl EditorStore {
             }
         }
         let edited = form.prepare_all(&stored, self)?;
+        let mut parents = None;
         for (before, session) in stored.iter().zip(edited) {
             if session == *before {
                 result.unchanged.push(session.id);
-            } else {
-                match self.sessions.save(&session) {
-                    Ok(()) => result.saved.push(session.id),
-                    Err(err) => result.failed.push((session.id, err.into())),
+                continue;
+            }
+            if leads_elsewhere(Some(before), &session) {
+                let parents = parents.get_or_insert_with(|| self.loop_check_profiles());
+                if let Err(error) = self.check_loops(parents, &session) {
+                    result.failed.push((session.id, error));
+                    continue;
                 }
+            }
+            match self.sessions.save(&session) {
+                Ok(()) => result.saved.push(session.id),
+                Err(err) => result.failed.push((session.id, err.into())),
             }
         }
         Ok(result)
     }
+}
+
+/// Whether `session` may connect through something other than what `before` (none for a new
+/// session) did: its own connect-through unit or its protocol profile changed.
+fn leads_elsewhere(before: Option<&Session>, session: &Session) -> bool {
+    before.is_none_or(|before| {
+        before.protocol.proxy_unit() != session.protocol.proxy_unit()
+            || before.protocol_profile != session.protocol_profile
+    })
 }
 
 /// The live store, for the checks a save repeats.
@@ -548,13 +570,6 @@ impl References for EditorStore {
 
     fn has_session(&self, id: SessionId) -> bool {
         self.sessions.load(id).is_ok()
-    }
-
-    fn jump_of(&self, id: SessionId) -> Option<SessionId> {
-        self.sessions
-            .load(id)
-            .ok()
-            .and_then(|loaded| jump_target(loaded.value()))
     }
 
     fn sibling_name_taken(&self, folder: Option<FolderId>, name: &str, except: SessionId) -> bool {
@@ -762,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pickers_list_sessions_with_their_jump_and_profiles_by_name() {
+    fn the_pickers_list_sessions_and_profiles_by_name() {
         let lab = folder("Lab", None);
         let bastion = ssh_session("bastion", lab.id, "b.example");
         let mut inner = ssh_session("inner", lab.id, "10.0.0.5");
@@ -787,18 +802,16 @@ mod tests {
 
         let names: Vec<&str> = context.sessions.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["bastion", "inner"]);
-        assert_eq!(context.sessions[1].jump, Some(bastion.id));
         assert_eq!(context.sessions[1].host, "10.0.0.5");
         assert_eq!(context.ssh_profiles.len(), 1);
         assert_eq!(context.ssh_profiles[0].name, "Modern");
     }
 
-    fn info(name: &str, host: &str, jump: Option<SessionId>) -> SessionInfo {
+    fn info(name: &str, host: &str) -> SessionInfo {
         SessionInfo {
             id: SessionId::random(),
             name: name.to_owned(),
             host: host.to_owned(),
-            jump,
             folder: None,
         }
     }
@@ -808,10 +821,7 @@ mod tests {
         let lab = folder("Lab", None);
         let on_disk = ssh_session("only-on-disk", lab.id, "disk.example");
         let (_dir, store) = store_with(&[lab], std::slice::from_ref(&on_disk));
-        let (zulu, alpha) = (
-            info("Zulu", "z.example", None),
-            info("alpha", "a.example", None),
-        );
+        let (zulu, alpha) = (info("Zulu", "z.example"), info("alpha", "a.example"));
 
         let context = store
             .load_data(None, Some(vec![zulu.clone(), alpha.clone()]))
@@ -852,36 +862,6 @@ mod tests {
     }
 
     #[test]
-    fn jump_loops_are_found_through_the_index() {
-        let (a, b, c) = (
-            info("a", "a", None),
-            info("b", "b", None),
-            info("c", "c", None),
-        );
-        // c jumps through b, b through a: choosing c as a's jump host closes the circle.
-        let (b, c) = (
-            SessionInfo {
-                jump: Some(a.id),
-                ..b
-            },
-            SessionInfo {
-                jump: Some(b.id),
-                ..c
-            },
-        );
-        let (_dir, store) = store_with(&[], &[]);
-        let context = store
-            .load_data(None, Some(vec![a.clone(), b.clone(), c.clone()]))
-            .expect("load")
-            .context;
-
-        assert!(jump_loops(a.id, c.id, &context), "through c and b");
-        assert!(jump_loops(a.id, b.id, &context), "through b");
-        assert!(!jump_loops(c.id, a.id, &context), "a ends the chain");
-        assert_eq!(context.jump_of(c.id), Some(b.id));
-    }
-
-    #[test]
     fn a_save_checks_the_jump_host_against_the_store_not_the_index() {
         use super::super::form::{Edit, FieldPolicy};
         use super::super::general::JumpDraft;
@@ -889,7 +869,7 @@ mod tests {
         let lab = folder("Lab", None);
         let sw = ssh_session("sw", lab.id, "10.0.0.1");
         let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
-        let stale = info("removed since", "gone.example", None);
+        let stale = info("removed since", "gone.example");
         let mut form = SessionForm::from_session(&sw, FieldPolicy::default());
         form.edit(Edit::Jump(JumpDraft::Session(stale.id)))
             .expect("jump");
@@ -981,63 +961,6 @@ mod tests {
         assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
         assert_eq!(context.defaults.color, Some(color.id));
         assert_eq!(context.defaults.keepalive, None);
-    }
-
-    struct Chain(Vec<(SessionId, SessionId)>);
-
-    impl References for Chain {
-        fn has_folder(&self, _: FolderId) -> bool {
-            true
-        }
-        fn has_session(&self, _: SessionId) -> bool {
-            true
-        }
-        fn jump_of(&self, id: SessionId) -> Option<SessionId> {
-            self.0
-                .iter()
-                .find(|(from, _)| *from == id)
-                .map(|(_, to)| *to)
-        }
-    }
-
-    #[test]
-    fn a_jump_chain_that_returns_to_the_start_is_a_loop() {
-        let (a, b, c) = (
-            SessionId::random(),
-            SessionId::random(),
-            SessionId::random(),
-        );
-        // b jumps through c, c jumps through a: choosing b as a's jump closes the circle.
-        let refs = Chain(vec![(b, c), (c, a)]);
-
-        assert!(jump_loops(a, a, &refs), "itself");
-        assert!(jump_loops(a, b, &refs), "through b and c");
-        assert!(jump_loops(a, c, &refs), "through c");
-    }
-
-    #[test]
-    fn a_chain_that_ends_is_not_a_loop() {
-        let (a, b, c) = (
-            SessionId::random(),
-            SessionId::random(),
-            SessionId::random(),
-        );
-        let refs = Chain(vec![(b, c)]);
-
-        assert!(!jump_loops(a, b, &refs));
-        assert!(!jump_loops(a, c, &refs));
-    }
-
-    #[test]
-    fn a_loop_among_other_sessions_is_refused_too() {
-        let (a, b, c) = (
-            SessionId::random(),
-            SessionId::random(),
-            SessionId::random(),
-        );
-        let refs = Chain(vec![(b, c), (c, b)]);
-
-        assert!(jump_loops(a, b, &refs));
     }
 
     #[test]

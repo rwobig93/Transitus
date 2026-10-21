@@ -11,8 +11,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
-    Session, SessionLogging, Source, TabTitle,
+    AlgorithmChoice, ColorProfileId, CredentialChoice, FtpSecurity, HighlightProfileId,
+    KeepaliveProfileId, PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice, Session,
+    SessionLogging, SmartCardKey, Source, TabTitle, X11Settings,
 };
 use transitus_core::profiles::protocol::{
     Effective, FieldSource, PolicyBaseline, ProtocolProfileSet, ResolveNotice,
@@ -145,6 +146,73 @@ impl Resolution {
     pub fn tab_title(&self) -> Inherited<TabTitle> {
         let tab_title = &self.effective.tab_title;
         self.inherited(&tab_title.settings.tab_title, tab_title.sources.tab_title)
+    }
+
+    /// The port a network session dials; an FTP port nobody sets follows the resolved security.
+    pub fn port(&self) -> Option<Inherited<u16>> {
+        let endpoint = self.effective.endpoint.as_ref()?;
+        let port = endpoint
+            .settings
+            .port
+            .unwrap_or_else(|| self.ftp_security().unwrap_or_default().default_port());
+        Some(self.inherited(&port, endpoint.sources.port))
+    }
+
+    pub fn credential(&self) -> Inherited<CredentialChoice> {
+        let login = &self.effective.login;
+        self.inherited(&login.settings.credential, login.sources.credential)
+    }
+
+    /// Whether an inherited credential may cross an unencrypted connection; Telnet, FTP and VNC.
+    pub fn cleartext(&self) -> Option<Inherited<bool>> {
+        let cleartext = self.effective.cleartext.as_ref()?;
+        Some(self.inherited(
+            &cleartext.settings.allow_cleartext_credential,
+            cleartext.sources.allow_cleartext_credential,
+        ))
+    }
+
+    /// The FTP security the session resolves to; `None` for other protocols.
+    pub fn ftp_security(&self) -> Option<FtpSecurity> {
+        Some(self.effective.ftp.as_ref()?.settings.security)
+    }
+
+    pub fn connect_through(&self) -> Option<Inherited<ProxyChoice>> {
+        let resolved = self.effective.connect_through.as_ref()?;
+        Some(self.inherited(
+            &resolved.settings.connect_through,
+            resolved.sources.connect_through,
+        ))
+    }
+
+    /// The whole forward list of an SSH terminal session.
+    pub fn forwards(&self) -> Option<Inherited<Vec<PortForwardSpec>>> {
+        let extras = self.effective.ssh_extras.as_ref()?;
+        Some(self.inherited(&extras.settings.forwards, extras.sources.forwards))
+    }
+
+    pub fn agent_forwarding(&self) -> Option<Inherited<bool>> {
+        let extras = self.effective.ssh_extras.as_ref()?;
+        Some(self.inherited(
+            &extras.settings.agent_forwarding,
+            extras.sources.agent_forwarding,
+        ))
+    }
+
+    pub fn x11(&self) -> Option<Inherited<X11Settings>> {
+        let extras = self.effective.ssh_extras.as_ref()?;
+        Some(self.inherited(&extras.settings.x11, extras.sources.x11))
+    }
+
+    pub fn smartcard_key(&self) -> Option<Inherited<SmartCardKey>> {
+        let ssh = self.effective.ssh.as_ref()?;
+        Some(self.inherited(&ssh.settings.smartcard_key, ssh.sources.smartcard_key))
+    }
+
+    /// The algorithm profile or inline set, one unit; `None` leaves the engine default.
+    pub fn algorithms(&self) -> Option<Inherited<Option<AlgorithmChoice>>> {
+        let ssh = self.effective.ssh.as_ref()?;
+        Some(self.inherited(&ssh.settings.algorithms, ssh.sources.algorithms))
     }
 
     /// Whether the profile the session names is gone or serves another protocol, so the
@@ -422,6 +490,11 @@ mod tests {
         }
         form.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Name)))
             .expect("tab title");
+        // The connection units of the General tab, set too.
+        form.edit(Edit::Port("22".to_owned())).expect("port");
+        form.edit(Edit::Credential(None)).expect("credential");
+        form.edit(Edit::JumpKind(super::super::proxy_hop::JumpKind::Direct))
+            .expect("connect through");
 
         let set = general_texts(&form, &context);
         assert!(!has_caption(&set), "{set:?}");
@@ -429,7 +502,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 8, "one per unit");
+        assert_eq!(resets, 11, "one per unit");
     }
 
     #[test]
@@ -572,6 +645,10 @@ mod tests {
         let context = context_in(dir.path());
         let mut stored = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
         stored.terminal.logging = SessionLogging::Inherit;
+        // The port inherits too, so the locked logging below is the only unit set.
+        if let transitus_core::model::ProtocolConfig::Ssh(ssh) = &mut stored.protocol {
+            ssh.port = None;
+        }
         let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
         form.set_parents(context.parents.clone());
         let shown = general_texts(&form, &context);
@@ -641,10 +718,6 @@ mod tests {
 
         fn has_session(&self, _: SessionId) -> bool {
             false
-        }
-
-        fn jump_of(&self, _: SessionId) -> Option<SessionId> {
-            None
         }
     }
 

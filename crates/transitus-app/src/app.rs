@@ -8285,7 +8285,6 @@ mod tests {
             id: transitus_core::model::SessionId::random(),
             name: "gone".into(),
             host: "h".into(),
-            jump: None,
             folder: None,
         };
 

@@ -1,0 +1,7 @@
+command: df -hT -x tmpfs -x devtmpfs
+exit: 0
+source: authored
+
+Filesystem          Type      Size  Used Avail Use% Mounted on
+/dev/mapper/rl-root xfs        17G  4.2G   13G  25% /
+/dev/sda1           xfs      1014M  280M  735M  28% /boot

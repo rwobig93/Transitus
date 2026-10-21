@@ -1,0 +1,6 @@
+command: dnf needs-restarting -r
+exit: 0
+source: authored
+
+No core libraries or services have been updated since boot-up.
+Reboot should not be necessary.

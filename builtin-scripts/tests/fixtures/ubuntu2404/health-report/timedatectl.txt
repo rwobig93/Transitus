@@ -1,0 +1,6 @@
+command: timedatectl show -p NTPSynchronized -p Timezone
+exit: 0
+source: authored
+
+Timezone=Europe/Berlin
+NTPSynchronized=yes

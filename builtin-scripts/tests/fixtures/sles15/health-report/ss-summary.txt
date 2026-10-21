@@ -1,0 +1,13 @@
+command: ss -s
+exit: 0
+source: authored
+
+Total: 312
+TCP:   14 (estab 4, closed 3, orphaned 0, timewait 2)
+
+Transport Total     IP        IPv6
+RAW	  1         0         1
+UDP	  6         4         2
+TCP	  11        8         3
+INET	  18        12        6
+FRAG	  0         0         0

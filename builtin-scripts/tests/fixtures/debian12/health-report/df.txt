@@ -1,0 +1,7 @@
+command: df -hT -x tmpfs -x devtmpfs
+exit: 0
+source: authored
+
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/sda1      ext4   20G  6.1G   13G  33% /
+/dev/sda15     vfat  124M  12M  113M   10% /boot/efi

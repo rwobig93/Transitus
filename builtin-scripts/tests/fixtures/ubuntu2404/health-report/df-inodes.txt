@@ -1,0 +1,9 @@
+command: df -i -x tmpfs -x devtmpfs
+exit: 0
+source: authored
+
+Filesystem                         Inodes  IUsed    IFree IUse% Mounted on
+/dev/mapper/ubuntu--vg-ubuntu--lv 6488064 211873  6276191    4% /
+/dev/sda2                          122400    314   122086    1% /boot
+/dev/loop0                          12805  12805        0  100% /snap/core20/2318
+/dev/loop1                          11942  11942        0  100% /snap/lxd/29351

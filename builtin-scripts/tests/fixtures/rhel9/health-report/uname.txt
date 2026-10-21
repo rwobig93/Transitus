@@ -1,0 +1,5 @@
+command: uname -n
+exit: 0
+source: authored
+
+rocky9-web01

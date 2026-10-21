@@ -1,0 +1,5 @@
+command: systemctl --failed --no-pager --plain --no-legend
+exit: 0
+source: authored
+
+NetworkManager-wait-online.service loaded failed failed Network Manager Wait Online

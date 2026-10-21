@@ -1,0 +1,7 @@
+command: df -i -x tmpfs -x devtmpfs
+exit: 0
+source: authored
+
+Filesystem      Inodes IUsed   IFree IUse% Mounted on
+/dev/sda1      1310720 98211 1212509    8% /
+/dev/sda15           0     0       0     - /boot/efi

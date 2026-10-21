@@ -1,0 +1,11 @@
+command: du -xh --max-depth=1 /
+exit: 0
+source: authored
+
+4.0K	/srv
+12M	/etc
+1.1G	/opt
+2.4G	/var
+3.8G	/usr
+64M	/boot
+7.4G	/

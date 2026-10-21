@@ -1,0 +1,4 @@
+command: systemctl --failed --no-pager --plain --no-legend
+exit: 0
+source: authored
+

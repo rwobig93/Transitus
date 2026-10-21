@@ -1,0 +1,7 @@
+command: journalctl -p err -b -n 50 --no-pager
+exit: 0
+source: authored
+
+Oct 20 08:12:01 host kernel: ACPI BIOS Error (bug): Could not resolve symbol, AE_NOT_FOUND
+Oct 20 08:12:09 host systemd[1]: Failed to start Some Optional Service.
+Oct 21 03:00:44 host cron[455]: (CRON) error (grandchild #4123 failed with exit status 1)

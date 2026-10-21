@@ -1,0 +1,5 @@
+command: chronyc tracking
+exit: 127
+source: authored
+
+env: 'chronyc': No such file or directory

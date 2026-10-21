@@ -1,0 +1,12 @@
+command: chronyc tracking
+exit: 0
+source: authored
+
+Reference ID    : A9FEA97B (time.example.com)
+Stratum         : 3
+Ref time (UTC)  : Tue Oct 21 08:14:01 2025
+System time     : 0.000012345 seconds fast of NTP time
+Last offset     : +0.000008901 seconds
+RMS offset      : 0.000021000 seconds
+Frequency       : 12.345 ppm slow
+Leap status     : Normal

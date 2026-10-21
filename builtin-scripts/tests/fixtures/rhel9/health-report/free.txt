@@ -1,0 +1,7 @@
+command: free -b
+exit: 0
+source: authored
+
+               total        used        free      shared  buff/cache   available
+Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
+Swap:     2147479552   104857600  2042621952

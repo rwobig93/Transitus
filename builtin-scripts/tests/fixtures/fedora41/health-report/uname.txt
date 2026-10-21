@@ -1,0 +1,5 @@
+command: uname -n
+exit: 0
+source: authored
+
+fedora41-dev

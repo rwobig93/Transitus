@@ -1,0 +1,5 @@
+command: who
+exit: 0
+source: authored
+
+alice    pts/0        2025-10-21 09:58 (192.168.1.20)

@@ -1,0 +1,5 @@
+command: zypper -n needs-rebooting
+exit: 0
+source: authored
+
+Reboot is probably not necessary.

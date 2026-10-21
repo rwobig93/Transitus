@@ -1,0 +1,9 @@
+command: df -hT -x tmpfs -x devtmpfs
+exit: 0
+source: authored
+
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/vda3      btrfs   38G   11G   27G  29% /
+/dev/vda3      btrfs   38G   11G   27G  29% /home
+/dev/vda2      ext4   974M  271M  636M  30% /boot
+/dev/vda1      vfat   599M  7.1M  592M   2% /boot/efi

@@ -152,7 +152,7 @@ with TransitusClient.connect() as transitus:
 
 ### Run a command on a tab
 
-`tabs.run_command` runs a command on an open terminal tab and returns what it printed. It needs the `tabs:exec` scope, which `tabs:write` does not include. Transitus does not run commands on tabs yet: until it does, every call fails with `unavailable`
+`tabs.run_command` runs a command on an open terminal tab and returns what it printed. It needs the `tabs:exec` scope, which `tabs:write` does not include
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -165,7 +165,7 @@ with TransitusClient.connect() as transitus:
 | `shell.completion` | `prompt` | How shell mode tells the command finished: `prompt` (the prompt comes back), `marker` (a status line printed after the command) or `idle` (no output for `idle_ms`) |
 | `shell.prompt` | The prompt on screen | With `prompt` only: a regex for the last output line, instead of the prompt shown when the command was typed |
 | `shell.idle_ms` | 1000 | With `idle` only: 200 to 60000 |
-| `secret_input` | None | `{ handle, prompt }`: the [secret](#scrollback-and-secrets) behind `handle` is typed when the last output line matches the regex `prompt` |
+| `secret_input` | None | `{ handle, prompt }`: in shell mode the [secret](#scrollback-and-secrets) behind `handle` is typed once, with Enter, when the last output line matches the regex `prompt` and is not the echo of the command line itself. In exec mode it is the command's input, with a line break after it |
 
 The result is `{ mode, stdout, stderr, exit_status, signal, truncated, completed_by }`:
 
@@ -175,10 +175,10 @@ The result is `{ mode, stdout, stderr, exit_status, signal, truncated, completed
 
 The two modes behave differently:
 
-- Exec mode runs the command as its own shell invocation on the tab's SSH connection, not in the shell you see. It does not share that shell's working folder, environment or `sudo` state, a `cd` does not carry over to the next call, and nothing appears in the tab. A server may refuse it, and network devices often have no exec at all: use `mode = "shell"` for them
-- Shell mode types the command into the tab, where you see it run, and reads the answer from the terminal. Anything typed into the tab at the same time ends up in the output. The prompt is learned from the line the cursor is on when the command is typed, so a prompt that changes from command to command (for example one showing the folder) needs `shell.prompt`
+- Exec mode runs the command as its own shell invocation on the tab's SSH connection, not in the shell you see. It does not share that shell's working folder, environment or `sudo` state, a `cd` does not carry over to the next call, and nothing appears in the tab. A server may refuse it, and network devices often have no exec at all: use `mode = "shell"` for them. Up to 4 exec commands run on one tab at once; a fifth fails with `unavailable`
+- Shell mode types the command into the tab, where you see it run, and reads the answer from the terminal. Anything typed into the tab at the same time ends up in the output. The prompt is learned from the line the cursor is on when the command is typed, so a prompt that changes from command to command (for example one showing the folder) needs `shell.prompt`. One shell-mode command runs on a tab at a time: a second fails with `unavailable`, and a disconnect or reconnect of the tab while it runs fails it with `unavailable` ("the connection was lost")
 - The `marker` completion adds `; printf ...` after the command to print a status line with the exit status, so it needs a POSIX shell (not network devices or Windows `cmd`). A command with a `#` comment or an open quote, or one that ends in `&`, `|`, `;` or `\`, is refused with `invalid_request` because the status line would not run. The remote side can print the same line itself, so do not rely on the exit status of a host you do not trust
-- Remote display and file manager tabs are refused. Telnet and serial tabs have no exec, so `auto` uses shell mode there and `exec` fails
+- Remote display and file manager tabs are refused. Telnet and serial tabs have no exec, so `auto` uses shell mode there and `exec` fails with `invalid_request`
 - A JavaScript script's `run_command` calls run one at a time in the order it made them, like the `ui` calls
 
 ```lua
@@ -202,7 +202,8 @@ A script can ask you for a password and use it in a command on a tab without eve
 - A run holds at most 16 secrets of at most 1024 bytes each
 - Nobody can type a secret into an unattended run (a scheduled run, `--non-interactive`, `--detach` or headless), so `ui.secret` fails there with `unavailable`
 - A script can also declare a parameter with `type = "secret"` (see [Script parameters](../cli-scheduling.md#script-parameters)): it is asked in the parameter form of `transitus-cli run-script --ask` and reaches the script in `transitus.args` as a handle, never as the text. It is never given with `--arg`
-- The secret is typed into the tab like keyboard input. Programs that ask for a password, such as `sudo`, switch echo off, so it appears neither on screen nor in the scrollback. Use `secret_input` only to answer a password question: a program that echoes its input would show the secret
+- The secret is typed into the tab like keyboard input. Programs that ask for a password, such as `sudo`, switch echo off, so it appears neither on screen nor in the scrollback. Use `secret_input` only to answer a password question: a program that echoes its input would show the secret. If the remote prints the secret back, `stdout` and `stderr` show `<secret>` in its place
+- A run that `transitus-cli` forwards to a running Transitus keeps its secrets in that Transitus for as long as the CLI stays connected to it. If that connection drops and the CLI reconnects during the run, the secrets are forgotten and their handles fail with `invalid_request` ("unknown secret handle"): run the script again
 
 To run one command as root, ask once, let `sudo` read the password with a prompt you choose, and drop `sudo`'s cached credentials at the end:
 
@@ -217,14 +218,14 @@ local function restart_nginx(tab)
   local out = transitus.tabs.run_command{
     tab = tab, mode = "shell", timeout_ms = 60000,
     command = "sudo -S -p 'sudo password: ' systemctl restart nginx",
-    secret_input = { handle = answer.handle, prompt = "sudo password: $" },
+    secret_input = { handle = answer.handle, prompt = "^sudo password: $" },
   }
   print(out.stdout)
   transitus.tabs.run_command{ tab = tab, mode = "shell", timeout_ms = 10000, command = "sudo -k" }
 end
 ```
 
-When `sudo` still has cached credentials it does not ask, the prompt never appears and nothing is typed
+When `sudo` still has cached credentials it does not ask, the prompt never appears and nothing is typed. With `-S` on a terminal tab `sudo` still switches echo off, so the password does not show. The command line holds the question's text too: anchor `prompt` with `^` so only the line `sudo` prints matches
 
 ## Capabilities: what a script may touch
 

@@ -6776,6 +6776,7 @@ dependencies = [
  "png",
  "rand 0.10.3",
  "rcgen",
+ "regex-automata",
  "rfd",
  "russh-sftp",
  "semver",

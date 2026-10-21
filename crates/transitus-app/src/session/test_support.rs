@@ -155,6 +155,30 @@ impl RecordingTransport {
     pub fn connects(&self) -> usize {
         self.shared.connects.load(Ordering::SeqCst)
     }
+
+    /// Plays a [`ScriptedShell`] as the remote side until the task is aborted: greets with
+    /// `welcome` and its prompt, then answers what the client writes from now on.
+    pub fn serve_shell(&self) -> tokio::task::JoinHandle<()> {
+        let transport = self.clone();
+        tokio::spawn(async move {
+            let peer = transport.peer();
+            let mut shell = ScriptedShell::default();
+            let mut seen = transport.written().len();
+            peer.send(&[b"welcome\r\n".as_slice(), ScriptedShell::PROMPT].concat())
+                .await;
+            loop {
+                let written = transport.written();
+                if written.len() > seen {
+                    let reply = shell.input(&written[seen..]);
+                    seen = written.len();
+                    if !reply.is_empty() {
+                        peer.send(&reply).await;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+    }
 }
 
 /// The remote end of a [`RecordingTransport`].
@@ -296,6 +320,10 @@ impl PasswordDesk {
 /// logging `pty-req`/`window-change`/`exec`. It serves `scp -t` and `scp -f` from
 /// [`scp_root`](Self::scp_root). [`kill`](Self::kill) drops every connection abruptly.
 ///
+/// Exec runs a few scripted commands for `tabs.run_command`: `echo TEXT` (stdout), `stderr TEXT`,
+/// `exit N`, `both` (`out` on stdout, `err` on stderr, status 3), `hang` (never ends) and
+/// `readline` (prints the first chunk of stdin back); any other command is refused.
+///
 /// russh pushes every message for a channel into a bounded queue (100 messages) and the whole
 /// connection waits while it is full, so a channel the handler keeps without reading stalls the
 /// server after about 98 echoed writes; the shell channel is drained for that reason.
@@ -330,20 +358,29 @@ impl Drop for OpenConnection {
 
 impl SshServer {
     pub async fn start() -> Self {
-        Self::start_with(None, None).await
+        Self::start_with(None, None, false).await
     }
 
     /// Like [`start`](Self::start), and serves the `sftp` subsystem over `files`.
     pub async fn start_with_sftp(files: SftpFiles) -> Self {
-        Self::start_with(Some(files), None).await
+        Self::start_with(Some(files), None, false).await
     }
 
     /// Like [`start`](Self::start), but offering only `publickey` and accepting only `key`.
     pub async fn start_accepting_key(key: PublicKey) -> Self {
-        Self::start_with(None, Some(key)).await
+        Self::start_with(None, Some(key), false).await
     }
 
-    async fn start_with(sftp: Option<SftpFiles>, user_key: Option<PublicKey>) -> Self {
+    /// Like [`start`](Self::start), but its shells are a [`ScriptedShell`] each.
+    pub async fn start_scripted() -> Self {
+        Self::start_with(None, None, true).await
+    }
+
+    async fn start_with(
+        sftp: Option<SftpFiles>,
+        user_key: Option<PublicKey>,
+        scripted: bool,
+    ) -> Self {
         let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let host_key = host.public_key().clone();
         let method = if user_key.is_some() {
@@ -395,6 +432,8 @@ impl SshServer {
                     scp: scp.clone(),
                     user_key: user_key.clone(),
                     channels: HashMap::new(),
+                    scripted: scripted.then(HashMap::new),
+                    readers: Vec::new(),
                 };
                 if let Ok(running) =
                     russh::server::run_stream(config.clone(), server_end, handler).await
@@ -459,11 +498,60 @@ struct ServerHandler {
     user_key: Option<PublicKey>,
     /// Session channels not yet claimed by a subsystem.
     channels: HashMap<ChannelId, Channel<Msg>>,
+    /// The scripted shell of each shell channel, when the server runs them.
+    scripted: Option<HashMap<ChannelId, ScriptedShell>>,
+    /// Exec channels running `readline`, which answer with the first chunk of stdin.
+    readers: Vec<ChannelId>,
 }
 
 impl ServerHandler {
     fn log(&self, entry: impl Into<String>) {
         self.log.lock().unwrap().push(entry.into());
+    }
+
+    /// Runs a scripted exec command (see [`SshServer`]); false for a command it does not know.
+    fn exec_script(
+        &mut self,
+        channel: ChannelId,
+        command: &str,
+        session: &mut Session,
+    ) -> Result<bool, russh::Error> {
+        let known = matches!(command, "hang" | "readline" | "both")
+            || ["echo ", "stderr ", "exit "]
+                .iter()
+                .any(|prefix| command.starts_with(prefix));
+        if !known {
+            return Ok(false);
+        }
+        session.channel_success(channel)?;
+        let status = match command.split_once(' ') {
+            _ if command == "hang" => None,
+            _ if command == "readline" => {
+                self.readers.push(channel);
+                None
+            }
+            _ if command == "both" => {
+                session.data(channel, b"out\n".to_vec())?;
+                session.extended_data(channel, 1, b"err\n".to_vec())?;
+                Some(3)
+            }
+            Some(("echo", text)) => {
+                session.data(channel, format!("{text}\n").into_bytes())?;
+                Some(0)
+            }
+            Some(("stderr", text)) => {
+                session.extended_data(channel, 1, format!("{text}\n").into_bytes())?;
+                Some(0)
+            }
+            Some(("exit", code)) => Some(code.parse().unwrap_or(255)),
+            _ => Some(127),
+        };
+        if let Some(status) = status {
+            session.exit_status_request(channel, status)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        }
+        Ok(true)
     }
 }
 
@@ -566,12 +654,17 @@ impl russh::server::Handler for ServerHandler {
             tokio::spawn(async move { while stream.wait().await.is_some() {} });
         }
         session.channel_success(channel)?;
-        session.data(channel, b"welcome\r\n".to_vec())?;
+        let mut greeting = b"welcome\r\n".to_vec();
+        if let Some(scripted) = &mut self.scripted {
+            scripted.insert(channel, ScriptedShell::default());
+            greeting.extend_from_slice(ScriptedShell::PROMPT);
+        }
+        session.data(channel, greeting)?;
         Ok(())
     }
 
     /// Runs `scp -t` / `scp -f` (and the client's shell check, as a POSIX shell) against the
-    /// SCP root; any other command is refused.
+    /// SCP root, and the scripted commands (see [`SshServer`]); any other command is refused.
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -580,11 +673,16 @@ impl russh::server::Handler for ServerHandler {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.log(format!("exec:{command}"));
-        let stream = self
-            .channels
-            .remove(&channel)
-            .filter(|_| ScpServer::handles(&command));
-        let Some(stream) = stream else {
+        if !ScpServer::handles(&command) {
+            let stream = self.channels.remove(&channel);
+            if !self.exec_script(channel, &command, session)? {
+                session.channel_failure(channel)?;
+            } else if let Some(mut stream) = stream {
+                tokio::spawn(async move { while stream.wait().await.is_some() {} });
+            }
+            return Ok(());
+        }
+        let Some(stream) = self.channels.remove(&channel) else {
             session.channel_failure(channel)?;
             return Ok(());
         };
@@ -609,8 +707,24 @@ impl russh::server::Handler for ServerHandler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if self.shells.contains(&channel) {
+        if let Some(shell) = self
+            .scripted
+            .as_mut()
+            .and_then(|scripted| scripted.get_mut(&channel))
+        {
+            let reply = shell.input(data);
+            if !reply.is_empty() {
+                session.data(channel, reply)?;
+            }
+        } else if self.shells.contains(&channel) {
             session.data(channel, data.to_vec())?;
+        }
+        if let Some(at) = self.readers.iter().position(|id| *id == channel) {
+            self.readers.remove(at);
+            session.data(channel, data.to_vec())?;
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
         }
         Ok(())
     }
@@ -703,6 +817,104 @@ impl russh::server::Handler for ServerHandler {
             Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scripted shell
+// ---------------------------------------------------------------------------------------------
+
+/// A line shell for command capture tests behind the scripted SSH and Telnet servers. It echoes
+/// what is typed, ends each line with `\r\n`, prints [`PROMPT`](Self::PROMPT) when a command is
+/// done and knows a few commands:
+///
+/// - `echo TEXT` prints `TEXT`; `exit N` prints nothing and ends with status `N`;
+/// - `ask` prints `Password: `, reads one line without echo and prints `got N bytes`;
+///   `ask-echo` does the same with echo on, as a careless remote would;
+/// - `hold` prints `partial` and no prompt (for the idle completion);
+/// - anything else prints `NAME: not found` (status 127).
+///
+/// A line ending in the marker `; printf '%s%s\n' 'A' 'B'"$?"` prints `AB<status>` after the
+/// command, as a POSIX shell does.
+#[derive(Debug, Default)]
+pub struct ScriptedShell {
+    line: Vec<u8>,
+    /// Set while a password question waits for its line: whether the line is echoed.
+    asking: Option<bool>,
+}
+
+impl ScriptedShell {
+    pub const PROMPT: &'static [u8] = b"$ ";
+    const MARKER: &'static str = "; printf '%s%s\\n' '";
+
+    /// What the shell prints for typed `bytes`. Other control characters than CR are ignored.
+    pub fn input(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &byte in bytes {
+            match byte {
+                b'\r' => {
+                    out.extend_from_slice(b"\r\n");
+                    let line =
+                        String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
+                    self.run(&line, &mut out);
+                }
+                0..0x20 | 0x7f => {}
+                _ => {
+                    if self.asking != Some(false) {
+                        out.push(byte);
+                    }
+                    self.line.push(byte);
+                }
+            }
+        }
+        out
+    }
+
+    fn run(&mut self, line: &str, out: &mut Vec<u8>) {
+        if self.asking.take().is_some() {
+            out.extend_from_slice(format!("got {} bytes\r\n", line.len()).as_bytes());
+            out.extend_from_slice(Self::PROMPT);
+            return;
+        }
+        let (command, marker) = match line.split_once(Self::MARKER) {
+            Some((command, rest)) => (
+                command,
+                rest.strip_suffix("'\"$?\"")
+                    .map(|marker| marker.replace("' '", "")),
+            ),
+            None => (line, None),
+        };
+        let Some(status) = self.command(command, out) else {
+            return;
+        };
+        if let Some(marker) = marker {
+            out.extend_from_slice(format!("{marker}{status}\r\n").as_bytes());
+        }
+        out.extend_from_slice(Self::PROMPT);
+    }
+
+    /// Runs `command`; its status, or `None` when it does not return to the prompt.
+    fn command(&mut self, command: &str, out: &mut Vec<u8>) -> Option<u8> {
+        match command.split_once(' ') {
+            _ if command == "ask" || command == "ask-echo" => {
+                self.asking = Some(command == "ask-echo");
+                out.extend_from_slice(b"Password: ");
+                None
+            }
+            _ if command == "hold" => {
+                out.extend_from_slice(b"partial\r\n");
+                None
+            }
+            Some(("echo", text)) => {
+                out.extend_from_slice(format!("{text}\r\n").as_bytes());
+                Some(0)
+            }
+            Some(("exit", code)) => Some(code.parse().unwrap_or(255)),
+            _ => {
+                out.extend_from_slice(format!("{command}: not found\r\n").as_bytes());
+                Some(127)
+            }
+        }
     }
 }
 
@@ -960,6 +1172,39 @@ impl Harness {
             notices: Vec::new(),
             dir,
         }
+    }
+
+    /// A harness connecting for real with the system connector: SSH to `server` (its host key
+    /// pinned, the password prompt answered with [`SSH_PASSWORD`]), Telnet and a fake serial
+    /// backend.
+    pub fn system(server: &SshServer) -> Self {
+        use super::transports::{
+            AuthFactory, AuthSources, ConnectEnv, SerialPorts, Shared, SystemConnector,
+        };
+        use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+
+        let (hub, rx) = PromptHub::new();
+        let verifier: Arc<dyn HostKeyVerifier> =
+            Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+        let connector = SystemConnector {
+            env: ConnectEnv {
+                data_dir: None,
+                verifier,
+                prompter: Arc::new(hub),
+                auth: AuthFactory {
+                    sources: AuthSources::prompts_only(),
+                    vault: crate::session_lock::VaultSlot::default(),
+                    unlock: None,
+                    counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
+                    pkcs11_module: Shared::default(),
+                },
+                serial_ports: SerialPorts::Fake(transitus_serial::fake::FakeBackend::new()),
+                chain_probe: transitus_ssh::resources::ResourceProbe::new(),
+                rules: super::transports::AlgorithmRules::default().into(),
+                x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
+            },
+        };
+        Self::new(connector).answering(rx, Some(SSH_PASSWORD))
     }
 
     /// Answers the prompts arriving on `hub` (see the field docs).

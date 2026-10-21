@@ -17,14 +17,17 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, ButtonAnswers, CallOrigin, ErrorKind, Host, HostFuture, ProfileValidators,
-    ScreenText, TabInfo, TabKind, TabState, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    self, ApiError, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host, HostFuture,
+    ProfileValidators, RunCommandSpec, ScreenText, TabInfo, TabKind, TabState, UiAnswer, UiPrompt,
+    WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
+use transitus_term::shell_capture::Completed;
 use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
+use super::command::{CaptureStart, CommandRun, CommandTarget};
 use super::prompt::PromptId;
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
@@ -81,6 +84,15 @@ pub enum HostCall {
     Ui(Box<UiCall>),
     /// The question `id` stopped waiting (cancelled, timed out, caller gone): its dialog goes.
     UiWithdrawn(PromptId),
+    /// What `tabs.run_command` needs to know of a tab before it picks a mode.
+    CommandTarget(api::TabId, Answer<CommandTarget>),
+    /// Types a shell-mode command into its tab and starts capturing its output.
+    CaptureStart(Box<CaptureStart>),
+    /// Looks at a shell-mode capture: types its secret once asked, answers the output once the
+    /// command finished.
+    CaptureStatus(api::TabId, u64, Answer<Option<Completed>>),
+    /// The call of a shell-mode capture stopped waiting: the capture goes.
+    CaptureCancel(api::TabId, u64),
 }
 
 /// A script's question and where its answer goes.
@@ -144,6 +156,17 @@ impl HostCall {
             Self::Broadcast(target, bytes, reply) => {
                 reply.send(Ok(live.broadcast(&target, &bytes.0)));
             }
+            Self::CommandTarget(tab, reply) => {
+                reply.send(live.command_target(tab));
+            }
+            Self::CaptureStart(start) => {
+                let reply = start.reply.clone();
+                reply.send(live.capture_start(*start));
+            }
+            Self::CaptureStatus(tab, id, reply) => {
+                reply.send(live.capture_status(tab, id));
+            }
+            Self::CaptureCancel(tab, id) => live.capture_cancel(tab, id),
         }
     }
 }
@@ -356,7 +379,7 @@ impl Live<'_> {
         Ok(lines.join("\n"))
     }
 
-    fn terminal_of(
+    pub(super) fn terminal_of(
         &self,
         tab: api::TabId,
     ) -> Result<&crate::widgets::terminal::Terminal, ApiError> {
@@ -421,6 +444,8 @@ pub struct GuiHost {
     calls: mpsc::UnboundedSender<Event>,
     vault: VaultSlot,
     next_prompt: AtomicU64,
+    /// Numbers the shell-mode captures of `tabs.run_command`.
+    next_capture: AtomicU64,
 }
 
 /// Tells the UI thread a question stopped waiting when the future that asked it is dropped.
@@ -441,6 +466,7 @@ impl GuiHost {
             calls,
             vault,
             next_prompt: AtomicU64::new(1),
+            next_capture: AtomicU64::new(1),
         }
     }
 
@@ -450,13 +476,7 @@ impl GuiHost {
         call: impl FnOnce(Answer<T>) -> HostCall + Send + 'static,
     ) -> HostFuture<'_, T> {
         let calls = self.calls.clone();
-        Box::pin(async move {
-            let (tx, rx) = oneshot::channel();
-            if calls.send(Event::Host(call(Reply::new(tx)))).is_err() {
-                return Err(gui_gone());
-            }
-            rx.await.unwrap_or_else(|_| Err(gui_gone()))
-        })
+        Box::pin(async move { ask_ui(&calls, call).await })
     }
 
     /// Runs `read` on the vault the app has now; an error without one.
@@ -501,6 +521,18 @@ impl From<InvokeError> for ApiError {
 
 fn gui_gone() -> ApiError {
     ApiError::new(ErrorKind::Unavailable, "the GUI is not answering")
+}
+
+/// Sends a call to the UI thread over `calls` and waits for its answer.
+pub(super) async fn ask_ui<T>(
+    calls: &mpsc::UnboundedSender<Event>,
+    call: impl FnOnce(Answer<T>) -> HostCall + Send,
+) -> Result<T, ApiError> {
+    let (tx, rx) = oneshot::channel();
+    if calls.send(Event::Host(call(Reply::new(tx)))).is_err() {
+        return Err(gui_gone());
+    }
+    rx.await.unwrap_or_else(|_| Err(gui_gone()))
 }
 
 impl Host for GuiHost {
@@ -590,6 +622,15 @@ impl Host for GuiHost {
             };
             rx.await.unwrap_or_else(|_| Err(gui_gone()))
         })
+    }
+
+    fn run_command(
+        &self,
+        origin: CallOrigin,
+        spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        let capture = self.next_capture.fetch_add(1, Ordering::Relaxed);
+        Box::pin(CommandRun::new(self.calls.clone(), capture, origin, spec).run())
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {

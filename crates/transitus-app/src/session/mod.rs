@@ -47,6 +47,7 @@
 mod backlog;
 pub mod bar_slot;
 mod colors;
+pub mod command;
 pub mod connect;
 pub mod forward_policy;
 pub mod forwards;
@@ -192,6 +193,8 @@ struct Live {
     ssh_probe: Option<ResourceProbe>,
     /// Runs the session's port forwards; dropping it stops them.
     _forwards: Option<ForwardDriver>,
+    /// The exec helper of the SSH connection, made on first use.
+    exec: Option<command::ExecSlot>,
 }
 
 /// One session tab.
@@ -209,6 +212,8 @@ struct Entry {
     backlog: OutputBacklog,
     /// A [`Message::Drain`] for this tab is on its way.
     drain_scheduled: bool,
+    /// The shell-mode command a script runs on the tab, fed with its raw output.
+    capture: Option<command::CommandCapture>,
     _guard: Option<LiveGuard>,
 }
 
@@ -1099,6 +1104,7 @@ impl Sessions {
             serial: None,
             backlog: OutputBacklog::default(),
             drain_scheduled: false,
+            capture: None,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
         // A tab reused for a new spec drops its old session first.
@@ -1199,6 +1205,7 @@ impl Sessions {
             ssh_client: launch.ssh_client,
             ssh_probe: launch.ssh_probe,
             _forwards: driver,
+            exec: None,
         });
         #[cfg(test)]
         if let Some(collected) = &mut self.collected {
@@ -1552,6 +1559,9 @@ impl Sessions {
             PumpEvent::Output(Chunk(bytes)) => {
                 if let Some(logger) = &entry.logger {
                     logger.log_raw(&bytes);
+                }
+                if let Some(capture) = &mut entry.capture {
+                    capture.feed(&bytes);
                 }
                 entry.backlog.push(bytes, generation);
                 if !entry.drain_scheduled {

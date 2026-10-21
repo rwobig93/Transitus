@@ -8,6 +8,8 @@
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
 //! - [`prompt`] is the modal dialogs of the scripts' `ui.*` questions;
+//! - [`command`] is `tabs.run_command`: exec on an SSH tab's own channel, or typed into the
+//!   tab and captured from its output (shell mode), with a secret typed only when asked;
 //! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
 //! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
@@ -33,9 +35,11 @@
 //! calls reach only that tab unless the manifest holds `tabs:any`, and with no tab open it
 //! reaches none. Script output goes to the panel only, never to the application log, and
 //! secrets reach a script as opaque values that print as `<secret>`. A run's log is capped in
-//! lines and line length.
+//! lines and line length. `tabs.run_command` never logs the command, its output or a typed
+//! secret, and types a secret into a tab only once its question shows (see [`command`]).
 
 pub mod caps;
+pub mod command;
 pub mod host;
 pub mod local_api;
 pub mod panel;

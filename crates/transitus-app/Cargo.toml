@@ -95,6 +95,9 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
 png = "0.18.1"
+# tabs.run_command: the shell-mode prompt and secret question regexes ShellCapture takes; same
+# version transitus-term uses.
+regex-automata = "0.4.18"
 # Native open and save dialogs (import and export window); MIT. The default Linux backend is the
 # XDG desktop portal, no GTK.
 rfd = "0.17.2"
@@ -133,8 +136,9 @@ transitus-term = { version = "0.1.0", path = "../transitus-term" }
 # 15-5: startup health check, `--rollback-update` and the relaunch helper in main.rs; 15-6 wires the service.
 transitus-update = { version = "0.1.0", path = "../transitus-update" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
-# Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses.
-uuid = "1.26.1"
+# Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses. `v4`
+# (already on through transitus-core): the run_command marker nonce.
+uuid = { version = "1.26.1", features = ["v4"] }
 # Typed prompt answers are wiped when a prompt ends; same version transitus-ssh uses.
 zeroize = "1.9.0"
 

@@ -314,7 +314,7 @@ fn skip_leaves_the_vault_locked() {
 
 /// Everything logged by every test in this binary.
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -339,7 +339,7 @@ impl Capture {
     /// The process-wide capture, installed by the first test that asks: a scoped subscriber
     /// misses an event whose callsite another test thread registers at the same moment. No
     /// other code in this binary sets a global subscriber.
-    fn global() -> &'static Self {
+    pub(crate) fn global() -> &'static Self {
         static CAPTURE: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
         CAPTURE.get_or_init(|| {
             let capture = Capture::default();
@@ -354,7 +354,7 @@ impl Capture {
         })
     }
 
-    fn logged(&self) -> String {
+    pub(crate) fn logged(&self) -> String {
         String::from_utf8(self.0.lock().expect("lock").clone()).expect("utf8")
     }
 }

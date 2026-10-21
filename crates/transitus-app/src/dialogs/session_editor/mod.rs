@@ -58,6 +58,7 @@ mod fields;
 mod form;
 mod general;
 mod inherit;
+mod port_knock;
 mod profile_mode;
 mod profiles;
 mod protocol_tabs;
@@ -100,6 +101,7 @@ pub use self::fields::Choice;
 pub use self::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
 pub use self::general::credential_choices;
 // The protocol profile editor's way in.
+pub use self::port_knock::{KnockMode, KnockProblem};
 pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};

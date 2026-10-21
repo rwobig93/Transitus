@@ -722,6 +722,41 @@ fn a_default_banner_says_what_it_applies_to_and_warns_per_unit_with_its_inherito
 }
 
 #[test]
+fn a_default_ssh_sftp_or_scp_profile_with_a_sequence_warns_that_sessions_inherit_it() {
+    use transitus_core::model::{KnockProtocol, KnockSequence, KnockStep};
+
+    fn warns<K: EditedKind>(
+        mut profile: K,
+        knock: Option<KnockSequence>,
+        is_default: bool,
+    ) -> bool {
+        profile.ssh_mut().expect("an ssh connection").knock = knock;
+        let census = Census::default();
+        banner(&profile, is_default, false, &census).contains(&BannerLine::Warning(
+            strings::protocol_profile_unit_warning(RiskUnit::Knock, 0),
+        ))
+    }
+    let sequence = Some(KnockSequence(vec![KnockStep {
+        port: 7000,
+        protocol: KnockProtocol::Tcp,
+        delay_ms: 100,
+    }]));
+    let ssh = || SshProtocolProfile::empty("S".to_owned());
+    let sftp = || SftpProtocolProfile::empty("F".to_owned());
+    let scp = || ScpProtocolProfile::empty("C".to_owned());
+
+    assert!(warns(ssh(), sequence.clone(), true));
+    assert!(warns(sftp(), sequence.clone(), true));
+    assert!(warns(scp(), sequence.clone(), true));
+    assert!(!warns(ssh(), sequence, false), "only a default warns");
+    assert!(
+        !warns(ssh(), Some(KnockSequence::default()), true),
+        "no knock reaches nobody"
+    );
+    assert!(!warns(ssh(), None, true));
+}
+
+#[test]
 fn saving_a_change_to_an_inherited_credential_names_the_sessions_that_inherit_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let default = SshProtocolProfile::empty("Lab default".to_owned());

@@ -63,6 +63,7 @@ use super::fields::{Choice, FieldView, ROW_GAP, check_line, framed};
 use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::Inherited;
+use super::port_knock::{self, KnockEdit, KnockForm};
 use super::profiles::profile_options;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
@@ -233,6 +234,7 @@ pub enum SshEdit {
     SmartCardKeyLabel(String),
     Transfer(TransferMode),
     Forwarding(ForwardingEdit),
+    Knock(KnockEdit),
 }
 
 impl SshEdit {
@@ -249,6 +251,7 @@ impl SshEdit {
             | Self::SmartCardKeyLabel(_) => FieldId::SshSmartCardKey,
             Self::Transfer(_) => FieldId::SshTransferMode,
             Self::Forwarding(edit) => edit.field(),
+            Self::Knock(edit) => edit.field(),
         }
     }
 }
@@ -271,6 +274,8 @@ pub struct SshForm {
     pub transfer_mode: Unit<TransferMode>,
     /// Port forwards, agent forwarding and X11.
     pub forwarding: ForwardingForm,
+    /// The port knock sent before the server is dialled.
+    pub knock: KnockForm,
 }
 
 impl SshForm {
@@ -284,6 +289,7 @@ impl SshForm {
             smartcard_key: Unit::new(Self::stored_smartcard_key(config)),
             transfer_mode: Unit::new(config.transfer_mode),
             forwarding: ForwardingForm::from_options(&config.options),
+            knock: KnockForm::from_stored(config.options.knock.as_ref()),
         }
     }
 
@@ -317,6 +323,7 @@ impl SshForm {
             }
             SshEdit::Transfer(mode) => self.transfer_mode.set(mode),
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
+            SshEdit::Knock(edit) => self.knock.edit(edit),
         }
     }
 
@@ -330,6 +337,7 @@ impl SshForm {
                 self.forwarding.reset(field);
             }
             FieldId::SshSmartCardKey => self.smartcard_key.reset(),
+            FieldId::SshPortKnock => self.knock.reset(),
             // The profile id and the inline set are one unit.
             FieldId::SshProfile | FieldId::SshAlgorithms => {
                 self.algorithms.reset();
@@ -362,7 +370,8 @@ impl SshForm {
     }
 
     /// Writes how the session connects and signs in: everything an SFTP or SCP session uses.
-    /// The transfer mode and the forwarding stay as stored.
+    /// The port knock goes with the connection; the transfer mode and the forwarding stay as
+    /// stored.
     fn apply_connection(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
         if policy.allows(FieldId::SshUsername) {
             match self.username.get() {
@@ -390,6 +399,7 @@ impl SshForm {
         {
             config.options.smartcard_key = self.smartcard_key.stored();
         }
+        self.knock.apply(&mut config.options, policy);
     }
 
     /// `terminal` is false for SFTP and SCP sessions, which have no forwarding rows.
@@ -414,6 +424,7 @@ impl SshForm {
                 ErrorKind::SmartCardKeyId(problem),
             ));
         }
+        self.knock.validate(policy, errors);
         if terminal {
             self.forwarding.validate(policy, errors);
         }
@@ -1714,6 +1725,7 @@ fn ssh_view<'a>(
             |on| ProtocolEdit::Ssh(SshEdit::Delegate(on)),
         ),
         ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
+        port_knock::view(fields, &form.knock),
     ]
     .spacing(ROW_GAP);
     if terminal {
@@ -2898,8 +2910,8 @@ mod tests {
 
     /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
     /// delegation check, the smart card key list, its button and the typed token, key id and key
-    /// label, the transfer mode and the forwarding group (add, agent, X11 mode); a custom set
-    /// adds its four lists and two checks.
+    /// label, the knock choice, the transfer mode and the forwarding group (add, agent, X11 mode); a
+    /// custom set adds its four lists and two checks.
     #[test]
     fn tab_reaches_the_new_ssh_controls() {
         use crate::dialogs::keys::harness::Ui;
@@ -2920,7 +2932,7 @@ mod tests {
             .len()
         };
         let mut forms = ProtocolForms::default();
-        assert_eq!(stops(&forms), 1 + 5 + 2 + 3 + 3);
+        assert_eq!(stops(&forms), 1 + 5 + 2 + 1 + 3 + 3);
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
             AlgorithmsEdit::Custom {
@@ -2928,7 +2940,7 @@ mod tests {
                 start: EditorContext::default().start_algorithms(None),
             },
         )));
-        assert_eq!(stops(&forms), 1 + 5 + 2 + 3 + 3 + 6);
+        assert_eq!(stops(&forms), 1 + 5 + 2 + 1 + 3 + 3 + 6);
     }
 
     #[test]

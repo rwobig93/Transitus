@@ -192,6 +192,7 @@ impl BulkForm {
                 | FieldId::SshProfile
                 | FieldId::SshAlgorithms
                 | FieldId::SshSmartCardKey
+                | FieldId::SshPortKnock
         ) || ProtocolEdit::reset(field).is_some()
     }
 
@@ -235,7 +236,8 @@ impl BulkForm {
             | FieldId::SshProfile
             | FieldId::SshAlgorithms
             | FieldId::SshDelegation
-            | FieldId::SshSmartCardKey => {
+            | FieldId::SshSmartCardKey
+            | FieldId::SshPortKnock => {
                 matches!(self.kinds.as_slice(), [kind] if kind.uses_ssh())
             }
             FieldId::Forwarding
@@ -498,6 +500,8 @@ impl BulkForm {
                 FieldId::SshTransferMode => {
                     protocols.ssh.transfer_mode = typed.ssh.transfer_mode;
                 }
+                // A changed sequence is the session's own, "no knock" included.
+                FieldId::SshPortKnock => protocols.ssh.knock = typed.ssh.knock.own(),
                 FieldId::Forwarding => {
                     // A changed list is the session's own, an empty one included.
                     protocols.ssh.forwarding.forwards = Some(typed.ssh.forwarding.rows().to_vec());
@@ -621,9 +625,9 @@ mod tests {
 
     use transitus_core::model::{
         ColorProfileId, CredentialChoice, CredentialRef, FolderId, HighlightProfileId,
-        PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyChoice, ProxyRef, RdpProtocolProfile,
-        RdpShare, RdpSmartCardShare, SshAuthMethod, SshProtocolProfile, TabTitle, TabTitleMode,
-        TelnetSessionConfig,
+        KnockProtocol, KnockSequence, KnockStep, PortForwardSpec, ProfileChoice, ProtocolConfig,
+        ProxyChoice, ProxyRef, RdpProtocolProfile, RdpShare, RdpSmartCardShare, SshAuthMethod,
+        SshProtocolProfile, TabTitle, TabTitleMode, TelnetSessionConfig,
     };
     use transitus_core::settings::LockedFields;
     use transitus_core::storage::TypedStore;
@@ -631,6 +635,7 @@ mod tests {
 
     use super::super::form::ErrorKind;
     use super::super::general::JumpDraft;
+    use super::super::port_knock::{KnockEdit, KnockProblem, RowEdit as KnockRowEdit};
     use super::super::protocol_tabs::{SshEdit, blank_config};
     use super::super::proxy_hop::{JumpKind, ProxyEdit};
     use super::super::ssh_forwarding::{ForwardingEdit, RowEdit};
@@ -1892,5 +1897,184 @@ mod tests {
             result.failed
         );
         assert_eq!(stored(dir.path(), declined.id), declined);
+    }
+
+    fn knock_edit(edit: KnockEdit) -> Edit {
+        Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Knock(edit)))
+    }
+
+    fn knock_step(port: u16, delay_ms: u32) -> KnockStep {
+        KnockStep {
+            port,
+            protocol: KnockProtocol::Tcp,
+            delay_ms,
+        }
+    }
+
+    fn with_knock(mut session: Session, knock: Option<KnockSequence>) -> Session {
+        ssh_config(&mut session).options.knock = knock;
+        session
+    }
+
+    fn knock_of(session: &Session) -> Option<KnockSequence> {
+        session.protocol.ssh().expect("ssh").options.knock.clone()
+    }
+
+    #[test]
+    fn a_knock_edit_changes_only_the_sequence_of_every_session() {
+        let lab = folder("Lab", None);
+        let a = with_port(ssh_session("a", lab.id, "10.0.0.1"), 2201);
+        let b = with_knock(
+            ssh_session("b", lab.id, "10.0.0.2"),
+            Some(KnockSequence(vec![knock_step(9000, 0)])),
+        );
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(knock_edit(KnockEdit::Custom(KnockSequence::default())))
+            .expect("custom");
+        bulk.edit(knock_edit(KnockEdit::Row(
+            0,
+            KnockRowEdit::Port("7000".into()),
+        )))
+        .expect("port");
+        assert!(bulk.is_touched(FieldId::SshPortKnock));
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [a.id, b.id]);
+        let sequence = Some(KnockSequence(vec![knock_step(7000, 100)]));
+        for before in [a, b] {
+            assert_eq!(
+                stored(dir.path(), before.id),
+                with_knock(before, sequence.clone()),
+                "everything but the sequence is as it was"
+            );
+        }
+    }
+
+    #[test]
+    fn touching_the_sequence_without_choosing_one_sets_no_knock() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        let mut bulk = form(std::slice::from_ref(&a));
+
+        bulk.touch(FieldId::SshPortKnock).expect("touch");
+        store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(
+            knock_of(&stored(dir.path(), a.id)),
+            Some(KnockSequence::default()),
+            "a changed sequence is the session's own"
+        );
+    }
+
+    #[test]
+    fn a_reset_to_inherited_clears_the_sequence_of_every_session() {
+        let lab = folder("Lab", None);
+        let a = with_knock(
+            ssh_session("a", lab.id, "10.0.0.1"),
+            Some(KnockSequence(vec![knock_step(9000, 0)])),
+        );
+        let b = with_knock(
+            ssh_session("b", lab.id, "10.0.0.2"),
+            Some(KnockSequence::default()),
+        );
+        let c = ssh_session("c", lab.id, "10.0.0.3");
+        let sessions = [a.clone(), b.clone(), c.clone()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        let mut bulk = form(&sessions);
+        assert!(bulk.offers_inherit(FieldId::SshPortKnock));
+
+        bulk.edit(reset(FieldId::SshPortKnock)).expect("reset");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [a.id, b.id]);
+        assert_eq!(
+            result.unchanged,
+            [c.id],
+            "it inherited the sequence already"
+        );
+        for session in &sessions {
+            assert_eq!(knock_of(&stored(dir.path(), session.id)), None);
+        }
+    }
+
+    #[test]
+    fn the_sequence_is_offered_only_for_a_selection_of_one_ssh_family_kind() {
+        let lab = folder("Lab", None);
+        let ssh = of_kind(ProtocolKind::Ssh, lab.id);
+        let sftp = of_kind(ProtocolKind::Sftp, lab.id);
+        let scp = of_kind(ProtocolKind::Scp, lab.id);
+        let telnet = telnet("t", lab.id, "10.0.0.4");
+        for (sessions, offered) in [
+            (vec![ssh.clone(), ssh.clone()], true),
+            (vec![sftp.clone(), sftp.clone()], true),
+            (vec![scp.clone(), scp.clone()], true),
+            (vec![ssh.clone(), telnet.clone()], false),
+            (vec![ssh.clone(), sftp.clone()], false),
+            (vec![telnet.clone()], false),
+        ] {
+            let mut bulk = form(&sessions);
+            assert_eq!(bulk.applies_to_all(FieldId::SshPortKnock), offered);
+            assert_eq!(
+                bulk.edit(knock_edit(KnockEdit::NoKnock)),
+                if offered {
+                    Ok(())
+                } else {
+                    Err(Rejected(FieldId::SshPortKnock))
+                }
+            );
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[sftp.clone(), scp]);
+        let mut files = form(std::slice::from_ref(&sftp));
+        files
+            .edit(knock_edit(KnockEdit::NoKnock))
+            .expect("no knock");
+        store.save_bulk(&files).expect("valid");
+        assert_eq!(
+            knock_of(&stored(dir.path(), sftp.id)),
+            Some(KnockSequence::default())
+        );
+    }
+
+    #[test]
+    fn an_incomplete_sequence_blocks_the_bulk_save_with_its_step() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        let mut bulk = form(std::slice::from_ref(&a));
+        bulk.edit(knock_edit(KnockEdit::Add)).expect("add");
+
+        let errors = store.save_bulk(&bulk).expect_err("the port is empty");
+
+        assert_eq!(
+            errors,
+            [FormError::new(
+                FieldId::SshPortKnock,
+                ErrorKind::Knock(KnockProblem::Port { step: 1 })
+            )]
+        );
+        assert_eq!(stored(dir.path(), a.id), a);
+    }
+
+    #[test]
+    fn a_locked_sequence_is_refused_in_a_bulk_edit() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let mut bulk = BulkForm::from_sessions(
+            std::slice::from_ref(&a),
+            FieldPolicy::locking([FieldId::SshPortKnock]),
+        );
+
+        assert_eq!(
+            bulk.edit(knock_edit(KnockEdit::NoKnock)),
+            Err(Rejected(FieldId::SshPortKnock))
+        );
+        assert_eq!(
+            bulk.touch(FieldId::SshPortKnock),
+            Err(Rejected(FieldId::SshPortKnock))
+        );
+        assert!(!bulk.offers_inherit(FieldId::SshPortKnock));
     }
 }

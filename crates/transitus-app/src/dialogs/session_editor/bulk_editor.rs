@@ -890,6 +890,7 @@ mod tests {
         for expected in [
             FieldId::SshAuthMethod,
             FieldId::SshAlgorithms,
+            FieldId::SshPortKnock,
             FieldId::Forwarding,
             FieldId::AgentForwarding,
             FieldId::X11,

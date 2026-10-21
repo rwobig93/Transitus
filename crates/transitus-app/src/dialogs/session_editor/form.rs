@@ -24,6 +24,7 @@ use transitus_term::session_log::SessionLogPolicy;
 
 use super::general::{CredentialUnit, GeneralForm, JumpDraft};
 use super::inherit::{ParentProfiles, Resolution};
+use super::port_knock::KnockProblem;
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
@@ -80,6 +81,8 @@ pub enum FieldId {
     SshDelegation,
     SshSmartCardKey,
     SshTransferMode,
+    /// The port knock sequence, one unit.
+    SshPortKnock,
     // Telnet tab
     TelnetTerminalType,
     // Serial tab
@@ -308,6 +311,7 @@ pub enum ErrorKind {
     RdpMonitors(transitus_core::model::RdpMonitorChoiceError),
     Forward(RowError),
     X11ScreenInvalid,
+    Knock(KnockProblem),
     /// The custom algorithm list of this kind has entries the client cannot use.
     Algorithms(AlgorithmKind),
     /// The tab text template does not parse.
@@ -592,6 +596,7 @@ impl SessionForm {
             | FieldId::AgentForwarding
             | FieldId::X11
             | FieldId::SshSmartCardKey
+            | FieldId::SshPortKnock
             | FieldId::SshProfile
             | FieldId::SshAlgorithms => self.protocols.edit(ProtocolEdit::Reset(field)),
             other => self.general.terminal.reset(other),

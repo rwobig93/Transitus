@@ -155,7 +155,10 @@ pub struct Unchanged(pub FieldId);
 /// `<unchanged>` and a Change button for them until the user starts editing, because their
 /// control cannot show a missing value.
 const fn edited_as_whole(field: FieldId) -> bool {
-    matches!(field, FieldId::Forwarding | FieldId::RdpMonitors)
+    matches!(
+        field,
+        FieldId::Forwarding | FieldId::SshPortKnock | FieldId::RdpMonitors
+    )
 }
 
 /// What the tabs need to draw a field: the form (its values and each field's lock state) and

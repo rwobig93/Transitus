@@ -7,7 +7,7 @@
 //! into the profile. A unit the profile does not set is unset in the carrier and the row shows
 //! what the built-in baseline gives it. The groups handled here are the terminal, keepalive and
 //! tab text units, the connection units (port, credential, cleartext opt-in, connect through,
-//! the SSH forwarding options, smart card key and algorithms) and the protocol tab units
+//! the SSH forwarding options, smart card key, port knock and algorithms) and the protocol tab units
 //! ([`ProtocolUnits`]).
 //!
 //! [`ProfileForm`] is what the protocol profile editor holds: such a form with the pickers'
@@ -414,6 +414,7 @@ fn carry_connection(profile: &impl ProfileUnits, carrier: &mut Session) {
     };
     if let Some(units) = profile.ssh() {
         ssh.options.smartcard_key.clone_from(&units.smartcard_key);
+        ssh.options.knock.clone_from(&units.knock);
         let (id, inline) = match &units.algorithms {
             Some(AlgorithmChoice::Profile(id)) => (Some(*id), None),
             Some(AlgorithmChoice::Inline(set)) => (None, Some(set.clone())),
@@ -449,6 +450,7 @@ fn write_connection(carrier: &Session, profile: &mut impl ProfileUnits) {
     };
     if let Some(units) = profile.ssh_mut() {
         units.smartcard_key.clone_from(&ssh.options.smartcard_key);
+        units.knock.clone_from(&ssh.options.knock);
         units.algorithms = ssh.algorithms();
     }
     if let Some(units) = profile.ssh_extras_unit_mut() {

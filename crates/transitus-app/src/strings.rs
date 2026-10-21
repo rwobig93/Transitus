@@ -40,7 +40,8 @@ use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::protocol::RiskUnit;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
-    EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
+    EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, KnockMode, KnockProblem,
+    ProtocolKind,
 };
 use crate::dialogs::theme_editor::Key as ThemeKey;
 use crate::dialogs::vault_manager::EntryChoice;
@@ -2013,6 +2014,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
+        ErrorKind::Knock(problem) => knock_problem(problem),
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
         ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
         ErrorKind::SshUsernameInvalid | ErrorKind::FtpUsernameInvalid => {
@@ -2031,6 +2033,7 @@ pub fn editor_error(error: &EditorError) -> String {
         }
         EditorError::Invalid(found) => match found.kind {
             ErrorKind::Forward(error) => forward_row_error(error.row, error.problem),
+            ErrorKind::Knock(problem) => knock_row_error(problem),
             kind => form_error(kind).to_owned(),
         },
         EditorError::Loop(found) => editor_connect_loop(found),
@@ -2252,6 +2255,89 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
 
 pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
+
+// SSH tab port knocking
+pub const EDITOR_GROUP_KNOCK: &str = "Port knocking";
+pub const EDITOR_LABEL_KNOCK: &str = "Knock sequence";
+pub const EDITOR_KNOCK_ADD: &str = "Add step";
+pub const EDITOR_KNOCK_REMOVE: &str = "Remove";
+pub const EDITOR_KNOCK_UP: &str = "Move up";
+pub const EDITOR_KNOCK_DOWN: &str = "Move down";
+pub const EDITOR_KNOCK_PORT_PLACEHOLDER: &str = "Port (1 to 65535)";
+pub const EDITOR_KNOCK_DELAY_PLACEHOLDER: &str = "Pause after, in ms";
+pub const EDITOR_KNOCK_NONE: &str = "No knock is sent";
+pub const EDITOR_KNOCK_OFF_NOTE: &str = "No knock is sent, whatever the protocol profile sets";
+pub const EDITOR_KNOCK_NOT_SENT_VIA_HOP: &str = "This session connects through a jump host or proxy, so the sequence is not sent to the server; only a jump host that is dialled directly is knocked, with its own sequence";
+
+pub const fn knock_mode_label(mode: KnockMode) -> &'static str {
+    match mode {
+        KnockMode::Inherit => "Inherit",
+        KnockMode::NoKnock => "No knock",
+        KnockMode::Custom => "Custom sequence",
+    }
+}
+
+pub const fn knock_protocol_label(protocol: transitus_core::model::KnockProtocol) -> &'static str {
+    match protocol {
+        transitus_core::model::KnockProtocol::Tcp => "TCP",
+        transitus_core::model::KnockProtocol::Udp => "UDP",
+    }
+}
+
+pub fn editor_knock_limit(max: usize) -> String {
+    format!("A sequence has at most {max} steps")
+}
+
+/// How many steps a sequence has, for the caption of an inherited one.
+pub fn knock_summary(steps: usize) -> String {
+    match steps {
+        0 => "No knock".to_owned(),
+        1 => "1 step".to_owned(),
+        n => format!("{n} steps"),
+    }
+}
+
+pub fn knock_step_title(number: usize) -> String {
+    format!("Step {number}")
+}
+
+/// One inherited step on a line: its number, how it is sent and the pause after it.
+pub fn knock_step_line(number: usize, step: &transitus_core::model::KnockStep) -> String {
+    format!(
+        "{number}. {} {}, then wait {} ms",
+        knock_protocol_label(step.protocol),
+        step.port,
+        step.delay_ms
+    )
+}
+
+/// What is wrong with a sequence, without the step number a row shows it under.
+pub const fn knock_problem(problem: KnockProblem) -> &'static str {
+    use transitus_core::model::KnockError;
+    match problem {
+        KnockProblem::NoSteps => "Add a step, or choose No knock",
+        KnockProblem::Port { .. } => "The port is a number from 1 to 65535",
+        KnockProblem::Delay { .. } => "The pause is a whole number of milliseconds",
+        KnockProblem::Sequence(KnockError::ZeroPort { .. }) => {
+            "The port is a number from 1 to 65535"
+        }
+        KnockProblem::Sequence(KnockError::StepDelay { .. }) => "The pause is at most 10,000 ms",
+        KnockProblem::Sequence(KnockError::TotalDelay { .. }) => {
+            "The pauses add up to at most 60,000 ms"
+        }
+        KnockProblem::Sequence(KnockError::TooManySteps { .. }) => {
+            "A sequence has at most 16 steps"
+        }
+    }
+}
+
+/// A sequence problem with the one-based number of its step, for the save.
+pub fn knock_row_error(problem: KnockProblem) -> String {
+    match problem.step() {
+        Some(step) => format!("Port knock step {step}: {}", knock_problem(problem)),
+        None => format!("Port knock: {}", knock_problem(problem)),
+    }
+}
 
 // Session editor: connection rows inherit
 pub const EDITOR_LABEL_CLEARTEXT_CREDENTIAL: &str =

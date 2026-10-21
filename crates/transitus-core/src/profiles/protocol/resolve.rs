@@ -105,6 +105,7 @@ impl LegacyTier {
                 copy_on_select: Some(input.copy_on_select),
                 confirm_multiline_paste: Some(input.confirm_multiline_paste),
                 alternate_scroll: Some(input.alternate_scroll),
+                ..TerminalOverrides::default()
             },
             keepalive: KeepaliveOverrides {
                 keepalive: self.keepalive.map(ProfileChoice::Use),
@@ -166,6 +167,8 @@ impl Layer {
                 copy_on_select: terminal.copy_on_select,
                 confirm_multiline_paste: terminal.confirm_multiline_paste,
                 alternate_scroll: terminal.alternate_scroll,
+                cursor_blink: terminal.cursor_blink,
+                scrollback_lines: terminal.scrollback_lines,
             },
             keepalive: KeepaliveOverrides {
                 keepalive: terminal.keepalive_profile,
@@ -242,6 +245,8 @@ impl Layer {
             &units.confirm_multiline_paste,
         );
         set(&mut terminal.alternate_scroll, &units.alternate_scroll);
+        set(&mut terminal.cursor_blink, &units.cursor_blink);
+        set(&mut terminal.scrollback_lines, &units.scrollback_lines);
         set(&mut terminal.keepalive_profile, &self.keepalive.keepalive);
         if !self.tab_title.tab_title.is_unset() {
             terminal.tab_title.clone_from(&self.tab_title.tab_title);

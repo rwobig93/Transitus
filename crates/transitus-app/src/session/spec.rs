@@ -1614,6 +1614,8 @@ mod tests {
                 copy_on_select: Some(false),
                 confirm_multiline_paste: Some(true),
                 alternate_scroll: Some(true),
+                cursor_blink: Some(true),
+                scrollback_lines: Some(10_000),
                 tab_title: TabTitle::app_default(),
             },
             "the session's own choices, every other unit resolved (no default profiles here)"

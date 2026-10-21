@@ -171,8 +171,18 @@ inheritable! {
         copy_on_select: plain bool,
         confirm_multiline_paste: plain bool,
         alternate_scroll: plain bool,
+        /// The cursor blinks while it is a blinking shape.
+        cursor_blink: plain bool,
+        /// Lines of history kept above the screen; 0 keeps none. Used clamped to
+        /// [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
+        scrollback_lines: plain u32,
     }
 }
+
+/// The history a terminal keeps unless a layer says otherwise.
+pub const SCROLLBACK_DEFAULT_LINES: u32 = 10_000;
+/// The most history lines a terminal keeps; a larger stored value is clamped when used.
+pub const SCROLLBACK_MAX_LINES: u32 = 100_000;
 
 impl TerminalGroupSettings {
     pub fn builtin() -> Self {
@@ -183,7 +193,14 @@ impl TerminalGroupSettings {
             copy_on_select: false,
             confirm_multiline_paste: true,
             alternate_scroll: true,
+            cursor_blink: true,
+            scrollback_lines: SCROLLBACK_DEFAULT_LINES,
         }
+    }
+
+    /// The history lines to keep: `scrollback_lines` capped at [`SCROLLBACK_MAX_LINES`].
+    pub fn scrollback_limit(&self) -> u32 {
+        self.scrollback_lines.min(SCROLLBACK_MAX_LINES)
     }
 }
 
@@ -643,6 +660,8 @@ mod tests {
             copy_on_select: true,
             confirm_multiline_paste: false,
             alternate_scroll: false,
+            cursor_blink: false,
+            scrollback_lines: 3000,
         }
     }
 
@@ -952,6 +971,8 @@ mod tests {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
                 alternate_scroll: true,
+                cursor_blink: true,
+                scrollback_lines: SCROLLBACK_DEFAULT_LINES,
             }
         );
         assert_eq!(
@@ -963,7 +984,85 @@ mod tests {
                 copy_on_select: Source::Legacy,
                 confirm_multiline_paste: Source::Policy,
                 alternate_scroll: Source::BuiltIn,
+                cursor_blink: Source::BuiltIn,
+                scrollback_lines: Source::BuiltIn,
             }
+        );
+    }
+
+    #[test]
+    fn blink_and_scrollback_fold_session_over_profile_over_the_baseline() {
+        let profile = TerminalOverrides {
+            cursor_blink: Some(false),
+            scrollback_lines: Some(50_000),
+            ..TerminalOverrides::default()
+        };
+        let session = TerminalOverrides {
+            scrollback_lines: Some(3000),
+            ..TerminalOverrides::default()
+        };
+        let builtin = TerminalGroupSettings::builtin();
+
+        let (settings, sources) = TerminalOverrides::fold(
+            &[(Source::Session, &session), (Source::Profile, &profile)],
+            &builtin,
+        );
+        assert!(!settings.cursor_blink && settings.scrollback_lines == 3000);
+        assert_eq!(sources.cursor_blink, Source::Profile);
+        assert_eq!(sources.scrollback_lines, Source::Session);
+
+        let (settings, sources) = TerminalOverrides::fold(
+            &[(Source::Session, &TerminalOverrides::default())],
+            &builtin,
+        );
+        assert!(settings.cursor_blink && settings.scrollback_lines == 10_000);
+        assert_eq!(sources.cursor_blink, Source::BuiltIn);
+        assert_eq!(sources.scrollback_lines, Source::BuiltIn);
+    }
+
+    #[test]
+    fn the_scrollback_limit_clamps_on_use_and_keeps_zero() {
+        let with = |scrollback_lines| TerminalGroupSettings {
+            scrollback_lines,
+            ..TerminalGroupSettings::builtin()
+        };
+        assert_eq!(with(u32::MAX).scrollback_limit(), SCROLLBACK_MAX_LINES);
+        assert_eq!(with(u32::MAX).scrollback_lines, u32::MAX);
+        assert_eq!(with(SCROLLBACK_MAX_LINES).scrollback_limit(), 100_000);
+        assert_eq!(with(0).scrollback_limit(), 0);
+        assert_eq!(
+            TerminalGroupSettings::builtin().scrollback_limit(),
+            SCROLLBACK_DEFAULT_LINES
+        );
+    }
+
+    #[test]
+    fn blink_and_scrollback_stay_out_of_the_text_while_unset_and_round_trip_when_set() {
+        let unset = TerminalOverrides::default();
+        let text = toml::to_string(&unset).expect("toml");
+        assert!(
+            !text.contains("cursor_blink") && !text.contains("scrollback_lines"),
+            "{text}"
+        );
+
+        let set = TerminalOverrides {
+            cursor_blink: Some(false),
+            scrollback_lines: Some(3000),
+            ..TerminalOverrides::default()
+        };
+        let text = toml::to_string(&set).expect("toml");
+        assert!(
+            text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+            "{text}"
+        );
+        assert_eq!(
+            toml::from_str::<TerminalOverrides>(&text).expect("back"),
+            set
+        );
+        let extra = format!("{text}unknown_future_key = 1\n");
+        assert_eq!(
+            toml::from_str::<TerminalOverrides>(&extra).expect("extra"),
+            set
         );
     }
 
@@ -1211,6 +1310,8 @@ mod tests {
                 copy_on_select: false,
                 confirm_multiline_paste: true,
                 alternate_scroll: true,
+                cursor_blink: true,
+                scrollback_lines: 10_000,
             }
         );
         assert_eq!(KeepaliveSettings::builtin().keepalive, ProfileChoice::Off);

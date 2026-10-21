@@ -42,6 +42,13 @@ pub struct TerminalSettings {
     /// On a full-screen program without mouse reporting, the wheel sends cursor up/down keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternate_scroll: Option<bool>,
+    /// Whether the cursor blinks; unset follows the protocol profile, then on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_blink: Option<bool>,
+    /// Lines of scrollback history; unset follows the protocol profile, then 10,000. A value
+    /// above the maximum is kept as written and clamped when used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scrollback_lines: Option<u32>,
     /// What the tab shows; nothing is stored while it follows the app setting.
     #[serde(skip_serializing_if = "TabTitle::is_default")]
     pub tab_title: TabTitle,

@@ -1224,6 +1224,8 @@ fn without_protocol_profiles_every_v1_session_resolves_as_before() {
             copy_on_select: terminal.copy_on_select.unwrap_or(true),
             confirm_multiline_paste: terminal.confirm_multiline_paste.unwrap_or(false),
             alternate_scroll: terminal.alternate_scroll.unwrap_or(false),
+            cursor_blink: terminal.cursor_blink.unwrap_or(true),
+            scrollback_lines: terminal.scrollback_lines.unwrap_or(10_000),
         };
         assert_eq!(
             e.terminal.as_ref().map(|g| g.settings.clone()),

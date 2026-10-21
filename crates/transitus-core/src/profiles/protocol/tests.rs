@@ -10,8 +10,8 @@ use crate::model::{
     ProtocolProfileId, ProxyChoice, ProxyRef, RdpChannelSettings, RdpDisplayOverrides, RdpScale,
     RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId, SocksVersion, Source,
     SshAuthMethod, SshConfigProfile, SshConnectionOverrides, SshConnectionSettings,
-    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, VncDisplaySettings,
-    VncSessionConfig,
+    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalOverrides, TerminalSettings,
+    VncDisplaySettings, VncSessionConfig,
 };
 use crate::profiles::{
     DefaultChange, DefaultFor, DeleteError, NameProblem, ProfileKind, ProfileValidator, Profiles,
@@ -881,6 +881,43 @@ fn a_profile_serialises_only_the_groups_it_sets() {
         "{text}"
     );
     assert_eq!(profiles.store.load(profile.id).expect("load"), profile);
+}
+
+#[test]
+fn blink_and_scrollback_round_trip_on_the_ssh_telnet_and_serial_kinds() {
+    fn check<P: ProtocolKind + ProtocolProfile + PartialEq + std::fmt::Debug + serde::Serialize>(
+        data: &Data,
+        set: impl FnOnce(&mut TerminalOverrides),
+    ) {
+        let profiles = data.profiles::<P>();
+        let mut profile = P::blank("Quiet".to_owned());
+        assert_eq!(profile.terminal().expect("terminal").cursor_blink, None);
+        set(profile.terminal_mut().expect("terminal"));
+        profiles.store.save(&profile).expect("save");
+        assert_eq!(profiles.store.load(profile.id()).expect("load"), profile);
+        let text = toml::to_string(&profile).expect("toml");
+        assert!(
+            text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+            "{text}"
+        );
+        assert!(
+            P::builtin(P::PROTOCOL.builtin_id())
+                .expect("built-in")
+                .terminal()
+                .is_some_and(|terminal| {
+                    terminal.cursor_blink == Some(true) && terminal.scrollback_lines == Some(10_000)
+                }),
+            "the built-in profile spells out the baseline"
+        );
+    }
+    let set = |terminal: &mut TerminalOverrides| {
+        terminal.cursor_blink = Some(false);
+        terminal.scrollback_lines = Some(3000);
+    };
+    let data = Data::new();
+    check::<SshProtocolProfile>(&data, set);
+    check::<TelnetProtocolProfile>(&data, set);
+    check::<SerialProtocolProfile>(&data, set);
 }
 
 #[test]

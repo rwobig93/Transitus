@@ -1155,6 +1155,39 @@ mod written {
             .collect()
     }
 
+    #[test]
+    fn blink_and_scrollback_are_written_only_when_set_and_old_files_load_without_them() {
+        let (blank_back, text) = through_store(&session(
+            ProtocolConfig::Ssh(blank_ssh()),
+            TerminalSettings::default(),
+        ));
+        assert!(
+            !text.contains("cursor_blink") && !text.contains("scrollback_lines"),
+            "{text}"
+        );
+        assert_eq!(blank_back.terminal.cursor_blink, None);
+        assert_eq!(blank_back.terminal.scrollback_lines, None);
+
+        let terminal = TerminalSettings {
+            cursor_blink: Some(false),
+            scrollback_lines: Some(3000),
+            ..TerminalSettings::default()
+        };
+        for kind in ["ssh", "telnet", "serial"] {
+            let (back, text) = through_store(&session(blank(kind), terminal.clone()));
+            assert!(
+                text.contains("cursor_blink = false") && text.contains("scrollback_lines = 3000"),
+                "{kind}: {text}"
+            );
+            assert_eq!(back.terminal, terminal, "{kind}");
+        }
+
+        let with_unknown = text.replace("[terminal]\n", "[terminal]\nfuture_unit = 1\n");
+        assert!(with_unknown.contains("future_unit"), "{text}");
+        let loaded = toml::from_str::<Session>(&with_unknown).expect("unknown key loads");
+        assert_eq!(loaded.terminal.cursor_blink, None);
+    }
+
     /// A blank session stores only what is its own; the build before schema 2 wrote the
     /// baseline of every key its reader requires. Downgrading is not supported: an older store
     /// refuses schema 2 (and falls back to the v1 backup), and the v1 reader cannot read the
@@ -1291,6 +1324,8 @@ mod written {
             copy_on_select: Some(true),
             confirm_multiline_paste: Some(false),
             alternate_scroll: Some(false),
+            cursor_blink: Some(false),
+            scrollback_lines: Some(3000),
             ..TerminalSettings::default()
         };
         through_store(&session(ProtocolConfig::Ssh(ssh), terminal));

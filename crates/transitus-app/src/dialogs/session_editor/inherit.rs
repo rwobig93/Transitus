@@ -422,6 +422,8 @@ mod tests {
             copy_on_select: Some(true),
             confirm_multiline_paste: Some(false),
             alternate_scroll: Some(false),
+            cursor_blink: Some(false),
+            scrollback_lines: Some(3000),
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
                 template: "{host}".to_owned(),
